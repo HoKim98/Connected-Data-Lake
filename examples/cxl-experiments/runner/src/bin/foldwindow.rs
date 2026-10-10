@@ -1,8 +1,8 @@
 //! Shared-window STAGING stream for the matched-fold throughput
 //! comparison: the arm that pays the same two staging copies a pipe pays —
 //! producer copies each chunk INTO a shared window slot, consumer copies it
-//! OUT to a private buffer — but crosses no kernel boundary per chunk, so the
-//! delta against the pipe isolates the kernel-crossing share and the delta
+//! OUT to a private buffer — but crosses zero kernel boundaries per chunk, so
+//! the delta against the pipe isolates the kernel-crossing share and the delta
 //! against the in-place transport isolates the copy share, at streaming
 //! granularity. The fold discipline matches every other arm (and
 //! exp-foldpipe exactly): each configured chunk is folded into a running
@@ -14,16 +14,16 @@
 //! Build: cargo build -p wasm-direct-example-cxl-experiments --profile
 //! production --bin exp-foldwindow
 use std::{
-    io::{self, Read, Write},
+    io::{self, Read},
     num::{NonZeroU64, NonZeroUsize},
-    path::PathBuf,
+    path::{Path, PathBuf},
     ptr,
     sync::atomic::{AtomicU64, Ordering},
     thread,
 };
 
 use clap::Parser;
-use wasm_direct_example_cxl_experiments::{Fold, die, output, run_tag};
+use wasm_direct_example_cxl_experiments::{Fold, die, emit, run_tag};
 
 #[derive(Copy, Clone)]
 struct StreamResult {
@@ -31,9 +31,10 @@ struct StreamResult {
     fold: u64,
 }
 
-/// Writes the terminal record of one window side to `records`.
+/// Appends the terminal record of one window side to the file `records`
+/// names, or logs it when `records` is absent.
 fn emit_terminal(
-    records: &mut impl Write,
+    records: Option<&Path>,
     run_tag: u64,
     role: &str,
     direction: &str,
@@ -41,11 +42,13 @@ fn emit_terminal(
     result: StreamResult,
     window_bytes: u64,
 ) {
-    writeln!(
+    emit(
         records,
-        "EPIPE_TERMINAL v=1 role={role} origin=window run_tag={run_tag} observed_bytes={} fold={fold_kind} fold_value={} terminal=success transport=window endpoint={role} direction={direction} requested={window_bytes} effective={window_bytes} set_ok=true nodelay=na",
-        result.bytes,
-        result.fold,
+        format_args!(
+            "EPIPE_TERMINAL v=1 role={role} origin=window run_tag={run_tag} observed_bytes={} fold={fold_kind} fold_value={} terminal=success transport=window endpoint={role} direction={direction} requested={window_bytes} effective={window_bytes} set_ok=true nodelay=na",
+            result.bytes,
+            result.fold,
+        ),
     )
     .unwrap_or_else(|error| die(format_args!("write terminal record: {error}")));
 }
@@ -101,9 +104,14 @@ struct Arguments {
     /// Canonical nonzero run tag the terminal records carry.
     #[arg(long, value_parser = run_tag)]
     run_tag: u64,
-    /// File the terminal records append to.
-    #[arg(long, default_value = "/dev/stdout")]
-    output: PathBuf,
+    /// File the terminal records append to; the log when unset.
+    #[arg(long)]
+    output: Option<PathBuf>,
+
+    /// The log level and export of every event the tool records.
+    #[cfg(feature = "tracing")]
+    #[command(flatten)]
+    runtime: ::wasm_direct_core::RuntimeBuilder,
 }
 
 fn main() {
@@ -113,10 +121,11 @@ fn main() {
         window_slots,
         run_tag,
         output: records,
+        #[cfg(feature = "tracing")]
+        runtime,
     } = Arguments::parse();
-    let mut records = output(&records).unwrap_or_else(|error| {
-        die(format_args!("open {}: {error}", records.display()))
-    });
+    #[cfg(feature = "tracing")]
+    ::wasm_direct_core::edma::EDMABuilder::observe(runtime.edma.openark);
     let chunk = chunk_size.get();
     let slots = window_slots.get();
 
@@ -243,7 +252,7 @@ fn main() {
         (StreamResult { bytes, fold: h }, consumer_result)
     });
     emit_terminal(
-        &mut records,
+        records.as_deref(),
         run_tag,
         "producer",
         "send",
@@ -252,7 +261,7 @@ fn main() {
         window_bytes,
     );
     emit_terminal(
-        &mut records,
+        records.as_deref(),
         run_tag,
         "consumer",
         "receive",

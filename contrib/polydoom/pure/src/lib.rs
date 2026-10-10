@@ -1,5 +1,5 @@
 //! The host-free layer of polydoom: the mailbox every backend shares with the
-//! guest, the run directory file protocol, the engine seams (arguments,
+//! guest, the link protocol, the engine seams (arguments,
 //! in-memory file system, platform), the bodies of the four entries, the DOOM
 //! key codes every input source maps onto and the PNG encoder of the shot
 //! writers.

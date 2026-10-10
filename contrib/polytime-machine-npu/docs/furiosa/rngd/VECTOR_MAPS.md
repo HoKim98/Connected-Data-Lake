@@ -28,6 +28,5 @@ Chains: expm1 is `exp(x) - 1` past `|x| > 1/2`, else `2t/(1 - t)` of `t = tanh(x
 Narrow fragments into HBM cost 50-300 ns each: per-row patterns and the I64 halves' outputs pay that.
 
 ```sh
-python3 benchmarks/rngd-vector-maps-*/reproduce.py --label NAME   # every form on one card against kernel::execute
 rg -n 'pub fn program|fn plan_shape|fn route|fn transfer|fn unary_chain' contrib/polytime-machine-npu/src/compiler/lower/rngd/vector.rs
 ```

@@ -127,8 +127,8 @@ spec:
           cpu: "8"
           memory: 24Gi
       securityContext:
-        # The non-root measured executable carries only cap_net_raw=ep so it
-        # can open the registered AF_PACKET capture socket.
+        # The non-root measured executable carries cap_net_raw=ep alone, which
+        # opens the registered AF_PACKET capture socket.
         allowPrivilegeEscalation: true
         capabilities:
           add: ["NET_RAW"]
@@ -270,8 +270,8 @@ spec:
           cpu: "8"
           memory: 24Gi
       securityContext:
-        # The non-root measured executable carries only cap_net_raw=ep so it
-        # can open the registered AF_PACKET capture socket.
+        # The non-root measured executable carries cap_net_raw=ep alone, which
+        # opens the registered AF_PACKET capture socket.
         allowPrivilegeEscalation: true
         capabilities:
           add: ["NET_RAW"]
@@ -413,8 +413,8 @@ spec:
           cpu: "8"
           memory: 24Gi
       securityContext:
-        # The non-root measured executable carries only cap_net_raw=ep so it
-        # can open the registered AF_PACKET capture socket.
+        # The non-root measured executable carries cap_net_raw=ep alone, which
+        # opens the registered AF_PACKET capture socket.
         allowPrivilegeEscalation: true
         capabilities:
           add: ["NET_RAW"]

@@ -27,7 +27,7 @@ impl WarboyConfig {
 
     /// The device node name of the configuration on card `index`.
     #[cfg(feature = "std")]
-    pub(crate) fn device_name(self, index: u8) -> std::string::String {
+    pub fn device_name(self, index: u8) -> std::string::String {
         match self {
             Self::Pe0 => format!("npu{index}pe0"),
             Self::Pe1 => format!("npu{index}pe1"),

@@ -1,32 +1,32 @@
 //! How many registers one record's answer occupies.
 //!
-//! `Ret` names no register. [`crate::executable::Opcode::Ret`] carries the
+//! `Ret` names zero registers. [`crate::executable::Opcode::Ret`] carries the
 //! `None` operand schema and an empty bank list, so a machine reading
-//! the step alone learns that the body ends and nothing else. The `Call1`
+//! the step alone learns that the body ends and that alone. The `Call1`
 //! through `Call4` rows beside it name their operands, one register each, so
-//! the silence at `Ret` is not the registry's way of saying "no register
-//! matters here" — it is the one end of a call the registry never wrote down.
+//! the silence at `Ret` differs from the registry saying "zero registers
+//! matter here" — it is the one end of a call the registry left unwritten.
 //!
 //! # What the silence cost
 //!
 //! A machine reaching a return has to decide which of the guest's registers
-//! still have to reach the file the caller reads. Knowing nothing, it writes
+//! still have to reach the file the caller reads. Knowing zero facts, it writes
 //! back everything it holds. `polytime-machine-host` surrenders and spills
 //! every held register at a return, and its own header says every host
 //! register a guest register is held in is caller-saved, so those stores buy
-//! nothing that the caller's own convention did not already promise — except
-//! for the registers the answer actually lives in, which are the ones nothing
-//! could name. A `drop_glue` that answers nothing at all pays for three
-//! scratch slots on the way out.
+//! zero gain beyond what the caller's own convention already promised — except
+//! for the registers the answer actually lives in, which are the ones every
+//! source left unnamed. A `drop_glue` that answers the unit value pays for
+//! three scratch slots on the way out.
 //!
 //! The count exists in the image already. Every
 //! [`crate::executable::Function`] carries its declared
 //! [`crate::executable::Function::returns`], the encoder writes them and the
-//! decoder reads them back; what no part of this format did was say how many
-//! *registers* those declarations occupy, so the number stopped at the image
-//! boundary and never reached a machine.
+//! decoder reads them back; what every part of this format left unsaid was how
+//! many *registers* those declarations occupy, so the number stopped at the
+//! image boundary and stayed short of every machine.
 //!
-//! # Why this and not a `Ret1`
+//! # Why this over a `Ret1`
 //!
 //! A `Ret1` naming the answer register would be a second statement of what
 //! `returns` already says, and the two would be free to disagree: an image
@@ -37,11 +37,11 @@
 //!
 //! # What is absent and what is zero
 //!
-//! [`answered`] answers `Some(0)` for a record that returns nothing, which is
-//! a count and not an absence: a machine reading it knows no register carries
-//! an answer out of that body. It answers `None` where a declaration names
-//! something this format states no register count for, which is an absence: a
-//! machine reading it keeps every register it holds.
+//! [`answered`] answers `Some(0)` for a record that returns the unit value,
+//! which is a count rather than an absence: a machine reading it knows zero
+//! registers carries an answer out of that body. It answers `None` where a
+//! declaration names something this format states zero register counts for,
+//! which is an absence: a machine reading it keeps every register it holds.
 
 use crate::{
     executable::{AbiParam, Purpose},
@@ -59,7 +59,7 @@ pub const fn register_bytes() -> u32 {
 }
 
 /// How many registers one declared value occupies, absent where this format
-/// states no count for it.
+/// states zero counts for it.
 ///
 /// Only [`Purpose::Normal`] answers. The other three purposes are the ones a
 /// *parameter* carries — a struct passed or returned through memory the
@@ -76,17 +76,17 @@ pub fn declared(param: AbiParam) -> Option<u32> {
 }
 
 /// How many whole registers a value of `bytes` bytes occupies, absent where
-/// the count does not fit the numbering.
+/// the count overflows the numbering.
 ///
 /// The rounding is the one every calling convention uses: a value narrower
 /// than a register occupies the whole of one, and a value wider occupies as
 /// many as it spans.
 ///
-/// Written apart from [`declared`] because a declaration is not the only
-/// thing that asks. A frontend holding its own type shapes rather than an
-/// [`AbiParam`] — a C lowering that knows a `short` from a `struct` and has
-/// never built an ABI list — answers the same question about the same
-/// register file, and two roundings that could disagree would be two
+/// Written apart from [`declared`] because a declaration is one of several
+/// things that ask. A frontend holding its own type shapes rather than an
+/// [`AbiParam`] — a C lowering that knows a `short` from a `struct` and
+/// builds zero ABI lists — answers the same question about the same
+/// register file, and two roundings free to disagree would be two
 /// statements of one width.
 #[inline]
 pub fn occupied(bytes: u32) -> Option<u32> {
@@ -96,11 +96,12 @@ pub fn occupied(bytes: u32) -> Option<u32> {
 }
 
 /// How many registers one record's whole declared answer occupies, absent
-/// where any part of it is a declaration this format states no count for.
+/// where any part of it is a declaration this format states zero counts for.
 ///
-/// A record that returns nothing answers `Some(0)`, and that is the case this
-/// exists for: a body whose answer occupies no register writes nothing back
-/// on its way out, and a machine reads here which bodies those are.
+/// A record that returns the unit value answers `Some(0)`, and that is the case
+/// this exists for: a body whose answer occupies zero registers writes zero
+/// registers back on its way out, and a machine reads here which bodies those
+/// are.
 pub fn answered(returns: &[AbiParam]) -> Option<u32> {
     let mut total = 0_u32;
     for param in returns {

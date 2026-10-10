@@ -5,7 +5,7 @@ authors = { workspace = true }
 description = { workspace = true }
 documentation = { workspace = true }
 edition = { workspace = true }
-include = ["Cargo.toml", "src/**/*.rs", "tests/**/*.rs"]
+include = { workspace = true }
 keywords = { workspace = true }
 license = { workspace = true }
 readme = { workspace = true }
@@ -19,35 +19,20 @@ workspace = true
 [features]
 default = []
 std = [
-    "polytime-backend-interpret/std",
     "polytime-backend-jit/std",
     "polytime-core/std",
     "wasm-direct-core/std",
-]
-tracing = [
-    "polytime-backend-interpret/tracing",
-    "polytime-core/tracing",
-    "wasm-direct-core/tracing",
-]
-tracing-debug = [
-    "polytime-backend-interpret/tracing-debug",
-    "polytime-core/tracing-debug",
-    "tracing",
-    "wasm-direct-core/tracing-debug",
 ]
 
 [dependencies]
 clap = { workspace = true, features = ["derive", "env", "std"] }
 polyasm-format = { workspace = true }
-polytime-backend-interpret = { workspace = true }
 polytime-backend-jit = { workspace = true, features = ["clap"] }
 polytime-core = { workspace = true }
-polytime-plugin-fuel = { workspace = true }
-# `clap` above is not optional and links `std`, which owns `panic_impl` and the
-# global allocator, so every configuration of this crate hands those lang items
-# to it, and `foreign-lang-items` names that owner. It is named here rather
-# than behind a feature because the empty default this crate declares links
-# `clap` as well and needs the same owner.
+# `clap` above links `std` in every configuration, and `std` owns `panic_impl`
+# and the global allocator, so this crate hands those lang items to it and
+# `foreign-lang-items` names that owner. The empty default links `clap` as
+# well, so the owner stands on the plain dependency itself.
 wasm-direct-core = { workspace = true, features = [
     "alloc",
     "foreign-lang-items",

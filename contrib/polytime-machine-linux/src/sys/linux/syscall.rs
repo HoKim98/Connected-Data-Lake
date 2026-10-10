@@ -42,7 +42,7 @@ cfg_select! {
             };
             isize::from_ne_bytes(result.to_ne_bytes())
         }
-    },
+    }
     target_arch = "aarch64" => {
         /// Calls Linux `bpf(command, attribute, size)` and returns the raw
         /// kernel result, including a negative errno.
@@ -74,7 +74,7 @@ cfg_select! {
             };
             isize::from_ne_bytes(result.to_ne_bytes())
         }
-    },
+    }
     target_arch = "riscv64" => {
         /// Calls Linux `bpf(command, attribute, size)` and returns the raw
         /// kernel result, including a negative errno.
@@ -106,10 +106,10 @@ cfg_select! {
             };
             isize::from_ne_bytes(result.to_ne_bytes())
         }
-    },
+    }
     _ => {
         compile_error!(
             "the bpf syscall spelling covers x86_64, aarch64 and riscv64"
         );
-    },
+    }
 }

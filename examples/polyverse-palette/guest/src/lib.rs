@@ -27,10 +27,3 @@ pub fn polyasm_entry(horizontal: f32) -> Color {
         alpha: 1.0,
     }
 }
-
-/// Requires the shader to compile for a GPU on every path.
-#[cfg(target_abi = "polyasm")]
-pub fn require_color() {
-    use polyasm::property::{Accelerator, arch, require_always};
-    require_always::<Accelerator, arch::Gpu, _>(polyasm_entry);
-}

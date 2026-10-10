@@ -9,7 +9,7 @@
 //! # Why a padded form exists
 //!
 //! Two numbers are written before they are known. A transfer names a landing
-//! that has not been directed yet, and a section names a length that is only
+//! still ahead of its direction, and a section names a length that is only
 //! settled once everything inside it is written. Both are answered the
 //! same way: the field is written at its full width with the continuation bit
 //! set on every byte but the last, and the value is written over it later
@@ -18,7 +18,7 @@
 //! trick.
 //!
 //! Every function here takes the bytes and a cursor and answers the cursor
-//! after it, so nothing allocates and a caller may write into an array it owns.
+//! after it, so nothing allocates and a caller writes into an array it owns.
 
 use ::polytime_core::Result;
 use ::wasm_direct_core::error::bail;
@@ -48,7 +48,7 @@ pub fn bytes(into: &mut [u8], at: usize, values: &[u8]) -> Result<usize> {
 
 /// Writes one unsigned number at its full patchable width.
 ///
-/// [`PADDED_LEB_BYTES`] bytes always, so [`patch`] may write another value
+/// [`PADDED_LEB_BYTES`] bytes always, so [`patch`] writes another value
 /// over it later. Answers the cursor after the field.
 pub fn padded(into: &mut [u8], at: usize, value: u32) -> Result<usize> {
     let Some(cells) = into.get_mut(at..at + PADDED_LEB_BYTES) else {

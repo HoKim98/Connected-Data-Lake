@@ -7,360 +7,159 @@
 //! in-memory bitmap the exclusive open of a PE node sets and the release
 //! handler clears. `device_state` carries `0` for a healthy device.
 //!
-//! The bitmap names which element is held and never names its holder. The
-//! holder is discoverable because the holding process keeps an open file
-//! descriptor on that element's character device, so `ps` resolves the pair by
-//! walking `/proc/<pid>/fd`. This module keeps the same pairing inside the
-//! driver, which is what makes a release on abnormal process exit exact: a
-//! holder is recorded as a process, so freeing everything one process holds is
-//! one walk of that function's slots. No release handler calls that walk in
-//! this tree. `reap` in `kmod/manage.rs` performs it instead, running first on
-//! every read of `pe_occupancy`, every read and every write of `pe_holders`,
-//! every claim and every open of a processing-element node, and freeing each
-//! element whose recorded holder `alive` in the same file no longer finds
-//! running and whose character device no process still holds open. That
-//! second test is what keeps this record and the node stream's own bitmap
-//! answering one thing: a descriptor a child inherited outlives the process
-//! that opened the node, and the element stands held until the last of those
-//! descriptors closes.
+//! The bitmap names which element is held; the holding process keeps an open
+//! file descriptor on that element's character device, so `ps` resolves the
+//! pair by walking `/proc/<pid>/fd`. This module keeps the same pairing inside
+//! the driver, which makes a release on abnormal process exit exact: a holder
+//! is recorded as a process, so freeing everything one process holds is one
+//! walk of that function's slots. `reap` in `kmod/manage.rs` performs that
+//! walk first on every read of `pe_occupancy`, every read and every write of
+//! `pe_holders`, every claim and every open of a processing-element node, and
+//! frees each element whose recorded holder `alive` in the same file reports
+//! gone and whose character device every process has closed. The second
+//! condition keeps this record and the node stream's own bitmap answering one
+//! thing: a descriptor a child inherits outlives the process that opened the
+//! node, and the element stands held until the last of those descriptors
+//! closes.
 //!
-//! The table lives here rather than in the kernel half because the claim is
-//! arithmetic over a fixed number of slots, which is the half of the driver
-//! `wasm-direct-core` builds. It uses no allocation and no kernel lock, and no
-//! path in it waits without an end: a path that meets an area another path
+//! The table lives in the freestanding half because the claim is arithmetic
+//! over a fixed number of slots. It uses zero allocations and zero kernel
+//! locks, and every path in it ends: a path that meets an area another path
 //! owns looks a bounded number of times and then answers.
 //!
 //! One slot carries a state word, the fields that describe its holder, and
 //! the writer that owns those fields. The state word carries the holder and a
 //! generation together in one sixty-four-bit value, so one load reads the pair
 //! and one exchange moves it. The generation counts every claim and every
-//! release, which makes an element that was released and claimed again a
-//! different state from the one a caller read earlier: a release that was
-//! overtaken exchanges nothing.
+//! release, so an element released and claimed again is a different state
+//! from the one a caller read earlier, and an overtaken release exchanges
+//! nothing.
 //!
 //! A claimant takes the field area before it writes a field, and publishes
-//! itself in the state word after the last field is written. Every field a
-//! reader reaches through that word was therefore written before the word
-//! named it, and two claimants never mix one command name, because the area
-//! admits one writer. A release writes no field at all: it finds the slot,
-//! compares the holder in the state word and exchanges that word. It answers
-//! one of three things: that the table carries no such function or element,
-//! which it answers before any state word is read; that the caller is not the
-//! holder; or the exchange it made.
+//! itself in the state word after the last field. Every field a reader reaches
+//! through that word precedes the word, and two claimants keep their command
+//! names apart, because the area admits one writer. A release writes zero
+//! fields: it finds the slot, compares the holder in the state word and
+//! exchanges that word. It answers one of three things: that the table lacks
+//! the function or element, before any state word is read; that the caller
+//! holds nothing there; or the exchange it made.
 //!
 //! A reader reads the state word, reads the fields, and reads the state word
 //! again with an acquire fence between, so it answers a holder together with
-//! the name and the identity written for that holder. A state word naming no
-//! holder answers that the element is free before a field is read, a slot the
-//! table does not carry answers that it is absent before a word is read, and
-//! a reader whose two reads disagree [`RETRIES`] times over reports that the
-//! pair moved under it. That last report is a reader's answer: no claim and
-//! no release carries it.
+//! the name and the identity written for that holder. A state word naming zero
+//! holders answers that the element is free before a field is read, a slot
+//! outside the table answers that it is absent before a word is read, and a
+//! reader whose two reads disagree [`RETRIES`] times over reports that the
+//! pair moved under it. That last report belongs to readers alone.
 //!
 //! A holder is a process and the incarnation of that process. The kernel gives
-//! a thread-group number back to a new task once the old group is reaped, so
-//! the number alone names a holder only until it is recycled. A claim
-//! therefore carries a token beside the number, and the caller takes both from
-//! one task: the thread group leader of the task that claims, which `caller`
-//! in `kmod/manage.rs` reads as `task_struct::group_leader`. The number is
-//! that leader's `tgid` and the token is that leader's `start_boottime`, a
-//! moment the kernel gives no second task, so the two name one holder for as
-//! long as that holder exists.
+//! a thread-group number to a new task once the old group is reaped, so a
+//! claim carries a token beside the number, and the caller takes both from
+//! one task: the thread group leader of the claiming task, which `caller` in
+//! `kmod/manage.rs` reads as `task_struct::group_leader`. The number is that
+//! leader's `tgid` and the token is that leader's `start_boottime`, a moment
+//! the kernel gives one task alone, so the two name one holder for as long as
+//! that holder exists.
 //!
-//! The leader and no other task, because the liveness test reads the leader.
-//! `alive` in `kmod/manage.rs` takes the recorded number to `find_get_pid` and
-//! then `pid_task` with `PIDTYPE_PID`, which answer the task whose own pid is
-//! that number, and that task is the leader; the recorded token is compared
-//! against that leader's `start_boottime`. A claim that took its token from
-//! the running task would give every claim made by a thread that is not the
-//! leader a moment the leader never had, the comparison would fail for as long
-//! as the holder lived, and the next sweep would free the element of a process
-//! that is still running. The claim and the liveness test name the same task
-//! because they read the same task. The kernel leaves a thread group leader
-//! unreaped while any thread of its group runs, so the record the claim reads
-//! is live for the length of that call, which runs on one of that group's
-//! threads.
+//! The claim and the liveness check read the same task. `alive` in
+//! `kmod/manage.rs` takes the recorded number to `find_get_pid` and then
+//! `pid_task` with `PIDTYPE_PID`, which answer the leader, and compares the
+//! recorded token against that leader's `start_boottime`. The kernel keeps a
+//! thread group leader unreaped while any thread of its group runs, so the
+//! record the claim reads stays live for the length of that call.
 //!
 //! The table answers the pair, and a caller that frees an element it read
-//! earlier names the pair, so a number that came back on another task frees
-//! nothing. A caller with no leader to read is recorded by its number alone
-//! with [`UNIDENTIFIED`] as its token, and the table answers that holder to
-//! every token. A caller with no running task at all names process zero, and
-//! the claim it makes is refused, because process zero is the idle task and
-//! holds nothing.
+//! earlier names the pair, so a number reused by another task frees nothing.
+//! A caller with zero leaders to read is recorded by its number alone with
+//! [`UNIDENTIFIED`] as its token, and the table answers that holder to every
+//! token. A caller with zero running tasks names process zero, and its claim
+//! fails, because process zero is the idle task and holds nothing.
 //!
 //! The health record of each function follows the same protocol with the same
-//! fence. `device_state` answers from that record and from nothing else: the
-//! one door a reading enters by is [`establish`], a function no reading
-//! reached answers `1`, which is the value that is not ready, and [`source`]
-//! names what is missing rather than leaving the number to speak for itself.
+//! fence. `device_state` answers from that record alone: the one door a
+//! reading enters by is [`establish`], a function without a reading answers
+//! `1`, the value for a device short of ready, and [`source`] names what the
+//! reading lacks.
 //!
-//! # What this driver publishes, beside what the card publishes
+//! # Published attributes
 //!
-//! The card's own listing was taken on furiosa-npu-sandbox on 2026-09-23 and
-//! recorded in `/mnt/build/polytime-npu-work/receipt-facts/RECEIPT_FACTS.md`.
-//! It names thirty-six distinct entries under
-//! `/sys/class/rngd_mgmt/rngd!npu0mgmt/`, and the sentence beside that list
-//! gives thirty-six as well, so the list and the count agree and this file
-//! compares against both:
+//! The card's own listing names thirty-six entries under
+//! `/sys/class/rngd_mgmt/rngd!npu0mgmt/`; four of them, `dev`, `power`,
+//! `subsystem` and `uevent`, are the kernel's own for any device.
 //!
-//!   board_revision, busname, coldboot_required, cur_pe_ids, dev,
-//!   device_pn, device_sn, device_state, device_type, device_uuid,
-//!   fw_version, heartbeat, hw_error, indicator_led, new_pe_ids,
-//!   npu_clocks, npu_governor, npu_governor_list, npu_id, npu_timezone,
-//!   pe_ipc_timeout_ms, pe_occupancy, pe_timer_onoff, pe_timer_period_ms,
-//!   pert_version, platform_type, power, reboot_reason, remove_pe_ids,
-//!   soc_id, subsystem, throttle_reason, throttle_reason_list, uevent,
-//!   version, vf_num
+//! This driver's kernel half declares eight attributes, the eight non-null
+//! entries of `ATTRIBUTES` in `kmod/manage.rs`: `busname`, `device_state`,
+//! `device_type`, `npu_id`, `pe_holders`, `pe_occupancy`, `platform_type` and
+//! `version`. The kernel adds `power`, `subsystem` and `uevent`. Seven of the
+//! eight carry a vendor name and answer in the vendor's format; `pe_holders`
+//! is this driver's addition, the administrative surface a writer claims and
+//! releases an element through. `attach` in `kmod/manage.rs` passes device
+//! number zero to `device_create_with_groups`, so the kernel writes zero `dev`
+//! entries; the character device at `/dev/rngd/npu{N}mgmt` belongs to the node
+//! stream. [`unserved`] answers every other vendor name.
 //!
-//! Four of those are the kernel's own doing for any device — `dev`, `power`,
-//! `subsystem` and `uevent` — so thirty-two of them are the vendor driver's.
+//! # Where `furiosa-smi ps` finds its identifiers
 //!
-//! This driver's kernel half declares eight attributes, which are the eight
-//! non-null entries of `ATTRIBUTES` in `kmod/manage.rs`: `busname`,
-//! `device_state`, `device_type`, `npu_id`, `pe_holders`, `pe_occupancy`,
-//! `platform_type` and `version`. The kernel adds `power`, `subsystem` and
-//! `uevent` to any device, so a listing of this driver's directory answers
-//! those eight and those three, which is eleven names. The driver's own count
-//! and the listing's count are different statements, and both are made here.
-//!
-//! Seven of the eight carry a vendor name and answer in the vendor's format.
-//! `pe_holders` is the eighth, and it is the one name in this listing that
-//! the card does not carry: this driver adds it, and no reading of the card
-//! answers for it.
-//!
-//! Of the four entries the kernel adds for the card, `dev` is the one this
-//! listing lacks. The kernel writes `dev` for a device that carries a device
-//! number, and `attach` in `kmod/manage.rs` passes zero as the device number
-//! to `device_create_with_groups`: the character device at
-//! `/dev/rngd/npu{N}mgmt` belongs to the node stream. Twenty-six of the card's
-//! thirty-six names are absent from this listing altogether: `dev`, and
-//! twenty-five of the vendor driver's own, for none of which the kernel half
-//! declares an attribute. [`unserved`] is the answer this half gives for them.
-//!
-//! ## Why `pe_holders` stands, as an addition
-//!
-//! It is kept and named an addition rather than removed. Three things here
-//! read it: it is the administrative surface a writer claims and releases an
-//! element through, which is the only way a holder enters this table in a
-//! guest that carries no RNGD function and therefore no processing-element
-//! node to open; it is the row a reader of the driver's own record reads; and
-//! checks 72, 74 and 80 of
-//! `hack/polytime/furiosa-npu/validate-rngd-driver-vm.py` read it by name. A
-//! driver that removed it would publish a narrower surface than the vendor's
-//! in exchange for matching a listing, and would answer nothing at all to the
-//! three uses above.
-//!
-//! What the addition costs is stated instead of hidden: a reader that
-//! discovers management attributes by listing this directory finds one name
-//! here that no card answers, so a reader that means to speak to the vendor
-//! driver as well must ask for `pe_holders` by name and accept its absence.
-//!
-//! ## Where `furiosa-smi ps` finds its identifiers
-//!
-//! Not from a management attribute, and not from this driver. The vendor
-//! userspace staged at `/mnt/build/polytime-npu-work/vendor-userspace`
-//! answers where it does find them. `nm -D --defined-only` on
-//! `lib/libfuriosa_smi.so.0.1.0` lists twenty-nine `furiosa_smi_*` entry
-//! points and not one of them names a process. Grepping `strings` of that
-//! library for each of the card's thirty-six attribute names answers fourteen
-//! of them — `busname`, `dev`, `device_sn`, `device_state`, `device_uuid`,
-//! `fw_version`, `npu_clocks`, `npu_governor`, `pe_occupancy`, `power`,
-//! `soc_id`, `subsystem`, `throttle_reason` and `version` — and the library
-//! stores them run together in one blob, so a match is a substring and not a
-//! whole string. None of the fourteen carries an identifier of a process.
-//!
-//! `strings` on `bin/furiosa-smi` carries `src/ps.rs`, the column headers
-//! `PID` and `CMD`, the words `pid` and `cmdline`, the path `/proc`, and two
-//! expressions that name a device node, one after the other inside a single
-//! run of concatenated strings. The first is eighty-five characters and
-//! anchors on the path; it is folded here at the boundary between the device
-//! and the element, with no character added or dropped:
+//! `furiosa-smi ps` walks `/proc`, matches the device nodes each process has
+//! open against two expressions its binary carries, and reads
+//! `/proc/<pid>/cmdline` for the name it prints:
 //!
 //! ```text
 //! ^/dev/(rngd/)?npu(?P<device_id>\d+)
 //!     ((?:pe)(?P<start_core>\d+)(-(?P<end_core>\d+))?)?$
-//! ```
-//!
-//! The second is seventy-two characters and is the same expression without
-//! `^/dev/(rngd/)?`, so it matches the bare node name rather than the path:
-//!
-//! ```text
 //! ^npu(?P<device_id>\d+)
 //!     ((?:pe)(?P<start_core>\d+)(-(?P<end_core>\d+))?)?$
 //! ```
 //!
-//! So the tool walks `/proc`, matches those expressions against the device
-//! nodes each process has open, and reads `/proc/<pid>/cmdline` for the name
-//! it prints. The descriptor is what pairs a process with an element, which
-//! is why the vendor driver needs no attribute for it: a holder holds the
-//! node. The one step not read off a literal string is the `fd` directory
-//! itself, which that binary builds rather than spells, so the walk is named
-//! here from those expressions and the headers around them rather than from a
-//! path the binary carries whole.
+//! The descriptor pairs a process with an element, so the vendor driver keeps
+//! zero process attributes. A holder that enters this driver's table by
+//! writing `pe_holders` holds zero descriptors, so `furiosa-smi ps` prints
+//! nothing for it; the row this driver publishes is this driver's record.
 //!
-//! A holder that entered this driver's table by writing `pe_holders` holds no
-//! descriptor, so `furiosa-smi ps` prints nothing for it. The row this driver
-//! publishes is this driver's record and never that tool's answer.
+//! # `device_state`
 //!
-//! # `device_state`, and the ground this driver stands on
-//!
-//! The physical card answers `0` when its firmware is live. The 2026-09-24
-//! VFIO VM run established the same answer from a bound function: its mapped
-//! doorbell reported hardware error `0` and heartbeat `175676 -> 175678`.
-//!
+//! The physical card answers `0` when its firmware is live.
 //! `device_state_show:541` answers from two readings of the function's
 //! doorbell window: the hardware-error word at `0x3fc`, and a device-alive
-//! admin command. This driver currently uses two heartbeat samples at
-//! `0x270` as its liveness observation. The identity stream maps the window
-//! and calls `rngd_manage_establish_doorbell` after PCI probe. The synthetic
-//! management device in a VM without a passed-through RNGD function retains
+//! admin command. This driver uses two heartbeat samples at `0x270` as its
+//! liveness reading. The identity stream maps the window and calls
+//! `rngd_manage_establish_doorbell` after PCI probe. The synthetic management
+//! device of a VM without a passed-through RNGD function keeps
 //! [`Reading::Unestablished`] and answers state `1`.
 //!
 //! `contrib/polytime-machine-npu/src/arch/furiosa/device.rs:47-58` accepts
 //! state `0` when opening an inference session. Each bound function earns
-//! that value from its own mapped doorbell samples. A synthetic function
-//! continues to answer state `1`, preserving the readiness check.
+//! that value from its own mapped doorbell samples.
 //!
-//! # `pe_occupancy` is eight fields, and every reader here takes eight
+//! # `pe_occupancy` is eight fields
 //!
 //! `od -c` on an idle card answers `0  \n` eight times, sixteen bytes, which
-//! is what [`occupancy`] renders and what [`OCCUPANCY_BYTES`] names. A reader
-//! that takes one line takes one eighth of the attribute, and reads an idle
-//! function out of a function holding seven elements.
-//!
+//! is what [`occupancy`] renders and what [`OCCUPANCY_BYTES`] names.
 //! [`occupancy_fields`] is the reader this driver's own halves go through. It
-//! answers the eight flags in element order for a text that is exactly
-//! [`ELEMENTS`] fields, and answers nothing at all for a text one field
-//! short, one field long, separated some other way, or carrying a digit that
-//! is neither flag. The kernel half's boundary is
-//! [`rngd_manage_occupancy_fields`], which answers the count it took and
-//! never a shorter one, so a reader is told it took part rather than handed
-//! what it managed to take.
+//! answers the eight flags in element order for a text of exactly
+//! [`ELEMENTS`] fields, and answers nothing for any other text. The kernel
+//! half's boundary is [`rngd_manage_occupancy_fields`], which answers the
+//! full count it took.
 //!
-//! Every function this module publishes answers with a value. No path
-//! panics, and the per-function tables take their pages from the kernel half
-//! as functions bind.
+//! Every function this module publishes answers with a value, and the
+//! per-function tables take their pages from the kernel half as functions
+//! bind.
 
 use core::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering, fence};
 
+pub use crate::consts::manage::{
+    ABSENT, CLASS, COMMAND, DEVICE_PREFIX, DEVICE_SUFFIX, DEVICE_TYPE,
+    ELEMENTS, FUNCTIONS, HEALTH_ATTRIBUTE, HELD, HOLDER_ATTRIBUTE, MALFORMED,
+    NOT_HELD, OCCUPANCY_ATTRIBUTE, OCCUPANCY_BYTES, PLATFORM_TYPE,
+    UNIDENTIFIED, UNSETTLED, VERSION,
+};
+use crate::consts::manage::{ATTEMPTS, DIGITS, RETRIES};
 use crate::table::Table;
 use crate::{Answer, Unserved, place};
 
-/// The number of processing elements one RNGD function carries.
-///
-/// The vendor source index records `NPU_PE_NUM = 8` in `npu_fn_config.h:76`,
-/// and `pe_occupancy_show:824` emits one line per element, which is the eight
-/// whitespace fields `contrib/polytime-machine-npu/src/arch/furiosa/rngd/
-/// runtime.rs` requires before it opens an inference session.
-pub const ELEMENTS: usize = 8;
-
-/// The function indices one holder table covers: the PCI segment's whole
-/// function space, with pages allocated as functions bind.
-pub const FUNCTIONS: usize = crate::table::SPAN;
-
-/// The number of bytes one command name occupies.
-///
-/// This is the kernel's `TASK_COMM_LEN`, the width of `task_struct::comm`.
-pub const COMMAND: usize = 16;
-
-/// The bytes one [`occupancy`] rendering occupies: one digit and one newline
-/// per processing element.
-pub const OCCUPANCY_BYTES: usize = ELEMENTS * 2;
-
-/// The management class the vendor driver registers, `NPU_MGMT_CLASS_NAME`.
-pub const CLASS: &str = "rngd_mgmt";
-
-/// The management device name, before the chip number joins it.
-///
-/// The kernel replaces `/` with `!` in a kobject name, so the device named
-/// `rngd/npu0mgmt` appears as `/sys/class/rngd_mgmt/rngd!npu0mgmt` and, when a
-/// node stream gives it a device number, as `/dev/rngd/npu0mgmt`.
-pub const DEVICE_PREFIX: &str = "rngd/npu";
-
-/// The management device name, after the chip number.
-pub const DEVICE_SUFFIX: &str = "mgmt";
-
-/// The attribute that carries the occupancy bitmap.
-pub const OCCUPANCY_ATTRIBUTE: &str = "pe_occupancy";
-
-/// The attribute that carries device health, `HEALTH_ATTRIBUTE` in this tree.
-pub const HEALTH_ATTRIBUTE: &str = "device_state";
-
-/// The attribute that carries this driver's holder table.
-///
-/// It is this driver's own attribute and not a vendor attribute. It is the
-/// one name in this driver's listing that the card's listing does not carry,
-/// and the module documentation above names it as an addition, says what the
-/// addition costs and says why it stands: the card publishes no process
-/// identifier anywhere, and `furiosa-smi ps` resolves a holder by walking
-/// `/proc` for the device nodes each process has open. This attribute answers
-/// the same pairing from the driver's own record, so the pairing is readable
-/// without the vendor tool and without a processing-element node to open.
-pub const HOLDER_ATTRIBUTE: &str = "pe_holders";
-
-/// The platform this driver serves, `NPU_PLATFORM_TYPE`.
-pub const PLATFORM_TYPE: &str = "FuriosaAI\n";
-
-/// The device type this driver serves, `NPU_DEVICE_TYPE`.
-pub const DEVICE_TYPE: &str = "RNGD\n";
-
-/// The `version` attribute this driver publishes.
-///
-/// `version_show:569` is `sysfs_emit(buf, "%s, %s\n", NPU_MOD_VERSION,
-/// NPU_COMMIT_NUMBER)`, so the format is the vendor's and the two values are
-/// this driver's own. This driver publishes no vendor version: answering
-/// `2026.3.1, e28c5c0` would name a driver this is not.
-pub const VERSION: &str = "0.1.0, wasm-direct\n";
-
-/// The code an absent function or element answers, `-ENODEV`.
-pub const ABSENT: i32 = -19;
-
-/// The code an element another process holds answers, `-EBUSY`.
-///
-/// `npu_pe_ncdev_open:208` refuses a second opener of any covered element, so
-/// a claim of a held element is a refusal rather than a shared tenancy.
-pub const HELD: i32 = -16;
-
-/// The code a release answers when the caller holds nothing, `-EINVAL`.
-///
-/// A claim answers it too when the caller names process zero, because the
-/// kernel gives that number to the idle task, which opens nothing and can
-/// hold nothing.
-pub const NOT_HELD: i32 = -22;
-
-/// The code a text that is not one whole `pe_occupancy` rendering answers,
-/// `-EINVAL`.
-///
-/// [`occupancy_fields`] answers this to a text that is shorter than
-/// [`ELEMENTS`] fields, longer than them, or spelled some other way, so a
-/// reader that took part of the attribute is told it took part rather than
-/// handed what it managed to take.
-pub const MALFORMED: i32 = -22;
-
-/// The code a read answers when the pair moved under it, `-EAGAIN`.
-///
-/// It is a reader's answer alone. A claim of an element this table carries
-/// answers what `npu_pe_ncdev_open` answers, which is the reservation it made
-/// or `-EBUSY` naming the holder, and a release of one answers the exchange it
-/// made or `-EINVAL`. Both answer `-ENODEV` for a function or an element the
-/// table does not carry, and a claim answers `-EINVAL` for process zero.
-/// Neither carries this code: a claim's look at an owned field area ends in
-/// `-EBUSY`, and a release's turn on a moved state word ends in whatever the
-/// word it reads next says, so neither gives up with a code of its own.
-pub const UNSETTLED: i32 = -11;
-
-/// The identity of a holder whose incarnation nothing named.
-///
-/// A claim that carries this token records its holder by number alone, which
-/// is what a caller with no thread group leader to read can name. A release
-/// that carries it names the number alone as well, and frees whichever
-/// incarnation holds the element.
-pub const UNIDENTIFIED: u64 = 0;
-
-/// Why a claim, a release or a read did not happen.
+/// Why a claim, a release or a read failed.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub enum Refusal {
+pub enum Fault {
     /// No management device carries that function, or no element that index.
     Absent,
     /// Another process holds the element, or owns its field area on the way
@@ -372,8 +171,8 @@ pub enum Refusal {
     Unsettled,
 }
 
-impl Refusal {
-    /// The code the kernel boundary carries for this refusal.
+impl Fault {
+    /// The code the kernel boundary carries for this fault.
     #[must_use]
     pub const fn code(self) -> i32 {
         match self {
@@ -458,7 +257,7 @@ impl Health {
 /// no window reads neither, and a function nothing has read carries
 /// [`Reading::Unestablished`] until a reader hands one in through
 /// [`establish`]. Nothing else writes this record: no default, no module
-/// parameter and no attribute a writer could set.
+/// parameter and no attribute a writer sets.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Reading {
     /// Nothing has read this function's doorbell window.
@@ -484,8 +283,8 @@ pub struct Holder {
     /// The incarnation of that process, or [`UNIDENTIFIED`] when the claim
     /// named none.
     ///
-    /// The number above is recycled and this is not, so the two together name
-    /// one holder for as long as that holder exists.
+    /// The number above is recycled and this stays unique, so the two together
+    /// name one holder for as long as that holder exists.
     pub token: u64,
     /// The holder's command name, as the kernel spells it in `task_struct`.
     pub command: [u8; COMMAND],
@@ -510,7 +309,7 @@ impl Holder {
 ///
 /// `state` carries the holder in its low half and a generation in its high
 /// half. The holder is zero while the element is free, because process zero is
-/// the idle task and never opens a device, and the generation counts every
+/// the idle task and opens zero devices, and the generation counts every
 /// claim and every release this slot has seen. Both halves move in one
 /// exchange, so a reader reads a holder and the generation it belongs to in
 /// one load.
@@ -559,7 +358,7 @@ fn slots(chip: u32) -> Option<&'static [Slot; ELEMENTS]> {
 /// taken and is zero while a writer is inside the words, so a reader that read
 /// one nonzero generation before the words and the same generation after them
 /// read one whole reading. `writer` owns the words exactly as a slot's owns
-/// its fields, so two readings never mix.
+/// its fields, so two readings stay apart.
 struct Record {
     generation: AtomicU32,
     writer: AtomicU32,
@@ -594,34 +393,6 @@ fn record(chip: u32) -> Option<&'static Record> {
     HEALTH.ensure(chip).ok()
 }
 
-/// How many times a reader reads a moving slot or record before it answers
-/// [`Refusal::Unsettled`].
-///
-/// A reader of a slot turns again only when a writer finished a transition
-/// between its two reads of the state word, so a reader that turns this many
-/// times gave way to this many finished writers. A reader of a health record
-/// turns for that reason and for one more: a generation of zero names a writer
-/// inside the words, and a reader that meets one turns rather than read them.
-/// A writer never turns on a reader, and no reader here holds anything a
-/// writer waits for.
-const RETRIES: usize = 64;
-
-/// How many times a claimant looks at a field area another claimant owns
-/// before it answers that the element is held.
-///
-/// The claimant that owns the area publishes itself as the holder after a
-/// bounded run of stores, so the element is on its way to being held. This
-/// bound is what keeps the look from becoming a wait without an end: a
-/// claimant that looks this many times answers `-EBUSY` naming the claimant
-/// that owns the area, which is the answer the element is about to deserve,
-/// and never a code the vendor's open does not give.
-///
-/// [`establish`] bounds its own look at a health record's writer by the same
-/// number and answers [`Refusal::Unsettled`] instead. A reading is a reader's
-/// business and owes a reader's code, and no vendor open stands behind it to
-/// be matched.
-const ATTEMPTS: usize = 1024;
-
 /// The holder one state word carries, zero while the element is free.
 fn holding(state: u64) -> u32 {
     u32::try_from(state & u64::from(u32::MAX)).unwrap_or(0)
@@ -641,12 +412,12 @@ fn state_word(generation: u32, process: u32) -> u64 {
 ///
 /// The generation moves on every claim and every release, so an exchange
 /// against a word a caller read earlier moves the state that caller read and
-/// never a state that came back to the same holder under it.
+/// leaves a state that came back to the same holder under it alone.
 fn advanced(state: u64, process: u32) -> u64 {
     state_word(generation(state).wrapping_add(1), process)
 }
 
-/// The generation after this one, which is never zero.
+/// The generation after this one, which is always above zero.
 ///
 /// Zero names a record a writer is inside, so a record that counts past the
 /// last generation counts on to one.
@@ -674,18 +445,18 @@ pub fn functions() -> Answer<usize> {
 
 /// Reserves one processing element for one process.
 ///
-/// A second claim of a held element answers [`Refusal::Held`] naming the
-/// process that holds it, which is the refusal `npu_pe_ncdev_open:208` answers
+/// A second claim of a held element answers [`Fault::Held`] naming the
+/// process that holds it, which is the fault `npu_pe_ncdev_open:208` answers
 /// with `PE(%u) already in use`. A claim of a free element reserves it and
 /// answers success, which is what that same open answers: the vendor takes
-/// `pe_data_lock` at `:204`, tests every element the node covers at `:205`,
+/// `pe_data_lock` at `:204`, reads every element the node covers at `:205`,
 /// marks them and returns zero. Those two are the whole of what a claim
 /// carries to a caller that names a function and an element this table holds
-/// and a process that is not zero. A function or an element the table does
-/// not carry answers [`Refusal::Absent`], and process zero answers
-/// [`Refusal::NotHeld`], which `claim_identified` refuses at its first line
+/// and a process above zero. A function or an element outside the table
+/// answers [`Fault::Absent`], and process zero answers
+/// [`Fault::NotHeld`], which `claim_identified` fails at its first line
 /// before it looks for a slot.
-pub fn claim(chip: u32, element: usize, process: u32) -> Result<(), Refusal> {
+pub fn claim(chip: u32, element: usize, process: u32) -> Result<(), Fault> {
     claim_named(chip, element, process, &[])
 }
 
@@ -698,7 +469,7 @@ pub fn claim_named(
     element: usize,
     process: u32,
     command: &[u8],
-) -> Result<(), Refusal> {
+) -> Result<(), Fault> {
     claim_identified(chip, element, process, UNIDENTIFIED, command)
 }
 
@@ -707,34 +478,34 @@ pub fn claim_named(
 /// The claimant takes the slot's field area, writes the identity and the
 /// command name into it, and publishes itself in the state word last, so the
 /// pair a reader accepts is always whole: the row `pe_holders` renders carries
-/// a process and the name that process runs under, never a process with an
-/// empty name and never a name another process left.
+/// a process and the name that process runs under, always a nonempty name the
+/// same process wrote.
 ///
-/// The answers are the reservation, [`Refusal::Held`] naming the holder,
-/// [`Refusal::Absent`] for an element no function carries, and
-/// [`Refusal::NotHeld`] for a claim in the name of process zero, which is
-/// refused before a slot is looked for because the idle task opens nothing.
+/// The answers are the reservation, [`Fault::Held`] naming the holder,
+/// [`Fault::Absent`] for an element no function carries, and
+/// [`Fault::NotHeld`] for a claim in the name of process zero, which is
+/// failed before a slot is looked for because the idle task opens nothing.
 /// A claimant that meets a free element whose field area another claimant owns
 /// looks again for as long as [`ATTEMPTS`] permits and then answers that the
 /// element is held by that claimant, because the claimant that owns the area
 /// publishes itself as the holder after a bounded run of stores. No claim
-/// waits without an end, and none answers [`Refusal::Unsettled`].
+/// waits without an end, and none answers [`Fault::Unsettled`].
 pub fn claim_identified(
     chip: u32,
     element: usize,
     process: u32,
     token: u64,
     command: &[u8],
-) -> Result<(), Refusal> {
+) -> Result<(), Fault> {
     if process == 0 {
-        return Err(Refusal::NotHeld);
+        return Err(Fault::NotHeld);
     }
-    let slot = slot(chip, element).ok_or(Refusal::Absent)?;
+    let slot = slot(chip, element).ok_or(Fault::Absent)?;
     let mut look = 0;
     loop {
         let held = holding(slot.state.load(Ordering::Acquire));
         if held != 0 {
-            return Err(Refusal::Held(held));
+            return Err(Fault::Held(held));
         }
         match slot.writer.compare_exchange(
             0,
@@ -750,14 +521,14 @@ pub fn claim_identified(
                 // answers the element held by that claimant.
                 look += 1;
                 if look >= ATTEMPTS {
-                    return Err(Refusal::Held(writing));
+                    return Err(Fault::Held(writing));
                 }
                 core::hint::spin_loop();
             }
         }
     }
     // The area is this claimant's from here. No other claimant writes a field
-    // of this slot while it is held, and no holder can appear under it,
+    // of this slot while it is held, and every holder appears through it,
     // because publishing a holder is what the area is taken for. A release
     // needs a holder and this element has none, so nothing but this call
     // changes the state word until this call writes it.
@@ -765,15 +536,12 @@ pub fn claim_identified(
     let held = holding(seen);
     if held != 0 {
         slot.writer.store(0, Ordering::Release);
-        return Err(Refusal::Held(held));
+        return Err(Fault::Held(held));
     }
     slot.token.store(token, Ordering::Relaxed);
-    for index in 0..COMMAND {
-        let byte = match command.get(index) {
-            Some(byte) => *byte,
-            None => 0,
-        };
-        slot.command[index].store(byte, Ordering::Relaxed);
+    for (index, cell) in slot.command.iter().enumerate() {
+        let byte = command.get(index).copied().unwrap_or_default();
+        cell.store(byte, Ordering::Relaxed);
     }
     slot.state.store(advanced(seen, process), Ordering::Release);
     slot.writer.store(0, Ordering::Release);
@@ -782,25 +550,25 @@ pub fn claim_identified(
 
 /// Releases one processing element one process holds.
 ///
-/// It writes no field and takes no field area. It has three answers, not two:
-/// [`Refusal::NotHeld`] for a caller the state word does not name as the
-/// holder, [`Refusal::Absent`] for a function or an element the table does not
-/// carry, which [`slot`] gives before any state word is read, and the exchange
+/// It writes zero fields and takes zero field areas. It has three answers:
+/// [`Fault::NotHeld`] for a caller other than the holder the state word
+/// names, [`Fault::Absent`] for a function or an element outside the table,
+/// which [`slot`] gives before any state word is read, and the exchange
 /// it made. Process zero holds nothing, because the kernel gives that number
-/// to the idle task, so a release in its name is [`Refusal::NotHeld`] rather
+/// to the idle task, so a release in its name is [`Fault::NotHeld`] rather
 /// than the release of a free element.
 ///
-/// The exchange is a loop and not a single attempt. A turn whose exchange
+/// The exchange is a loop of attempts. A turn whose exchange
 /// finds the state word moved follows another writer's finished transition,
 /// and the next turn reads the word that writer left and answers from it, so
 /// every turn either answers or gives way to a transition that completed. The
-/// loop never answers [`Refusal::Unsettled`]: turning is how this reaches an
-/// answer, not a refusal it gives up with.
+/// loop answers without [`Fault::Unsettled`]: turning is how this reaches an
+/// answer.
 ///
 /// The fields the released holder left stand until the next claimant writes
 /// its own, and no reader reaches them: a reader answers
-/// [`Refusal::NotHeld`] from the state word before it reads a field.
-pub fn release(chip: u32, element: usize, process: u32) -> Result<(), Refusal> {
+/// [`Fault::NotHeld`] from the state word before it reads a field.
+pub fn release(chip: u32, element: usize, process: u32) -> Result<(), Fault> {
     release_identified(chip, element, process, UNIDENTIFIED)
 }
 
@@ -819,27 +587,27 @@ pub fn release_identified(
     element: usize,
     process: u32,
     token: u64,
-) -> Result<(), Refusal> {
+) -> Result<(), Fault> {
     if process == 0 {
-        return Err(Refusal::NotHeld);
+        return Err(Fault::NotHeld);
     }
-    let slot = slot(chip, element).ok_or(Refusal::Absent)?;
+    let slot = slot(chip, element).ok_or(Fault::Absent)?;
     loop {
         let seen = slot.state.load(Ordering::Acquire);
         if holding(seen) != process {
-            return Err(Refusal::NotHeld);
+            return Err(Fault::NotHeld);
         }
         if token != UNIDENTIFIED {
             let recorded = slot.token.load(Ordering::Relaxed);
             // The fence keeps the identity read above from being taken after
             // the state word is read again, which is what makes that second
-            // read the proof that the identity belongs to this holder.
+            // read the witness that the identity belongs to this holder.
             fence(Ordering::Acquire);
             if slot.state.load(Ordering::Relaxed) != seen {
                 continue;
             }
             if recorded != UNIDENTIFIED && recorded != token {
-                return Err(Refusal::NotHeld);
+                return Err(Fault::NotHeld);
             }
         }
         if slot
@@ -875,18 +643,18 @@ pub fn release_identified(
 /// exactly the elements its node covers, through `release_node` and
 /// `release_element` in `kmod/manage.rs`, which `node_release` there calls.
 ///
-/// What frees a dead holder's elements today is `reap` in the same file, which
+/// What frees a dead holder's elements is `reap` in the same file, which
 /// runs first on every read of `pe_occupancy`, every read and every write of
 /// `pe_holders`, every claim and every open of a processing-element node, and
-/// frees each element whose recorded pair `alive` no longer finds running and
-/// whose character device no process still holds open. The two are different
+/// frees each element whose recorded pair `alive` reports gone and whose
+/// character device every process has closed. The two are different
 /// mechanisms with the same effect: the handler frees as the last descriptor
 /// closes, and the sweep frees at the next look.
-pub fn release_process(chip: u32, process: u32) -> Result<usize, Refusal> {
+pub fn release_process(chip: u32, process: u32) -> Result<usize, Fault> {
     if process == 0 {
-        return Err(Refusal::NotHeld);
+        return Err(Fault::NotHeld);
     }
-    let slots = slots(chip).ok_or(Refusal::Absent)?;
+    let slots = slots(chip).ok_or(Fault::Absent)?;
     let mut released = 0;
     for element in 0..slots.len() {
         if release(chip, element, process).is_ok() {
@@ -897,9 +665,9 @@ pub fn release_process(chip: u32, process: u32) -> Result<usize, Refusal> {
 }
 
 /// Releases every element one process holds across every function.
-pub fn release_process_everywhere(process: u32) -> Result<usize, Refusal> {
+pub fn release_process_everywhere(process: u32) -> Result<usize, Fault> {
     if process == 0 {
-        return Err(Refusal::NotHeld);
+        return Err(Fault::NotHeld);
     }
     let mut released = 0;
     TABLE.each(|chip, _| {
@@ -911,25 +679,25 @@ pub fn release_process_everywhere(process: u32) -> Result<usize, Refusal> {
 /// The process holding one element, with the identity and the name beside it.
 ///
 /// The reader takes the state word, reads the fields, and takes the state word
-/// again with an acquire fence between. A slot whose state word did not move
+/// again with an acquire fence between. A slot whose state word stood still
 /// carried one holder for the whole read, and the fields of a slot with a
 /// holder are written by nobody, so the pair this answers is the pair one
 /// claimant wrote.
 ///
-/// The refusals are [`Refusal::Absent`] for a function or an element the table
-/// does not carry, [`Refusal::NotHeld`] for a state word naming no holder,
+/// The faults are [`Fault::Absent`] for a function or an element the table
+/// lacks, [`Fault::NotHeld`] for a state word naming no holder,
 /// which is a free element rather than a moving one, and
-/// [`Refusal::Unsettled`] after [`RETRIES`] turns in which the two reads of
+/// [`Fault::Unsettled`] after [`RETRIES`] turns in which the two reads of
 /// the state word disagreed.
-pub fn holder(chip: u32, element: usize) -> Result<Holder, Refusal> {
-    let slot = slot(chip, element).ok_or(Refusal::Absent)?;
+pub fn holder(chip: u32, element: usize) -> Result<Holder, Fault> {
+    let slot = slot(chip, element).ok_or(Fault::Absent)?;
     let mut attempt = 0;
     while attempt < RETRIES {
         attempt += 1;
         let seen = slot.state.load(Ordering::Acquire);
         let process = holding(seen);
         if process == 0 {
-            return Err(Refusal::NotHeld);
+            return Err(Fault::NotHeld);
         }
         let token = slot.token.load(Ordering::Relaxed);
         let mut command = [0u8; COMMAND];
@@ -938,7 +706,7 @@ pub fn holder(chip: u32, element: usize) -> Result<Holder, Refusal> {
         }
         // The fence keeps the field reads above from being taken after the
         // state word is read again, which is what makes that second read the
-        // proof that the fields belong to the holder the first read named.
+        // witness that the fields belong to the holder the first read named.
         fence(Ordering::Acquire);
         if slot.state.load(Ordering::Relaxed) != seen {
             continue;
@@ -950,12 +718,12 @@ pub fn holder(chip: u32, element: usize) -> Result<Holder, Refusal> {
             command,
         });
     }
-    Err(Refusal::Unsettled)
+    Err(Fault::Unsettled)
 }
 
 /// Whether one element is held.
-pub fn occupied(chip: u32, element: usize) -> Result<bool, Refusal> {
-    let slot = slot(chip, element).ok_or(Refusal::Absent)?;
+pub fn occupied(chip: u32, element: usize) -> Result<bool, Fault> {
+    let slot = slot(chip, element).ok_or(Fault::Absent)?;
     Ok(holding(slot.state.load(Ordering::Acquire)) != 0)
 }
 
@@ -965,8 +733,8 @@ pub fn occupied(chip: u32, element: usize) -> Result<bool, Refusal> {
 /// This is the driver's own bitmap: it is read from the same slots a claim
 /// writes, so nothing stands between the record of a holder and the bit that
 /// reports it.
-pub fn bitmap(chip: u32) -> Result<u32, Refusal> {
-    let slots = slots(chip).ok_or(Refusal::Absent)?;
+pub fn bitmap(chip: u32) -> Result<u32, Fault> {
+    let slots = slots(chip).ok_or(Fault::Absent)?;
     let mut held = 0;
     for (element, slot) in slots.iter().enumerate() {
         if holding(slot.state.load(Ordering::Acquire)) != 0 {
@@ -995,7 +763,7 @@ pub fn bitmap(chip: u32) -> Result<u32, Refusal> {
 /// whitespace fields, one per processing element, each `0` or `1`: an idle
 /// function renders `0\n` eight times, which counts eight fields none of which
 /// differs from `0`, and a function holding element three renders a field `1`
-/// in third place, which is the refusal that reader owes an occupied chip.
+/// in third place, which is the fault that reader owes an occupied chip.
 pub fn occupancy(chip: u32, buffer: &mut [u8]) -> Fill {
     let held = match bitmap(chip) {
         Ok(held) => held,
@@ -1015,7 +783,7 @@ pub fn occupancy(chip: u32, buffer: &mut [u8]) -> Fill {
 
 /// The [`ELEMENTS`] fields one `pe_occupancy` rendering carries.
 ///
-/// `pe_occupancy` is eight fields and not one token. `od -c` on an idle RNGD
+/// `pe_occupancy` is eight fields. `od -c` on an idle RNGD
 /// card answers `0  \n` eight times, which is the sixteen bytes
 /// [`OCCUPANCY_BYTES`] names and the same sixteen bytes [`occupancy`] writes,
 /// so a reader that takes one line takes one eighth of the attribute and
@@ -1027,7 +795,7 @@ pub fn occupancy(chip: u32, buffer: &mut [u8]) -> Fill {
 /// digit that is `0` or `1` followed by one newline, and nothing after the
 /// last of them. Any other text answers nothing at all: a text one field
 /// short, a text one field long, a text separated some other way and a text
-/// carrying a digit that is neither flag are each refused rather than
+/// carrying a digit that is neither flag each fail rather than
 /// answered with the part of them that parsed.
 #[must_use]
 pub fn occupancy_fields(rendering: &[u8]) -> Option<[u8; ELEMENTS]> {
@@ -1099,16 +867,16 @@ pub fn identifier(chip: u32, buffer: &mut [u8]) -> Fill {
 /// `hardware` carries the hardware-error word the doorbell window reports at
 /// `0x3fc`, so a nonzero word answers `1` exactly as `npu_hw_is_err` does.
 /// `health` carries the liveness reading that stands in for the vendor's
-/// device-alive admin command, and a function whose liveness cannot be read
-/// answers `1`: this driver publishes no health it did not read.
+/// device-alive admin command, and a function without a liveness reading
+/// answers `1`: this driver publishes the health it reads alone.
 pub fn device_state(
     chip: u32,
     hardware: u32,
     health: Health,
-) -> Result<i32, Refusal> {
-    let chip_index = usize::try_from(chip).map_err(|_| Refusal::Absent)?;
+) -> Result<i32, Fault> {
+    let chip_index = usize::try_from(chip).map_err(|_| Fault::Absent)?;
     if chip_index >= FUNCTIONS {
-        return Err(Refusal::Absent);
+        return Err(Fault::Absent);
     }
     if hardware != 0 {
         return Ok(1);
@@ -1123,20 +891,19 @@ pub fn device_state(
 ///
 /// This is the one door a health reading enters by. A stream that maps the
 /// window calls this with the words it read, and a driver half that maps no
-/// window never calls it, which is why a guest carrying no RNGD function has
-/// `device_state` answer `1`: the driver established no health, and it
-/// publishes no health it did not read.
+/// window skips it, which is why a guest carrying zero RNGD functions has
+/// `device_state` answer `1`: the driver publishes the health it reads alone.
 ///
 /// [`Reading::Unestablished`] forgets a reading, which is what a function
 /// whose window is unmapped again owes its next reader.
 ///
-/// The answers are the record it wrote, [`Refusal::Absent`] for a function
-/// this table does not carry, and [`Refusal::Unsettled`] for a record whose
+/// The answers are the record it wrote, [`Fault::Absent`] for a function
+/// outside this table, and [`Fault::Unsettled`] for a record whose
 /// writer is still inside it after [`ATTEMPTS`] looks. The last of those is
 /// the bound that keeps this from waiting without an end; it writes nothing
 /// and leaves the record as it found it.
-pub fn establish(chip: u32, reading: Reading) -> Result<(), Refusal> {
-    let record = record(chip).ok_or(Refusal::Absent)?;
+pub fn establish(chip: u32, reading: Reading) -> Result<(), Fault> {
+    let record = record(chip).ok_or(Fault::Absent)?;
     let mut look = 0;
     while record
         .writer
@@ -1145,7 +912,7 @@ pub fn establish(chip: u32, reading: Reading) -> Result<(), Refusal> {
     {
         look += 1;
         if look >= ATTEMPTS {
-            return Err(Refusal::Unsettled);
+            return Err(Fault::Unsettled);
         }
         core::hint::spin_loop();
     }
@@ -1180,8 +947,8 @@ pub fn establish(chip: u32, reading: Reading) -> Result<(), Refusal> {
 }
 
 /// What established one function's health, or that nothing did.
-pub fn established(chip: u32) -> Result<Reading, Refusal> {
-    let record = record(chip).ok_or(Refusal::Absent)?;
+pub fn established(chip: u32) -> Result<Reading, Fault> {
+    let record = record(chip).ok_or(Fault::Absent)?;
     let mut attempt = 0;
     while attempt < RETRIES {
         attempt += 1;
@@ -1195,7 +962,7 @@ pub fn established(chip: u32) -> Result<Reading, Refusal> {
         let second = record.second.load(Ordering::Relaxed);
         // The fence keeps the word reads above from being taken after the
         // generation is read again, which is what makes that second read the
-        // proof that the words are one reading.
+        // witness that the words are one reading.
         fence(Ordering::Acquire);
         if record.generation.load(Ordering::Relaxed) != before {
             continue;
@@ -1209,7 +976,7 @@ pub fn established(chip: u32) -> Result<Reading, Refusal> {
             },
         });
     }
-    Err(Refusal::Unsettled)
+    Err(Fault::Unsettled)
 }
 
 /// The value `device_state` publishes for one function.
@@ -1234,11 +1001,11 @@ pub fn established(chip: u32) -> Result<Reading, Refusal> {
 /// }
 /// ```
 ///
-/// A function this driver never read is therefore refused by that probe with
-/// `Furiosa device is not ready`, which is the truthful outcome: the guest
-/// carries no RNGD function, so no doorbell window was mapped, so no heartbeat
-/// was sampled, so nothing established health.
-pub fn state(chip: u32, hardware: u32) -> Result<i32, Refusal> {
+/// A function without a reading therefore fails that probe with
+/// `Furiosa device is not ready`, which is the truthful outcome: a guest
+/// carrying zero RNGD functions maps zero doorbell windows, samples zero
+/// heartbeats and establishes zero health.
+pub fn state(chip: u32, hardware: u32) -> Result<i32, Fault> {
     match established(chip)? {
         Reading::Unestablished => {
             device_state(chip, hardware, Health::Unavailable)
@@ -1260,14 +1027,13 @@ pub fn state(chip: u32, hardware: u32) -> Result<i32, Refusal> {
 /// A function nothing read renders `unestablished`, a function a doorbell
 /// reading established renders that reading, and a function whose record was
 /// moving through [`RETRIES`] reads renders `unsettled`. A function this table
-/// does not carry renders nothing and answers [`Fill::Absent`], because there
-/// is no reason to give for a function that is not there. The kernel half
-/// prints this beside `device_state`, so the number never stands without the
-/// reason.
+/// lacks renders nothing and answers [`Fill::Absent`], because an absent
+/// function has zero reasons to give. The kernel half prints this beside
+/// `device_state`, so the number always stands with its reason.
 pub fn source(chip: u32, buffer: &mut [u8]) -> Fill {
     let reading = match established(chip) {
         Ok(reading) => reading,
-        Err(Refusal::Absent) => return Fill::Absent,
+        Err(Fault::Absent) => return Fill::Absent,
         Err(_) => {
             let mut cursor = Cursor::new(buffer);
             cursor.printable(b"unsettled");
@@ -1313,16 +1079,16 @@ pub fn version() -> Answer<&'static str> {
     Ok(VERSION)
 }
 
-/// A vendor management attribute this driver does not publish.
+/// A vendor management attribute this driver leaves unpublished.
 ///
 /// This carries no list and reads the name it is given. It answers one
-/// refusal to every name, because a name this driver does publish reaches its
-/// own function and never this one, and a name it does not publish reaches a
-/// value whose meaning the reverse-engineering record marks unknown, so
-/// publishing it would invent a format. The refusal names the reason rather
-/// than the attribute for the same reason: the reason is the same for all of
-/// them. `ATTRIBUTES` in `kmod/manage.rs` is the list, and the kernel half
-/// creates a file for its eight non-null entries and for nothing else.
+/// fault to every name, because a name this driver publishes reaches its own
+/// function, and every other name reaches a value whose meaning the
+/// reverse-engineering record marks unknown, so publishing it would invent a
+/// format. The fault names the reason rather than the attribute for the same
+/// reason: the reason is the same for all of them. `ATTRIBUTES` in
+/// `kmod/manage.rs` is the list, and the kernel half creates a file for its
+/// eight non-null entries and for nothing else.
 pub fn unserved(attribute: &str) -> Answer<&'static str> {
     let _ = attribute;
     Err(Unserved::new("management attribute with an unknown format"))
@@ -1345,7 +1111,7 @@ impl<'a> Cursor<'a> {
         }
     }
 
-    /// Appends one byte, counting it whether or not it fits.
+    /// Appends one byte, counting it whether it fits or overflows.
     fn byte(&mut self, value: u8) {
         self.needed += 1;
         if let Some(place) = self.buffer.get_mut(self.written) {
@@ -1375,7 +1141,6 @@ impl<'a> Cursor<'a> {
 
     /// Appends one decimal number.
     fn decimal(&mut self, value: usize) {
-        const DIGITS: &[u8; 10] = b"0123456789";
         let mut rendered = [b'0'; 20];
         let mut count = 0;
         let mut rest = value;
@@ -1410,7 +1175,7 @@ impl<'a> Cursor<'a> {
 
 /// Renders one text answer into a caller-supplied buffer.
 ///
-/// A null `buffer` answers [`ABSENT`] and is never dereferenced. That is the
+/// A null `buffer` answers [`ABSENT`] and stays untouched. That is the
 /// one answer this gives on its own; every other answer is the rendering's.
 ///
 /// # Safety
@@ -1455,7 +1220,7 @@ pub unsafe extern "C" fn rngd_manage_occupancy(
     buffer: *mut u8,
     capacity: usize,
 ) -> i32 {
-    // SAFETY: the caller states the buffer contract, which this call passes on
+    // SAFETY: the caller states the buffer interface, which this call passes on
     // unchanged.
     unsafe { render(|buffer| occupancy(chip, buffer), buffer, capacity) }
 }
@@ -1472,7 +1237,7 @@ pub unsafe extern "C" fn rngd_manage_holders(
     buffer: *mut u8,
     capacity: usize,
 ) -> i32 {
-    // SAFETY: the caller states the buffer contract, which this call passes on
+    // SAFETY: the caller states the buffer interface, which this call passes on
     // unchanged.
     unsafe { render(|buffer| holders(chip, buffer), buffer, capacity) }
 }
@@ -1489,7 +1254,7 @@ pub unsafe extern "C" fn rngd_manage_identifier(
     buffer: *mut u8,
     capacity: usize,
 ) -> i32 {
-    // SAFETY: the caller states the buffer contract, which this call passes on
+    // SAFETY: the caller states the buffer interface, which this call passes on
     // unchanged.
     unsafe { render(|buffer| identifier(chip, buffer), buffer, capacity) }
 }
@@ -1509,7 +1274,7 @@ pub unsafe extern "C" fn rngd_manage_device_name(
     buffer: *mut u8,
     capacity: usize,
 ) -> i32 {
-    // SAFETY: the caller states the buffer contract, which this call passes on
+    // SAFETY: the caller states the buffer interface, which this call passes on
     // unchanged.
     unsafe {
         render(
@@ -1544,7 +1309,7 @@ pub unsafe extern "C" fn rngd_manage_class(
     buffer: *mut u8,
     capacity: usize,
 ) -> i32 {
-    // SAFETY: the caller states the buffer contract, which `place` states in
+    // SAFETY: the caller states the buffer interface, which `place` states in
     // the same words.
     unsafe { place(class(), buffer, capacity) }
 }
@@ -1560,7 +1325,7 @@ pub unsafe extern "C" fn rngd_manage_platform_type(
     buffer: *mut u8,
     capacity: usize,
 ) -> i32 {
-    // SAFETY: the caller states the buffer contract, which `place` states in
+    // SAFETY: the caller states the buffer interface, which `place` states in
     // the same words.
     unsafe { place(platform_type(), buffer, capacity) }
 }
@@ -1576,7 +1341,7 @@ pub unsafe extern "C" fn rngd_manage_device_type(
     buffer: *mut u8,
     capacity: usize,
 ) -> i32 {
-    // SAFETY: the caller states the buffer contract, which `place` states in
+    // SAFETY: the caller states the buffer interface, which `place` states in
     // the same words.
     unsafe { place(device_type(), buffer, capacity) }
 }
@@ -1592,7 +1357,7 @@ pub unsafe extern "C" fn rngd_manage_version(
     buffer: *mut u8,
     capacity: usize,
 ) -> i32 {
-    // SAFETY: the caller states the buffer contract, which `place` states in
+    // SAFETY: the caller states the buffer interface, which `place` states in
     // the same words.
     unsafe { place(version(), buffer, capacity) }
 }
@@ -1602,13 +1367,13 @@ pub unsafe extern "C" fn rngd_manage_version(
 ///
 /// `hardware` is a hardware-error word the caller read itself, and zero from a
 /// caller that read none. The liveness half of the answer comes from the
-/// function's own health record and never from a constant, so a function no
+/// function's own health record alone, so a function no
 /// reading reached answers `1`.
 #[unsafe(no_mangle)]
 pub extern "C" fn rngd_manage_device_state(chip: u32, hardware: u32) -> i32 {
     match state(chip, hardware) {
         Ok(state) => state,
-        Err(refusal) => refusal.code(),
+        Err(fault) => fault.code(),
     }
 }
 
@@ -1631,7 +1396,7 @@ pub extern "C" fn rngd_manage_establish_doorbell(
     };
     match establish(chip, reading) {
         Ok(()) => 0,
-        Err(refusal) => refusal.code(),
+        Err(fault) => fault.code(),
     }
 }
 
@@ -1643,7 +1408,7 @@ pub extern "C" fn rngd_manage_establish_doorbell(
 pub extern "C" fn rngd_manage_forget_health(chip: u32) -> i32 {
     match establish(chip, Reading::Unestablished) {
         Ok(()) => 0,
-        Err(refusal) => refusal.code(),
+        Err(fault) => fault.code(),
     }
 }
 
@@ -1659,7 +1424,7 @@ pub unsafe extern "C" fn rngd_manage_health_source(
     buffer: *mut u8,
     capacity: usize,
 ) -> i32 {
-    // SAFETY: the caller states the buffer contract, which this call passes on
+    // SAFETY: the caller states the buffer interface, which this call passes on
     // unchanged.
     unsafe { render(|buffer| source(chip, buffer), buffer, capacity) }
 }
@@ -1668,9 +1433,9 @@ pub unsafe extern "C" fn rngd_manage_health_source(
 ///
 /// `rendering` addresses `length` bytes one caller took from [`occupancy`],
 /// and `flags` addresses [`ELEMENTS`] writable bytes the answer lands in. The
-/// answer is the number of fields taken, which is [`ELEMENTS`] and never
-/// fewer, or [`MALFORMED`] for a text that is not one whole rendering. A
-/// caller that hands a negative `length`, which is what a refused rendering
+/// answer is the number of fields taken, which is always [`ELEMENTS`], or
+/// [`MALFORMED`] for a text other than one whole rendering. A
+/// caller that hands a negative `length`, which is what a failed rendering
 /// answers, is told [`MALFORMED`] as well.
 ///
 /// # Safety
@@ -1713,13 +1478,13 @@ pub unsafe extern "C" fn rngd_manage_occupancy_fields(
 
 /// Carries [`bitmap`] to the kernel half.
 ///
-/// The answer is the bitmap as a value, or a refusal as its own negative code,
+/// The answer is the bitmap as a value, or a fault as its own negative code,
 /// which is why it is wider than the bitmap needs.
 #[unsafe(no_mangle)]
 pub extern "C" fn rngd_manage_bitmap(chip: u32) -> i64 {
     match bitmap(chip) {
         Ok(held) => i64::from(held),
-        Err(refusal) => i64::from(refusal.code()),
+        Err(fault) => i64::from(fault.code()),
     }
 }
 
@@ -1734,7 +1499,7 @@ pub extern "C" fn rngd_manage_device_state_heartbeat(
     let health = Health::Heartbeat { first, second };
     match device_state(chip, hardware, health) {
         Ok(state) => state,
-        Err(refusal) => refusal.code(),
+        Err(fault) => fault.code(),
     }
 }
 
@@ -1747,7 +1512,7 @@ pub extern "C" fn rngd_manage_claim(
 ) -> i32 {
     match claim(chip, element, process) {
         Ok(()) => 0,
-        Err(refusal) => refusal.code(),
+        Err(fault) => fault.code(),
     }
 }
 
@@ -1774,7 +1539,7 @@ pub unsafe extern "C" fn rngd_manage_claim_named(
     };
     match claim_named(chip, element, process, name) {
         Ok(()) => 0,
-        Err(refusal) => refusal.code(),
+        Err(fault) => fault.code(),
     }
 }
 
@@ -1787,7 +1552,7 @@ pub extern "C" fn rngd_manage_release(
 ) -> i32 {
     match release(chip, element, process) {
         Ok(()) => 0,
-        Err(refusal) => refusal.code(),
+        Err(fault) => fault.code(),
     }
 }
 
@@ -1799,7 +1564,7 @@ pub extern "C" fn rngd_manage_release_process(chip: u32, process: u32) -> i32 {
             Ok(released) => released,
             Err(_) => ABSENT,
         },
-        Err(refusal) => refusal.code(),
+        Err(fault) => fault.code(),
     }
 }
 
@@ -1811,19 +1576,19 @@ pub extern "C" fn rngd_manage_release_everywhere(process: u32) -> i32 {
             Ok(released) => released,
             Err(_) => ABSENT,
         },
-        Err(refusal) => refusal.code(),
+        Err(fault) => fault.code(),
     }
 }
 
 /// Carries [`holder`] to the kernel half, answering the holding process.
 ///
-/// A free element answers zero, and a refusal answers its own negative code.
+/// A free element answers zero, and a fault answers its own negative code.
 #[unsafe(no_mangle)]
 pub extern "C" fn rngd_manage_holder(chip: u32, element: usize) -> i64 {
     match holder(chip, element) {
         Ok(holder) => i64::from(holder.process),
-        Err(Refusal::NotHeld) => 0,
-        Err(refusal) => i64::from(refusal.code()),
+        Err(Fault::NotHeld) => 0,
+        Err(fault) => i64::from(fault.code()),
     }
 }
 
@@ -1831,7 +1596,7 @@ pub extern "C" fn rngd_manage_holder(chip: u32, element: usize) -> i64 {
 ///
 /// `token` names the incarnation of the claiming process, which a caller takes
 /// from the thread group leader's `task_struct::start_boottime`, the same task
-/// the liveness test reads, and zero names none.
+/// the liveness check reads, and zero names none.
 ///
 /// # Safety
 ///
@@ -1855,7 +1620,7 @@ pub unsafe extern "C" fn rngd_manage_claim_identified(
     };
     match claim_identified(chip, element, process, token, name) {
         Ok(()) => 0,
-        Err(refusal) => refusal.code(),
+        Err(fault) => fault.code(),
     }
 }
 
@@ -1873,19 +1638,19 @@ pub extern "C" fn rngd_manage_release_identified(
 ) -> i32 {
     match release_identified(chip, element, process, token) {
         Ok(()) => 0,
-        Err(refusal) => refusal.code(),
+        Err(fault) => fault.code(),
     }
 }
 
 /// Carries [`holder`] to the kernel half as a pair.
 ///
-/// The answer is the holding process, zero for a free element, or a refusal as
+/// The answer is the holding process, zero for a free element, or a fault as
 /// its own negative code, and `token` receives the incarnation recorded beside
 /// that process. Both come from one read of the slot, so the number and the
 /// incarnation this answers name one holder rather than two moments. A free
-/// element and a refusal both write [`UNIDENTIFIED`] there, so a caller that
-/// reuses the word from an earlier call never carries a stale incarnation into
-/// the next one.
+/// element and a fault both write [`UNIDENTIFIED`] there, so a caller that
+/// reuses the word from an earlier call carries a fresh incarnation into the
+/// next one.
 ///
 /// # Safety
 ///
@@ -1909,8 +1674,8 @@ pub unsafe extern "C" fn rngd_manage_holder_identity(
     }
     match answer {
         Ok(holder) => i64::from(holder.process),
-        Err(Refusal::NotHeld) => 0,
-        Err(refusal) => i64::from(refusal.code()),
+        Err(Fault::NotHeld) => 0,
+        Err(fault) => i64::from(fault.code()),
     }
 }
 
@@ -1919,6 +1684,6 @@ pub unsafe extern "C" fn rngd_manage_holder_identity(
 pub extern "C" fn rngd_manage_occupied(chip: u32, element: usize) -> i32 {
     match occupied(chip, element) {
         Ok(occupied) => i32::from(occupied),
-        Err(refusal) => refusal.code(),
+        Err(fault) => fault.code(),
     }
 }

@@ -42,11 +42,15 @@ pub trait CacheScalar: Copy {
 }
 
 impl CacheScalar for f32 {
-    fn to_f32(self) -> f32 { self }
+    fn to_f32(self) -> f32 {
+        self
+    }
 }
 
 impl CacheScalar for Bfloat16 {
-    fn to_f32(self) -> f32 { self.to_f32() }
+    fn to_f32(self) -> f32 {
+        self.to_f32()
+    }
 }
 
 /// One token's key/value heads; keys have already been normalized and rotated.
@@ -125,7 +129,10 @@ where
     }
 
     /// Copies one token through scalar stores into the caller-owned cache.
-    pub fn push_from(&mut self, token: &KeyValue<HEADS, WIDTH, T>) -> Option<usize>
+    pub fn push_from(
+        &mut self,
+        token: &KeyValue<HEADS, WIDTH, T>,
+    ) -> Option<usize>
     where
         T: Copy,
     {
@@ -147,30 +154,43 @@ where
     }
 }
 
-impl<const HEADS: usize, const WIDTH: usize, B> KvCache<HEADS, WIDTH, Bfloat16, B>
+impl<const HEADS: usize, const WIDTH: usize, B>
+    KvCache<HEADS, WIDTH, Bfloat16, B>
 where
     B: AsRef<[KeyValue<HEADS, WIDTH, Bfloat16>]>
         + AsMut<[KeyValue<HEADS, WIDTH, Bfloat16>]>,
 {
     /// Appends one binary32 token while storing each component as bfloat16.
     /// A rejected component leaves the cache and its visible length intact.
-    pub fn push_from_f32(&mut self, token: &KeyValue<HEADS, WIDTH>) -> Option<usize> {
+    pub fn push_from_f32(
+        &mut self,
+        token: &KeyValue<HEADS, WIDTH>,
+    ) -> Option<usize> {
         let position = self.len;
         let next = position.checked_add(ONE)?;
         self.storage.as_ref().get(position)?;
-        for (&key, &value) in token.key.as_flattened().iter()
+        for (&key, &value) in token
+            .key
+            .as_flattened()
+            .iter()
             .zip(token.value.as_flattened())
         {
             Bfloat16::from_f32(key)?;
             Bfloat16::from_f32(value)?;
         }
         let slot = self.storage.as_mut().get_mut(position)?;
-        for (target, source) in slot.key.as_flattened_mut().iter_mut()
+        for (target, source) in slot
+            .key
+            .as_flattened_mut()
+            .iter_mut()
             .zip(token.key.as_flattened())
         {
             *target = Bfloat16::from_f32(*source)?;
         }
-        for (target, source) in slot.value.as_flattened_mut().iter_mut()
+        for (target, source) in slot
+            .value
+            .as_flattened_mut()
+            .iter_mut()
             .zip(token.value.as_flattened())
         {
             *target = Bfloat16::from_f32(*source)?;
@@ -202,7 +222,11 @@ where
     ) -> Option<()> {
         let tokens = self.tokens();
         attend_cache_into::<HEADS, WIDTH, QUERIES>(
-            tokens.len(), query, scale, output, exp,
+            tokens.len(),
+            query,
+            scale,
+            output,
+            exp,
             |index, head, column| tokens[index].key[head][column].to_f32(),
             |index, head, column| tokens[index].value[head][column].to_f32(),
         )
@@ -221,7 +245,11 @@ where
     }
 }
 
-fn attend_cache_into<const HEADS: usize, const WIDTH: usize, const QUERIES: usize>(
+fn attend_cache_into<
+    const HEADS: usize,
+    const WIDTH: usize,
+    const QUERIES: usize,
+>(
     length: usize,
     query: &[[f32; WIDTH]; QUERIES],
     scale: f32,
@@ -230,68 +258,68 @@ fn attend_cache_into<const HEADS: usize, const WIDTH: usize, const QUERIES: usiz
     mut key: impl FnMut(usize, usize, usize) -> f32,
     mut value: impl FnMut(usize, usize, usize) -> f32,
 ) -> Option<()> {
-        if HEADS == ZERO
-            || WIDTH == ZERO
-            || QUERIES == ZERO
-            || QUERIES % HEADS != ZERO
-            || length == ZERO
-            || !scale.is_finite()
-            || scale <= F32_ZERO
-        {
+    if HEADS == ZERO
+        || WIDTH == ZERO
+        || QUERIES == ZERO
+        || QUERIES % HEADS != ZERO
+        || length == ZERO
+        || !scale.is_finite()
+        || scale <= F32_ZERO
+    {
+        return None;
+    }
+    let group = QUERIES / HEADS;
+    for row in output.iter_mut() {
+        row.fill(F32_ZERO);
+    }
+    for (head, query) in query.iter().enumerate() {
+        if query.iter().any(|value| !value.is_finite()) {
             return None;
         }
-        let group = QUERIES / HEADS;
-        for row in output.iter_mut() {
-            row.fill(F32_ZERO);
-        }
-        for (head, query) in query.iter().enumerate() {
-            if query.iter().any(|value| !value.is_finite()) {
+        let kv = head / group;
+        let mut maximum: Option<f32> = None;
+        let mut sum = F32_ZERO;
+        for token in 0..length {
+            let mut score = F32_ZERO;
+            for (column, &query) in query.iter().enumerate() {
+                score += query * key(token, kv, column);
+            }
+            score *= scale;
+            if !score.is_finite() {
                 return None;
             }
-            let kv = head / group;
-            let mut maximum: Option<f32> = None;
-            let mut sum = F32_ZERO;
-            for token in 0..length {
-                let mut score = F32_ZERO;
-                for (column, &query) in query.iter().enumerate() {
-                    score += query * key(token, kv, column);
-                }
-                score *= scale;
-                if !score.is_finite() {
-                    return None;
-                }
-                let next = maximum.map_or(score, |value| value.max(score));
-                let previous =
-                    maximum.map_or(F32_ZERO, |value| exp(value - next));
-                let weight = exp(score - next);
-                if !previous.is_finite()
-                    || !weight.is_finite()
-                    || previous < F32_ZERO
-                    || weight < F32_ZERO
-                {
-                    return None;
-                }
-                sum = sum * previous + weight;
-                for (column, answer) in output[head].iter_mut().enumerate() {
-                    *answer = *answer * previous + weight * value(token, kv, column);
-                    if !answer.is_finite() {
-                        return None;
-                    }
-                }
-                maximum = Some(next);
-            }
-            if !sum.is_finite() || sum <= F32_ZERO {
+            let next = maximum.map_or(score, |value| value.max(score));
+            let previous = maximum.map_or(F32_ZERO, |value| exp(value - next));
+            let weight = exp(score - next);
+            if !previous.is_finite()
+                || !weight.is_finite()
+                || previous < F32_ZERO
+                || weight < F32_ZERO
+            {
                 return None;
             }
-            let reciprocal = F32_ONE / sum;
-            for answer in &mut output[head] {
-                *answer *= reciprocal;
+            sum = sum * previous + weight;
+            for (column, answer) in output[head].iter_mut().enumerate() {
+                *answer =
+                    *answer * previous + weight * value(token, kv, column);
                 if !answer.is_finite() {
                     return None;
                 }
             }
+            maximum = Some(next);
         }
-        Some(())
+        if !sum.is_finite() || sum <= F32_ZERO {
+            return None;
+        }
+        let reciprocal = F32_ONE / sum;
+        for answer in &mut output[head] {
+            *answer *= reciprocal;
+            if !answer.is_finite() {
+                return None;
+            }
+        }
+    }
+    Some(())
 }
 
 /// Key and value arrays with distinct backing storage and one shared prefix.
@@ -304,7 +332,8 @@ pub struct SplitKvCache<const HEADS: usize, const WIDTH: usize, T, B> {
     element: PhantomData<T>,
 }
 
-impl<const HEADS: usize, const WIDTH: usize, T, B> SplitKvCache<HEADS, WIDTH, T, B>
+impl<const HEADS: usize, const WIDTH: usize, T, B>
+    SplitKvCache<HEADS, WIDTH, T, B>
 where
     B: AsRef<[[[T; WIDTH]; HEADS]]>,
 {
@@ -312,16 +341,34 @@ where
         if keys.as_ref().len() != values.as_ref().len() {
             return None;
         }
-        Some(Self { keys, values, len: ZERO, element: PhantomData })
+        Some(Self {
+            keys,
+            values,
+            len: ZERO,
+            element: PhantomData,
+        })
     }
 
-    pub fn capacity(&self) -> usize { self.keys.as_ref().len() }
-    pub fn len(&self) -> usize { self.len }
-    pub fn is_empty(&self) -> bool { self.len == ZERO }
-    pub fn clear(&mut self) { self.len = ZERO; }
+    pub fn capacity(&self) -> usize {
+        self.keys.as_ref().len()
+    }
+
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len == ZERO
+    }
+
+    pub fn clear(&mut self) {
+        self.len = ZERO;
+    }
 
     pub fn truncate(&mut self, len: usize) -> Option<()> {
-        if len > self.len { return None; }
+        if len > self.len {
+            return None;
+        }
         self.len = len;
         Some(())
     }
@@ -335,12 +382,17 @@ where
     }
 }
 
-impl<const HEADS: usize, const WIDTH: usize, T, B> SplitKvCache<HEADS, WIDTH, T, B>
+impl<const HEADS: usize, const WIDTH: usize, T, B>
+    SplitKvCache<HEADS, WIDTH, T, B>
 where
     T: Copy,
     B: AsRef<[[[T; WIDTH]; HEADS]]> + AsMut<[[[T; WIDTH]; HEADS]]>,
 {
-    pub fn push(&mut self, key: &[[T; WIDTH]; HEADS], value: &[[T; WIDTH]; HEADS]) -> Option<usize> {
+    pub fn push(
+        &mut self,
+        key: &[[T; WIDTH]; HEADS],
+        value: &[[T; WIDTH]; HEADS],
+    ) -> Option<usize> {
         let position = self.len;
         let next = position.checked_add(ONE)?;
         *self.keys.as_mut().get_mut(position)? = *key;
@@ -350,17 +402,24 @@ where
     }
 }
 
-impl<const HEADS: usize, const WIDTH: usize, B> SplitKvCache<HEADS, WIDTH, Bfloat16, B>
+impl<const HEADS: usize, const WIDTH: usize, B>
+    SplitKvCache<HEADS, WIDTH, Bfloat16, B>
 where
     B: AsRef<[[[Bfloat16; WIDTH]; HEADS]]>
         + AsMut<[[[Bfloat16; WIDTH]; HEADS]]>,
 {
-    pub fn push_from_f32(&mut self, token: &KeyValue<HEADS, WIDTH>) -> Option<usize> {
+    pub fn push_from_f32(
+        &mut self,
+        token: &KeyValue<HEADS, WIDTH>,
+    ) -> Option<usize> {
         let position = self.len;
         let next = position.checked_add(ONE)?;
         self.keys.as_ref().get(position)?;
         self.values.as_ref().get(position)?;
-        for (&key, &value) in token.key.as_flattened().iter()
+        for (&key, &value) in token
+            .key
+            .as_flattened()
+            .iter()
             .zip(token.value.as_flattened())
         {
             Bfloat16::from_f32(key)?;
@@ -368,12 +427,16 @@ where
         }
         let keys = self.keys.as_mut().get_mut(position)?;
         let values = self.values.as_mut().get_mut(position)?;
-        for (target, source) in keys.as_flattened_mut().iter_mut()
+        for (target, source) in keys
+            .as_flattened_mut()
+            .iter_mut()
             .zip(token.key.as_flattened())
         {
             *target = Bfloat16::from_f32(*source)?;
         }
-        for (target, source) in values.as_flattened_mut().iter_mut()
+        for (target, source) in values
+            .as_flattened_mut()
+            .iter_mut()
             .zip(token.value.as_flattened())
         {
             *target = Bfloat16::from_f32(*source)?;
@@ -383,7 +446,8 @@ where
     }
 }
 
-impl<const HEADS: usize, const WIDTH: usize, T, B> SplitKvCache<HEADS, WIDTH, T, B>
+impl<const HEADS: usize, const WIDTH: usize, T, B>
+    SplitKvCache<HEADS, WIDTH, T, B>
 where
     T: CacheScalar,
     B: AsRef<[[[T; WIDTH]; HEADS]]>,
@@ -398,7 +462,11 @@ where
         let keys = self.keys();
         let values = self.values();
         attend_cache_into::<HEADS, WIDTH, QUERIES>(
-            self.len, query, scale, output, exp,
+            self.len,
+            query,
+            scale,
+            output,
+            exp,
             |index, head, column| keys[index][head][column].to_f32(),
             |index, head, column| values[index][head][column].to_f32(),
         )

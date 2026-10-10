@@ -49,7 +49,7 @@ impl<'a> Mailbox<'a> {
             ));
         }
         // The firmware consumes commands up to `tail` and posts completions up
-        // to `cq_tail`; a completion an earlier owner never acknowledged is
+        // to `cq_tail`; a completion an earlier owner left pending is
         // acknowledged here, and a command still in the firmware runs out.
         let deadline = Instant::now() + Duration::from_secs(15);
         let (tail, cq_head, cq_tail) = loop {
@@ -86,10 +86,10 @@ impl<'a> Mailbox<'a> {
         packet[..4].copy_from_slice(&12u32.to_le_bytes());
         packet[4..8].copy_from_slice(&(command.len() as u32).to_le_bytes());
         packet[8..8 + command.len()].copy_from_slice(command.as_bytes());
-        for (index, bytes) in packet.chunks_exact(4).enumerate() {
+        for (index, bytes) in packet.as_chunks::<4>().0.iter().enumerate() {
             self.bus.write32(
                 self.control.offset(0x1000 + index as u64 * 4)?,
-                u32::from_le_bytes(bytes.try_into().unwrap()),
+                u32::from_le_bytes(*bytes),
             )?;
         }
         self.bus
@@ -171,7 +171,7 @@ impl<'a> Mailbox<'a> {
 
 /// Stage and execute the syscall-only AArch64 program during session
 /// preparation.
-pub fn prepare(
+pub(crate) fn prepare(
     session: &RngdSession,
     mask: u8,
     virtual_id: u32,
@@ -193,7 +193,7 @@ pub fn prepare(
 /// Read the secure ATU state through the management CPU's `sdevmem` TEE tool.
 /// The dump covers the OATU NPU device lookup, per-PE self windows and default
 /// slave, the PE ATU and the IATU, in the management firmware's register order.
-pub fn dump_atu(session: &RngdSession, mask: u8) -> io::Result<String> {
+pub(crate) fn dump_atu(session: &RngdSession, mask: u8) -> io::Result<String> {
     let mut mailbox = Mailbox::open(session)?;
     let mut text = String::new();
     let mut spans = vec![
@@ -228,7 +228,7 @@ pub fn dump_atu(session: &RngdSession, mask: u8) -> io::Result<String> {
 }
 
 /// Publish secure run state after the own driver releases the selected cores.
-pub fn set_run(
+pub(crate) fn set_run(
     session: &RngdSession,
     mask: u8,
     enabled: bool,

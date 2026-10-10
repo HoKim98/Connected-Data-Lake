@@ -73,9 +73,6 @@ fn main() {
 
 /// Records a failed command through the configured tracing subscriber.
 fn report(error: &impl ::std::fmt::Display) -> ! {
-    #[cfg(feature = "tracing")]
-    ::tracing::error!("{error}");
-    #[cfg(not(feature = "tracing"))]
-    let _ = error;
+    ::wasm_direct_core::tracing::error!("{error}");
     ::std::process::exit(101)
 }

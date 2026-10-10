@@ -132,29 +132,15 @@ impl Writer {
     }
 }
 
-/// A decoded compact-protocol value.
-pub(crate) enum Value {
-    /// A boolean, byte or zigzag integer.
-    Int(i64),
-    /// A binary or string value.
-    Bytes(Vec<u8>),
-    /// A list or set.
-    List(Vec<Value>),
-    /// A struct as `(field id, value)` pairs.
-    Struct(Vec<(i16, Value)>),
-    /// A double or map, stepped over.
-    Other,
-}
-
 /// Compact-protocol input: the bytes and the read position.
-pub(crate) struct Reader<'a> {
+struct Reader<'a> {
     bytes: &'a [u8],
-    pub(crate) at: usize,
+    at: usize,
 }
 
 impl<'a> Reader<'a> {
     /// Reads `bytes` from `at`.
-    pub(crate) const fn new(bytes: &'a [u8], at: usize) -> Self {
+    const fn new(bytes: &'a [u8], at: usize) -> Self {
         Self { bytes, at }
     }
 
@@ -223,71 +209,6 @@ impl<'a> Reader<'a> {
         }
         let kinds = self.byte()?;
         Ok((kinds >> 4, kinds & 0x0F, count))
-    }
-
-    /// One struct, decoded field by field up to its stop byte.
-    pub(crate) fn structure(&mut self) -> Result<Vec<(i16, Value)>> {
-        let mut fields = Vec::new();
-        let mut last = 0i16;
-        loop {
-            let byte = self.byte()?;
-            if byte == 0 {
-                return Ok(fields);
-            }
-            let kind = byte & 0x0F;
-            let delta = byte >> 4;
-            let id = if delta == 0 {
-                i16::try_from(self.int()?)
-                    .map_err(|_| ErrorKind::InvalidData)?
-            } else {
-                last + i16::from(delta)
-            };
-            last = id;
-            let value = self.value(kind)?;
-            fields.push((id, value));
-        }
-    }
-
-    /// One list, set or map element of `kind`: a boolean element takes one
-    /// byte of its own.
-    fn element(&mut self, kind: u8) -> Result<Value> {
-        match kind {
-            TRUE | FALSE => Ok(Value::Int(i64::from(self.byte()?))),
-            other => self.value(other),
-        }
-    }
-
-    /// One field value of `kind`.
-    fn value(&mut self, kind: u8) -> Result<Value> {
-        Ok(match kind {
-            TRUE => Value::Int(1),
-            FALSE => Value::Int(0),
-            BYTE => Value::Int(i64::from(self.byte()?.cast_signed())),
-            I16..=I64 => Value::Int(self.int()?),
-            DOUBLE => {
-                self.take(8)?;
-                Value::Other
-            }
-            BINARY => Value::Bytes(self.binary()?.to_vec()),
-            LIST | SET => {
-                let (element, count) = self.list()?;
-                let mut items = Vec::new();
-                for _ in 0..count {
-                    items.push(self.element(element)?);
-                }
-                Value::List(items)
-            }
-            MAP => {
-                let (key, value, count) = self.map()?;
-                for _ in 0..count {
-                    self.element(key)?;
-                    self.element(value)?;
-                }
-                Value::Other
-            }
-            STRUCT => Value::Struct(self.structure()?),
-            _ => bail!(InvalidData, "unknown thrift type"),
-        })
     }
 }
 
@@ -407,43 +328,11 @@ impl<'a> Cursor<'a> {
                     self.skip(kind)?;
                 }
             }
-            _ => bail!(InvalidData, "unknown thrift type"),
+            _ => bail!(
+                InvalidData,
+                "a thrift field requires a compact protocol type"
+            ),
         }
         Ok(())
-    }
-}
-
-/// The value of field `id`.
-pub(crate) fn field(fields: &[(i16, Value)], id: i16) -> Option<&Value> {
-    fields
-        .iter()
-        .find(|(key, _)| *key == id)
-        .map(|(_, value)| value)
-}
-
-/// The integer field `id`.
-pub(crate) fn int(fields: &[(i16, Value)], id: i16) -> Result<i64> {
-    match field(fields, id) {
-        Some(Value::Int(value)) => Ok(*value),
-        _ => bail!(InvalidData, "missing thrift integer"),
-    }
-}
-
-/// The list field `id`.
-pub(crate) fn list(fields: &[(i16, Value)], id: i16) -> Result<&[Value]> {
-    match field(fields, id) {
-        Some(Value::List(items)) => Ok(items),
-        _ => bail!(InvalidData, "missing thrift list"),
-    }
-}
-
-/// The struct field `id`.
-pub(crate) fn structure(
-    fields: &[(i16, Value)],
-    id: i16,
-) -> Result<&[(i16, Value)]> {
-    match field(fields, id) {
-        Some(Value::Struct(items)) => Ok(items),
-        _ => bail!(InvalidData, "missing thrift struct"),
     }
 }

@@ -1,7 +1,7 @@
-//! `Always`-property capability derivation and closed-graph validation.
+//! `Always`-property capability derivation and closed-graph checking.
 //!
 //! Every bit is one of [`polyasm_format::record::always`]'s, the vocabulary
-//! the compiler's evidence checks read as well, so a capability derived here
+//! the compiler's certificate checks read as well, so a capability derived here
 //! and one required in the source are one number.
 
 use alloc::{format, string::String, vec, vec::Vec};
@@ -123,7 +123,7 @@ fn instruction_capabilities(instruction: Instruction) -> u32 {
     let accelerator = VERILOG | ACCELERATOR | CUDA | DPA | PTX;
     match instruction.opcode {
         // Final linkage intersects this neutral call edge with the complete
-        // transitive callee proof.
+        // transitive callee certificate.
         Opcode::Call => CAPABILITY_MASK,
         Opcode::Const
         | Opcode::DataAddress
@@ -162,12 +162,12 @@ fn instruction_capabilities(instruction: Instruction) -> u32 {
         }
         Opcode::PortableFallback => 0,
         // A fixed guest-memory load is accepted by the trusted user-space
-        // eBPF and Verilog linear-memory ABIs, and by no Linux verifier-owned
-        // or pointer-accelerator lane.
+        // eBPF and Verilog linear-memory ABIs alone; the Linux kernel-checked
+        // lane and the pointer-accelerator lanes leave it out.
         Opcode::LoadLittle => portable | EBPF | VERILOG,
         // PolyASM's vector widths are its own and are answered by the host's
         // vector unit. A lane reaching this instruction through another
-        // instruction set claims none of it, so the native lowering alone
+        // instruction set claims zero of it, so the native lowering alone
         // does.
         Opcode::VectorSplat8
         | Opcode::VectorLoad
@@ -190,14 +190,14 @@ fn instruction_capabilities(instruction: Instruction) -> u32 {
 /// # Errors
 ///
 /// Answers `Err` where a closure attestation or a compiler-required statement
-/// proof disagrees with the linked body.
+/// certificate disagrees with the linked body.
 pub fn close_always_scopes(
     width: PointerWidth,
     functions: &mut [Function],
 ) -> Result<(), String> {
     // Every callee's declared parameter count, read before anything is
     // borrowed mutably. A call names its callee by index and takes its arity
-    // from here, because the call itself carries no arity.
+    // from here, because the call itself carries zero arity.
     let arities = functions
         .iter()
         .map(|function| function.params.len())
@@ -218,7 +218,8 @@ pub fn close_always_scopes(
                 .always_scopes
                 .first()
                 .map_or(CAPABILITY_MASK, |scope| scope.capabilities);
-        capabilities &= parameter_capability_ceiling(function, closed_environment);
+        capabilities &=
+            parameter_capability_ceiling(function, closed_environment);
         local.push(capabilities);
     }
     for (index, capabilities) in local.iter_mut().enumerate() {
@@ -232,17 +233,20 @@ pub fn close_always_scopes(
             .iter()
             .zip(&local)
             .map(|(function, &local)| {
-                function.code.iter().fold(local, |capabilities, instruction| {
-                    if instruction.opcode != Opcode::Call {
-                        return capabilities;
-                    }
-                    let callee = usize::try_from(instruction.immediate)
-                        .ok()
-                        .and_then(|index| transitive.get(index))
-                        .copied()
-                        .unwrap_or(0);
-                    capabilities & callee
-                })
+                function
+                    .code
+                    .iter()
+                    .fold(local, |capabilities, instruction| {
+                        if instruction.opcode != Opcode::Call {
+                            return capabilities;
+                        }
+                        let callee = usize::try_from(instruction.immediate)
+                            .ok()
+                            .and_then(|index| transitive.get(index))
+                            .copied()
+                            .unwrap_or(0);
+                        capabilities & callee
+                    })
             })
             .collect::<Vec<_>>();
         if next == transitive {
@@ -269,21 +273,21 @@ pub fn close_always_scopes(
                 .and_then(|(start, end)| function.code.get(start..end))
             else {
                 return Err(format!(
-                    "function `{}` has an out-of-range compiler-required statement proof {start}..{end}",
+                    "function `{}` has an out-of-range compiler-required statement certificate {start}..{end}",
                     function.name,
                 ));
             };
             if start >= end {
                 return Err(format!(
-                    "function `{}` has an empty or reversed compiler-required statement proof {start}..{end}",
+                    "function `{}` has an empty or reversed compiler-required statement certificate {start}..{end}",
                     function.name,
                 ));
             }
             let actual = code.iter().enumerate().fold(
                 CAPABILITY_MASK,
                 |capabilities, (offset, instruction)| {
-                    let pc = usize::try_from(start).unwrap_or(usize::MAX)
-                        + offset;
+                    let pc =
+                        usize::try_from(start).unwrap_or(usize::MAX) + offset;
                     let mut current = linked_instruction_capabilities(
                         *instruction,
                         Some(&transitive),
@@ -302,7 +306,7 @@ pub fn close_always_scopes(
             );
             if actual & scope.capabilities != scope.capabilities {
                 return Err(format!(
-                    "function `{}` changed after statement proof: emitted range {start}..{end} has capabilities {actual:#06x}, but rustc required {:#06x}",
+                    "function `{}` changed after statement certificate: emitted range {start}..{end} has capabilities {actual:#06x}, but rustc required {:#06x}",
                     function.name, scope.capabilities,
                 ));
             }
@@ -347,14 +351,14 @@ fn consume_closure_environment_attestation(
         ClosureEnvironment::None => return Ok(false),
         _ if !closure => {
             return Err(format!(
-                "semantic function `{}` attaches unit-environment evidence to a non-closure root",
+                "semantic function `{}` attaches a unit-environment certificate to a non-closure root",
                 function.name,
             ));
         }
         ClosureEnvironment::Elided => {
             if !function.params.is_empty() {
                 return Err(format!(
-                    "semantic closure `{}` attaches elided unit-environment evidence to public parameters",
+                    "semantic closure `{}` attaches an elided unit-environment certificate to public parameters",
                     function.name,
                 ));
             }
@@ -373,7 +377,7 @@ fn consume_closure_environment_attestation(
             // it: every register this check reads comes through it.
             let Some(environment) = Register::named(0) else {
                 return Err(format!(
-                    "semantic closure `{}` cannot name its unit-environment register",
+                    "semantic closure `{}` lacks a register for its unit environment",
                     function.name,
                 ));
             };
@@ -482,9 +486,9 @@ fn function_capabilities(
     code: &[Instruction],
     transitive: Option<&[u32]>,
 ) -> u32 {
-    code.iter()
-        .enumerate()
-        .fold(CAPABILITY_MASK, |capabilities, (pc, instruction)| {
+    code.iter().enumerate().fold(
+        CAPABILITY_MASK,
+        |capabilities, (pc, instruction)| {
             let mut current =
                 linked_instruction_capabilities(*instruction, transitive);
             if matches!(instruction.opcode, Opcode::Branch | Opcode::BranchIf)
@@ -495,7 +499,8 @@ fn function_capabilities(
                 current &= !(HARDWARE | STATIC_CLOCK);
             }
             capabilities & current
-        })
+        },
+    )
 }
 
 fn linked_instruction_capabilities(

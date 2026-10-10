@@ -3,8 +3,8 @@
 //! One record becomes one AArch64 procedure, its guest registers become the
 //! low nineteen general registers, and every directive becomes one to three
 //! instructions. A table of every emitted record is written afterwards, which
-//! is what an indirect call reads: a register holding a record ordinal is not
-//! an address, and this is the machine that can make it one.
+//! is what an indirect call reads: a register holding a record ordinal holds
+//! an ordinal rather than an address, and this machine turns it into one.
 //!
 //! Nothing here decides what an operand looks like; the shape of every step
 //! is read off the tag the registry published.
@@ -37,8 +37,8 @@ use crate::{
 
 /// Answers the opcode one tag names.
 ///
-/// Public because every road into this machine has to ask it before it can
-/// ask anything else: whether a step names a float file, whether it touches
+/// Public because every road into this machine asks it before it asks
+/// anything else: whether a step names a float file, whether it touches
 /// memory and what it does there are all the opcode's answers, and a crate
 /// that decoded the tag twice would have two ways to disagree about it.
 pub fn named(operation: u32) -> Result<Opcode> {
@@ -60,7 +60,7 @@ pub struct Admission {
 
 /// Stops with an error at a register this convention has no room for.
 ///
-/// The width asked about is the machine's own guest file and never the
+/// The width asked about is the machine's own guest file rather than the
 /// record's: a record naming registers past this file is register-allocated
 /// into the file upstream, before any directive reaches an emitter, so a
 /// number arriving here that is still too wide names an allocation outside
@@ -116,8 +116,7 @@ pub enum Width {
 ///
 /// A `&'static str` said this before. Ten spellings reached the writer with
 /// nothing naming the set, and the conditions an arithmetic comparison draws
-/// from and the conditions a branch draws from could come to differ without a
-/// word being said about it.
+/// from and the conditions a branch draws from drifted apart in silence.
 #[repr(u8)]
 #[derive(
     Copy, Clone, Debug, PartialEq, Eq, IntoPrimitive, TryFromPrimitive,
@@ -212,7 +211,7 @@ pub enum Arithmetic {
     ShiftRightLogical,
 
     /// `asr`.
-    ShiftRightArithmetic,
+    ShiftRightSigned,
 }
 
 impl Arithmetic {
@@ -230,7 +229,7 @@ impl Arithmetic {
             Self::UnsignedDivide => "udiv",
             Self::ShiftLeft => "lsl",
             Self::ShiftRightLogical => "lsr",
-            Self::ShiftRightArithmetic => "asr",
+            Self::ShiftRightSigned => "asr",
         }
     }
 
@@ -275,7 +274,7 @@ impl Divide {
 ///
 /// Three shapes, and they are an `Option` and a `bool` beside a mnemonic:
 /// four states for three meanings, with a comparison carrying a mnemonic it
-/// never wrote and a remainder carrying a condition it never had.
+/// left unwritten and a remainder carrying a condition it lacked.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Form {
     /// A comparison, whose answer is set into the destination register.
@@ -364,13 +363,13 @@ pub fn operation(operation: u32) -> Result<Operation> {
             plain(Arithmetic::ShiftLeft, Width::Wide)
         }
         Opcode::Xshr32S | Opcode::Xshr32SU6 => {
-            plain(Arithmetic::ShiftRightArithmetic, Width::Narrow)
+            plain(Arithmetic::ShiftRightSigned, Width::Narrow)
         }
         Opcode::Xshr32U | Opcode::Xshr32UU6 => {
             plain(Arithmetic::ShiftRightLogical, Width::Narrow)
         }
         Opcode::Xshr64S | Opcode::Xshr64SU6 => {
-            plain(Arithmetic::ShiftRightArithmetic, Width::Wide)
+            plain(Arithmetic::ShiftRightSigned, Width::Wide)
         }
         Opcode::Xshr64U | Opcode::Xshr64UU6 => {
             plain(Arithmetic::ShiftRightLogical, Width::Wide)
@@ -518,7 +517,10 @@ pub fn comparison(operation: u32) -> Result<Comparison> {
             with(Condition::AboveOrEqual, Width::Wide)
         }
         opcode => {
-            bail!(Unsupported, "{opcode:?} is not a transfer this unit takes")
+            bail!(
+                Unsupported,
+                "{opcode:?} lies outside the transfers this unit takes"
+            )
         }
     };
     Ok(answer)
@@ -527,7 +529,7 @@ pub fn comparison(operation: u32) -> Result<Comparison> {
 /// The AArch64 transfer one memory opcode becomes.
 ///
 /// One variant per instruction this convention writes, because the register
-/// spelling an instruction takes is the instruction's and not a width the
+/// spelling an instruction takes is the instruction's rather than a width the
 /// writer recomputes: `ldrb` and `ldrh` take a `w` register alone, and an
 /// AArch64 assembler stops at an `x` one outright.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -583,40 +585,14 @@ impl Transfer {
         }
     }
 
-    /// Whether the transfer reads memory rather than writing it.
-    #[inline]
-    pub const fn loads(self) -> bool {
-        matches!(
-            self,
-            Self::LoadSignedByte
-                | Self::LoadSignedHalf
-                | Self::LoadSignedWord
-                | Self::LoadByte
-                | Self::LoadHalf
-                | Self::LoadWord
-                | Self::LoadDouble
-        )
-    }
-
-    /// How many bytes the transfer moves.
-    #[inline]
-    pub const fn bytes(self) -> u8 {
-        match self {
-            Self::LoadSignedByte | Self::LoadByte | Self::StoreByte => 1,
-            Self::LoadSignedHalf | Self::LoadHalf | Self::StoreHalf => 2,
-            Self::LoadSignedWord | Self::LoadWord | Self::StoreWord => 4,
-            Self::LoadDouble | Self::StoreDouble => 8,
-        }
-    }
-
     /// The register spelling this transfer's value operand takes.
     ///
     /// `ldrb`, `ldrh`, `strb` and `strh` name a `w` register and nothing
     /// else. The byte and the halfword are zero extended to the whole
-    /// register by the instruction itself, so an `x` operand is not a wider
-    /// form of them: it is text the assembler stops at. The signed loads are
-    /// the opposite case and have both spellings, and the `x` one is what
-    /// carries the sign into the whole register.
+    /// register by the instruction itself, so an `x` operand is text the
+    /// assembler stops at rather than a wider form of them. The signed loads
+    /// are the opposite case and have both spellings, and the `x` one is
+    /// what carries the sign into the whole register.
     #[inline]
     pub const fn register(self) -> Width {
         match self {
@@ -682,7 +658,7 @@ impl Address {
                 if shift >= 32 {
                     bail!(
                         Unsupported,
-                        "a 32-bit indexed address cannot shift by {shift}"
+                        "a 32-bit indexed address shifts by less than 32, and {shift} is asked"
                     )
                 }
                 Some(ScaledIndex {
@@ -699,7 +675,7 @@ impl Address {
         let Ok(displacement) = i32::try_from(displacement) else {
             bail!(
                 InvalidData,
-                "an address displacement does not fit its signed word"
+                "an address displacement outgrew its signed word"
             )
         };
         Ok(Self {
@@ -733,9 +709,10 @@ pub fn access(operation: u32) -> Result<Transfer> {
     else {
         bail!(
             Unsupported,
-            "{opcode:?} is not an access this unit addresses: a guarded one \
-             carries a bound this convention checks nowhere, and an \
-             eight-byte address is not the one it forms"
+            "{opcode:?} lies outside the accesses this unit addresses: a \
+             guarded one carries a bound this convention checks nowhere, and \
+             this convention forms a four-byte address rather than an \
+             eight-byte one"
         )
     };
     let reads = matches!(shape.direction, Direction::Read);
@@ -763,8 +740,8 @@ pub fn access(operation: u32) -> Result<Transfer> {
 
 /// The float access one memory opcode names.
 ///
-/// Two fields and not three: what a float access moves is the view's own
-/// answer, because a float is not extended and the bit pattern that crosses
+/// Two fields rather than three: what a float access moves is the view's own
+/// answer, because a float stays unextended and the bit pattern that crosses
 /// is the value. That is the whole difference from [`Transfer`], and the
 /// reason this is a type of its own rather than four more variants of it.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -798,10 +775,10 @@ pub fn float_accessed(operation: u32) -> Result<FloatAccess> {
     else {
         bail!(
             Unsupported,
-            "{opcode:?} is not a float access this unit addresses: a guarded \
-             one carries a bound this convention checks nowhere, a \
-             big-endian one reverses bytes no transfer reverses, and an \
-             eight-byte address is not the one it forms"
+            "{opcode:?} lies outside the float accesses this unit addresses: \
+             a guarded one carries a bound this convention checks nowhere, a \
+             big-endian one reverses bytes no transfer reverses, and this \
+             convention forms a four-byte address rather than an eight-byte one"
         )
     };
     Ok(FloatAccess {
@@ -994,9 +971,9 @@ pub fn binary(
 /// Writes one arithmetic step whose right operand is a constant.
 ///
 /// An `add` or a `sub` carries twelve unsigned bits and everything else
-/// carries none at all, so a constant that does not fit the instruction is
+/// carries none at all, so a constant wider than the instruction holds is
 /// materialised into the scratch register and the step is written over two
-/// registers. That is an instruction and never an error, which is why this
+/// registers. That is an instruction rather than an error, which is why this
 /// machine answers that it folds.
 pub fn binary_constant(
     sink: &mut Sink<'_>,
@@ -1105,7 +1082,7 @@ pub fn memory(
 ///
 /// PolyASM carries ordering as a separate fence row. Naturally aligned
 /// AArch64 transfers of these widths are single-copy atomic, so this spelling
-/// adds no ordering the row did not ask for.
+/// adds no ordering beyond what the row asks for.
 #[inline]
 pub fn atomic_transfer(
     sink: &mut Sink<'_>,
@@ -1118,10 +1095,13 @@ pub fn atomic_transfer(
         bail!(Unsupported, "{opcode:?} names no atomic transfer")
     };
     let Some(atomic) = shape.atomic else {
-        bail!(Unsupported, "{opcode:?} is not an atomic transfer")
+        bail!(Unsupported, "{opcode:?} lies outside the atomic transfers")
     };
     if !matches!(atomic, AtomicOperation::Load | AtomicOperation::Store) {
-        bail!(Unsupported, "{opcode:?} is not an atomic load or store")
+        bail!(
+            Unsupported,
+            "{opcode:?} is an atomic step other than a load or store"
+        )
     }
     if matches!(shape.order, Some(ByteOrder::Big)) {
         bail!(
@@ -1290,7 +1270,7 @@ pub fn push_frame_save(sink: &mut Sink<'_>, saving: FrameSave) -> Result<()> {
     if saved_bytes > bytes {
         bail!(
             InvalidInput,
-            "a {bytes} byte frame cannot hold its {saved_bytes} byte saved bank"
+            "a {bytes} byte frame is smaller than its {saved_bytes} byte saved bank"
         )
     }
     let mut ordinal = 0_u32;
@@ -1309,7 +1289,10 @@ pub fn push_frame_save(sink: &mut Sink<'_>, saving: FrameSave) -> Result<()> {
             register,
         })?;
         let Some(displacement) = saved::slot(ordinal) else {
-            bail!(Unsupported, "a saved-register slot is not addressable")
+            bail!(
+                Unsupported,
+                "a saved-register slot lies outside the addressable slots"
+            )
         };
         sink.indent(BODY)?;
         sink.text("stur ")?;
@@ -1348,7 +1331,7 @@ pub fn pop_frame_restore(
     if saved_bytes > bytes {
         bail!(
             InvalidInput,
-            "a {bytes} byte frame cannot hold its {saved_bytes} byte restored bank"
+            "a {bytes} byte frame is smaller than its {saved_bytes} byte restored bank"
         )
     }
     frame(sink, bytes, false)?;
@@ -1368,7 +1351,10 @@ pub fn pop_frame_restore(
             register,
         })?;
         let Some(displacement) = saved::slot(ordinal) else {
-            bail!(Unsupported, "a restored-register slot is not addressable")
+            bail!(
+                Unsupported,
+                "a restored-register slot lies outside the addressable slots"
+            )
         };
         sink.indent(BODY)?;
         sink.text("ldur ")?;
@@ -1383,23 +1369,6 @@ pub fn pop_frame_restore(
 }
 
 /// Writes one atomic read-modify-write.
-/// Answers the architecture extension the atomic instructions this machine
-/// writes stand behind.
-///
-/// A call and never a constant, because it is a fact about
-/// [`atomic`]'s mnemonic table and belongs beside it: `ldaddal`, `ldclral`,
-/// `ldsetal`, `ldeoral`, `swpal` and `casal` are all ARMv8.1-A large-system
-/// extension instructions, and an assembler pointed at the base architecture
-/// answers `instruction requires: lse` for every one of them.
-///
-/// Whoever assembles this machine's text names it. An assembler given the
-/// triple alone takes every body holding no atomic and stops at every body
-/// holding one.
-#[inline]
-pub fn atomic_extension() -> &'static str {
-    "lse"
-}
-
 pub fn atomic(
     sink: &mut Sink<'_>,
     operation: u32,
@@ -1412,7 +1381,7 @@ pub fn atomic(
         return atomic_fence(sink);
     }
     if !matches!(opcode.operand_layout(), OperandLayout::Atomic) {
-        bail!(Unsupported, "{opcode:?} is not an atomic step")
+        bail!(Unsupported, "{opcode:?} lies outside the atomic steps")
     }
     let Some(access) = ::polyasm_format::access::access(opcode) else {
         bail!(Unsupported, "{opcode:?} names no atomic access")

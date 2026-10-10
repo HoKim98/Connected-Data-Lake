@@ -1,3 +1,4 @@
+use crate::console::doom_println;
 pub use crate::consts::d_iwad::{DIR_SEPARATOR, DIR_SEPARATOR_S, FILES_DIR};
 use crate::d_mode::GameMission;
 use crate::d_mode::GameMode;
@@ -8,7 +9,7 @@ use crate::platform::DoomPlatform;
 use alloc::string::String;
 use alloc::string::ToString;
 use alloc::vec::Vec;
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 pub struct Iwad {
     pub name: &'static str,
     pub mission: GameMission,

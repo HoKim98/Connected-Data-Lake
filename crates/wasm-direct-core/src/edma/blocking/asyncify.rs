@@ -32,7 +32,11 @@ impl AsyncifyBuilder {
     /// Wait briefly for descriptor readiness after EAGAIN, while retaining
     /// cooperative scheduling for the other works on this local thread.
     #[inline]
-    pub(super) const fn readiness(mut self, fd: fd::RawFd, events: i16) -> Self {
+    pub(super) const fn readiness(
+        mut self,
+        fd: fd::RawFd,
+        events: i16,
+    ) -> Self {
         self.options.readiness = Some((fd, events));
         self
     }

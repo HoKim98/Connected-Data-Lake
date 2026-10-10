@@ -12,6 +12,7 @@ use core::{
     cmp::Ordering,
     future::Future,
     pin::Pin,
+    slice,
     task::Poll,
 };
 
@@ -22,7 +23,7 @@ use wasm_direct_core::{
     fd::{IntoRawFd, RawFd},
     fs::FileOptions,
     futures::{
-        Stream, TryStreamExt,
+        Stream,
         future::{join, poll_fn},
     },
     result::Result,
@@ -56,16 +57,17 @@ impl Row {
     /// The row file of this row carrying `contents`.
     pub(crate) fn encode_with(&self, contents: Option<&[u8]>) -> Vec<u8> {
         let size = i64::try_from(self.size).unwrap_or(i64::MAX);
-        let mut columns = vec![
-            Column::Text(vec![self.name.clone()]),
-            Column::Text(vec![self.algorithm.clone()]),
-            Column::Text(vec![self.object.clone()]),
-            Column::Integer(vec![size]),
-            Column::Integer(vec![self.created]),
-            Column::Integer(vec![self.modified]),
+        let columns = [
+            Column::Text(slice::from_ref(&self.name)),
+            Column::Text(slice::from_ref(&self.algorithm)),
+            Column::Text(slice::from_ref(&self.object)),
+            Column::Numbers(slice::from_ref(&size)),
+            Column::Numbers(slice::from_ref(&self.created)),
+            Column::Numbers(slice::from_ref(&self.modified)),
+            Column::Blob(contents.unwrap_or_default()),
         ];
-        columns.extend(contents.map(Column::Blob));
-        parquet::encode(&SCHEMA[..columns.len()], &columns, 1)
+        let count = columns.len() - usize::from(contents.is_none());
+        parquet::encode(&SCHEMA[..count], &columns[..count], 1)
     }
 
     /// Reads a row file [`Row::encode`] wrote, in place: each value comes
@@ -88,10 +90,10 @@ impl Row {
         else {
             return None;
         };
-        if algorithm != object::ALGORITHM.as_bytes()
-            || object.len() != 64
-            || !object.iter().all(u8::is_ascii_hexdigit)
-        {
+        let object = core::str::from_utf8(object)
+            .ok()
+            .filter(|object| object::is_key(object))?;
+        if algorithm != object::ALGORITHM.as_bytes() {
             return None;
         }
         let carried = match (count, carried) {
@@ -107,7 +109,7 @@ impl Row {
         Some(Self {
             name: String::new(),
             algorithm: String::from(object::ALGORITHM),
-            object: String::from(core::str::from_utf8(object).ok()?),
+            object: String::from(object),
             size: size.cast_unsigned(),
             created,
             modified,
@@ -158,13 +160,15 @@ impl Row {
             }
         }
         if row.algorithm != object::ALGORITHM
-            || row.object.len() != 64
-            || !row.object.bytes().all(|byte| byte.is_ascii_hexdigit())
+            || !object::is_key(&row.object)
             || row.contents.as_ref().is_some_and(|contents| {
                 u64::try_from(contents.len()).ok() != Some(row.size)
             })
         {
-            bail!(InvalidData, "table row names no stored object");
+            bail!(
+                InvalidData,
+                "a table row requires a 64-digit object key and contents of its size"
+            );
         }
         Ok(row)
     }
@@ -202,7 +206,7 @@ async fn row_bytes(fd: RawFd) -> Result<Vec<u8>> {
     loop {
         let position =
             i64::try_from(bytes.len()).map_err(|_| ErrorKind::InvalidData)?;
-        if builtins::pipe::pread(fd, position, &mut bytes, ROW_READ, false)
+        if builtins::pipe::pread(fd, position, &mut bytes, ROW_READ, true)
             .await?
             < ROW_READ
         {
@@ -379,32 +383,25 @@ async fn members(
     bucket: &str,
     taken: &Cell<usize>,
 ) -> Result<Option<Vec<(String, bool)>>> {
-    let mut listing =
-        match builtins::fs_stream::listdir(&layout::path(bucket)?).await {
-            Ok(listing) => listing,
-            Err(error) if layout::missing(&error) => return Ok(None),
-            Err(error) => return Err(error),
-        };
     let mut entries = Vec::new();
-    while let Some(entry) = listing.try_next().await? {
+    let present = layout::list(bucket, |name, directory, _| {
         taken.set(taken.get() + 1);
-        let name = entry.name().map_err(|_| ErrorKind::InvalidData)?;
-        let name = name.to_str().map_err(|_| ErrorKind::InvalidData)?;
         if name == "."
             || name == ".."
             || (name.starts_with('.') && name.ends_with(".tmp"))
         {
-            continue;
+            return;
         }
-        if entry.is_dir() {
+        if directory {
             entries.push((name.to_string(), true));
         } else if let Some(stem) = name.strip_suffix(layout::SUFFIX)
             && !stem.is_empty()
         {
             entries.push((stem.to_string(), false));
         }
-    }
-    Ok(Some(entries))
+    })
+    .await?;
+    Ok(present.then_some(entries))
 }
 
 /// The row stems of one table directory in listing order, packed into one
@@ -518,26 +515,17 @@ async fn bucket_stems(
     stems: &RefCell<Stems>,
     taken: &Cell<usize>,
 ) -> Result<bool> {
-    let mut listing =
-        match builtins::fs_stream::listdir(&layout::path(bucket)?).await {
-            Ok(listing) => listing,
-            Err(error) if layout::missing(&error) => return Ok(false),
-            Err(error) => return Err(error),
-        };
-    while let Some(entry) = listing.try_next().await? {
+    layout::list(bucket, |name, directory, _| {
         taken.set(taken.get() + 1);
-        let name = entry.name().map_err(|_| ErrorKind::InvalidData)?;
-        let name = name.to_str().map_err(|_| ErrorKind::InvalidData)?;
-        if entry.is_dir() || (name.starts_with('.') && name.ends_with(".tmp")) {
-            continue;
-        }
-        if let Some(stem) = name.strip_suffix(layout::SUFFIX)
+        if !directory
+            && !(name.starts_with('.') && name.ends_with(".tmp"))
+            && let Some(stem) = name.strip_suffix(layout::SUFFIX)
             && !stem.is_empty()
         {
             stems.borrow_mut().push(stem);
         }
-    }
-    Ok(true)
+    })
+    .await
 }
 
 pub(crate) fn not_found() -> wasm_direct_core::error::Error {

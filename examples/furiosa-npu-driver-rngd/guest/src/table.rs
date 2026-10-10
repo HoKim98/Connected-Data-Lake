@@ -6,23 +6,11 @@
 //! it. The directory spans one PCI segment's function space (256 buses, 32
 //! devices, 8 functions), so a host binds every function it carries.
 
+use crate::consts::table::{NO_DEVICE, NO_MEMORY, PAGES};
+pub use crate::consts::table::{PAGE, SPAN};
 use core::ffi::c_void;
 use core::ptr;
 use core::sync::atomic::{AtomicPtr, Ordering};
-
-/// Entries one page holds.
-pub const PAGE: usize = 64;
-
-/// Function indices one table addresses: one PCI segment's function space.
-pub const SPAN: usize = 256 * 32 * 8;
-
-const PAGES: usize = SPAN / PAGE;
-
-/// `-ENODEV`, an index outside the function space.
-const NO_DEVICE: i32 = -19;
-
-/// `-ENOMEM`, a page the allocator refused.
-const NO_MEMORY: i32 = -12;
 
 // The kernel half supplies zeroed pages and takes them back
 // (`kvzalloc`/`kvfree` in `kmod/pdma_user.c`).

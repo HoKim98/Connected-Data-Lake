@@ -2,9 +2,14 @@
 
 use std::{
     fs,
-    os::unix::process::CommandExt,
+    io::{self, Write},
+    os::unix::{
+        net::{UnixListener, UnixStream},
+        process::CommandExt,
+    },
     path::{Path, PathBuf},
-    process::{Child, Command, ExitStatus},
+    process::{Child, Command, ExitStatus, Stdio},
+    thread,
     time::Instant,
 };
 
@@ -15,7 +20,7 @@ use wasm_direct_core::{
 
 use crate::{
     Play,
-    consts::run::{NAMESPACE, WORK},
+    consts::run::{ACCEPT_POLL, LINK, NAMESPACE, WORK},
     frame::{self, Frame, FrameReader, InputWriter},
     keys,
 };
@@ -33,7 +38,7 @@ fn tie_to_viewer(command: &mut Command) -> &mut Command {
     }
 }
 
-/// A spawned guest with its run directory and protocol endpoints.
+/// A spawned guest with its run directory and link endpoints.
 pub struct Session {
     pub dir: PathBuf,
     pub child: Child,
@@ -50,8 +55,43 @@ fn absolute(path: &Path, what: &str) -> Result<PathBuf, String> {
         .map_err(|error| format!("{what} {}: {error}", path.display()))
 }
 
+/// Takes the guest's connection on `listener`; the guest's exit before it
+/// connects ends the wait with its status.
+fn accept(
+    listener: &UnixListener,
+    child: &mut Child,
+) -> Result<UnixStream, String> {
+    listener
+        .set_nonblocking(true)
+        .map_err(|error| format!("link: {error}"))?;
+    loop {
+        match listener.accept() {
+            Ok((stream, _)) => {
+                stream
+                    .set_nonblocking(false)
+                    .map_err(|error| format!("link: {error}"))?;
+                return Ok(stream);
+            }
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                if let Some(status) = child
+                    .try_wait()
+                    .map_err(|error| format!("guest: {error}"))?
+                {
+                    return Err(format!(
+                        "the guest exited ({status}) before it linked"
+                    ));
+                }
+                thread::sleep(ACCEPT_POLL);
+            }
+            Err(error) => return Err(format!("link: {error}")),
+        }
+    }
+}
+
 impl Session {
-    /// Prepares the run directory and spawns the guest under wasm-direct.
+    /// Prepares the run directory, listens on its link socket, spawns the
+    /// guest under wasm-direct with its argument text on standard input and
+    /// takes its connection.
     pub fn start(play: &Play) -> Result<Self, String> {
         let iwad = play
             .iwad
@@ -66,11 +106,18 @@ impl Session {
         fs::create_dir_all(&dir)
             .map_err(|error| format!("run dir {}: {error}", dir.display()))?;
         let dir = absolute(&dir, "run dir")?;
-        let write = |name: &str, bytes: &[u8]| {
-            fs::write(dir.join(name), bytes)
-                .map_err(|error| format!("{name}: {error}"))
+        let store = match &play.store {
+            Some(store) => {
+                fs::create_dir_all(store).map_err(|error| {
+                    format!("store {}: {error}", store.display())
+                })?;
+                absolute(store, "store")?
+            }
+            None => dir.clone(),
         };
 
+        // The IWAD under its own file name in the run directory, where the
+        // guest imports it into the store from.
         let iwad_name = iwad
             .file_name()
             .ok_or_else(|| format!("iwad {} has a file name", iwad.display()))?
@@ -87,18 +134,20 @@ impl Session {
             args.push(' ');
             args.push_str(play.args.trim());
         }
-        // The guest keeps the file protocol (RUN/frame, RUN/input) for the
-        // viewer.
-        args.push_str(" -polydoom-files");
-        args.push('\n');
-        write("polydoom.args", args.as_bytes())?;
 
-        write("input", &[0; frame::INPUT_BYTES])?;
-        write("frame", &[0; frame::FRAME_BYTES])?;
-        let frames = FrameReader::open(&dir.join("frame"))
-            .map_err(|error| format!("frame: {error}"))?;
-        let input = InputWriter::open(&dir.join("input"))
-            .map_err(|error| format!("input: {error}"))?;
+        // The guest links to the viewer and keeps its files in the store.
+        let socket = dir.join(LINK);
+        if socket.symlink_metadata().is_ok() {
+            fs::remove_file(&socket)
+                .map_err(|error| format!("link socket: {error}"))?;
+        }
+        let listener = UnixListener::bind(&socket)
+            .map_err(|error| format!("link socket: {error}"))?;
+        args.push_str(&format!(
+            " -polydoom-link {} -polydoom-store {}\n",
+            socket.display(),
+            store.display()
+        ));
 
         let wasm_direct = play
             .wasm_direct
@@ -110,14 +159,36 @@ impl Session {
             .as_ref()
             .ok_or_else(|| String::from("name the guest with --poly"))
             .and_then(|path| absolute(path, "guest"))?;
-        let child = tie_to_viewer(&mut Command::new(&wasm_direct))
+        let mut child = tie_to_viewer(&mut Command::new(&wasm_direct))
             .current_dir(&dir)
             .args(["run", "--namespace", NAMESPACE, "--name", WORK])
             .arg(&poly)
+            .stdin(Stdio::piped())
             .spawn()
             .map_err(|error| {
                 format!("spawn {}: {error}", wasm_direct.display())
             })?;
+        let linked = child
+            .stdin
+            .take()
+            .ok_or_else(|| String::from("guest standard input"))
+            .and_then(|mut stdin| {
+                stdin
+                    .write_all(args.as_bytes())
+                    .map_err(|error| format!("guest arguments: {error}"))
+            })
+            .and_then(|()| accept(&listener, &mut child))
+            .and_then(|stream| {
+                frame::link(stream).map_err(|error| format!("link: {error}"))
+            });
+        let (frames, input) = match linked {
+            Ok(ends) => ends,
+            Err(error) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(error);
+            }
+        };
         info!(
             "polydoom-viewer: run dir {} | args \"{}\" | guest pid {}",
             dir.display(),
@@ -208,23 +279,19 @@ impl Injector {
         Ok(Self { events, next: 0 })
     }
 
-    /// Writes every event whose tic has arrived.
+    /// Queues every event whose tic has arrived.
     pub fn fire(&mut self, gametic: u32, input: &mut InputWriter) {
         while let Some(&(tic, key, pressed)) = self.events.get(self.next) {
             if tic > gametic {
                 break;
             }
-            match input.push(key, pressed) {
-                Ok(()) => debug!(
-                    "polydoom-viewer: inject tic {tic} (gametic {gametic}) \
-                     key 0x{key:02x} {} -> ring count {}",
-                    if pressed { "down" } else { "up" },
-                    input.count()
-                ),
-                Err(error) => {
-                    warn!("polydoom-viewer: inject write: {error}");
-                }
-            }
+            input.push(key, pressed);
+            debug!(
+                "polydoom-viewer: inject tic {tic} (gametic {gametic}) key \
+                 0x{key:02x} {} -> event count {}",
+                if pressed { "down" } else { "up" },
+                input.count()
+            );
             self.next += 1;
         }
     }

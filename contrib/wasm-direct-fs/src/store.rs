@@ -186,7 +186,7 @@ impl Store {
     }
 
     /// Opens a file to write part by part; [`Writer::finish`] replaces the
-    /// file with what was written.
+    /// file with the written parts.
     pub fn writer(&self, name: &str) -> Result<Writer> {
         let fs = self.fs;
         let name = String::from(name);
@@ -221,24 +221,7 @@ impl Store {
     /// The entries of a directory: each name, and whether it is a directory.
     pub fn entries(&self, directory: &str) -> Result<Vec<(String, bool)>> {
         let directory = String::from(directory);
-        self.run(move |fs| async move {
-            Ok(fs
-                .list(&directory)
-                .await?
-                .into_iter()
-                .filter_map(|entry| {
-                    let name = entry.get("name")?.as_str()?;
-                    let leaf = name.rsplit('/').next().unwrap_or(name);
-                    Some((
-                        String::from(leaf),
-                        entry
-                            .get("directory")
-                            .and_then(serde_json::Value::as_bool)
-                            == Some(true),
-                    ))
-                })
-                .collect())
-        })
+        self.run(move |fs| async move { fs.entries(&directory).await })
     }
 
     /// Reads a whole file.
@@ -330,11 +313,7 @@ impl Store {
     ) -> Result<String> {
         let area = String::from(area);
         self.run(move |fs| async move {
-            let named: Vec<(&str, Values)> = columns
-                .iter()
-                .map(|(name, values)| (name.as_str(), values.clone()))
-                .collect();
-            let published = fs.publish_rows(&area, &named).await;
+            let published = fs.publish_rows(&area, &columns).await;
             let _ = fs.flush().await;
             published
         })

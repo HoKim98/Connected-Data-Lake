@@ -4,25 +4,16 @@
 use std::{
     io,
     path::{Path, PathBuf},
-    process::Command,
 };
 
 use crate::consts::workspace::WORK_DIR_ATTEMPTS;
 
-/// Answers the Cargo target directory `path`; a relative path starts at the
-/// repository root.
-pub fn target(path: &Path) -> PathBuf {
-    if path.is_absolute() {
-        path.to_owned()
-    } else {
-        wasm_direct_example_base::repository().join(path)
-    }
-}
-
 /// Answers the root of the generated example inputs: `data`, or `examples`
 /// inside the target directory `target` when `data` is absent.
 pub fn data_root(data: Option<PathBuf>, target: &Path) -> PathBuf {
-    data.unwrap_or_else(|| self::target(target).join("examples"))
+    data.unwrap_or_else(|| {
+        wasm_direct_example_base::target(target).join("examples")
+    })
 }
 
 /// Creates a fresh directory for the generated inputs of the example `name`
@@ -65,7 +56,7 @@ impl Workspace {
     pub fn new(cargo: PathBuf, target: &Path, data: Option<PathBuf>) -> Self {
         Self {
             cargo,
-            target: self::target(target),
+            target: wasm_direct_example_base::target(target),
             data: data_root(data, target),
         }
     }
@@ -79,18 +70,12 @@ impl Workspace {
     /// Builds `manifest` in release mode with `options` into the target
     /// directory.
     pub fn build(&self, manifest: &str, options: &[&str]) -> io::Result<()> {
-        let status = Command::new(&self.cargo)
-            .current_dir(wasm_direct_example_base::repository())
-            .args(["build", "--release", "--manifest-path", manifest])
-            .arg("--target-dir")
-            .arg(&self.target)
-            .args(options)
-            .status()?;
-        if status.success() {
-            Ok(())
-        } else {
-            Err(io::Error::other("example prerequisite build failed"))
-        }
+        wasm_direct_example_base::build(
+            &self.cargo,
+            &self.target,
+            manifest,
+            options,
+        )
     }
 
     /// Answers the release executable `name` of the target directory.

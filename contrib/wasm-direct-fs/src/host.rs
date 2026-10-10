@@ -8,10 +8,9 @@ use alloc::{
 
 use wasm_direct_core::{
     builtins,
-    error::{Error, ErrorKind},
+    error::ErrorKind,
     fd::AsRawFd,
     fs::{File, FileOptions},
-    futures::TryStreamExt,
     result::Result,
 };
 
@@ -54,19 +53,20 @@ fn offset(value: u64) -> Result<i64> {
     i64::try_from(value).map_err(|_| ErrorKind::InvalidInput.into())
 }
 
+fn length(bytes: &[u8]) -> u64 {
+    u64::try_from(bytes.len()).unwrap_or(u64::MAX)
+}
+
 /// Lists `(name, directory, file)` for one host directory.
 async fn entries(directory: &str) -> Result<Vec<(String, bool, bool)>> {
-    let mut listing =
-        builtins::fs_stream::listdir(&layout::path(directory)?).await?;
     let mut output = Vec::new();
-    while let Some(entry) = listing.try_next().await? {
-        let name = entry.name().map_err(|_| ErrorKind::InvalidData)?;
-        let name = name.to_str().map_err(|_| ErrorKind::InvalidData)?;
+    let present = layout::list(directory, |name, is_directory, is_file| {
         if name != "." && name != ".." {
-            output.push((name.to_string(), entry.is_dir(), entry.is_file()));
+            output.push((name.to_string(), is_directory, is_file));
         }
-    }
-    Ok(output)
+    })
+    .await?;
+    present.then_some(output).ok_or_else(table::not_found)
 }
 
 /// One host file streamed into a staged object or read into its row: the
@@ -149,23 +149,10 @@ async fn ingest(
 
 /// Streams the `metadata.size` bytes of `file` part by part.
 async fn parts(file: &File, stream: &mut object::Stream) -> Result<()> {
-    let size = file.metadata.size;
-    let mut buffer = Vec::with_capacity(
-        usize::try_from(object::PART.min(size)).unwrap_or_default(),
-    );
-    let mut done = 0u64;
-    while done < size {
-        buffer.clear();
-        let received = file
-            .read_buf(&mut buffer, offset(done)?, object::PART.min(size - done))
-            .await?;
-        if received == 0 {
-            return Err(ErrorKind::UnexpectedEof.into());
-        }
-        stream.append(&buffer).await?;
-        done += received;
-    }
-    Ok(())
+    object::each_part(file, file.metadata.size, async |_, bytes| {
+        stream.append(bytes).await
+    })
+    .await
 }
 
 /// Streams a file that reports a zero size, such as a kernel file, to its
@@ -197,32 +184,12 @@ async fn drain(file: &File, stream: &mut object::Stream) -> Result<()> {
 /// Copies `size` bytes of `source` into a file created at `staged`.
 async fn copy(source: &File, staged: &str, size: u64) -> Result<()> {
     let target = File::create(&layout::path(staged)?, false).await?;
-    let result = async {
-        let mut buffer = Vec::with_capacity(
-            usize::try_from(object::PART.min(size)).unwrap_or_default(),
-        );
-        let mut done = 0u64;
-        while done < size {
-            buffer.clear();
-            let received = source
-                .read_buf(
-                    &mut buffer,
-                    offset(done)?,
-                    object::PART.min(size - done),
-                )
-                .await?;
-            if received == 0 {
-                return Err(ErrorKind::UnexpectedEof.into());
-            }
-            let written =
-                target.write_to(offset(done)?, buffer.as_slice()).await?;
-            if written != received {
-                return Err(ErrorKind::WriteZero.into());
-            }
-            done += received;
+    let result = object::each_part(source, size, async |at, bytes| {
+        if target.write_to(offset(at)?, bytes).await? != length(bytes) {
+            return Err(ErrorKind::WriteZero.into());
         }
-        Ok::<_, Error>(())
-    }
+        Ok(())
+    })
     .await;
     let closed = target.close().await;
     result?;
@@ -395,7 +362,7 @@ async fn put(staged: &str, bytes: &[u8]) -> Result<()> {
     let target = File::create(&layout::path(staged)?, false).await?;
     let written = target.write_to(0, bytes).await;
     let closed = target.close().await;
-    if written? != u64::try_from(bytes.len()).unwrap_or(u64::MAX) {
+    if written? != length(bytes) {
         return Err(ErrorKind::WriteZero.into());
     }
     closed
@@ -464,4 +431,38 @@ pub(crate) async fn export(
         }
     }
     Ok(tally)
+}
+
+/// Reads the host file `path` in place to its end: a kernel or device
+/// attribute, such as `/proc/meminfo`, that stays outside the table. A file
+/// past `limit` bytes answers `FileTooLarge`.
+pub async fn read_host(path: &str, limit: u64) -> Result<Vec<u8>> {
+    let options = FileOptions::default().read_only();
+    let fd = builtins::fs::open_file(&layout::path(path)?, options).await?;
+    let mut bytes = Vec::new();
+    let read =
+        object::read_fd(fd.as_raw_fd(), 0, limit.saturating_add(1), &mut bytes)
+            .await;
+    let closed = fd.close().await;
+    if read? > limit {
+        return Err(ErrorKind::FileTooLarge.into());
+    }
+    closed?;
+    Ok(bytes)
+}
+
+/// Writes `bytes` to the host file `path` in place with one write: a kernel
+/// or device attribute, such as an LED trigger, that stays outside the
+/// table.
+pub async fn write_host(path: &str, bytes: &[u8]) -> Result<()> {
+    let options = FileOptions::default().write_only();
+    let fd = builtins::fs::open_file(&layout::path(path)?, options).await?;
+    let written =
+        builtins::pipe::write(bytes, fd.as_raw_fd(), length(bytes), false)
+            .await;
+    let closed = fd.close().await;
+    if written? != length(bytes) {
+        return Err(ErrorKind::WriteZero.into());
+    }
+    closed
 }

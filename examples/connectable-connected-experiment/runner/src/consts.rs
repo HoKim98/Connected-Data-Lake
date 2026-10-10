@@ -56,13 +56,13 @@ pub(crate) const MAX_LINE_BYTES: usize = 64 * 1024 * 1024;
 pub(crate) const MAX_STRING_BYTES: usize = 16 * 1024;
 
 /// Version every protocol message carries.
-pub(crate) const PROTOCOL_VERSION: u32 = 3;
+pub(crate) const PROTOCOL_VERSION: u32 = 4;
 
 /// Tag of the response a gateway or a data holder returns.
 pub(crate) const RESPONSE_MAGIC: &[u8; 8] = b"CCLRSP01";
 
 /// Schema every output row and every placement record carries.
-pub(crate) const SCHEMA: &str = "connectable-connected-placement-v2";
+pub(crate) const SCHEMA: &str = "connectable-connected-placement-v3";
 
 /// Tag of the terminal message closing one transfer.
 pub(crate) const TERMINAL_MAGIC: &[u8; 8] = b"CCLTRM01";

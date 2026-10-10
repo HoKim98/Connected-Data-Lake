@@ -1,21 +1,12 @@
 //! Whisper segments as words.
 
-use std::fmt;
-
 use whisper_rs::{WhisperSegment, WhisperTokenId};
 
-use crate::consts::segment::{TIMESTAMP_UNIT_MS, WORD_TOLERANCE_MS};
-
-/// The whisper tokens a segment skips.
-#[derive(Copy, Clone, Debug)]
-pub(crate) struct SpecialTokenIds {
-    /// The `<BEG>` token.
-    pub(crate) beg: WhisperTokenId,
-}
+use crate::consts::segment::TIMESTAMP_UNIT_MS;
 
 /// One word and the milliseconds it spans.
 #[derive(Copy, Clone, Debug)]
-#[cfg_attr(feature = "serde", derive(::serde::Serialize, ::serde::Deserialize))]
+#[cfg_attr(feature = "serde", derive(::serde::Serialize))]
 pub struct Word<T = String> {
     /// The millisecond the word starts at.
     pub t0: i64,
@@ -24,30 +15,6 @@ pub struct Word<T = String> {
     /// The word.
     pub text: T,
 }
-
-impl AsRef<str> for Word {
-    #[inline]
-    fn as_ref(&self) -> &str {
-        &self.text
-    }
-}
-
-impl fmt::Display for Word {
-    #[inline]
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.text.fmt(f)
-    }
-}
-
-impl PartialEq for Word {
-    fn eq(&self, other: &Self) -> bool {
-        self.t0.abs_diff(other.t0) < WORD_TOLERANCE_MS
-            && self.t1.abs_diff(other.t1) < WORD_TOLERANCE_MS
-            && self.text == other.text
-    }
-}
-
-impl Eq for Word {}
 
 impl Word<Vec<u8>> {
     /// Turns the gathered bytes into text.
@@ -60,16 +27,10 @@ impl Word<Vec<u8>> {
 
 /// One whisper segment as words.
 #[derive(Clone, Debug)]
-#[cfg_attr(feature = "serde", derive(::serde::Serialize, ::serde::Deserialize))]
+#[cfg_attr(feature = "serde", derive(::serde::Serialize))]
 pub struct Segment {
     /// The words, in order.
     pub words: Vec<Word>,
-}
-
-impl fmt::Display for Segment {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.words.iter().try_for_each(|word| word.fmt(f))
-    }
 }
 
 /// The words of a segment while its tokens arrive.
@@ -145,18 +106,19 @@ fn ends_word(text: &[u8]) -> bool {
     matches!(text.last(), Some(b' ' | b'.' | b','))
 }
 
-/// Reads one whisper segment as words, offset by `offset_ms`.
+/// Reads one whisper segment as words, offset by `offset_ms`, skipping the
+/// `<BEG>` token `beg`. The segment reads `None` once it holds zero words, a
+/// token spanning zero milliseconds, a token whisper holds back or a word
+/// outside UTF-8.
 pub(crate) fn parse_whisper_segment(
-    special_token_ids: &SpecialTokenIds,
+    beg: WhisperTokenId,
     segment: WhisperSegment<'_>,
     offset_ms: i64,
 ) -> Option<Segment> {
-    let SpecialTokenIds { beg } = *special_token_ids;
-
     // Collect words
     let mut staged = StagedSegment::default();
     for index in 0..segment.n_tokens() - 1 {
-        let token = segment.get_token(index).unwrap();
+        let token = segment.get_token(index)?;
         let token_data = token.token_data();
 
         // Skip if <BEG>
@@ -168,7 +130,7 @@ pub(crate) fn parse_whisper_segment(
         staged.push(Word {
             t0: offset_ms + TIMESTAMP_UNIT_MS * token_data.t0,
             t1: offset_ms + TIMESTAMP_UNIT_MS * token_data.t1,
-            text: token.to_bytes().unwrap(),
+            text: token.to_bytes().ok()?,
         })?
     }
     staged.finish()

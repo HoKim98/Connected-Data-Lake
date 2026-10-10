@@ -18,48 +18,48 @@ use crate::compiler::{device::NativeDeviceTask, store::Store};
 
 /// Device instructions assigned to a chip and cluster by the compiler.
 #[derive(Clone, Debug)]
-pub struct ClusterTask {
-    pub chip: u32,
-    pub cluster: u32,
-    pub task: NativeDeviceTask,
+pub(crate) struct ClusterTask {
+    pub(crate) chip: u32,
+    pub(crate) cluster: u32,
+    pub(crate) task: NativeDeviceTask,
 }
 
 /// A host endpoint and the per-chip transfer fragments joining it to the
 /// device tensor (host range as source, device range as destination).
 #[derive(Clone, Debug)]
-pub struct HostTransfer {
-    pub tensor_index: u64,
-    pub fragments_by_chip: Vec<Vec<CopyFragment>>,
+pub(crate) struct HostTransfer {
+    pub(crate) tensor_index: u64,
+    pub(crate) fragments_by_chip: Vec<Vec<CopyFragment>>,
 }
 
 /// A public tensor: its block binding, its name, element type and logical
 /// dimensions, and the host transfer that reaches it.
 #[derive(Clone, Debug)]
-pub struct TensorPort {
-    pub binding: TaskTensorBinding,
-    pub name: String,
-    pub element_type: String,
-    pub dimensions: Vec<u64>,
-    pub host_transfer: Option<HostTransfer>,
+pub(crate) struct TensorPort {
+    pub(crate) binding: TaskTensorBinding,
+    pub(crate) name: String,
+    pub(crate) element_type: String,
+    pub(crate) dimensions: Vec<u64>,
+    pub(crate) host_transfer: Option<HostTransfer>,
 }
 
 /// An input tensor and its mutable flag (the stage updates it in place).
 #[derive(Clone, Debug)]
-pub struct InputPort {
-    pub tensor: TensorPort,
-    pub mutable: bool,
+pub(crate) struct InputPort {
+    pub(crate) tensor: TensorPort,
+    pub(crate) mutable: bool,
 }
 
 /// A memory block with the bytes it starts with (empty: zero-filled).
 #[derive(Clone, Debug)]
-pub struct Block {
-    pub size: u64,
-    pub kind: String,
-    pub bytes: Vec<u8>,
+pub(crate) struct Block {
+    pub(crate) size: u64,
+    pub(crate) kind: String,
+    pub(crate) bytes: Vec<u8>,
 }
 
 impl Block {
-    pub fn dram(size: u64, bytes: Vec<u8>) -> Self {
+    pub(crate) fn dram(size: u64, bytes: Vec<u8>) -> Self {
         Self {
             size,
             kind: "NpuDram".into(),
@@ -71,48 +71,48 @@ impl Block {
 /// The constant block: host bytes read along `host` land on each chip along
 /// `device`.
 #[derive(Clone, Debug)]
-pub struct Constants {
-    pub block: Block,
-    pub host: StridedShape,
-    pub device: DistributedShape,
+pub(crate) struct Constants {
+    pub(crate) block: Block,
+    pub(crate) host: StridedShape,
+    pub(crate) device: DistributedShape,
 }
 
 #[derive(Clone, Debug)]
-pub struct Stack {
-    pub block: Block,
-    pub tensor_offsets: BTreeMap<u64, u64>,
+pub(crate) struct Stack {
+    pub(crate) block: Block,
+    pub(crate) tensor_offsets: BTreeMap<u64, u64>,
 }
 
 /// One scheduled stage. X0 entry 0 carries the constant block, entry 1 is
 /// reserved, entries from 2 carry the stack blocks and the I/O blocks follow;
 /// device emitters receive those same entry indices.
 #[derive(Clone, Debug)]
-pub struct StageBuild {
-    pub role: String,
-    pub bucket: serde_json::Value,
-    pub name: String,
-    pub chip_count: u32,
-    pub clusters_per_chip: u32,
-    pub tasks: Vec<ClusterTask>,
-    pub inputs: Vec<InputPort>,
-    pub outputs: Vec<TensorPort>,
-    pub io_blocks: Vec<Block>,
-    pub constants: Constants,
-    pub stacks: Vec<Stack>,
-    pub sram_stack_size: u64,
+pub(crate) struct StageBuild {
+    pub(crate) role: String,
+    pub(crate) bucket: serde_json::Value,
+    pub(crate) name: String,
+    pub(crate) chip_count: u32,
+    pub(crate) clusters_per_chip: u32,
+    pub(crate) tasks: Vec<ClusterTask>,
+    pub(crate) inputs: Vec<InputPort>,
+    pub(crate) outputs: Vec<TensorPort>,
+    pub(crate) io_blocks: Vec<Block>,
+    pub(crate) constants: Constants,
+    pub(crate) stacks: Vec<Stack>,
+    pub(crate) sram_stack_size: u64,
     /// Additional tensor slices sharing the stage's I/O block allocations.
-    pub io_block_map: BTreeMap<u64, BlockRange>,
+    pub(crate) io_block_map: BTreeMap<u64, BlockRange>,
     /// Tensor aliases supplied by the graph's memory planner.
-    pub tensor_aliases: BTreeMap<u64, u64>,
+    pub(crate) tensor_aliases: BTreeMap<u64, u64>,
 }
 
 /// A stage the lowering produced, with the role and bucket it serves.
 #[derive(Clone, Debug)]
-pub struct CompiledStage {
-    pub role: String,
-    pub bucket: serde_json::Value,
-    pub name: String,
-    pub stage: DeviceStage,
+pub(crate) struct CompiledStage {
+    pub(crate) role: String,
+    pub(crate) bucket: serde_json::Value,
+    pub(crate) name: String,
+    pub(crate) stage: DeviceStage,
 }
 
 fn span(
@@ -149,7 +149,7 @@ fn memory(
 impl StageBuild {
     /// The loader's stage: program, constant and initial bytes go to fs
     /// objects under `directory`.
-    pub fn into_stage(
+    pub(crate) fn into_stage(
         self,
         store: &dyn Store,
         directory: &str,

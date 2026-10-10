@@ -1,0 +1,1754 @@
+\chapter{Plugin Operation Set}\label{ch:plugin-operation-set}
+
+A Plugin operation names an operation the Runtime issues to the Plugin of a composition.
+Figure~\ref{fig:pos-operations} lists the Plugin operations every Plugin defines.
+The following subsections provide definitions for each operation.
+Section~\ref{sec:arch-support} lists the required and the optional operations of each role.
+The following subsections describe the definition for each of these operations.
+
+The guards and the attributes of a Plugin depend on the Plugin.
+Each section from Section~\ref{sec:pos-admission} to Section~\ref{sec:pos-loops} defines a Plugin.
+The chaining of Plugins follows in Section~\ref{sec:pos-chaining}.
+
+The Runtime issues each Plugin operation after the caller composes the Runtime.
+For an operation reading a program, the Frontend answers the PolyASM IR of that program first.
+Section~\ref{sec:arch-initialization} describes the composition of a Runtime.
+
+Section~\ref{sec:ds-step} defines the step entry, with the fields common to every step a Plugin reads.
+The record entry, with the format of sites, follows in Section~\ref{sec:ds-rec}.
+This section defines the operation specific parameters, the answer, and the stop values of each operation.
+
+Figure~\ref{fig:pos-operations} defines all Plugin operations.
+
+\newenvironment{posbullets}{\itemize}{\enditemize}%
+\newenvironment{posletters}{\enumerate}{\endenumerate}%
+\def\posnoteone{\textsuperscript{1}}%
+\def\posnotetwo{\textsuperscript{2}}%
+\def\posnotethree{\textsuperscript{3}}%
+{\setlength{\LTleft}{-13.92bp}%
+\begin{spectable}{Plugin Operations}{|C{44.78bp}|C{45.60bp}|C{44.07bp}|C{51.24bp}|C{201.41bp}|C{42.48bp}|}{\spechd{Scope\posnotethree} & \spechd{Issued By} & \spechd{Stop Value\posnoteone} & \spechd{Parameter Used\posnotetwo} & \spechd{Operation} & \spechd{Reference}}
+\multicolumn{6}{|c|}{\textbf{Guard Half}\label{fig:pos-operations}}\tabularnewline\cline{1-6}
+
+Body & Backend & 0 & Record & Admit Record: admits a body. &\ref{sec:pos-record}\tabularnewline\cline{1-6}
+
+Place & Backend & 1 & Opcode & Admit Instruction: admits an opcode of a body. &\ref{sec:pos-instruction}\tabularnewline\cline{1-6}
+
+Place & Backend & 2 & Access & Admit Access: admits a read with zero bound guards. &\ref{sec:pos-access}\tabularnewline\cline{1-6}
+
+Body & Backend & 3 & Record & Admit Free Turn: admits a turn at zero charge. &\ref{sec:pos-turn}\tabularnewline\cline{1-6}
+
+Place & Backend & 4 & Depth & Admit Depth: admits a call at the depth of the call. &\ref{sec:pos-depth}\tabularnewline\cline{1-6}
+
+Run & Backend & 5 & Taken & Admit Step: admits another step of a run. &\ref{sec:pos-step}\tabularnewline\cline{1-6}
+
+Place & Backend & 6 & Access & Admit Write: admits a store with zero write guards. &\ref{sec:pos-write}\tabularnewline\cline{1-6}
+
+Place & Backend & 7 & Reserved & Admit Division: admits a division with zero divisor guards. &\ref{sec:pos-division}\tabularnewline\cline{1-6}
+
+Body & Backend & 8 & Record & Settle: closes the lowering of a body. &\ref{sec:pos-settle}\tabularnewline\cline{1-6}
+
+Plugin & Runtime & Zero & Reserved & Role: reports the role of the Plugin. &\ref{sec:pos-role}\tabularnewline\cline{1-6}
+
+Chain & Runtime & Zero & Visitor & Visit: visits every role of a chain. &\ref{sec:pos-visit}\tabularnewline\cline{1-6}
+
+Record & Placement & Zero & Record & Establish: answers the attributes of a record. &\ref{sec:pos-establish}\tabularnewline\cline{1-6}
+
+Place & Backend & Zero & Stop Parameter & Stop: reports a stop at a place. &\ref{sec:pos-stop}\tabularnewline\cline{1-6}
+\multicolumn{6}{|c|}{\textbf{Rewrite Half}}\tabularnewline\cline{1-6}
+
+Program & Runtime & Zero & Program and Capabilities & Transform: rewrites PolyASM IR in place. &\ref{sec:pos-transform}\tabularnewline\cline{1-6}
+
+\specnotes{6}{\item The Stop Value column names the stop value each guard operation raises.
+Zero marks an operation raising zero stop values.
+Every stop value outside this figure stays reserved.
+Figure~\ref{fig:pos-stop-values} defines each stop value.
+\item Each operation uses the parameter this column names.
+Every other operation specific field stays reserved.
+Reserved marks an operation with every operation specific field reserved.
+\item Scope names the unit each answer covers.
+The guard half names zero forms of PolyASM IR, and the rewrite half holds PolyASM IR for editing.}
+\end{spectable}}
+
+A Plugin adds guards and rewrites to PolyASM IR\@.
+The Runtime binds the Plugin beside the Frontend, the Backend, and the Placement as types.
+The Plugin role has the following key attributes:
+
+\begin{posbullets}
+\item The guard half answers a question on a place or on a record.
+\item The guard half names zero forms of PolyASM IR\@.
+\item The rewrite half edits PolyASM IR in place, once, before the Backend lowers the first body.
+\item Every Backend takes the guard half alone and rewrites zero steps.
+\item The capabilities of the Machine hold the complete view of the target for a Plugin.
+\item The attributes a Plugin establishes for a record decide the Machine taking the record.
+\end{posbullets}
+
+Each Plugin presents a single entity to callers: the implementation of the Plugin role.
+The fields of that implementation hold the settings of the Plugin.
+The caller builds the implementation from the default value or from the command line structure.
+Each Plugin performs the work of the Plugin role alone.
+The work of every other role resides in the component of that role.
+A Plugin names zero Machines, and the Machine spells every instruction of the target.
+Emission belongs to the Backend and to the Machine, and a Plugin emits zero instructions.
+Every caller reaches a Plugin through the implementation, the Plugin role, and the Runtime.
+
+Figure~\ref{fig:pos-flow} shows a ladder diagram of the guard operations for a single body.
+The Backend issues the Admit Record operation ahead of the first step of the body.
+The guard operations of each place follow in walk order.
+At the close of the body, the Settle operation follows the last step.
+Section~\ref{sec:arch-ordering} defines the ordering requirements of the Plugin operations.
+
+\def\posdrawflow{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0,0) rectangle (468,278.81);
+  \draw[speclife] (129.13,0.76) -- (129.13,277.67);
+  \draw[speclife] (315.80,0.76) -- (315.80,277.67);
+  \filldraw[fill=specfamilygray, draw=specbrace, line width=1bp] (129.13,103.66) rectangle (315.79,126.49);
+  \node[anchor=base, inner sep=0pt, font=\speccalibrifont\fontsize{8.98bp}{10.8bp}\selectfont] at (222.47,118.10) {BODY ADMITTED};
+  \draw[specmsg] (129.13,20.74) -- (315.80,26.45);
+  \draw[specmsg] (315.80,39.92) -- (129.59,45.00);
+  \draw[specmsg] (129.13,68.47) -- (315.80,74.18);
+  \draw[specmsg] (315.58,89.18) -- (129.38,94.25);
+  \draw[specmsg] (129.13,149.62) -- (315.80,155.32);
+  \draw[specmsg] (315.58,169.52) -- (129.38,174.60);
+  \draw[specmsg] (129.13,217.42) -- (315.80,223.13);
+  \draw[specmsg] (315.58,238.03) -- (129.38,243.11);
+  \begin{scope}[nodes={speclabel, anchor=base}]
+    \node at (222.47,16.98) {Admit Record Operation};
+    \node at (222.47,35.85) {Admitted Bit};
+    \node at (222.47,64.72) {Admit Free Turn Operation};
+    \node at (222.47,85.10) {Free Turn Bit};
+    \node at (222.47,145.86) {Admit Operation of a Place};
+    \node at (222.47,165.44) {Admitted Bit};
+    \node at (222.47,213.66) {Settle Operation};
+    \node at (222.47,233.96) {Success or Stop};
+  \end{scope}
+  \foreach \y in {186.80, 192.50, 198.30} \fill (223.70,\y) circle[radius=1.2bp];
+  \begin{scope}[nodes={anchor=base west, inner sep=0pt, font=\speccalibrifont\fontsize{9.73bp}{11.7bp}\selectfont}]
+    \node at (50.42,90.96) {Charge of the};
+    \node at (45.89,102.97) {turn returned};
+    \node[font=\speccalibrifont\bfseries\fontsize{9.73bp}{11.7bp}\selectfont] at (72.00,270.61) {BACKEND};
+    \node[font=\speccalibrifont\bfseries\fontsize{9.73bp}{11.7bp}\selectfont] at (323.04,270.61) {PLUGIN};
+    \node[font=\speccalibrifont\fontsize{8.98bp}{10.8bp}\selectfont] at (356.04,202.64) {For each place};
+  \end{scope}
+  \draw[draw=specbrace, line width=0.75bp] (319.49,146.40).. controls (342,146.40) and (348.01,150).. (348.01,165)
+    -- (348.01,236).. controls (348.01,250) and (342,254.36).. (319.49,254.36);
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Plugin Guard Operation Flow\label{fig:pos-flow}}
+\posdrawflow%
+\end{specdrawing}
+
+The Transform operation precedes every guard operation of a program.
+The Placement issues the Establish operation where the Placement places a record.
+That operation runs outside the lowering of the record.
+The Admit Record operation opens each body, and the Settle operation closes the body.
+
+\section{Admit Access operation}\label{sec:pos-access}
+
+The Admit Access operation requests the admission of a read of guest memory with zero bound guards.
+A plain load, a counted run the step reads, and an atomic step each read guest memory.
+The Backend issues the Admit Access operation for each such access step.
+An atomic step reads and writes a single cell.
+For an atomic step, the Backend issues the Admit Write operation as well.
+A bound guard compares the cell of the access step with the windows of the Plugin at run time.
+
+The Admit Access operation uses the Access parameter.
+Every other operation specific field stays reserved.
+
+\begin{spectable}{Admit Access \textendash{} Access Parameter}{|C{35.4bp}|D{411.08bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:pos-access-par}
+
+1 & \textbf{Offset:} this field specifies the signed displacement of the access step from the base address.
+The base address comes from the register the step names.
+The field holds 64 bits.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Stretch:} this field specifies the reach of the access step from the offset.
+\begin{specsubvalues}[Definition][56.04bp]
+
+Fixed & The step names the byte count of the access step as a span of Figure~\ref{fig:pos-access-span}.
+\tabularnewline\cline{1-2}
+
+Run & The step names the base register of the run with the count register of the run.
+The byte count arrives in the count register at run time.
+\tabularnewline\cline{1-2}
+
+\end{specsubvalues}
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Atomic Operation:} this field specifies the atomic operation the access step performs.
+A plain load and a plain store hold zero atomic operations in this field.
+Section~\ref{ch:machine-operation-set} defines each atomic operation.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\begin{specvalues}{Admit Access \textendash{} Span Values}[Definition][52bp]\label{fig:pos-access-span}
+
+0 & The span reaches a single byte.
+\tabularnewline\cline{1-2}
+
+1 & The span reaches two bytes.
+\tabularnewline\cline{1-2}
+
+2 & The span reaches four bytes.
+\tabularnewline\cline{1-2}
+
+3 & The span reaches eight bytes, the register width.
+\tabularnewline\cline{1-2}
+
+4 & The span reaches sixteen bytes, the width of a narrow vector.
+\tabularnewline\cline{1-2}
+
+5 & The span reaches thirty-two bytes.
+\tabularnewline\cline{1-2}
+
+6 & The span reaches sixty-four bytes, the widest vector cell of PolyASM IR\@.
+\tabularnewline\cline{1-2}
+
+All Others & Reserved
+\tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+\subsection{Access Admission requirements}\label{sec:pos-access-requirements}
+
+The direction of an access step stands beside the Access parameter.
+The direction names what the step does to the bytes the access step names.
+Figure~\ref{fig:pos-access-direction} defines the guard operations the Backend issues for each direction.
+
+\begin{spectable}{Admit Access \textendash{} Guard Operations of Each Direction}{|L{110bp}|L{150bp}|D{175.68bp}|}{\spechd{Direction} & \spechd{Operations Issued} & \spechd{Stop Values}}\label{fig:pos-access-direction}
+
+Read & Admit Access. & 2, Access.
+\tabularnewline\cline{1-3}
+
+Write & Admit Write. & 6, Write.
+\tabularnewline\cline{1-3}
+
+Read and Write & Admit Access, then Admit Write. & 2, Access, then 6, Write.
+\tabularnewline\cline{1-3}
+
+\end{spectable}
+
+If the Plugin clears the Admitted bit to `0', then the Backend plants a bound guard at the access step.
+At run time, the bound guard stops the guest at a cell outside every window.
+The stop names the place of the access step with the Access stop value.
+The Backend then issues the Stop operation with that stop.
+
+A Plugin admitting a Run stretch admits a run of every length.
+A Plugin holding a window clears the Admitted bit to `0' for each Run stretch.
+The Backend then plants the bound into the body, and the bound holds for every register value.
+An access step with zero description names offset 0 with the widest stretch.
+A Plugin admitting that access step admits every access step of that kind.
+
+The Bounds Plugin answers this operation from the windows of Section~\ref{sec:pos-bounds}.
+The Cost Plugin charges the bytes of each fixed access step, as Section~\ref{sec:pos-cost} describes.
+Every other Plugin of Polytime keeps the default answer of the Plugin role.
+
+\subsection{Operation Completion}\label{sec:pos-access-completion}
+
+Upon completion of the Admit Access operation, the Plugin posts an answer to the Backend.
+The answer indicates the status for the Admit Access operation.
+Figure~\ref{fig:pos-access-status} defines the Admit Access operation specific stop values.
+
+\begin{specvalues}{Admit Access \textendash{} Operation Specific Stop Values}[Description][52bp]\label{fig:pos-access-status}
+
+2 & \textbf{Access:} the bound guard of the access step stops the guest at a cell outside every window.
+\tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+Bit 00 of the answer holds the admission of the read.
+Figure~\ref{fig:pos-access-answer} defines the answer of the Admit Access operation.
+
+\begin{specbits}{Admit Access \textendash{} Answer}\label{fig:pos-access-answer}
+
+00 & \textbf{Admitted:} if the Plugin sets this bit to `1', then the Backend lowers the read with zero bound guards.
+If the Plugin clears this bit to `0', then the Backend lowers the read with a bound guard.
+\tabularnewline\cline{1-2}
+
+\end{specbits}
+
+The default answer of the Plugin role holds `1' in the Admitted bit for each access step.
+A chain admits a read when both Plugins admit the read.
+The second Plugin of a chain hears the question for the access steps the first Plugin admits.
+A Plugin counting the questions it hears thus counts the reads the first Plugin admits.
+A borrowed Plugin answers as the lending Plugin, and a stored Plugin answers as the held Plugin.
+
+\section{Admit Depth operation}\label{sec:pos-depth}
+
+The Admit Depth operation requests the admission of a call at the depth the call reaches.
+The Backend issues the Admit Depth operation for each call step of a body.
+The depth counts the frames the run holds once the call enters.
+A depth guard compares that count with the depth limit of the Plugin at run time.
+Recursive calls reach each depth in turn, and the depth guard ends them at the limit.
+
+The Fuel Plugin and the Cost Plugin answer this operation.
+The Fuel Plugin admits each depth below the Turn Depth Limit setting.
+The Cost Plugin charges the Depth Price for each frame of the depth.
+Every other Plugin of Polytime keeps the default answer and admits every depth.
+A call with a depth guard costs a comparison at each entry.
+A call admitted with zero depth guards costs zero comparisons.
+
+The Admit Depth operation uses the Depth parameter.
+Every other operation specific field stays reserved.
+
+\begin{specbits}{Admit Depth \textendash{} Depth Parameter}\label{fig:pos-depth-par}
+
+31:00 & \textbf{Depth:} this field specifies the call depth the call reaches.
+\tabularnewline\cline{1-2}
+
+\end{specbits}
+
+\subsection{Call Depth requirements}\label{sec:pos-depth-requirements}
+
+If the Plugin clears the Admitted bit to `0', then the Backend plants a depth guard at the call.
+At run time, the depth guard stops the guest at a call reaching the depth limit.
+The stop names the place of the call step with the Depth stop value.
+The Backend then issues the Stop operation with that stop.
+
+A call step with zero description of the depth names the largest depth of the Depth field.
+A Plugin admitting that depth admits every depth.
+A chain admits a depth when both Plugins admit the depth.
+The depth limit of a chain thus equals the smaller limit of the two Plugins.
+Each Plugin of a chain keeps the limit of that Plugin alone, with zero knowledge of the other Plugin.
+
+A charged body keeps a frame of the body, and that frame adds to the depth.
+The depth guard and the charge of the turn hold the two ends of a single turn.
+Section~\ref{sec:pos-fuel} describes the turn.
+The Machine spells the depth guard as instructions of the target.
+The Backend directs the guard, and the Plugin decides the presence of the guard.
+
+\subsection{Operation Completion}\label{sec:pos-depth-completion}
+
+Upon completion of the Admit Depth operation, the Plugin posts an answer to the Backend.
+The answer indicates the status for the Admit Depth operation.
+Figure~\ref{fig:pos-depth-status} defines the Admit Depth operation specific stop values.
+
+\begin{specvalues}{Admit Depth \textendash{} Operation Specific Stop Values}[Description][52bp]\label{fig:pos-depth-status}
+
+4 & \textbf{Depth:} the depth guard of the call stops the guest at the depth limit.
+\tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+Bit 00 of the answer holds the admission of the call.
+Figure~\ref{fig:pos-depth-answer} defines the answer of the Admit Depth operation.
+
+\begin{specbits}{Admit Depth \textendash{} Answer}\label{fig:pos-depth-answer}
+
+00 & \textbf{Admitted:} if the Plugin sets this bit to `1', then the Backend lowers the call with zero depth guards.
+If the Plugin clears this bit to `0', then the Backend lowers the call with a depth guard.
+\tabularnewline\cline{1-2}
+
+\end{specbits}
+
+The default answer of the Plugin role holds `1' in the Admitted bit for every depth.
+A borrowed Plugin answers as the lending Plugin, and a stored Plugin answers as the held Plugin.
+
+\section{Admit Division operation}\label{sec:pos-division}
+
+The Admit Division operation requests the admission of a division with zero divisor guards.
+The Backend issues the Admit Division operation for each division step of a body.
+A divisor guard compares the divisor with zero at run time.
+The guard stops the guest at a zero divisor.
+A division admitted with zero divisor guards costs zero comparisons.
+On a zero divisor, such a division follows the division instruction of the Machine.
+
+The Cost Plugin answers this operation.
+The Cost Plugin charges the price of the Division cost class for each division step.
+Every other Plugin of Polytime keeps the default answer and admits every division.
+Every quotient step and every modulo step of PolyASM IR meets this operation.
+The Backend issues the operation once for each of these steps, ahead of the lowering.
+
+All operation specific fields stay reserved.
+The question names zero values, because every division step asks the same question.
+
+\subsection{Divisor Guard requirements}\label{sec:pos-division-requirements}
+
+If the Plugin clears the Admitted bit to `0', then the Backend plants a divisor guard at the division.
+At run time, the divisor guard stops the guest at a zero divisor.
+The stop names the place of the division step with the Division stop value.
+The Backend then issues the Stop operation with that stop.
+
+A chain admits a division with zero divisor guards when both Plugins admit that division.
+A chain holding a Plugin that guards divisions thus guards every division.
+The second Plugin of a chain hears the question once the first Plugin admits the division.
+
+The Machine spells the divisor guard as instructions of the target.
+The Backend directs the guard, and the Plugin decides the presence of the guard.
+A Machine holding the instruction family of division spells the division step itself.
+The capabilities of the Machine name that family, as Section~\ref{sec:arch-capabilities} describes.
+A Plugin reads those capabilities in the Transform operation alone.
+The Admit Division operation thus decides the guard with zero knowledge of the Machine.
+
+\subsection{Operation Completion}\label{sec:pos-division-completion}
+
+Upon completion of the Admit Division operation, the Plugin posts an answer to the Backend.
+The answer indicates the status for the Admit Division operation.
+Figure~\ref{fig:pos-division-status} defines the Admit Division operation specific stop values.
+
+\begin{specvalues}{Admit Division \textendash{} Operation Specific Stop Values}[Description][52bp]\label{fig:pos-division-status}
+
+7 & \textbf{Division:} the divisor guard of the division stops the guest at a zero divisor.
+\tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+Bit 00 of the answer holds the admission of the division.
+Figure~\ref{fig:pos-division-answer} defines the answer of the Admit Division operation.
+
+\begin{specbits}{Admit Division \textendash{} Answer}\label{fig:pos-division-answer}
+
+00 & \textbf{Admitted:} if the Plugin sets this bit to `1', then the Backend lowers the division with zero divisor guards.
+If the Plugin clears this bit to `0', then the Backend lowers the division with a divisor guard.
+\tabularnewline\cline{1-2}
+
+\end{specbits}
+
+The default answer of the Plugin role holds `1' in the Admitted bit for every division.
+A borrowed Plugin answers as the lending Plugin, and a stored Plugin answers as the held Plugin.
+
+\section{Admit Free Turn operation}\label{sec:pos-turn}
+
+The Admit Free Turn operation requests the admission of a turn of a body at zero charge.
+The Backend issues the Admit Free Turn operation for each body the Backend opens.
+The Record parameter names the body, and a Plugin decides the charge body by body.
+A charged body carries the charge of the turn as steps the Backend adds to the body.
+A body at zero charge runs with zero such steps.
+
+The Fuel Plugin and the Cost Plugin answer this operation.
+The Fuel Plugin clears the Free Turn bit to `0' when the Metered setting holds `1'.
+The Cost Plugin answers the Free Turn setting of the Cost Plugin.
+Every other Plugin of Polytime keeps the default answer and grants a free turn.
+
+The Admit Free Turn operation uses the Record parameter.
+Every other operation specific field stays reserved.
+
+\begin{specbits}{Admit Free Turn \textendash{} Record Parameter}\label{fig:pos-turn-par}
+
+31:00 & \textbf{Record:} this field specifies the ordinal of the record taking the turn.
+Figure~\ref{fig:ds-st} defines the Record field.
+\tabularnewline\cline{1-2}
+
+\end{specbits}
+
+\subsection{Turn Charge requirements}\label{sec:pos-turn-requirements}
+
+If the Plugin clears the Free Turn bit to `0', then the Backend plants the charge of the turn.
+The charge spends a budget as the body retires steps.
+At the end of the budget, the charge stops the guest with the Free Turn stop value.
+The stop names the place of the step at the end of the budget.
+The Backend then issues the Stop operation with that stop.
+
+A chain grants a free turn when both Plugins grant the free turn.
+A chain holding a charging Plugin thus charges each body.
+Metering holds for the whole image, and each record a place names takes the charge.
+A charged body keeps a frame of the body, because opening the body into the caller drops the charge.
+The Charged Opening setting of the Fuel Plugin lets the charge of the caller stand for both bodies.
+
+The charge of the turn and the depth guard hold the two ends of a single turn.
+Section~\ref{sec:pos-fuel} describes the turn and the limits of the turn.
+The Admit Free Turn operation decides the charge, and the Machine spells the charge on the target.
+
+\subsection{Operation Completion}\label{sec:pos-turn-completion}
+
+Upon completion of the Admit Free Turn operation, the Plugin posts an answer to the Backend.
+The answer indicates the status for the Admit Free Turn operation.
+Figure~\ref{fig:pos-turn-status} defines the Admit Free Turn operation specific stop values.
+
+\begin{specvalues}{Admit Free Turn \textendash{} Operation Specific Stop Values}[Description][52bp]\label{fig:pos-turn-status}
+
+3 & \textbf{Free Turn:} the charge of the turn stops the body at the end of the budget.
+\tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+Bit 00 of the answer holds the charge of the turn.
+Figure~\ref{fig:pos-turn-answer} defines the answer of the Admit Free Turn operation.
+
+\begin{specbits}{Admit Free Turn \textendash{} Answer}\label{fig:pos-turn-answer}
+
+00 & \textbf{Free Turn:} if the Plugin sets this bit to `1', then the body runs at zero charge.
+If the Plugin clears this bit to `0', then the body runs charged for the turn.
+\tabularnewline\cline{1-2}
+
+\end{specbits}
+
+The default answer of the Plugin role holds `1' in the Free Turn bit for each body.
+A borrowed Plugin answers as the lending Plugin, and a stored Plugin answers as the held Plugin.
+
+\section{Admit Instruction operation}\label{sec:pos-instruction}
+
+The Admit Instruction operation requests the admission of an opcode in a body.
+The Backend issues the Admit Instruction operation for each step, ahead of the lowering of the step.
+The parameter holds a row of the opcode registry of PolyASM IR, and every row carries a name.
+A number naming zero rows stays outside the question.
+Each Plugin added to a chain narrows the set of admitted opcodes.
+
+The Cost Plugin answers this operation.
+The Cost Plugin charges the price of the cost class of the opcode, as Section~\ref{sec:pos-cost} describes.
+Every other Plugin of Polytime keeps the default answer and admits every opcode.
+A Plugin holding a set of opcodes for a target answers this operation from that set.
+
+The Admit Instruction operation uses the Opcode parameter.
+Every other operation specific field stays reserved.
+
+\begin{specbits}{Admit Instruction \textendash{} Opcode Parameter}\label{fig:pos-instruction-par}
+
+15:00 & \textbf{Opcode:} this field specifies the opcode of the step.
+Figure~\ref{fig:ds-sh} defines the Opcode field of a step.
+\tabularnewline\cline{1-2}
+
+\end{specbits}
+
+\subsection{Opcode Admission requirements}\label{sec:pos-instruction-requirements}
+
+If the Plugin clears the Admitted bit to `0', then the Backend stops the body at the step.
+The stop names the place of the step with the Opcode stop value.
+The Backend then issues the Stop operation with that stop.
+The stop names the opcode the Plugin stopped, together with the place of that opcode.
+A report built from the stop thus names the cause of the stop alone.
+
+A chain admits an opcode when both Plugins admit the opcode.
+The second Plugin of a chain hears the question once the first Plugin admits the opcode.
+A Plugin charging each opcode thus charges the opcodes the first Plugin admits.
+
+The question names a row of the registry, and a Plugin answers with the full row in hand.
+The operand layout of the row and the register banks of the row stay with the step.
+Section~\ref{sec:ds-ops} defines the operand layouts.
+A walk meeting a step outside every direction of the Backend stops with the Shape stop value.
+The Backend raises the Shape stop, and the Admit Instruction operation stays outside it.
+
+\subsection{Operation Completion}\label{sec:pos-instruction-completion}
+
+Upon completion of the Admit Instruction operation, the Plugin posts an answer to the Backend.
+The answer indicates the status for the Admit Instruction operation.
+Figure~\ref{fig:pos-instruction-status} defines the Admit Instruction operation specific stop values.
+
+\begin{specvalues}{Admit Instruction \textendash{} Operation Specific Stop Values}[Description][52bp]\label{fig:pos-instruction-status}
+
+1 & \textbf{Opcode:} the Plugin stops the body at the opcode of the step.
+\tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+Bit 00 of the answer holds the admission of the opcode.
+Figure~\ref{fig:pos-instruction-answer} defines the answer of the Admit Instruction operation.
+
+\begin{specbits}{Admit Instruction \textendash{} Answer}\label{fig:pos-instruction-answer}
+
+00 & \textbf{Admitted:} if the Plugin sets this bit to `1', then the Backend lowers the step.
+If the Plugin clears this bit to `0', then the Backend stops the body with the Opcode stop value.
+\tabularnewline\cline{1-2}
+
+\end{specbits}
+
+The default answer of the Plugin role holds `1' in the Admitted bit for every opcode.
+A borrowed Plugin answers as the lending Plugin, and a stored Plugin answers as the held Plugin.
+
+\section{Admit Record operation}\label{sec:pos-record}
+
+The Admit Record operation requests the admission of a body.
+The Backend issues the Admit Record operation once for each body, ahead of the first step.
+A Plugin watching a body learns the start of the body from this operation.
+The Settle operation reports the end of the same body.
+
+The Admission Plugin and the Cost Plugin answer this operation.
+The Admission Plugin stops each record the Placement gives to another target.
+The Cost Plugin starts the ledger of the body and charges the Entry Price.
+Every other Plugin of Polytime keeps the default answer and admits each body.
+
+The Admit Record operation uses the Record parameter.
+Every other operation specific field stays reserved.
+
+\begin{specbits}{Admit Record \textendash{} Record Parameter}\label{fig:pos-record-par}
+
+31:00 & \textbf{Record:} this field specifies the ordinal of the record the Backend lowers.
+Figure~\ref{fig:ds-st} defines the Record field.
+\tabularnewline\cline{1-2}
+
+\end{specbits}
+
+\subsection{Body Admission requirements}\label{sec:pos-record-requirements}
+
+If the Plugin clears the Admitted bit to `0', then the Backend stops the body ahead of the first step.
+The stop names the place of the first step of the body with the Record stop value.
+The Backend then issues the Stop operation with that stop.
+
+A chain admits a body when both Plugins admit the body.
+The second Plugin of a chain hears zero questions on a body the first Plugin stops.
+A Plugin watching a body thus watches the bodies the first Plugin admits.
+
+Each body opens with the Admit Record operation and closes with the Settle operation.
+The Backend issues the Settle operation for each admitted body, with every answer of the body in hand.
+A Plugin adding a figure over a body clears the figure in the Admit Record operation.
+The same Plugin acts on the figure in the Settle operation.
+
+On a stepping lane, the Admit Record operation decides each entry into a record.
+Section~\ref{sec:pos-admission} defines the stop of an entry on the lane.
+
+\subsection{Operation Completion}\label{sec:pos-record-completion}
+
+Upon completion of the Admit Record operation, the Plugin posts an answer to the Backend.
+The answer indicates the status for the Admit Record operation.
+Figure~\ref{fig:pos-record-status} defines the Admit Record operation specific stop values.
+
+\begin{specvalues}{Admit Record \textendash{} Operation Specific Stop Values}[Description][52bp]\label{fig:pos-record-status}
+
+0 & \textbf{Record:} the Plugin stops the body ahead of the first step.
+\tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+Bit 00 of the answer holds the admission of the body.
+Figure~\ref{fig:pos-record-answer} defines the answer of the Admit Record operation.
+
+\begin{specbits}{Admit Record \textendash{} Answer}\label{fig:pos-record-answer}
+
+00 & \textbf{Admitted:} if the Plugin sets this bit to `1', then the Backend lowers the body.
+If the Plugin clears this bit to `0', then the Backend stops the body with the Record stop value.
+\tabularnewline\cline{1-2}
+
+\end{specbits}
+
+The default answer of the Plugin role holds `1' in the Admitted bit for each body.
+A borrowed Plugin answers as the lending Plugin, and a stored Plugin answers as the held Plugin.
+
+\section{Admit Step operation}\label{sec:pos-step}
+
+The Admit Step operation requests the admission of another step of a run.
+A Backend of the stepping form issues the Admit Step operation ahead of each step of a run.
+A ceiling on a run belongs to a Plugin alone, because the length of a run forms a policy of that run.
+A Machine states the work of the Machine, and a Backend states the form of that work.
+The default answer admits every step.
+A composition with zero Plugins thus pays zero comparisons for a ceiling.
+
+The Fuel Plugin answers this operation.
+The Fuel Plugin admits each count below the Turn Step Limit setting.
+Every other Plugin of Polytime keeps the default answer and admits every step.
+A turn bounding the steps of a run alone names the Turn Step Limit setting.
+Every other setting of that turn keeps the default value.
+
+The Admit Step operation uses the Taken parameter.
+Every other operation specific field stays reserved.
+
+\begin{specbits}{Admit Step \textendash{} Taken Parameter}\label{fig:pos-step-par}
+
+63:00 & \textbf{Taken:} this field specifies the count of steps the run holds.
+\tabularnewline\cline{1-2}
+
+\end{specbits}
+
+\subsection{Run Length requirements}\label{sec:pos-step-requirements}
+
+If the Plugin clears the Admitted bit to `0', then the Backend stops the run ahead of the next step.
+The stop names the place of the next step with the Steps stop value.
+The Backend then issues the Stop operation with that stop.
+
+A chain admits another step when both Plugins admit the step.
+The ceiling of a chain thus equals the smaller ceiling of the two Plugins.
+A body repeating a backward jump reaches the ceiling and stops there.
+
+The Interpret Backend steps each body through the environment of a Machine.
+That Backend issues the Admit Step operation with the count of steps of the whole run.
+A Backend of a compiling form directs the charge of the turn through the Admit Free Turn operation.
+Section~\ref{ch:backend-operation-set} defines the forms of the Backends.
+A Backend states the form of a run, and the ceiling of the run stays with the Plugin.
+
+\subsection{Operation Completion}\label{sec:pos-step-completion}
+
+Upon completion of the Admit Step operation, the Plugin posts an answer to the Backend.
+The answer indicates the status for the Admit Step operation.
+Figure~\ref{fig:pos-step-status} defines the Admit Step operation specific stop values.
+
+\begin{specvalues}{Admit Step \textendash{} Operation Specific Stop Values}[Description][52bp]\label{fig:pos-step-status}
+
+5 & \textbf{Steps:} the Plugin stops the run ahead of another step.
+\tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+Bit 00 of the answer holds the admission of the next step.
+Figure~\ref{fig:pos-step-answer} defines the answer of the Admit Step operation.
+
+\begin{specbits}{Admit Step \textendash{} Answer}\label{fig:pos-step-answer}
+
+00 & \textbf{Admitted:} if the Plugin sets this bit to `1', then the run takes another step.
+If the Plugin clears this bit to `0', then the Backend stops the run with the Steps stop value.
+\tabularnewline\cline{1-2}
+
+\end{specbits}
+
+The default answer of the Plugin role holds `1' in the Admitted bit for every count.
+A borrowed Plugin answers as the lending Plugin, and a stored Plugin answers as the held Plugin.
+
+\section{Admit Write operation}\label{sec:pos-write}
+
+The Admit Write operation requests the admission of a store with zero write guards.
+A plain store, a counted run the step writes, and an atomic step each write guest memory.
+The Backend issues the Admit Write operation for each such access step.
+A copy destination arrives as a Run stretch, and the copy meets this operation as each store does.
+Two separate operations let a Plugin admit reads and guard writes over the same cells.
+A write guard compares the cell of the store with the writable windows of the Plugin at run time.
+
+The Bounds Plugin and the Cost Plugin answer this operation.
+The Bounds Plugin admits each fixed store off the read span of Section~\ref{sec:pos-bounds}.
+The Cost Plugin charges the Write Price on top of the bytes of the store.
+Every other Plugin of Polytime keeps the default answer and admits every store.
+
+The Admit Write operation uses the Access parameter of Figure~\ref{fig:pos-access-par}.
+Every other operation specific field stays reserved.
+
+\subsection{Store Admission requirements}\label{sec:pos-write-requirements}
+
+If the Plugin clears the Admitted bit to `0', then the Backend plants a write guard at the store.
+At run time, the write guard stops the guest at a cell outside the writable windows.
+The stop names the place of the store with the Write stop value.
+The Backend then issues the Stop operation with that stop.
+
+An atomic step meets the Admit Access operation first, then the Admit Write operation.
+The atomic step lowers with zero guards when both operations admit the step.
+A Plugin thus stops an atomic step on a cell whose plain read and plain store the Plugin admits.
+The Atomic Operation field names the atomic operation for that answer.
+
+A chain admits a store when both Plugins admit the store.
+The second Plugin of a chain hears the question once the first Plugin admits the store.
+A Plugin admitting a Run stretch admits a run of every length.
+A Plugin holding a read span clears the Admitted bit to `0' for each Run stretch.
+The Backend then plants the guard into the body, and the guard holds for every register value.
+
+\subsection{Operation Completion}\label{sec:pos-write-completion}
+
+Upon completion of the Admit Write operation, the Plugin posts an answer to the Backend.
+The answer indicates the status for the Admit Write operation.
+Figure~\ref{fig:pos-write-status} defines the Admit Write operation specific stop values.
+
+\begin{specvalues}{Admit Write \textendash{} Operation Specific Stop Values}[Description][52bp]\label{fig:pos-write-status}
+
+6 & \textbf{Write:} the write guard of the store stops the guest at a cell outside the writable windows.
+\tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+Bit 00 of the answer holds the admission of the store.
+Figure~\ref{fig:pos-write-answer} defines the answer of the Admit Write operation.
+
+\begin{specbits}{Admit Write \textendash{} Answer}\label{fig:pos-write-answer}
+
+00 & \textbf{Admitted:} if the Plugin sets this bit to `1', then the Backend lowers the store with zero write guards.
+If the Plugin clears this bit to `0', then the Backend lowers the store with a write guard.
+\tabularnewline\cline{1-2}
+
+\end{specbits}
+
+The default answer of the Plugin role holds `1' in the Admitted bit for each store.
+A borrowed Plugin answers as the lending Plugin, and a stored Plugin answers as the held Plugin.
+
+\section{Establish operation}\label{sec:pos-establish}
+
+The Establish operation requests the attributes the Plugin establishes for a record.
+The Plugin reads the steps of the record to establish each attribute.
+An image names the conditions each record requests.
+The producer of the image writes those request bits, and every holder of the image file rewrites them.
+The request orders the search of the Placement, and the answer of this operation decides the Machine.
+The Placement relies on the answer of the Establish operation alone.
+
+The Placement issues the Establish operation where the Placement places a record.
+That operation runs outside the lowering of the record.
+A Plugin reading zero records establishes zero attributes.
+
+The Establish operation uses the Record parameter.
+Every other operation specific field stays reserved.
+
+\begin{specbits}{Establish \textendash{} Record Parameter}\label{fig:pos-establish-par}
+
+31:00 & \textbf{Record:} this field specifies the ordinal of the record the Placement places.
+Figure~\ref{fig:ds-st} defines the Record field.
+\tabularnewline\cline{1-2}
+
+\end{specbits}
+
+\subsection{Attribute requirements}\label{sec:pos-establish-requirements}
+
+A Plugin answers this operation from the walk of the Transform operation.
+The Transform operation hands the whole program to the Plugin, and the walk reads each record there.
+The Plugin keeps the answer of the walk for each record.
+The Establish operation then reads that answer with zero walks.
+
+A composition with zero Plugins establishes zero attributes.
+Each Machine demanding a condition then takes zero records.
+Each record of such a composition runs on the default Machine.
+The Plugin chain of a composition thus decides the records each Machine takes.
+
+The Loops Plugin answers this operation with the Bounded Loops attribute.
+Section~\ref{sec:pos-loops} defines that attribute.
+Every other Plugin of Polytime keeps the default answer and establishes zero attributes.
+A Machine demanding a condition names the Plugin role establishing that condition.
+Through the Require operation, the Runtime meets that role with the chain.
+
+\subsection{Operation Completion}\label{sec:pos-establish-completion}
+
+Upon completion of the Establish operation, the Plugin posts an answer to the Placement.
+The answer indicates the attributes the Plugin establishes for the record.
+Figure~\ref{fig:pos-establish-answer} defines the answer of the Establish operation.
+
+\begin{specbits}{Establish \textendash{} Answer}\label{fig:pos-establish-answer}
+
+07:00 & \textbf{Established Attributes:} this field indicates the attributes the Plugin establishes for the record.
+Each bit carries the meaning Figure~\ref{fig:ds-rp} defines for the same bit of a request.
+Each bit cleared to `0' adds zero attributes.
+\tabularnewline\cline{1-2}
+
+\end{specbits}
+
+The default answer of the Plugin role holds zero attribute bits.
+A chain answers the union of the attributes of both Plugins.
+Each admission of a chain composes as a conjunction.
+Each attribute of a chain composes as a union.
+An attribute the first Plugin establishes holds beside a second Plugin reading other properties.
+A borrowed Plugin answers as the lending Plugin, and a stored Plugin answers as the held Plugin.
+The Establish operation carries zero operation specific stop values.
+
+\section{Role operation}\label{sec:pos-role}
+
+The Role operation requests the role of the Plugin.
+Each stop names the Plugin through the answer of this operation.
+Each Machine names the roles the emission of the Machine stands on with the same values.
+Every Plugin answers the Role operation, and the role interface holds zero default answers for it.
+A role names a question the Machine asks of the chain, and a Machine names zero implementations.
+Two implementations of the same role thus answer the same need of a Machine.
+
+The Runtime issues the Role operation to print the bound Plugin and to name a Plugin in a stop.
+A report printing the bound Plugin prints the answer of this operation.
+A log line naming the bound Plugin carries the same answer.
+The Visit operation reports every role of a chain, and the Role operation reports a single role.
+
+All operation specific fields stay reserved.
+
+\subsection{Role requirements}\label{sec:pos-role-requirements}
+
+A chain answers the role of the first Plugin.
+A chain reads as a single Plugin to every printer of the name.
+The Visit operation reports each Plugin of a chain for a reader of every role.
+
+The identity Plugin answers the Identity role.
+A printed chain thus names the identity as a Plugin of the chain.
+The Admission Plugin answers the Identity role as well.
+The Admission Plugin rewrites zero steps and charges zero turns.
+
+Each Machine names the roles the emission of the Machine stands on.
+The values of those roles match the values of Figure~\ref{fig:pos-role-values}.
+Before a call meets a Machine, the Runtime meets those roles with the chain.
+A role outside the chain stops the call, and the stop names that role.
+Section~\ref{sec:pos-chaining} defines that stop.
+
+\subsection{Operation Completion}\label{sec:pos-role-completion}
+
+Upon completion of the Role operation, the Plugin posts an answer to the Runtime.
+The answer indicates the role of the Plugin as Figure~\ref{fig:pos-role-values} defines.
+
+\begin{specvalues}{Role \textendash{} Role Values}[Definition][52bp]\label{fig:pos-role-values}
+
+0 & \textbf{Bounds:} the Plugin establishes that each access step of a body lands within a window of the body.
+\tabularnewline\cline{1-2}
+
+1 & \textbf{Cost:} the Plugin counts the cost of a body in the currency the asking Machine names.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Fuel:} the Plugin spends a budget as a body retires steps.
+The Plugin stops the body at the end of the budget.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Loops:} the Plugin establishes that every loop of a body ends.
+\tabularnewline\cline{1-2}
+
+4 & \textbf{Identity:} the Plugin of a chain of zero Plugins.
+\tabularnewline\cline{1-2}
+
+All Others & Reserved
+\tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+The answer holds the same value for every Role operation of a Plugin.
+A borrowed Plugin answers the role of the lending Plugin.
+A stored Plugin answers the role of the held Plugin.
+The Role operation carries zero operation specific stop values.
+
+\section{Settle operation}\label{sec:pos-settle}
+
+The Settle operation reports the end of the lowering of a body to the Plugin.
+The Backend issues the Settle operation once for each body, after the last step of the body.
+The Backend issues it for each admitted body, with the answers of every place of the body in hand.
+A Plugin adding a figure over the body acts on that figure in this operation.
+Such a Plugin holds the figure in a cell the shared Plugin writes.
+Every guard operation reads the Plugin as shared, and the cell carries the figure across places.
+
+The Plugins of Polytime keep the default answer of this operation.
+The Bounds Plugin and the Fuel Plugin answer each place alone and hold zero figures.
+The Cost Plugin stops a body at the place the ledger exceeds the Budget.
+A Plugin acting on a figure at the end of a body answers this operation.
+
+The Settle operation uses the Record parameter.
+Every other operation specific field stays reserved.
+
+\begin{specbits}{Settle \textendash{} Record Parameter}\label{fig:pos-settle-par}
+
+31:00 & \textbf{Record:} this field specifies the ordinal of the record the Backend lowers.
+Figure~\ref{fig:ds-st} defines the Record field.
+\tabularnewline\cline{1-2}
+
+\end{specbits}
+
+\subsection{Body Close requirements}\label{sec:pos-settle-requirements}
+
+If the Plugin answers a stop, then the Backend stops the lowered body after the last step.
+The stop names the place of the last step of the body with the Settled stop value.
+The Backend then issues the Stop operation with that stop.
+
+The Settle operation reports an event, and the answer carries the cause of a stop.
+A single bit carries zero causes, and the Settle operation thus answers a status.
+A chain reports the end to both Plugins in chain order, and the first stop ends the chain.
+The second Plugin of a chain hears the end once the first Plugin answers Success.
+
+Each body opens with the Admit Record operation and closes with the Settle operation.
+A figure the Plugin adds up over the body covers the places the body reaches.
+A stop ends the chain and ends the run, and a figure thus covers the places of the run.
+The Backend issues the Settle operation before the Close operation of the Machine.
+Section~\ref{sec:arch-record-shutdown} describes the close of a record.
+
+\subsection{Operation Completion}\label{sec:pos-settle-completion}
+
+Upon completion of the Settle operation, the Plugin posts an answer to the Backend.
+The answer indicates the status for the Settle operation.
+Figure~\ref{fig:pos-settle-status} defines the Settle operation specific stop values.
+
+\begin{specvalues}{Settle \textendash{} Operation Specific Stop Values}[Description][52bp]\label{fig:pos-settle-status}
+
+8 & \textbf{Settled:} the Plugin stops the lowered body after the last step.
+\tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+Figure~\ref{fig:pos-settle-answer} defines the answer of the Settle operation.
+
+\begin{specvalues}{Settle \textendash{} Answer}[Definition][52bp]\label{fig:pos-settle-answer}
+
+0 & \textbf{Success:} the Plugin admits the lowered body.
+\tabularnewline\cline{1-2}
+
+1 & \textbf{Stop:} the Plugin stops the lowered body with the Settled stop value.
+The answer carries the cause of the stop.
+\tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+The default answer of the Plugin role admits each lowered body.
+A Plugin keeping the default answer reaches the Close operation of the Machine with zero stops.
+The Backend then writes the body and answers the length of the body in bytes.
+A borrowed Plugin answers as the lending Plugin, and a stored Plugin answers as the held Plugin.
+
+\section{Stop operation}\label{sec:pos-stop}
+
+The Stop operation reports a stop at a place to the Plugin.
+The stop arrives whole, with the stop value and the place of the asking step.
+A single parameter holds both halves, and the Plugin reads each half by name.
+Each Plugin of a chain hears the stop in chain order.
+The Plugin owning the question of the stop answers the stop with an error.
+Every other Plugin answers Success.
+
+The stop values stay within Polytime and stay hidden from every guest.
+A guest reads the fault codes of the Machine, and a fault code folds the access guards together.
+Section~\ref{ch:error-reporting-and-recovery} defines the fault codes of a guest.
+
+The Stop operation uses the Stop parameter.
+Every other operation specific field stays reserved.
+
+\begin{spectable}{Stop \textendash{} Stop Parameter}{|C{35.4bp}|D{411.08bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:pos-stop-par}
+
+1 & \textbf{Record:} this field specifies the ordinal of the record holding the asking place.
+Figure~\ref{fig:ds-st} defines the Record field.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Program Counter:} this field specifies the place of the asking step within the program.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Stop Value:} this field specifies the question the stop answers.
+Figure~\ref{fig:pos-stop-values} defines each stop value.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsection{Stop Value requirements}\label{sec:pos-stop-requirements}
+
+Figure~\ref{fig:pos-stop-values} defines each stop value.
+Each value names the question a guard answered with a stop.
+A stop names the question and the place, and the Plugin reads both by name.
+
+\begin{specvalues}{Stop \textendash{} Stop Values}[Description][52bp]\label{fig:pos-stop-values}
+
+0 & \textbf{Record:} the Admit Record operation stops the body.
+\tabularnewline\cline{1-2}
+
+1 & \textbf{Opcode:} the Admit Instruction operation stops an opcode of the body.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Access:} a bound guard stops a read.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Free Turn:} the charge of the turn stops the body.
+\tabularnewline\cline{1-2}
+
+4 & \textbf{Depth:} a depth guard stops a call.
+\tabularnewline\cline{1-2}
+
+5 & \textbf{Steps:} the Admit Step operation stops another step of a run.
+\tabularnewline\cline{1-2}
+
+6 & \textbf{Write:} a write guard stops a store.
+\tabularnewline\cline{1-2}
+
+7 & \textbf{Division:} a divisor guard stops a division.
+\tabularnewline\cline{1-2}
+
+8 & \textbf{Settled:} the Settle operation stops the lowered body.
+\tabularnewline\cline{1-2}
+
+9 & \textbf{Shape:} the walk of the Backend holds zero directions for the spelling of the step.
+\tabularnewline\cline{1-2}
+
+10 & \textbf{File:} the step names a register index beyond the register file of the Machine.
+\tabularnewline\cline{1-2}
+
+All Others & Reserved
+\tabularnewline\cline{1-2}
+
+\specnotes{2}{\item The walk of the Backend raises the values 9 and 10.
+The Stop operation carries those values to the Plugin, because a stop names the place.}
+\end{specvalues}
+
+A report built from the stop names the step the stop happened at.
+A report built from the opcodes of a stopped record names every opcode of the record.
+The stop value and the program counter thus carry the cause, and the record list carries zero causes.
+The stop values of the access guards stay apart, because each value names the guard that stopped.
+
+\subsection{Operation Completion}\label{sec:pos-stop-completion}
+
+Upon completion of the Stop operation, the Plugin posts an answer to the Backend.
+The answer indicates the status for the Stop operation as Figure~\ref{fig:pos-stop-answer} defines.
+
+\begin{specvalues}{Stop \textendash{} Answer}[Definition][52bp]\label{fig:pos-stop-answer}
+
+0 & \textbf{Success:} the stop names a question of another Plugin.
+\tabularnewline\cline{1-2}
+
+1 & \textbf{Error:} the stop names a question of this Plugin.
+The error names the Plugin, the stop value, the record, and the program counter.
+\tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+The default answer of the Plugin role holds Success for every stop.
+A chain reports the stop to both Plugins in chain order, and the first error ends the chain.
+Each Plugin of a chain hears the stop, because each Plugin answers the questions of that Plugin alone.
+The Plugin owning the question names that Plugin in the error.
+The Bounds Plugin answers an error for the Access stop value and for the Write stop value.
+The Fuel Plugin answers an error for the Free Turn stop value, the Depth stop value, and the Steps stop value.
+The Cost Plugin answers an error with the first cause of the stopped body.
+A borrowed Plugin answers as the lending Plugin, and a stored Plugin answers as the held Plugin.
+
+\section{Transform operation}\label{sec:pos-transform}
+
+The Transform operation rewrites the PolyASM IR of a program in place.
+The Runtime issues the Transform operation once, before the Backend lowers the first body.
+Every role after the Plugin reads the program the Transform operation answers.
+The PolyASM IR from the Frontend stays upstream of the Transform operation.
+A rewrite edits the program where the program stands, with zero copies of the program.
+A Plugin with zero rewrites keeps the default answer and costs zero work.
+
+The capabilities of the Machine reach the Plugin through this operation alone.
+A rewrite spelling an instruction outside the instruction set of the Machine stops at that rewrite.
+The capabilities name that instruction set.
+
+The Transform operation uses the Program parameter and the Capabilities parameter.
+Every other operation specific field stays reserved.
+
+\begin{spectable}{Transform \textendash{} Parameters}{|C{35.4bp}|D{411.08bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:pos-transform-par}
+
+1 & \textbf{Program:} this field specifies the PolyASM IR of the program, held for a rewrite in place.
+Figure~\ref{fig:ds-pp} defines the parts of a program.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Capabilities:} this field specifies the capabilities of the Machine taking the program.
+Section~\ref{sec:arch-capabilities} describes the capabilities.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsection{Rewrite requirements}\label{sec:pos-transform-requirements}
+
+A Plugin adding work stages each insertion and commits the staged insertions together.
+Staging keeps every index of the walk and every transfer target of the program in place.
+The representation of the program repairs the transfer targets at the commit.
+The Frontend chooses that representation, and the representation alone knows the spelling of a target.
+
+In this operation, a Plugin establishes the attributes of each record from the whole program.
+The Plugin keeps those attributes, and the Establish operation answers them.
+Each guard operation covers a single place, and the Transform operation covers the complete program.
+
+A Plugin reaches the program through the program interface of PolyASM IR alone.
+The Plugin names zero Frontends and zero Backends.
+The program interface carries every step, every record, and every staged insertion.
+A Plugin thus rewrites the program of every Frontend with a single implementation.
+Emission belongs to the Backend and to the Machine, and a Plugin names zero Machines.
+
+\subsection{Operation Completion}\label{sec:pos-transform-completion}
+
+Upon completion of the Transform operation, the Plugin posts an answer to the Runtime.
+The answer indicates the status for the Transform operation as Figure~\ref{fig:pos-transform-answer} defines.
+
+\begin{specvalues}{Transform \textendash{} Answer}[Definition][52bp]\label{fig:pos-transform-answer}
+
+0 & \textbf{Success:} every operation after the Transform operation reads the rewritten PolyASM IR\@.
+\tabularnewline\cline{1-2}
+
+1 & \textbf{Error:} the compilation stops before the Backend lowers the first body.
+\tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+An error of the Transform operation differs from a stop.
+A stop names a place within a lowered body, and the Transform operation precedes every lowered body.
+A chain rewrites in chain order, and the second Plugin rewrites the answer of the first Plugin.
+An error of the first Plugin ends the chain before the second Plugin rewrites.
+The program then holds the edits of the first Plugin, and every role after the Plugin reads zero steps of it.
+The Runtime hands the error to the caller.
+The default answer of the Plugin role holds Success and keeps the program as the Frontend answers it.
+A borrowed Plugin answers as the lending Plugin, and a stored Plugin answers as the held Plugin.
+
+\section{Visit operation}\label{sec:pos-visit}
+
+The Visit operation returns the role of every Plugin of a chain to a visitor the caller names.
+The visitor receives a role for each Plugin of the chain, in chain order.
+A chain nests pairs of Plugins, and the visit walks the nesting with zero allocation.
+The caller reads every role with zero knowledge of the depth of the chain.
+Ahead of a call meeting a Machine, the Runtime matches these roles with the roles the Machine names.
+Section~\ref{sec:pos-chaining} defines the stop of a call with a role outside the chain.
+
+For each call meeting a Machine, the Runtime issues the Visit operation through the Require operation.
+The Role operation reports the first Plugin alone, and the Visit operation reports every Plugin.
+Each role a Machine names thus meets the Visit operation.
+
+The Visit operation uses the Visitor parameter.
+Every other operation specific field stays reserved.
+
+\begin{spectable}{Visit \textendash{} Visitor Parameter}{|C{35.4bp}|D{411.08bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:pos-visit-par}
+
+1 & \textbf{Visitor:} this field specifies the receiver of each role, in chain order.
+The visitor receives each role as a value of Figure~\ref{fig:pos-role-values}.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsection{Visit requirements}\label{sec:pos-visit-requirements}
+
+The default answer of the Plugin role visits the role of the Plugin alone.
+A chain visits the roles of the first Plugin ahead of the roles of the second Plugin.
+A chain holding a chain as a member visits the roles of that member in the same order.
+The visitor thus receives the roles in the order the caller names the Plugins.
+
+The identity Plugin visits zero roles, because the identity Plugin adds zero Plugins to a chain.
+A Machine naming a role thus stops a chain built from zero Plugins.
+The Role operation of the identity Plugin answers the Identity role for a printed name.
+The Visit operation of the identity Plugin visits zero roles for the Require operation.
+
+A borrowed Plugin forwards the visit to the Plugin it holds.
+A stored Plugin forwards the visit to the Plugin it holds as well.
+A chain behind a borrow thus visits every role of the chain.
+
+\subsection{Operation Completion}\label{sec:pos-visit-completion}
+
+Upon completion of the Visit operation, the visitor holds the role of every Plugin of the chain.
+The roles stand in chain order.
+The Visit operation answers zero values beyond the visit.
+The Visit operation carries zero operation specific stop values.
+
+Upon the visit, the Require operation reads the roles the visitor holds.
+If the chain holds every role the Machine names, then the Require operation completes.
+If the chain holds zero Plugins of a named role, then the Require operation stops.
+The stop names that role, together with the instruction set of the Machine.
+Section~\ref{sec:arch-processing} describes the Require operation.
+Every call meeting a Machine meets the roles of that Machine with the chain once.
+A Machine naming zero roles meets every chain, the chain of zero Plugins included.
+The caller chains the Plugins each Machine names before the caller composes the Runtime.
+Section~\ref{sec:arch-composition-initialization} describes that step.
+The visit itself writes zero bytes and leaves the program as the program stands.
+
+\section{Plugin Extended Capabilities}\label{sec:pos-extended}
+
+This section describes the Plugins of Polytime as optional extended capabilities.
+Each section from Section~\ref{sec:pos-admission} to Section~\ref{sec:pos-loops} describes a single Plugin.
+Section~\ref{sec:pos-chaining} describes the chaining of Plugins.
+
+Figure~\ref{fig:pos-kinds} shows the five Plugins of Polytime.
+Each Plugin stands as a separate component, with the implementation of the Plugin role.
+The Runtime binds each Plugin, alone or in a chain, as the Plugin of a composition.
+
+\def\posdrawkinds{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0,0) rectangle (468,89.09);
+  \begin{scope}[nodes={anchor=base, inner sep=0pt, font=\specnarrowfont\fontsize{11bp}{13.2bp}\selectfont}]
+    \node at (222.10,12.95) {Plugin};
+    \node at (42.10,86.05) {Admission Plugin};
+    \node at (132.10,86.05) {Bounds Plugin};
+    \node at (222.10,86.05) {Cost Plugin};
+    \node at (312.10,86.05) {Fuel Plugin};
+    \node at (402.10,86.05) {Loops Plugin};
+  \end{scope}
+  \begin{scope}[spectree, line width=2.2bp, line cap=round]
+    \draw (222.10,23.75) -- (222.10,68.75);
+    \draw (210.60,23.75) -- (45.90,68.75);
+    \draw (216.40,23.75) -- (134.00,68.75);
+    \draw (227.80,23.75) -- (310.20,68.75);
+    \draw (235.80,23.75) -- (398.30,68.75);
+  \end{scope}
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Plugins of Polytime\label{fig:pos-kinds}}
+\posdrawkinds%
+\end{specdrawing}
+
+Figure~\ref{fig:pos-kind-operations} lists the operations each Plugin answers.
+Every other operation of a Plugin answers the default of the Plugin role.
+
+\begin{spectable}{Plugin Extended Capabilities \textendash{} Answered Operations}{|L{110bp}|D{271.44bp}|C{44.08bp}|}{\spechd{Operation} & \spechd{Plugins Answering} & \spechd{Reference}}\label{fig:pos-kind-operations}
+
+Admit Access & The Bounds Plugin and the Cost Plugin. &\ref{sec:pos-access}\tabularnewline\cline{1-3}
+
+Admit Depth & The Cost Plugin and the Fuel Plugin. &\ref{sec:pos-depth}\tabularnewline\cline{1-3}
+
+Admit Division & The Cost Plugin. &\ref{sec:pos-division}\tabularnewline\cline{1-3}
+
+Admit Free Turn & The Cost Plugin and the Fuel Plugin. &\ref{sec:pos-turn}\tabularnewline\cline{1-3}
+
+Admit Instruction & The Cost Plugin. &\ref{sec:pos-instruction}\tabularnewline\cline{1-3}
+
+Admit Record & The Admission Plugin and the Cost Plugin. &\ref{sec:pos-record}\tabularnewline\cline{1-3}
+
+Admit Step & The Fuel Plugin. &\ref{sec:pos-step}\tabularnewline\cline{1-3}
+
+Admit Write & The Bounds Plugin and the Cost Plugin. &\ref{sec:pos-write}\tabularnewline\cline{1-3}
+
+Establish & The Loops Plugin. &\ref{sec:pos-establish}\tabularnewline\cline{1-3}
+
+Role & Every Plugin. &\ref{sec:pos-role}\tabularnewline\cline{1-3}
+
+Settle & The default answer for every Plugin. &\ref{sec:pos-settle}\tabularnewline\cline{1-3}
+
+Stop & The Bounds Plugin, the Cost Plugin, and the Fuel Plugin. &\ref{sec:pos-stop}\tabularnewline\cline{1-3}
+
+Transform & The Loops Plugin. &\ref{sec:pos-transform}\tabularnewline\cline{1-3}
+
+Visit & The default answer for every Plugin. &\ref{sec:pos-visit}\tabularnewline\cline{1-3}
+
+\end{spectable}
+
+\subsection{Admission}\label{sec:pos-admission}
+
+The Admission capability stops the entry of records a lane of the Runtime gives to another target.
+The Admission Plugin stands as a separate component with the implementation of the Plugin role.
+The Runtime binds the Admission Plugin as the Plugin of a lane.
+Within this capability, the Admission Plugin names records with the following scopes:
+
+\begin{posbullets}
+\item Records a lane steps, named by the record ordinal.
+\item Records holding a call step that names an accelerator outside the lane.
+\item Functions a PolyASM image presents to the Runtime through the export marker.
+\end{posbullets}
+
+The Records Held Elsewhere setting specifies the records the Admission Plugin stops.
+Figure~\ref{fig:pos-admission-settings} defines that setting.
+The Placement answer specifies those records, and the caller hands the answer to the setting.
+
+\begin{spectable}{Admission \textendash{} Settings}{|L{100bp}|D{346.48bp}|}{\spechd{Setting} & \spechd{Description}}\label{fig:pos-admission-settings}
+
+Records Held Elsewhere & The ordinals of the records the Placement gives to another target.
+The Admit Record operation stops each record of the set at entry.
+The default holds zero records.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsubsection{Lane Admission}\label{sec:pos-admission-lane}
+
+The stop applies to every entry into a record of the set on the lane.
+The stop of the entry of a record persists until either of these events:
+
+\begin{posletters}
+\item The Runtime holding the Admission Plugin ends.
+\item A Role Level Reset binds another Plugin, as Section~\ref{sec:arch-role-reset} describes.
+\end{posletters}
+
+If the lane enters a record of the set, then the Admit Record operation stops that entry.
+The Backend then stops the body with the Record stop value.
+The stop or the admission of an entry follows the Machine entering the record.
+For example, a record stops on the lane, and the same record runs on the Machine the Placement names.
+
+The caller asks the Placement once for each record through the Machine For operation.
+Section~\ref{ch:placement-operation-set} defines that operation.
+The returned set holds the ordinals of these records:
+
+\begin{posletters}
+\item Records the Placement places on a Machine outside the lane.
+\item Records whose request or call step names an accelerator outside the lane.
+\end{posletters}
+
+The setup code of a module thus runs on the lane.
+A marked call stays on the path of the named target.
+A set of zero records admits every record, and a work module runs under that set.
+A Plugin holding the Admission capability answers the Admit Record operation.
+The same Plugin reports the Identity role through the Role operation.
+
+\subsubsection{Offload Request Admission}\label{sec:pos-admission-offload}
+
+The Runtime holds every offload request as an adversarial request.
+If a call step carries an offload hint, then the Runtime takes these steps:
+
+\begin{steps}
+\item The Runtime establishes the portability of the marked function to the requested target.
+\item The Runtime holds that portability as an adversarial question ahead of the device compilation.
+\item Upon that portability, the compiler of Polytime compiles the marked function for the target.
+\item The Runtime holds the device results to the reference within the numeric formats of the device.
+\end{steps}
+
+At the end of these steps, the marked function runs on the requested target.
+The Neural Processing Unit Machine takes a marked function through these steps, as each target does.
+The request of the image orders the search, and the established portability decides the target.
+A marked function with zero established portability stays on the default Machine.
+
+A PolyASM image presents each function to the Runtime through the export marker alone.
+The Runtime holds that rule at compile time and at run time alike.
+A function name outside the export marker reaches zero entries of the Runtime.
+The Admission capability thus covers the functions of an image and the records of a lane.
+
+\subsection{Bounds}\label{sec:pos-bounds}
+
+The Bounds Plugin carries this optional configurable Plugin capability.
+It enables the caller to control the bound guards of each access step.
+It also enables the caller to determine the windows a guest addresses.
+The Bounds Plugin answers role value 0 through the Role operation.
+
+Figure~\ref{fig:pos-bounds-windows} defines the windows the Bounds Plugin holds.
+Every window persists across each body of a Runtime.
+
+\begin{spectable}{Bounds \textendash{} Windows}{|C{30bp}|L{80bp}|D{164.08bp}|L{70bp}|L{70bp}|}{\spechd{O/M\posnoteone} & \spechd{Window} & \spechd{Definition} & \spechd{Start} & \spechd{Length}}\label{fig:pos-bounds-windows}
+
+M & Linear Window & The heap of the image, from guest address 0. & Guest address 0. & The Linear Bytes setting.
+\tabularnewline\cline{1-5}
+
+M & Stack Window & The private stack at the top of the guest space. & The Stack Base setting. & The Stack Bytes setting.
+\tabularnewline\cline{1-5}
+
+O & Read Span & The constant data at the foot of the linear window.
+Loads read the span, and stores stay off the span. & Guest address 0. & The Read Span Bytes setting.
+\tabularnewline\cline{1-5}
+
+\specnotes{5}{\item O/M definition: O = Optional, M = Required.}
+\end{spectable}
+
+With zero stack lent to a run, the Stack Base sits at the top of the guest space.
+The Stack Bytes setting then holds 0, and each stack access step takes a bound guard.
+
+\subsubsection{Bounds Theory of Operation}\label{sec:pos-bounds-theory}
+
+The Bounds Plugin performs these actions:
+
+\begin{posbullets}
+\item The Plugin reports role value 0 through the Role operation.
+\item For a fixed access step within a window, the Plugin answers `1' to the Admit Access operation.
+\item Each other access step takes `0' from the Plugin in the Admit Access operation.
+\item For a fixed store off the read span, the Plugin answers `1' to the Admit Write operation.
+\item Each other store takes `0' from the Plugin in the Admit Write operation.
+\item The Plugin answers the Stop operation with an error for the Access stop value.
+\item The Plugin answers the Write stop value with an error as well.
+\end{posbullets}
+
+If the Guarded setting holds `0', then the Plugin admits every access step with zero bound guards.
+A cleared Admitted bit marks the access step for a bound guard, and the body stays admitted.
+The Backend plants the bound guard at each displaced access step and the span guard at each store.
+For a Runtime with the Bounds Plugin in the chain, the windows hold for every Backend of that Runtime.
+The Bounds Plugin adds zero figures over a body and keeps the default answer of the Settle operation.
+
+\subsubsection{Bounds Access Interactions}\label{sec:pos-bounds-access}
+
+The access steps of Figure~\ref{fig:pos-bounds-bare} lower with zero bound guards within a window.
+
+\begin{spectable}{Access Steps Lowered with Zero Bound Guards}{|L{217.84bp}|L{217.84bp}|}{\spechd{Admit Access} & \spechd{Admit Write}}\label{fig:pos-bounds-bare}
+
+A fixed load within the linear window. & A fixed store off the read span.
+\tabularnewline\cline{1-2}
+
+A fixed load within the stack window. & A fixed atomic step off the read span\posnoteone.
+\tabularnewline\cline{1-2}
+
+A fixed atomic step within a window\posnoteone. &
+\tabularnewline\cline{1-2}
+
+\specnotes{2}{\item An atomic step meets both operations, and both Admitted bits hold `1' for zero guards.
+\item The width of each access step equals a power of two up to the Widest Guarded Access setting.}
+\end{spectable}
+
+An access step outside Figure~\ref{fig:pos-bounds-bare} takes a bound guard under these conditions:
+
+\begin{posletters}
+\item The access step names a cell reaching beyond the linear window and beyond the stack window.
+\item The access step names a counted run, whose byte count arrives in the count register.
+\item The width of the access step exceeds the Widest Guarded Access setting.
+\item The width of the access step stands outside the powers of two.
+\item The store reaches a byte of the read span.
+\end{posletters}
+
+\begin{spectable}{Bounds \textendash{} Settings}{|L{100bp}|L{80bp}|D{256.48bp}|}{\spechd{Setting} & \spechd{Default} & \spechd{Description}}\label{fig:pos-bounds-settings}
+
+Guarded & `1' & A value of `1' asks each access step for a bound guard.
+A value of `0' lowers every access step with zero bound guards.
+\tabularnewline\cline{1-3}
+
+Linear Bytes & Named by the caller & The length of the linear window.
+The caller names this length, because the image names zero heap sizes.
+\tabularnewline\cline{1-3}
+
+Stack Base & The base lent to the run & The lowest guest address of the stack window.
+\tabularnewline\cline{1-3}
+
+Stack Bytes & The length lent to the run & The length of the stack window.
+\tabularnewline\cline{1-3}
+
+Widest Guarded Access & 64 bytes & The widest cell of a bound guard, the widest vector cell of PolyASM IR\@.
+\tabularnewline\cline{1-3}
+
+Read Span Bytes & 0 & The length of the read span at the foot of the linear window.
+\tabularnewline\cline{1-3}
+
+\end{spectable}
+
+\subsection{Cost}\label{sec:pos-cost}
+
+The Cost capability prices the work of each body for the caller.
+Pricing consists of the caller setting the price of each cost class and the Budget of a body.
+The Cost Plugin charges each body in a ledger and compares the ledger with that Budget.
+Every number a price reads from holds a setting the caller names.
+
+The Cost Plugin prices each opcode of the opcode registry under a cost class.
+Cost classes take contiguous numbers starting with zero.
+Each cost class carries a price setting of the Cost Plugin.
+Figure~\ref{fig:pos-cost-classes} shows the prices of all cost classes as a table.
+
+\begin{spectable}{Cost \textendash{} Cost Class Prices}{|C{36bp}|L{70bp}|C{64bp}|D{254.88bp}|}{\spechd{Value} & \spechd{Class} & \spechd{Default Price} & \spechd{Work of the Class}}\label{fig:pos-cost-classes}
+
+0 & Scalar & 1 & An integer operation on registers alone, a constant, or a comparison.
+\tabularnewline\cline{1-4}
+
+1 & Memory & 4 & A read of linear memory or of the frame, or a store to them.
+\tabularnewline\cline{1-4}
+
+2 & Float & 3 & A floating operation.
+\tabularnewline\cline{1-4}
+
+3 & Division & 20 & A quotient or a modulo result.
+\tabularnewline\cline{1-4}
+
+4 & Atomic & 32 & An atomic read and write, or a fence.
+\tabularnewline\cline{1-4}
+
+5 & Vector & 6 & A lane parallel operation.
+\tabularnewline\cline{1-4}
+
+6 & Call & 16 & A transfer into another body.
+\tabularnewline\cline{1-4}
+
+7 & Operator & 16 & An operator row, the call of the portable body of the row.
+\tabularnewline\cline{1-4}
+
+8 & Control & 2 & A transfer within a body.
+\tabularnewline\cline{1-4}
+
+\end{spectable}
+
+The Cost Plugin keeps a ledger of the price each body spends.
+Figure~\ref{fig:pos-cost-charges} defines the charge of each guard operation.
+
+\begin{spectable}{Cost \textendash{} Charges of Each Operation}{|L{110bp}|D{281.6bp}|C{44.08bp}|}{\spechd{Operation} & \spechd{Charge} & \spechd{Reference}}\label{fig:pos-cost-charges}
+
+Admit Record & The ledger of the body starts at 0, and the Entry Price joins the ledger. &\ref{sec:pos-record}\tabularnewline\cline{1-3}
+
+Admit Instruction & The price of the cost class of the opcode. &\ref{sec:pos-instruction}\tabularnewline\cline{1-3}
+
+Admit Access & The Access Byte Price for each byte of a fixed access step.
+A Run stretch adds 0 bytes, because the count register holds the byte count of a run. &\ref{sec:pos-access}\tabularnewline\cline{1-3}
+
+Admit Write & The Write Price, on top of the Access Byte Price for each byte of a fixed store. &\ref{sec:pos-write}\tabularnewline\cline{1-3}
+
+Admit Depth & The Depth Price for each frame of the call depth. &\ref{sec:pos-depth}\tabularnewline\cline{1-3}
+
+Admit Division & The price of the Division class. &\ref{sec:pos-division}\tabularnewline\cline{1-3}
+
+Admit Free Turn & Zero charge.
+The Plugin answers the Free Turn setting. &\ref{sec:pos-turn}\tabularnewline\cline{1-3}
+
+\end{spectable}
+
+The ledger saturates at the largest value of 64 bits.
+If the ledger of a body exceeds the Budget the caller names, then the Cost Plugin stops the body.
+The charging operation then clears the Admitted bit to `0'.
+With zero Budget named, a body runs at the price the body reaches.
+A record ordinal at the record limit of a PolyASM image stops the body at the Admit Record operation.
+The Cost Plugin keeps the first cause of each body, and the Stop operation answers that cause.
+Figure~\ref{fig:pos-cost-causes} defines the causes.
+
+\begin{specvalues}{Cost \textendash{} Stop Causes}[Description][52bp]\label{fig:pos-cost-causes}
+
+0 & \textbf{Record Beyond Image:} the record ordinal reaches the record limit of a PolyASM image.
+\tabularnewline\cline{1-2}
+
+1 & \textbf{Budget Exceeded:} the ledger of the body exceeds the Budget.
+\tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+\begin{spectable}{Cost \textendash{} Settings}{|L{100bp}|L{80bp}|D{256.48bp}|}{\spechd{Setting} & \spechd{Default} & \spechd{Description}}\label{fig:pos-cost-settings}
+
+Entry Price & 8 & The price of the entry into a body, charged once for each body.
+\tabularnewline\cline{1-3}
+
+Class Prices & Figure~\ref{fig:pos-cost-classes} & The price of an opcode of each cost class.
+\tabularnewline\cline{1-3}
+
+Access Byte Price & 1 & The price of each byte an access step names.
+\tabularnewline\cline{1-3}
+
+Write Price & 2 & The price a store pays on top of the bytes of the store.
+\tabularnewline\cline{1-3}
+
+Depth Price & 4 & The price of each frame of call depth.
+\tabularnewline\cline{1-3}
+
+Budget & Zero ceilings & The ceiling of the ledger of a body, where the caller names a ceiling.
+\tabularnewline\cline{1-3}
+
+Free Turn & `0' & A value of `1' runs each body at zero charge.
+\tabularnewline\cline{1-3}
+
+\end{spectable}
+
+The Cost Plugin stays a member of Polytime as an implementation of the Plugin role.
+The Cost Plugin rewrites zero steps and answers every question through the guard half.
+
+\subsection{Fuel}\label{sec:pos-fuel}
+
+The Fuel capability charges each body for the turn the body takes.
+With the Metered setting at `1', the records of an image take each turn as a charged turn.
+The Fuel Plugin decides the charge of each turn and the depth of each call within a charged turn.
+The Fuel Plugin reads zero opcodes and holds zero prices.
+The Cost Plugin prices opcodes, and the Fuel Plugin counts turns.
+The Fuel Plugin adds zero figures over a body and keeps the default answer of the Settle operation.
+
+\begin{spectable}{Fuel \textendash{} Settings}{|L{100bp}|L{80bp}|D{256.48bp}|}{\spechd{Setting} & \spechd{Default} & \spechd{Description}}\label{fig:pos-fuel-settings}
+
+Metered & `0' & A value of `1' charges each body for the turn of the body.
+\tabularnewline\cline{1-3}
+
+Turn Depth Limit & Zero limits & The call depth ending a turn.
+\tabularnewline\cline{1-3}
+
+Turn Step Limit & Zero limits & The count of steps ending a turn.
+\tabularnewline\cline{1-3}
+
+Charged Opening & `0' & A value of `1' opens a charged body into the caller.
+The charge of the caller then stands for both bodies.
+\tabularnewline\cline{1-3}
+
+\end{spectable}
+
+\subsubsection{Charged Turn Properties}\label{sec:pos-fuel-properties}
+
+When the Metered setting holds `1', these properties hold:
+
+\begin{posbullets}
+\item Each body of a charged image takes a charged turn.
+\item A charged body keeps a frame of the body, because opening the body into the caller drops the charge.
+\item The Charged Opening setting lets the charge of the caller stand for both bodies.
+\item Metering holds for the whole image, and each record a place names takes the charge.
+\end{posbullets}
+
+The Fuel Plugin performs these actions:
+
+\begin{posbullets}
+\item The Plugin reports role value 2 through the Role operation.
+\item For a Metered setting of `1', the Plugin clears the Free Turn bit to `0' for each body.
+\item Each depth below the Turn Depth Limit takes `1' in the Admitted bit of the Admit Depth operation.
+\item Each count below the Turn Step Limit takes `1' in the Admitted bit of the Admit Step operation.
+\item The Plugin answers the Stop operation with an error for the Free Turn stop value.
+\item For the Depth stop value and for the Steps stop value, the Plugin answers an error as well.
+\end{posbullets}
+
+With zero limits named, the Fuel Plugin admits every depth and every step.
+
+\subsubsection{Operating Rules of a Charged Turn}\label{sec:pos-fuel-rules}
+
+Each charged turn follows operating rules.
+A turn stays a single turn up to the limits of the Plugin.
+A turn ends upon either of these events, counted from the entry into the turn:
+
+\begin{posletters}
+\item The depth of a call reaches the Turn Depth Limit setting.
+\item The count of steps of the run reaches the Turn Step Limit setting.
+\end{posletters}
+
+Each recursive call chain thus stops at the Turn Depth Limit.
+A body repeating a backward jump stops at the Turn Step Limit.
+A turn bounding the steps of a run alone names the Turn Step Limit with every other setting at the default.
+The charge of the turn and the depth guard hold the two ends of the turn.
+The Admit Free Turn operation decides the charge, and the Admit Depth operation decides the depth guard.
+Section~\ref{sec:pos-turn} and Section~\ref{sec:pos-depth} define those operations.
+The Interpret Backend counts the steps of a run and issues the Admit Step operation.
+A compiling Backend plants the charge of the turn into each charged body.
+
+\subsection{Loops}\label{sec:pos-loops}
+
+The Bounded Loops attribute stands as a record attribute the Loops Plugin establishes.
+The Loops Plugin reads the transfers of each record to establish the attribute.
+The attribute applies to the record the Loops Plugin reads.
+The Placement reads the attribute of a record through the Establish operation.
+Figure~\ref{fig:ds-rp} defines the Bounded Loops bit.
+
+The Loops Plugin answers role value 3 through the Role operation.
+A Machine demanding bounded loops includes role value 3 in the roles of the emission.
+The kernel eBPF Machine stands on that role.
+
+A transfer landing at or before the step naming the transfer closes a loop.
+A step transferring to itself closes the tightest loop.
+The Loops Plugin establishes the Bounded Loops attribute for a record when both conditions hold:
+
+\begin{posletters}
+\item Every transfer of the record lands after the step naming the transfer.
+\item The arm count of every jump table of the record stays within the Table Arm Limit.
+\end{posletters}
+
+Figure~\ref{fig:pos-loops-transfers} defines the outcome of each transfer for the attribute.
+
+\begin{spectable}{Loops \textendash{} Transfer Outcomes}{|L{90bp}|D{195.68bp}|D{140bp}|}{\spechd{Transfer} & \spechd{Landing} & \spechd{Outcome for the Attribute}}\label{fig:pos-loops-transfers}
+
+Zero landings & The step transfers zero times. & The walk goes on.
+\tabularnewline\cline{1-3}
+
+Single landing & The landing follows the step. & The walk goes on.
+\tabularnewline\cline{1-3}
+
+Single landing & The landing stands at or before the step. & The attribute stays clear.
+\tabularnewline\cline{1-3}
+
+Jump table & Every arm lands after the step. & The walk goes on.
+\tabularnewline\cline{1-3}
+
+Jump table & An arm lands at or before the step. & The attribute stays clear.
+\tabularnewline\cline{1-3}
+
+Jump table & The arm count exceeds the Table Arm Limit. & The attribute stays clear.
+\tabularnewline\cline{1-3}
+
+\end{spectable}
+
+The Loops Plugin reads every record in the Transform operation and keeps the answer for each record.
+The Plugin rewrites zero steps and reads zero capabilities.
+The loops of a record hold for every Machine, and a single answer thus serves every Machine.
+A record with a backward transfer and a record outside the walk receive the same answer.
+That answer holds zero attributes.
+A copy of the Loops Plugin holds zero answers, because each answer belongs to the program of the walk.
+The walk reads transfers alone and follows zero registers.
+A call leaves the record, and the Fuel Plugin holds the depth of calls.
+
+\begin{spectable}{Loops \textendash{} Settings}{|L{100bp}|L{80bp}|D{256.48bp}|}{\spechd{Setting} & \spechd{Default} & \spechd{Description}}\label{fig:pos-loops-settings}
+
+Marking & `1' & A value of `1' marks each record the walk settles with the Bounded Loops attribute.
+A value of `0' marks zero records.
+\tabularnewline\cline{1-3}
+
+Table Arm Limit & 256 arms & The widest jump table the walk reads for a step.
+\tabularnewline\cline{1-3}
+
+\end{spectable}
+
+\subsection{Plugin Chaining}\label{sec:pos-chaining}
+
+A chain forms a composite Plugin from two Plugins.
+Every Runtime supports chaining, and the Visit operation reports the roles of a chain.
+The composition the caller names specifies the Plugins of a chain.
+That composition names the place of each member of the chain.
+The naming by place fixes the chain order.
+
+In a chain, these requirements hold:
+
+\begin{posbullets}
+\item The first Plugin transforms the program first.
+\item The second Plugin transforms the answer of the first Plugin.
+\item The chain ends at the point a stop occurs in either Plugin.
+\item If the first Plugin stops a place, then the second Plugin hears zero questions on that place.
+\item Each admission of the chain holds when both Plugins admit, and each Plugin narrows the answer.
+\item The Establish operation of the chain answers the union of the attributes of both Plugins.
+\item The Settle operation and the Stop operation reach both Plugins in chain order.
+\item The first error of either operation ends the chain.
+\item The Role operation answers the role of the first Plugin.
+\item The Visit operation visits every role of the chain in chain order.
+\end{posbullets}
+
+A chain holds a chain as either member, and a chain thus holds a count of Plugins the caller picks.
+Figure~\ref{fig:pos-chain-answers} defines the answer of a chain for each operation.
+
+\begin{spectable}{Plugin Chaining \textendash{} Answers of a Chain}{|L{110bp}|D{281.6bp}|C{44.08bp}|}{\spechd{Operation} & \spechd{Answer of a Chain} & \spechd{Reference}}\label{fig:pos-chain-answers}
+
+Admit Access & The conjunction of both Plugins.
+The second Plugin hears the question once the first Plugin admits. &\ref{sec:pos-access}\tabularnewline\cline{1-3}
+
+Admit Depth & The conjunction of both Plugins, and the depth limit equals the smaller limit. &\ref{sec:pos-depth}\tabularnewline\cline{1-3}
+
+Admit Division & The conjunction of both Plugins. &\ref{sec:pos-division}\tabularnewline\cline{1-3}
+
+Admit Free Turn & The conjunction of both Plugins, and a charging Plugin charges each body. &\ref{sec:pos-turn}\tabularnewline\cline{1-3}
+
+Admit Instruction & The conjunction of both Plugins. &\ref{sec:pos-instruction}\tabularnewline\cline{1-3}
+
+Admit Record & The conjunction of both Plugins. &\ref{sec:pos-record}\tabularnewline\cline{1-3}
+
+Admit Step & The conjunction of both Plugins. &\ref{sec:pos-step}\tabularnewline\cline{1-3}
+
+Admit Write & The conjunction of both Plugins. &\ref{sec:pos-write}\tabularnewline\cline{1-3}
+
+Establish & The union of the attributes of both Plugins. &\ref{sec:pos-establish}\tabularnewline\cline{1-3}
+
+Role & The role of the first Plugin. &\ref{sec:pos-role}\tabularnewline\cline{1-3}
+
+Settle & Both Plugins in chain order, and the first error ends the chain. &\ref{sec:pos-settle}\tabularnewline\cline{1-3}
+
+Stop & Both Plugins in chain order, and the first error ends the chain. &\ref{sec:pos-stop}\tabularnewline\cline{1-3}
+
+Transform & The first Plugin, then the second Plugin over the answer of the first Plugin. &\ref{sec:pos-transform}\tabularnewline\cline{1-3}
+
+Visit & The roles of the first Plugin, then the roles of the second Plugin. &\ref{sec:pos-visit}\tabularnewline\cline{1-3}
+
+\end{spectable}
+
+Chain order carries meaning.
+A Plugin folding constants ahead of a Plugin pricing opcodes prices the folded body.
+The same pair in reverse order prices the body the Frontend answers.
+
+The identity Plugin answers every operation with the default answer and visits zero roles.
+A chain of the identity Plugin and a Plugin answers what that Plugin answers.
+The chain thus has an identity and an associative composition.
+A Plugin held in storage answers every operation as the held Plugin answers it.
+A borrowed Plugin answers every operation as the lending Plugin answers it.
+
+Each Machine names the Plugin roles the emission of the Machine stands on.
+Ahead of a call meeting a Machine, the Runtime matches those roles with the Visit operation of the chain.
+A role outside the chain stops the call, and the stop names the role and the instruction set of the Machine.
+With zero Plugins in the composition, zero attributes hold, and each record runs on the default Machine.

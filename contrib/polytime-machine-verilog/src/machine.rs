@@ -70,6 +70,138 @@ pub struct Body {
     pub code_size: u32,
 }
 
+/// The instruction image and the record table one design executes.
+///
+/// A design enters records by ordinal and steps each record's own program
+/// counter from zero, so every record's instructions are re-framed here: a
+/// program-counter-relative address keeps the linked address it names, and a
+/// direct call names the record ordinal it enters.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RecordTable {
+    /// Every record's instructions, back to back in ordinal order.
+    pub code: Vec<u8>,
+
+    /// Where each record's instructions live, indexed by record ordinal.
+    pub bodies: Vec<Body>,
+}
+
+impl RecordTable {
+    /// Answers the record table of one linked image.
+    ///
+    /// The image defines its records at contiguous ordinals from zero, which
+    /// is the table a design indexes.
+    pub fn of(image: &::polytime_core::ir::Image) -> Result<Self> {
+        use ::polyasm_format::{
+            executable::{InstructionRecord, InstructionStream, instructions},
+            ir::Site,
+        };
+
+        let mut code = Vec::new();
+        let mut bodies = Vec::new();
+        for function in image.functions() {
+            if function.record.to_usize() != bodies.len() {
+                bail!(
+                    Unsupported,
+                    "a design indexes records at contiguous ordinals, and \
+                     record {} stands at position {}",
+                    function.record,
+                    bodies.len()
+                )
+            }
+            let Some(offset) = u32::try_from_usize(code.len()) else {
+                bail!(
+                    OutOfMemory,
+                    "the instruction image outgrows 32-bit offsets"
+                )
+            };
+            let frames = match instructions(&function.code, function.code_size)
+            {
+                Ok(frames) => frames,
+                Err(stopped) => bail!(
+                    InvalidData,
+                    "record {} frames as no instruction stream: {stopped}",
+                    function.record
+                ),
+            };
+            let mut framed = Vec::new();
+            for (index, frame) in frames.enumerate() {
+                let mut operands = frame.operands().to_vec();
+                if frame.opcode().operand_layout()
+                    == OperandLayout::RegisterDisplacement
+                {
+                    let word =
+                        operands.last_chunk_mut::<4>().ok_or_else(|| {
+                            error!(
+                                InvalidData,
+                                "an address carries no displacement"
+                            )
+                        })?;
+                    let displacement = i64::from(i32::from_le_bytes(*word))
+                        + i64::from(function.start);
+                    *word = i32::try_from(displacement)
+                        .map_err(|_| {
+                            error!(
+                                Unsupported,
+                                "a linked address lies past the reach of a \
+                                 displacement relative to its record"
+                            )
+                        })?
+                        .to_le_bytes();
+                }
+                let Some(index) = u32::try_from_usize(index) else {
+                    bail!(OutOfMemory, "a record outgrows 32-bit step indices")
+                };
+                if let Some(record) = image.callee(Site {
+                    record: function.record,
+                    index,
+                }) {
+                    let Some(target) = operands.last_chunk_mut::<4>() else {
+                        bail!(
+                            InvalidData,
+                            "a direct call carries no record operand"
+                        )
+                    };
+                    *target = record.to_le_bytes();
+                }
+                framed.push(InstructionRecord {
+                    advance: frame.advance(),
+                    opcode: frame.opcode(),
+                    operand_offset: frame.operand_offset(),
+                    operands,
+                });
+            }
+            let stream = match InstructionStream::try_encoded(&framed) {
+                Ok(stream) => stream,
+                Err(stopped) => bail!(
+                    InvalidData,
+                    "record {} re-frames as no instruction stream: {stopped}",
+                    function.record
+                ),
+            };
+            if stream.code_size() != function.code_size {
+                bail!(
+                    InvalidData,
+                    "record {} re-frames to {} program-counter units and \
+                     links at {}",
+                    function.record,
+                    stream.code_size(),
+                    function.code_size
+                )
+            }
+            let Some(length) = u32::try_from_usize(stream.bytes().len()) else {
+                bail!(OutOfMemory, "a record outgrows 32-bit byte lengths")
+            };
+            bodies.push(Body {
+                offset,
+                length,
+                code_size: stream.code_size(),
+            });
+            code.extend_from_slice(stream.bytes());
+        }
+        Ok(Self { code, bodies })
+    }
+}
+
 /// The instruction image, writable memories, and policy of one design.
 pub struct Creating<'a> {
     pub code: &'a [u8],
@@ -149,7 +281,10 @@ enum Port {
 /// the invocation boundary: arguments are written through
 /// [`Environment::registers`] before [`Environment::enter`] and the returned
 /// values remain there afterward.
-pub struct VerilogMachine<'a, const REGISTERS: usize> {
+pub struct VerilogMachine<
+    'a,
+    const REGISTERS: usize = { crate::consts::OFFER_REGISTERS },
+> {
     assembled: bool,
     board: &'static FpgaBoard,
     bodies: &'a [Body],
@@ -172,6 +307,40 @@ pub struct VerilogMachine<'a, const REGISTERS: usize> {
     registers: [u64; REGISTERS],
     retired: u64,
     stack: u64,
+}
+
+/// What [`VerilogMachine::opened`] reads a design from: one image, its board
+/// and the stack its memory leaves.
+struct Opening<'a> {
+    /// The board the design is synthesized for.
+    board: &'static FpgaBoard,
+    /// The image, its memories and its policy.
+    creating: Creating<'a>,
+    /// The private slots the image's bodies name.
+    private_slots: BTreeMap<Slot, [Option<u64>; CALL_DEPTH + 1]>,
+    /// The top of linear memory, where the guest stack begins.
+    stack: u64,
+}
+
+impl<const REGISTERS: usize> Default for VerilogMachine<'_, REGISTERS> {
+    /// Reads a design under the default policy over zero bytes of image and
+    /// memory: it answers what this machine is, and every write into it
+    /// stops.
+    #[inline]
+    fn default() -> Self {
+        Self::opened(Opening {
+            board: crate::consts::BOARD,
+            creating: Creating {
+                code: &[],
+                bodies: &[],
+                linear: &mut [],
+                object: &mut [],
+                options: VerilogMachineOptions::default(),
+            },
+            private_slots: BTreeMap::new(),
+            stack: 0,
+        })
+    }
 }
 
 impl<'a, const REGISTERS: usize> VerilogMachine<'a, REGISTERS> {
@@ -250,7 +419,36 @@ impl<'a, const REGISTERS: usize> VerilogMachine<'a, REGISTERS> {
         }
         let board = options.board()?;
         let stack = linear_length(linear)?;
-        Ok(Self {
+        Ok(Self::opened(Opening {
+            board,
+            creating: Creating {
+                code,
+                bodies,
+                linear,
+                object,
+                options,
+            },
+            private_slots,
+            stack,
+        }))
+    }
+
+    /// Reads a design over one image that has written nothing yet.
+    fn opened(opening: Opening<'a>) -> Self {
+        let Opening {
+            board,
+            creating:
+                Creating {
+                    code,
+                    bodies,
+                    linear,
+                    object,
+                    options,
+                },
+            private_slots,
+            stack,
+        } = opening;
+        Self {
             assembled: false,
             board,
             bodies,
@@ -273,7 +471,7 @@ impl<'a, const REGISTERS: usize> VerilogMachine<'a, REGISTERS> {
             registers: [0; REGISTERS],
             retired: 0,
             stack,
-        })
+        }
     }
 
     /// Answers the Verilog this machine holds.
@@ -286,12 +484,6 @@ impl<'a, const REGISTERS: usize> VerilogMachine<'a, REGISTERS> {
     #[inline]
     pub const fn board(&self) -> &'static FpgaBoard {
         self.board
-    }
-
-    /// Answers how many records are emitted.
-    #[inline]
-    pub const fn emitted_records(&self) -> u32 {
-        self.records
     }
 
     /// Assembles all emitted records into one circuit with shared registers.
@@ -372,12 +564,6 @@ impl<'a, const REGISTERS: usize> VerilogMachine<'a, REGISTERS> {
         self.retired
     }
 
-    /// Answers where the stack pointer register stands.
-    #[inline]
-    pub const fn stack(&self) -> u64 {
-        self.stack
-    }
-
     /// Answers what one instruction costs on the board lane it drove.
     fn cost(&self, port: Port) -> u64 {
         if let Port::Copy(count) = port {
@@ -441,7 +627,10 @@ impl<'a, const REGISTERS: usize> VerilogMachine<'a, REGISTERS> {
                     .checked_add(u64::from(frame.extent))
                     .filter(|value| *value <= self.frame_ceiling)
                     .ok_or_else(|| {
-                        error!(InvalidInput, "the guest freed what it had not")
+                        error!(
+                            InvalidInput,
+                            "the guest freed more than it held"
+                        )
                     })?;
                 (next, next)
             }
@@ -542,7 +731,10 @@ impl<'a, const REGISTERS: usize> VerilogMachine<'a, REGISTERS> {
             .wrapping_add(fields.immediate.cast_unsigned())
             & bit_mask(self.options.address_bits);
         usize::try_from(address).map_err(|_| {
-            error!(InvalidInput, "the guest named an address it has not")
+            error!(
+                InvalidInput,
+                "the guest named an address outside its memory"
+            )
         })
     }
 
@@ -611,7 +803,7 @@ impl<'a, const REGISTERS: usize> VerilogMachine<'a, REGISTERS> {
         if bits > self.options.register_bits {
             bail!(
                 Unsupported,
-                "a {}-bit design cannot carry {bits}-bit {opcode:?}",
+                "a {}-bit design falls short of {bits}-bit {opcode:?}",
                 self.options.register_bits
             )
         }
@@ -620,13 +812,19 @@ impl<'a, const REGISTERS: usize> VerilogMachine<'a, REGISTERS> {
         match operation {
             AtomicOperation::Load => {
                 if !matches!(shape.direction, MemoryDirection::Read) {
-                    bail!(InvalidData, "{opcode:?} is not an atomic load")
+                    bail!(
+                        InvalidData,
+                        "{opcode:?} lies outside the atomic loads"
+                    )
                 }
                 self.set_register(fields.regs[0], old)?;
             }
             AtomicOperation::Store => {
                 if !matches!(shape.direction, MemoryDirection::Write) {
-                    bail!(InvalidData, "{opcode:?} is not an atomic store")
+                    bail!(
+                        InvalidData,
+                        "{opcode:?} lies outside the atomic stores"
+                    )
                 }
                 let operand = self.register(fields.regs[2])? & bit_mask(bits);
                 self.port_write(fields, width, operand, order)?;
@@ -634,7 +832,10 @@ impl<'a, const REGISTERS: usize> VerilogMachine<'a, REGISTERS> {
             operation => {
                 if !matches!(shape.direction, MemoryDirection::ReadModifyWrite)
                 {
-                    bail!(InvalidData, "{opcode:?} is not an atomic update")
+                    bail!(
+                        InvalidData,
+                        "{opcode:?} lies outside the atomic updates"
+                    )
                 }
                 let into = self.register(fields.regs[0])? & bit_mask(bits);
                 let operand = self.register(fields.regs[2])? & bit_mask(bits);
@@ -935,7 +1136,10 @@ impl<'a, const REGISTERS: usize> VerilogMachine<'a, REGISTERS> {
                     .checked_add(u64::from(select::framed(fields.aux, row)))
                     .filter(|stack| *stack <= ceiling)
                     .ok_or_else(|| {
-                        error!(InvalidInput, "the guest freed what it had not")
+                        error!(
+                            InvalidInput,
+                            "the guest freed more than it held"
+                        )
                     })?;
                 Ok((Edge::Pc(next), Port::None))
             }
@@ -1169,7 +1373,7 @@ const fn relates(shape: Comparison, left: u64, right: u64) -> bool {
 }
 
 impl<const REGISTERS: usize> Environment for VerilogMachine<'_, REGISTERS> {
-    /// Answers what this design can be asked for.
+    /// Answers what this design takes.
     ///
     /// The preset for a synthesized design is the starting point and every
     /// correction below is one this emitter earns: it spells a divide as one
@@ -1178,7 +1382,7 @@ impl<const REGISTERS: usize> Environment for VerilogMachine<'_, REGISTERS> {
     /// wide as the parameter it is built with, and no other design's width
     /// stands in for it.
     ///
-    /// The timing is not a second opinion about the design. It is the selected
+    /// The timing is the design's one opinion about itself. It is the selected
     /// board's immutable cycle table, which is also what the emitted state
     /// machine and [`VerilogMachine::cycles`] consume.
     fn capabilities(&self) -> Capabilities {
@@ -4560,8 +4764,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
     #[inline]
     fn finish(&self, finishing: Finishing<'_, Self::Emit>) -> Result<usize> {
         let Finishing { emits, into } = finishing;
-        // A local arm writer borrows only the caller's output. It does not
-        // evaluate instructions or change this machine's image and state.
+        // A local arm writer borrows only the caller's output. It leaves
+        // instruction evaluation, this machine's image and its state alone.
         let mut writer = VerilogMachine::<REGISTERS> {
             assembled: false,
             board: self.board,
@@ -4615,7 +4819,7 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                     selected.instruction.as_ref().ok_or_else(|| {
                         error!(
                             InvalidData,
-                            "an empty selection is not an instruction"
+                            "an empty selection holds no instruction"
                         )
                     })?;
                 writer.emit(instruction)?;
@@ -4713,7 +4917,7 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
     fn emit_call_foreign(&mut self, called: Called) -> Result<()> {
         bail!(
             Unsupported,
-            "this Verilog design cannot place record {} on {:?}",
+            "this Verilog design leaves record {} unplaced on {:?}",
             called.record,
             called.machine
         )

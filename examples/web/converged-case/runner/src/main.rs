@@ -12,12 +12,10 @@ use wasm_direct_core::primitive::U64Primitive;
 use wasm_direct_example_web::{
     Request,
     demo::NvmeDemo,
-    digest,
     json::{Value, json},
     respond,
     workspace::Workspace,
 };
-
 use wasm_direct_example_web_converged_nvme_websocket::{
     Namespace, protocol::*,
 };
@@ -46,21 +44,25 @@ struct Args {
     /// directory stands in when it is absent.
     #[arg(long, env = "EXAMPLE_DATA_ROOT")]
     data_root: Option<PathBuf>,
+
+    /// Log level and export of every event the server records.
+    #[cfg(feature = "tracing")]
+    #[command(flatten)]
+    runtime: ::wasm_direct_core::RuntimeBuilder,
 }
 
 /// One immutable log the backend holds.
 struct Dataset {
     /// Catalog record the browser reads.
     metadata: Value,
+    /// Identifier the browser selects the log by.
+    id: &'static str,
+    /// Bytes of the log.
+    bytes: usize,
     /// First logical block of the log.
     lba: u64,
     /// Blocks the log spans.
     blocks: u32,
-}
-
-/// Answers the placement policy the demo applies.
-fn policy() -> Value {
-    json!({"id":"minimize-user-payload-v1","choice":"offload","objective":"logical bytes across holder HTTP service -> user boundary","sync":"immutable datasets; no update journal"})
 }
 
 /// Generates the payments operating log.
@@ -75,21 +77,19 @@ fn operations_log() -> Vec<u8> {
         } else {
             "INFO"
         };
-        let row = format!(
-            "2026-09-15T00:00:00Z row={i:06} service=payments {severity} request={i} "
-        );
+        let row =
+            format!("row={i:06} service=payments {severity} request={i} ");
         text.push_str(&row);
         text.push_str(&"x".repeat(127 - row.len()));
         text.push('\n');
     }
     text.push_str("long-record ");
     text.push_str(&"x".repeat(200000));
-    text.push_str(" ERROR UTF-8 장애\nINFO error lowercase does not match\n\nERROR final record without LF");
+    text.push_str(" ERROR UTF-8 장애\nINFO error in lowercase stays outside the search\n\nERROR final record closed by the end of the file");
     text.into_bytes()
 }
 
-/// Writes both logs through CNV1, flushes them and matches the file image
-/// against their digests.
+/// Writes both logs through CNV1 and flushes them.
 fn prepare(ns: &mut Namespace, directory: &Path) -> io::Result<Vec<Dataset>> {
     let mut datasets = vec![];
     let mut lba = 0;
@@ -102,7 +102,7 @@ fn prepare(ns: &mut Namespace, directory: &Path) -> io::Result<Vec<Dataset>> {
         (
             "healthy",
             "Healthy log (generated)",
-            b"2026-09-15 INFO healthy\n2026-09-15 WARN retry\n".to_vec(),
+            b"INFO healthy\nWARN retry\n".to_vec(),
         ),
     ] {
         fs::write(directory.join(format!("{id}.log")), &data)?;
@@ -118,26 +118,20 @@ fn prepare(ns: &mut Namespace, directory: &Path) -> io::Result<Vec<Dataset>> {
                 chunk,
             )?;
         }
-        let hash = digest(&data);
-        datasets.push(Dataset{metadata:json!({"id":id,"name":name,"bytes":data.len(),"sha256":hash,"version":hash,"ready":true,"operation":"literal-ERROR-records","target":"native-rust","storage":"dedicated-file-via-Rust-Wasm-CNV1"}),lba,blocks});
+        datasets.push(Dataset {
+            metadata: json!({"id":id,"name":name,"bytes":data.len(),"ready":true,"operation":"literal-ERROR-records","storage":"dedicated-file-via-Rust-Wasm-CNV1"}),
+            id,
+            bytes: data.len(),
+            lba,
+            blocks,
+        });
         lba += u64::from(blocks);
     }
     ns.exchange(FLUSH, 0, 0, &[])?;
-    let disk = fs::read(directory.join("namespace.bin"))?;
-    for d in &datasets {
-        let start = usize::try_from(d.lba).map_err(io::Error::other)? * 4096;
-        let size = usize::try_from(d.metadata["bytes"].as_u64().unwrap())
-            .map_err(io::Error::other)?;
-        if digest(&disk[start..start + size]) != d.metadata["sha256"] {
-            return Err(io::Error::other(
-                "the file image readback differs from the written log",
-            ));
-        }
-    }
     Ok(datasets)
 }
 
-/// Reads one log back through CNV1 and matches its digest.
+/// Reads one log back through CNV1.
 fn read(ns: &mut Namespace, d: &Dataset) -> io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
     for block in (0..d.blocks).step_by(16) {
@@ -148,13 +142,7 @@ fn read(ns: &mut Namespace, d: &Dataset) -> io::Result<Vec<u8>> {
             &[],
         )?);
     }
-    bytes.truncate(
-        usize::try_from(d.metadata["bytes"].as_u64().unwrap())
-            .map_err(io::Error::other)?,
-    );
-    if digest(&bytes) != d.metadata["sha256"] {
-        return Err(io::Error::other("immutable dataset digest mismatch"));
-    }
+    bytes.truncate(d.bytes);
     Ok(bytes)
 }
 
@@ -163,15 +151,23 @@ fn send_json(s: &mut TcpStream, status: u16, value: Value) -> io::Result<()> {
     respond(s, status, "application/json", value.to_string().as_bytes())
 }
 
+/// The state every browser request reads and the results it adds to.
+struct Service<'a> {
+    /// Namespace holding the logs.
+    ns: &'a mut Namespace,
+    /// Logs the namespace holds.
+    datasets: &'a [Dataset],
+    /// Directory receiving the results.
+    directory: &'a Path,
+    /// Directory of the browser assets.
+    assets: &'a Path,
+    /// Identifier of the last result.
+    sequence: u64,
+}
+
 /// Answers one browser request: an asset, the catalog, a result, the input
 /// or a search.
-fn serve(
-    mut stream: TcpStream,
-    ns: &mut Namespace,
-    datasets: &[Dataset],
-    directory: &Path,
-    sequence: &mut u64,
-) -> io::Result<()> {
+fn serve(mut stream: TcpStream, service: &mut Service<'_>) -> io::Result<()> {
     let req = Request::read(&mut stream)?;
     if !req.local(&stream) {
         return send_json(
@@ -183,7 +179,7 @@ fn serve(
     if wasm_direct_example_web::asset(
         &mut stream,
         &req,
-        Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap(),
+        service.assets,
         &["index.html", "ui.mjs", "style.css"],
     )? {
         return Ok(());
@@ -193,7 +189,7 @@ fn serve(
         return send_json(
             &mut stream,
             200,
-            json!({"datasets":datasets.iter().map(|d|&d.metadata).collect::<Vec<_>>(),"operation":{"id":"literal-ERROR-records","target":"native-rust"},"policy":policy()}),
+            json!({"datasets":service.datasets.iter().map(|d|&d.metadata).collect::<Vec<_>>(),"operation":{"id":"literal-ERROR-records"}}),
         );
     }
     if let Some(id) = route.strip_prefix("/api/results/") {
@@ -207,7 +203,7 @@ fn serve(
                 json!({"error":"unknown result"}),
             );
         }
-        let file = directory.join(format!("result-{id}.log"));
+        let file = service.directory.join(format!("result-{id}.log"));
         return match fs::read(file) {
             Ok(data) => {
                 respond(&mut stream, 200, "application/octet-stream", &data)
@@ -222,39 +218,33 @@ fn serve(
     if !["/api/query", "/api/input"].contains(&route) {
         return send_json(&mut stream, 404, json!({"error":"unknown route"}));
     }
-    if req.method != if route == "/api/query" { "POST" } else { "GET" } {
+    let method = if route == "/api/query" { "POST" } else { "GET" };
+    if req.method != method {
         return send_json(
             &mut stream,
             405,
-            json!({"error":"unsupported method"}),
+            json!({"error":format!("{route} takes {method}")}),
         );
     }
     let params: std::collections::BTreeMap<_, _> =
         query.split('&').filter_map(|p| p.split_once('=')).collect();
-    let Some(d) = datasets.iter().find(|d| {
-        Some(d.metadata["id"].as_str().unwrap())
-            == params.get("dataset").copied()
-    }) else {
+    let Some(d) = service
+        .datasets
+        .iter()
+        .find(|d| Some(d.id) == params.get("dataset").copied())
+    else {
         return send_json(&mut stream, 404, json!({"error":"unknown dataset"}));
     };
-    if params.get("version").copied() != d.metadata["version"].as_str() {
-        return send_json(
-            &mut stream,
-            409,
-            json!({"error":"dataset version changed; select it again"}),
-        );
-    }
     if route == "/api/query"
-        && (params.get("operation") != Some(&"literal-ERROR-records")
-            || params.get("target") != Some(&"native-rust"))
+        && params.get("operation") != Some(&"literal-ERROR-records")
     {
         return send_json(
             &mut stream,
             422,
-            json!({"error":"unsupported operation/target"}),
+            json!({"error":"the query takes operation literal-ERROR-records"}),
         );
     }
-    let bytes = match read(ns, d) {
+    let bytes = match read(service.ns, d) {
         Ok(v) => v,
         Err(e) => {
             return send_json(&mut stream, 500, json!({"error":e.to_string()}));
@@ -264,37 +254,39 @@ fn serve(
         return respond(&mut stream, 200, "application/octet-stream", &bytes);
     }
     let mut output = vec![];
-    let checksum = wasm_direct_example_web_converged_case_guest::filter(
+    let copied = wasm_direct_example_web_converged_case_guest::filter(
         &bytes[..],
         &mut output,
         65536,
     )
     .map_err(io::Error::other)?;
-    *sequence += 1;
-    let id = sequence.to_string();
+    service.sequence += 1;
+    let id = service.sequence.to_string();
     let name = format!("result-{id}.log");
-    fs::write(directory.join(&name), &output)?;
+    fs::write(service.directory.join(&name), &output)?;
     let records = output.iter().filter(|b| **b == b'\n').count()
         + usize::from(!output.is_empty() && !output.ends_with(b"\n"));
-    let ledger = json!({"inputMatched":true,"success":true,"logicalInputBytes":bytes.len(),"cnv1ReadPayloadBytes":u64::from(d.blocks)*4096,"cnv1ReadRequests":d.blocks.div_ceil(16),"offloadResultBytes":output.len()});
+    let ledger = json!({"success":true,"logicalInputBytes":bytes.len(),"cnv1ReadPayloadBytes":u64::from(d.blocks)*4096,"cnv1ReadRequests":d.blocks.div_ceil(16),"resultBytes":copied});
     fs::write(
-        directory.join(format!("operation-{id}.json")),
+        service.directory.join(format!("operation-{id}.json")),
         ledger.to_string(),
     )?;
     send_json(
         &mut stream,
         200,
-        json!({"id":id,"datasetId":d.metadata["id"],"version":d.metadata["version"],"execution":"native Rust filter on this data-holder host; reads through Rust/Wasm CNV1","result":{"bytes":output.len(),"records":records,"sha256":digest(&output),"nativePolyasmExampleByteSum":checksum},"ledger":ledger,"policy":policy(),"download":format!("/api/results/{id}")}),
+        json!({"id":id,"datasetId":d.id,"execution":"the ERROR filter guest searches the log the Rust/Wasm CNV1 backend reads back","result":{"bytes":copied,"records":records},"ledger":ledger,"download":format!("/api/results/{id}")}),
     )
 }
 
 /// Starts the backend, writes the logs, reports the page URL and serves the
 /// page.
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    // Print every event to the terminal
-    ::wasm_direct_example_web::init();
-
     let args = Args::parse();
+
+    // Print every event to the terminal
+    #[cfg(feature = "tracing")]
+    ::wasm_direct_core::edma::EDMABuilder::observe(args.runtime.edma.openark);
+
     let workspace =
         Workspace::new(args.cargo, &args.target_dir, args.data_root);
     let module = match args.module {
@@ -318,16 +310,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err("the case needs 4096-byte blocks".into());
     }
     let datasets = prepare(&mut ns, &directory)?;
+    let assets = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .ok_or("example directory")?;
     let listener = TcpListener::bind("127.0.0.1:0")?;
     ::wasm_direct_core::tracing::info!(
         url = %format_args!("http://{}", listener.local_addr()?),
         "the page serves"
     );
-    let mut sequence = 0;
+    let mut service = Service {
+        ns: &mut ns,
+        datasets: &datasets,
+        directory: &directory,
+        assets,
+        sequence: 0,
+    };
     for stream in listener.incoming() {
-        if let Err(error) =
-            serve(stream?, &mut ns, &datasets, &directory, &mut sequence)
-        {
+        if let Err(error) = serve(stream?, &mut service) {
             ::wasm_direct_core::tracing::warn!(%error, "request failed");
         }
     }

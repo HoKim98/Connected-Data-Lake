@@ -394,7 +394,7 @@ impl Session {
                 };
                 bail!(
                     NotConnected,
-                    "X11 connect {target} failed ({error}): {hint}",
+                    "X11 connect {target} answers {error}: {hint}",
                 )
             }
         };

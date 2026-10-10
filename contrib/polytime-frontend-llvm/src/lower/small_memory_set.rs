@@ -1,4 +1,4 @@
-//! Constant short fills use exact scalar stores without a runtime loop.
+//! Constant short fills use exact scalar stores and zero runtime loops.
 
 use super::*;
 use crate::consts::MAX_INLINE_BYTES;
@@ -109,28 +109,17 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 } else {
                     1
                 };
-                macro_rules! store {
-                    ($row:ident) => {
-                        Emitter::emit(
-                            &mut self.body,
-                            &OpCode::$row(operands::$row {
-                                value,
-                                base,
-                                displacement,
-                            }),
-                        )
-                    };
-                }
-                match (&width, bytes) {
-                    (address::Width::ThirtyTwo, 8) => store!(XStore64LeO32),
-                    (address::Width::SixtyFour, 8) => store!(XStore64LeO64),
-                    (address::Width::ThirtyTwo, 4) => store!(XStore32LeO32),
-                    (address::Width::SixtyFour, 4) => store!(XStore32LeO64),
-                    (address::Width::ThirtyTwo, 2) => store!(XStore16LeO32),
-                    (address::Width::SixtyFour, 2) => store!(XStore16LeO64),
-                    (address::Width::ThirtyTwo, _) => store!(XStore8O32),
-                    (address::Width::SixtyFour, _) => store!(XStore8O64),
-                }?;
+                Emitter::emit(
+                    &mut self.body,
+                    &width.store(
+                        u32::from(bytes),
+                        address::Piece {
+                            value,
+                            base,
+                            displacement,
+                        },
+                    ),
+                )?;
                 displacement += i32::from(bytes);
                 remaining -= u64::from(bytes);
             }

@@ -14,22 +14,22 @@
 //! natural loop is one [`Loop`] statement whose carried locations enter
 //! through [`Node::Header`] atoms and leave through [`Node::Exit`] atoms.
 
-pub use crate::consts::lift::ir::{FILE, REGISTERS, STACK};
+pub(crate) use crate::consts::lift::ir::{FILE, REGISTERS, STACK};
 use polyasm_format::executable::{AtomicOperation, Opcode};
 
 /// One value of a region.
-pub type V = u32;
+pub(crate) type V = u32;
 
 /// Which register file a location or an atom belongs to.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Bank {
+pub(crate) enum Bank {
     Int,
     Float,
     Vector,
 }
 
 /// The position of one register in [`FILE`] order.
-pub const fn slot(bank: Bank, register: u8) -> usize {
+pub(crate) const fn slot(bank: Bank, register: u8) -> usize {
     match bank {
         Bank::Int => register as usize,
         Bank::Float => REGISTERS + register as usize,
@@ -38,7 +38,7 @@ pub const fn slot(bank: Bank, register: u8) -> usize {
 }
 
 /// The register at one position of [`FILE`] order.
-pub const fn register_at(slot: usize) -> (Bank, u8) {
+pub(crate) const fn register_at(slot: usize) -> (Bank, u8) {
     match slot / REGISTERS {
         0 => (Bank::Int, slot as u8),
         1 => (Bank::Float, (slot - REGISTERS) as u8),
@@ -48,7 +48,7 @@ pub const fn register_at(slot: usize) -> (Bank, u8) {
 
 /// Single-operand operations.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Un {
+pub(crate) enum Un {
     Zext8,
     Zext16,
     Zext32,
@@ -127,7 +127,7 @@ pub enum Un {
 
 /// Two-operand operations.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Bin {
+pub(crate) enum Bin {
     Add32,
     Add64,
     Sub32,
@@ -166,10 +166,8 @@ pub enum Bin {
     MinS64,
     MaxS32,
     MaxS64,
-    Eq16,
     Eq32,
     Eq64,
-    Ne16,
     Ne32,
     Ne64,
     Ult32,
@@ -244,7 +242,7 @@ pub enum Bin {
 
 /// Wide operations over two register pairs.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Wide {
+pub(crate) enum Wide {
     Add128Low,
     Add128High,
     Sub128Low,
@@ -253,7 +251,7 @@ pub enum Wide {
 
 /// One node of the value graph.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Node {
+pub(crate) enum Node {
     Const(u128),
     /// A register as the record was entered.
     Entry(Bank, u8),
@@ -264,8 +262,6 @@ pub enum Node {
     Exit(u32, u32),
     /// Result `k` of statement `s`.
     Result(u32, u8),
-    /// A value no path defines.
-    Undefined,
     Un(Un, V),
     Bin(Bin, V, V),
     /// `taken` where the low `condition_bits` of `condition` are nonzero,
@@ -288,9 +284,33 @@ pub enum Node {
     Wide(Wide, [V; 4]),
 }
 
+impl Node {
+    /// The values the node reads.
+    pub(crate) fn operands(&self) -> Vec<V> {
+        match *self {
+            Node::Un(_, a) => vec![a],
+            Node::Bin(_, a, b) => vec![a, b],
+            Node::Select {
+                condition,
+                taken,
+                other,
+                ..
+            } => vec![condition, taken, other],
+            Node::Madd {
+                left,
+                right,
+                addend,
+                ..
+            } => vec![left, right, addend],
+            Node::Wide(_, operands) => operands.to_vec(),
+            _ => Vec::new(),
+        }
+    }
+}
+
 /// How one access reads or writes its bytes.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Element {
+pub(crate) enum Element {
     Unsigned,
     Signed,
     Float,
@@ -299,14 +319,14 @@ pub enum Element {
 
 /// One memory access: how many bytes, read as what.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub struct Mem {
-    pub bytes: u8,
-    pub element: Element,
+pub(crate) struct Mem {
+    pub(crate) bytes: u8,
+    pub(crate) element: Element,
 }
 
 /// The record a call enters.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Callee {
+pub(crate) enum Callee {
     Record(u32),
     /// A computed call: the value is a program counter of the image.
     Address(V),
@@ -314,17 +334,17 @@ pub enum Callee {
 
 /// One statement: what it does, under which predicate, from which step.
 #[derive(Clone, Debug)]
-pub struct Stmt {
+pub(crate) struct Stmt {
     /// Nonzero where the statement runs.
-    pub when: V,
+    pub(crate) when: V,
     /// Program index of the step it came from.
-    pub at: u32,
-    pub kind: Kind,
+    pub(crate) at: u32,
+    pub(crate) kind: Kind,
 }
 
 /// What one statement does.
 #[derive(Clone, Debug)]
-pub enum Kind {
+pub(crate) enum Kind {
     /// Computes one pure node, so every later reader finds it.
     Def(V),
     Load {
@@ -387,14 +407,11 @@ pub enum Kind {
     },
     /// A host call by ordinal; its answers land in the first registers.
     Host {
-        ordinal: u32,
         arguments: Vec<V>,
         results: Vec<V>,
     },
     /// A row whose meaning belongs to the runtime driving the work.
-    Opaque {
-        opcode: Opcode,
-    },
+    Opaque {},
     Loop(Box<Loop>),
     /// The run stops here.
     Trap,
@@ -402,59 +419,61 @@ pub enum Kind {
 
 /// One natural loop.
 #[derive(Clone, Debug)]
-pub struct Loop {
-    pub id: u32,
+pub(crate) struct Loop {
+    pub(crate) id: u32,
     /// Carried slots: the atom at the head, the value entering.
-    pub headers: Vec<V>,
-    pub inits: Vec<V>,
-    pub body: Vec<Stmt>,
+    pub(crate) headers: Vec<V>,
+    pub(crate) inits: Vec<V>,
+    pub(crate) body: Vec<Stmt>,
     /// Nonzero where the iteration continues.
-    pub continues: V,
+    pub(crate) continues: V,
     /// The carried values the next iteration enters with.
-    pub nexts: Vec<V>,
-    pub exits: Vec<LoopExit>,
+    pub(crate) nexts: Vec<V>,
+    pub(crate) exits: Vec<LoopExit>,
     /// The atoms after the loop, one per carried slot.
-    pub leaves: Vec<V>,
+    pub(crate) leaves: Vec<V>,
     /// The ordinal of the exit taken.
-    pub which: V,
+    pub(crate) which: V,
     /// The PolyASM blocks of the loop, as program index ranges.
-    pub span: Vec<(u32, u32)>,
-    /// The location each carried slot holds: a position of [`FILE`], or
-    /// [`FILE`] itself for the route of a dispatch block.
-    pub locations: Vec<usize>,
+    #[cfg_attr(
+        not(all(feature = "linux", target_os = "linux")),
+        expect(
+            dead_code,
+            reason = "the resident runtime reads it, and a build without it leaves it unread"
+        )
+    )]
+    pub(crate) span: Vec<(u32, u32)>,
 }
 
 /// One way out of a loop.
 #[derive(Clone, Debug)]
-pub struct LoopExit {
-    pub when: V,
-    pub values: Vec<V>,
+pub(crate) struct LoopExit {
+    pub(crate) when: V,
+    pub(crate) values: Vec<V>,
 }
 
 /// One lifted record.
 #[derive(Clone, Debug, Default)]
-pub struct Region {
-    pub record: u32,
-    pub nodes: Vec<Node>,
-    pub body: Vec<Stmt>,
+pub(crate) struct Region {
+    pub(crate) record: u32,
+    pub(crate) nodes: Vec<Node>,
+    pub(crate) body: Vec<Stmt>,
     /// Every register of [`FILE`] as the record returns, empty for a record
     /// that ends in a trap.
-    pub returns: Vec<V>,
+    pub(crate) returns: Vec<V>,
     /// Registers of [`FILE`] the record returns as it found them.
-    pub transparent: Vec<bool>,
-    /// The constants `0` and `1`.
-    pub zero: V,
-    pub one: V,
-    pub loops: u32,
+    pub(crate) transparent: Vec<bool>,
+    pub(crate) one: V,
+    pub(crate) loops: u32,
     /// The scope each node is computed in: 0 for the record body, `1 + id`
     /// for the body of loop `id`.
-    pub scopes: Vec<u32>,
+    pub(crate) scopes: Vec<u32>,
     /// The scope each loop's statement stands in.
-    pub around: Vec<u32>,
+    pub(crate) around: Vec<u32>,
 }
 
 /// The predicates the traps of one statement list run under.
-pub fn guards(statements: &[Stmt]) -> std::collections::BTreeSet<V> {
+pub(crate) fn guards(statements: &[Stmt]) -> std::collections::BTreeSet<V> {
     statements
         .iter()
         .filter(|statement| matches!(statement.kind, Kind::Trap))
@@ -463,12 +482,12 @@ pub fn guards(statements: &[Stmt]) -> std::collections::BTreeSet<V> {
 }
 
 impl Region {
-    pub fn node(&self, value: V) -> Node {
+    pub(crate) fn node(&self, value: V) -> Node {
         self.nodes[value as usize]
     }
 
     /// Whether scope `inner` lies within scope `outer`, itself included.
-    pub fn within(&self, inner: u32, outer: u32) -> bool {
+    pub(crate) fn within(&self, inner: u32, outer: u32) -> bool {
         let mut at = inner;
         loop {
             if at == outer {
@@ -482,7 +501,7 @@ impl Region {
     }
 
     /// Every loop statement of the record, outer loops first.
-    pub fn loops(&self) -> Vec<&Loop> {
+    pub(crate) fn loops(&self) -> Vec<&Loop> {
         let mut found = Vec::new();
         fn go<'a>(statements: &'a [Stmt], found: &mut Vec<&'a Loop>) {
             for statement in statements {
@@ -499,7 +518,7 @@ impl Region {
     /// Every statement outside a guard, loop bodies included, in program
     /// order: a statement guards when a trap of its own list runs under its
     /// very predicate, so the run stops there.
-    pub fn walk_unguarded(&self, mut visit: impl FnMut(&Stmt, u32)) {
+    pub(crate) fn walk_unguarded(&self, mut visit: impl FnMut(&Stmt, u32)) {
         fn go(
             statements: &[Stmt],
             depth: u32,
@@ -522,7 +541,7 @@ impl Region {
     }
 
     /// Every statement, loop bodies included, in program order.
-    pub fn walk(&self, mut visit: impl FnMut(&Stmt, u32)) {
+    pub(crate) fn walk(&self, mut visit: impl FnMut(&Stmt, u32)) {
         fn go(
             statements: &[Stmt],
             depth: u32,

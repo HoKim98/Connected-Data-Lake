@@ -5,7 +5,7 @@ use polyasm_format::{
     ir::{Program as _, Site},
     register::Register,
 };
-use polytime::RuntimeImage;
+use polytime_core::ir::Image;
 use polytime_machine_host::file::Region;
 
 use super::{UnaryCallable, find_unary_functions};
@@ -19,9 +19,9 @@ use crate::compiler::{
 };
 
 #[derive(Clone, Debug)]
-pub struct ScalarExpressionCallable {
-    pub record: u32,
-    pub expression: ScalarExpression,
+pub(crate) struct ScalarExpressionCallable {
+    pub(crate) record: u32,
+    pub(crate) expression: ScalarExpression,
 }
 
 fn float_offset(slot: usize) -> u32 {
@@ -30,7 +30,7 @@ fn float_offset(slot: usize) -> u32 {
 }
 
 fn select(
-    image: &RuntimeImage,
+    image: &Image,
     record: u32,
     unary: &[UnaryCallable],
 ) -> Option<ScalarExpressionCallable> {
@@ -145,8 +145,8 @@ fn select(
 
 /// Collect expressions from floating-point operations and typed unary callees,
 /// and expressions over one array reduction, which run the reduction first.
-pub fn find_scalar_expression_functions(
-    image: &RuntimeImage,
+pub(crate) fn find_scalar_expression_functions(
+    image: &Image,
 ) -> Vec<ScalarExpressionCallable> {
     let unary = find_unary_functions(image);
     let mut found = image

@@ -3,13 +3,13 @@
 //!
 //! A service crate holds one model's translated code alone, its `XxxConfig`
 //! implementing [`config::Config`] and its `XxxForCausalLM` implementing
-//! [`model::Model`] over the blocks of [`layer`], and one [`serve!`]
-//! invocation. This crate supplies the rest: the OpenAI request and response
-//! encodings ([`request`], [`response`], [`stream`], [`error`]), the
-//! `tokenizer.json` reader ([`tokenizer`]), the chat templates
-//! ([`template`]), the log-probability report ([`sampling`]), the checkpoint
-//! placement ([`checkpoint`]), the generation loop ([`generate`]) and the
-//! HTTP serving ([`serve`]).
+//! [`model::Model`] over the blocks of [`layer`] and [`rotary`], and one
+//! [`serve!`] invocation. This crate supplies the rest: the OpenAI request
+//! and response encodings ([`request`], [`response`], [`stream`],
+//! [`error`]), the `tokenizer.json` reader ([`tokenizer`]), the chat
+//! templates ([`template`]), the log-probability report ([`sampling`]), the
+//! checkpoint placement ([`checkpoint`]), the generation loop
+//! ([`generate`]) and the HTTP serving ([`serve`]).
 #![feature(core_float_math)]
 #![feature(decl_macro)]
 #![no_std]
@@ -26,6 +26,7 @@ pub mod model;
 pub mod prompt;
 pub mod request;
 pub mod response;
+pub mod rotary;
 pub mod sampling;
 pub mod serve;
 pub mod stream;
@@ -33,15 +34,16 @@ pub mod template;
 pub mod tokenizer;
 
 /// Registers the one HTTP handler of a model crate: `POST` on
-/// `^/v1/chat/completions/?$` over `L7/http`, serving `model` under `name`
-/// from the checkpoint directory `checkpoint` through `template`.
+/// `^/v1/(chat/)?completions/?$` over `L7/http`, serving `model` under
+/// `name` from the checkpoint directory `checkpoint`, chat requests through
+/// `template` and text completion requests on their prompt as given.
 ///
 /// ```ignore
 /// ::cdl_model_ai_inference::serve! {
-///     model = model::GptOssForCausalLM,
+///     model = model::XxxForCausalLM,
 ///     template = ::cdl_model_ai_inference::template::Harmony,
-///     name = "furiosa-ai/gpt-oss-120b",
-///     checkpoint = "/mnt/build/models/furiosa-ai/gpt-oss-120b",
+///     name = "<organization>/<model>",
+///     checkpoint = "<checkpoint directory>",
 /// }
 /// ```
 ///
@@ -58,11 +60,14 @@ pub macro serve(
         LazyHttpHandle, Result, export, wasm_direct_core,
     };
 
-    static SERVICE: $crate::serve::Service<$model, $template> =
+    /// The template type, named once so its fields build a struct literal.
+    type Template = $template;
+
+    static SERVICE: $crate::serve::Service<$model, Template> =
         $crate::serve::Service::new(
             $name,
             $checkpoint,
-            $template $({ $($field)* })?,
+            Template { $($($field)*)? },
         );
 
     /// The one record `wasm-direct gateway` enters for every request this
@@ -70,7 +75,7 @@ pub macro serve(
     #[cfg_attr(
         feature = "export",
         $crate::serve::__private::offload(
-            route = r"^/v1/chat/completions/?$",
+            route = r"^/v1/(chat/)?completions/?$",
             method = "POST",
             protocol = "L7/http"
         )

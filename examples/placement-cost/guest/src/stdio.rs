@@ -1,13 +1,13 @@
 //! Standard input and standard output through the wasm-direct-core pipes,
-//! shared by the works of this guest and of the guests built on it.
+//! for the works of this guest and of the guests built on it.
 
 use alloc::vec::Vec;
 
-use ::wasm_direct_core::{
+use wasm_direct_core::{
     builtins, error::bail, primitive::U64Primitive, result::Result,
 };
 
-use crate::consts::stdio::INPUT_CHUNK;
+use crate::consts::stdio::{INPUT_CHUNK, NEWLINE};
 
 /// Reads standard input to its end.
 pub async fn read_input() -> Result<Vec<u8>> {
@@ -16,18 +16,21 @@ pub async fn read_input() -> Result<Vec<u8>> {
     Ok(input)
 }
 
-/// Writes every byte to standard output.
-pub async fn write_output(bytes: &[u8]) -> Result<()> {
-    let mut rest = bytes;
+/// Writes `line` and a newline to standard output.
+pub async fn write_line(line: &[u8]) -> Result<()> {
+    let mut bytes = Vec::with_capacity(line.len() + 1);
+    bytes.extend_from_slice(line);
+    bytes.push(NEWLINE);
+    let mut rest = bytes.as_slice();
     while !rest.is_empty() {
-        let count = rest.len().to_u64();
-        let written = builtins::pipe::write(rest, 1, count, false).await?;
+        let written =
+            builtins::pipe::write(rest, 1, rest.len().to_u64(), false).await?;
         let Some(next) = usize::try_from(written)
             .ok()
             .filter(|&written| written > 0)
             .and_then(|written| rest.get(written..))
         else {
-            bail!(WriteZero, "standard output took zero bytes")
+            bail!(WriteZero, "standard output takes every byte of a line")
         };
         rest = next;
     }

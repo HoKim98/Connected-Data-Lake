@@ -18,12 +18,12 @@ fn directive(line: fmt::Arguments<'_>) {
 /// `clang-sys` loads the highest-versioned `libclang` it sees, and on a distro
 /// carrying several that is `/usr/lib/x86_64-linux-gnu/libclang-N.so.N`. A
 /// `libclang` loaded from there derives its resource directory from where the
-/// library sits, `<dir>/../lib/clang/<version>`, which resolves to
-/// `/usr/lib/lib/clang/N` and holds nothing. Everything under `/usr/include`
-/// resolves, so the failure is narrow: only the headers the *compiler itself*
-/// owns go missing. `<stdatomic.h>` is one of them, nothing else on the system
-/// provides it, and `arch/arch.h` includes it on its first line, so the parse
-/// answers with every `atomic_*` name undeclared.
+/// library sits, `<dir>/../lib/clang/<version>`, which resolves to the empty
+/// `/usr/lib/lib/clang/N`. Everything under `/usr/include` resolves, so the
+/// gap is narrow: it covers the headers the *compiler itself* owns alone.
+/// `<stdatomic.h>` is one of them, the compiler is its sole provider, and
+/// `arch/arch.h` includes it on its first line, so the parse answers with
+/// every `atomic_*` name undeclared.
 ///
 /// `llvm-config` names a prefix laid out the way `libclang` expects, so ask it
 /// where its libraries are and take the answer only when `libclang` sits
@@ -52,9 +52,9 @@ fn prefer_self_consistent_libclang() {
         return;
     }
 
-    // SAFETY: a build script runs single-threaded here. Nothing in this file
-    // spawns a thread, and the call to `bindgen` comes later, so no other
-    // thread reads the environment while this writes it. `clang-sys` reads
+    // SAFETY: a build script runs single-threaded here. This file spawns zero
+    // threads, and the call to `bindgen` comes later, so this thread alone
+    // touches the environment while it writes it. `clang-sys` reads
     // `LIBCLANG_PATH` when it first loads the library, inside the `generate()`
     // call further down.
     unsafe { env::set_var("LIBCLANG_PATH", &libdir) };
@@ -76,8 +76,8 @@ fn find_fio_src() -> PathBuf {
         let path = PathBuf::from(path);
         assert!(
             is_fio_src(&path),
-            "`fio` source code with `ioengines.h` and `config-host.h` not \
-             found in {path:?}"
+            "`FIO_SRC` names a `fio` source tree carrying `ioengines.h` and \
+             `config-host.h`; {path:?} misses one of them"
         );
         return path;
     }
@@ -103,8 +103,8 @@ fn find_fio_src() -> PathBuf {
 
     // every candidate misses a header
     panic!(
-        "`fio` source code not found; set `FIO_SRC`, or configure the vendored \
-         checkout so that it carries both `ioengines.h` and `config-host.h`"
+        "the build reads a `fio` source tree carrying `ioengines.h` and \
+         `config-host.h`: set `FIO_SRC`, or configure the vendored checkout"
     )
 }
 
@@ -115,7 +115,7 @@ fn extract_ioops_version(fio_src: &Path) -> u32 {
     if let Ok(version) = env::var("FIO_IOOPS_VERSION") {
         return version
             .parse()
-            .expect("invalid `FIO_IOOPS_VERSION` environment variable");
+            .expect("`FIO_IOOPS_VERSION` holds a decimal `u32`");
     }
 
     // parse the header [`find_fio_src`] answers with
@@ -132,7 +132,7 @@ fn extract_ioops_version(fio_src: &Path) -> u32 {
     version
         .as_str()
         .parse()
-        .expect("invalid `FIO_IOOPS_VERSION` value")
+        .expect("the `FIO_IOOPS_VERSION` define holds a decimal `u32`")
 }
 
 /// Writes the `fio` bindings into `OUT_DIR/bindings.rs`.

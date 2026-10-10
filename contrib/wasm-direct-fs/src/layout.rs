@@ -7,6 +7,7 @@ pub(crate) use crate::consts::layout::{BUCKETS, SUFFIX};
 use wasm_direct_core::{
     builtins,
     error::{ErrorKind, bail},
+    futures::TryStreamExt,
     path::PathBuf,
     result::Result,
 };
@@ -33,7 +34,10 @@ pub(crate) fn directory(name: &str) -> Result<&str> {
                 || segment.bytes().any(|byte| byte == 0)
         })
     {
-        bail!(InvalidInput, "invalid file name");
+        bail!(
+            InvalidInput,
+            "a directory name requires NUL-free segments of 1 to 240 bytes other than `.` and `..`"
+        );
     }
     Ok(name)
 }
@@ -108,6 +112,27 @@ pub(crate) async fn relocate(source: &str, destination: &str) -> Result<()> {
 
 pub(crate) async fn mkdir(value: &str) -> Result<()> {
     builtins::fs::mkdir(&path(value)?, 0o700, true).await
+}
+
+/// Hands every entry of `directory`, `.` and `..` included, to `visit` in
+/// listing order as its name, whether it is a directory and whether it is a
+/// regular file; answers `false` for an absent directory.
+pub(crate) async fn list(
+    directory: &str,
+    mut visit: impl FnMut(&str, bool, bool),
+) -> Result<bool> {
+    let mut listing =
+        match builtins::fs_stream::listdir(&path(directory)?).await {
+            Ok(listing) => listing,
+            Err(error) if missing(&error) => return Ok(false),
+            Err(error) => return Err(error),
+        };
+    while let Some(entry) = listing.try_next().await? {
+        let name = entry.name().map_err(|_| ErrorKind::InvalidData)?;
+        let name = name.to_str().map_err(|_| ErrorKind::InvalidData)?;
+        visit(name, entry.is_dir(), entry.is_file());
+    }
+    Ok(true)
 }
 
 /// Whether `error` answers a missing file or directory.

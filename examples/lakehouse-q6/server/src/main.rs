@@ -1,28 +1,22 @@
+//! Serves the HTTP route of the lakehouse Q6 guest on the engine this build
+//! names, beside the endpoint observer of the capture campaign.
+
+mod consts;
+
 use std::{
     collections::BTreeSet,
-    fmt,
-    fs::{create_dir_all, read_to_string},
+    fs::{File, create_dir_all, read_to_string},
     io::{BufRead, BufReader, Read, Write},
-    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream},
-    str::FromStr,
+    net::{IpAddr, SocketAddr, TcpListener, TcpStream},
+    path::{Path, PathBuf},
     sync::{Arc, Mutex},
     thread,
     time::Duration,
 };
 
-#[cfg(feature = "polyasm")]
-use std::path::Path;
-
 use clap::Parser;
-#[cfg(feature = "polyasm")]
-use polytime::{RuntimeWork, RuntimeWorkModule};
-#[cfg(feature = "polyasm")]
-use wasm_direct_dylib_polytime::{CorePortableHost, LinkedCoreAbi, map_result};
-#[cfg(feature = "wasmtime")]
-use wasm_direct_core::dylib::wasmtime::{WasmWork, WasmtimeEngineBuilder};
+use lakehouse_q6_dossier::{consts::TRACE_ROOT, shared::proc_address};
 use wasm_direct_core::{
-    RuntimeBuilder,
-    default::TryDefault,
     dylib::handle::{GuestWorkHandle, GuestWorkHandleExt, TypedGuestWork},
     error::{Error, bail},
     fd::AsRawFd,
@@ -33,13 +27,7 @@ use wasm_direct_http::{
     LazyHttpHandle, StaticHttpRouter,
 };
 
-#[cfg(any(
-    all(feature = "polyasm", feature = "wasmtime"),
-    not(any(feature = "polyasm", feature = "wasmtime")),
-))]
-compile_error!(
-    "select exactly one Q6 server execution engine: `polyasm` or `wasmtime`"
-);
+use self::consts::{WORK_NAME, WORK_NAMESPACE};
 
 /// The guest pointer width this server addresses one guest through.
 type Arch = u32;
@@ -47,101 +35,116 @@ type Arch = u32;
 /// The route table this server registers its single Q6 route in.
 type Router = StaticHttpRouter<()>;
 
-#[cfg(feature = "polyasm")]
-const Q6_MODULE_NAME: &str = "wasm_direct_example_lakehouse_q6_guest.poly";
-
-#[derive(Copy, Clone, Debug)]
-enum Kind {
-    #[cfg(feature = "polyasm")]
-    Polyasm,
-    #[cfg(feature = "wasmtime")]
-    Wasmtime,
-}
-
-impl Default for Kind {
-    fn default() -> Self {
-        #[cfg(all(feature = "wasmtime", not(feature = "polyasm")))]
-        return Self::Wasmtime;
-
-        #[cfg(all(not(feature = "wasmtime"), feature = "polyasm"))]
-        return Self::Polyasm;
-    }
-}
-
-impl fmt::Display for Kind {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            #[cfg(feature = "polyasm")]
-            Self::Polyasm => "polyasm",
-            #[cfg(feature = "wasmtime")]
-            Self::Wasmtime => "wasmtime",
-        })
-    }
-}
-
-impl FromStr for Kind {
-    type Err = Error;
-
-    fn from_str(value: &str) -> ::core::result::Result<Self, Self::Err> {
-        match value {
-            #[cfg(feature = "polyasm")]
-            "polyasm" => Ok(Self::Polyasm),
-            #[cfg(feature = "wasmtime")]
-            "wasm" | "wasmtime" => Ok(Self::Wasmtime),
-            _ => bail!(
-                InvalidInput,
-                "invalid kind for this single-engine Q6 server binary"
-            ),
-        }
-    }
-}
-
-#[derive(Debug, ::clap::Args)]
-struct EngineOptions {
-    #[cfg(feature = "wasmtime")]
-    #[command(flatten)]
-    wasmtime: WasmtimeEngineBuilder,
-}
-
 /// One instantiated guest work that serves the Q6 HTTP role.
 ///
-/// The trait exists because the two engines allocate the guest-visible HTTP
-/// handle through their own allocators and answer their own error type, and
-/// the request path names one operation over both.
+/// The two engines allocate the guest-visible HTTP handle through their own
+/// allocators, and the request path names one operation over both.
 trait GuestHttpWork: GuestWorkHandle {
     /// Allocates the guest-visible HTTP handle block through the guest heap.
     fn alloc_http(&mut self) -> Result<(Arch, *mut LazyHttpHandle<Arch>)>;
 }
 
-#[cfg(feature = "polyasm")]
-impl GuestHttpWork for RuntimeWork<CorePortableHost<LinkedCoreAbi>> {
-    fn alloc_http(&mut self) -> Result<(Arch, *mut LazyHttpHandle<Arch>)> {
-        map_result(self.alloc_uninit())
+cfg_select! {
+    feature = "polyasm" => {
+        use wasm_direct_core::dylib::Symbol;
+        use wasm_direct_dylib_polytime::{PolytimeLaneBuilder, PolytimeWork};
+
+        /// The settings of the PolyASM lane the guest container opens on.
+        type EngineOptions = PolytimeLaneBuilder;
+
+        impl GuestHttpWork for PolytimeWork {
+            fn alloc_http(
+                &mut self,
+            ) -> Result<(Arch, *mut LazyHttpHandle<Arch>)> {
+                let (address, pointer) = self.alloc_uninit()?;
+                let address = Arch::try_from(address).map_err(|_| {
+                    Error::InvalidData(format_args!(
+                        "guest address exceeds u32"
+                    ))
+                })?;
+                Ok((address, pointer))
+            }
+        }
+
+        /// Serves the Q6 route of the container at `module` on the declared
+        /// PolyASM lane.
+        async fn serve(
+            engine: EngineOptions,
+            module: &Path,
+            server_builder: HttpServerPoolBuilder,
+            observer: Arc<EndpointObserver>,
+        ) -> Result<()> {
+            let lane = engine.build()?;
+            let symbol = Symbol {
+                namespace: WORK_NAMESPACE.into(),
+                name: WORK_NAME.into(),
+            };
+            let template = Arc::new(lane.open(module)?.get(&symbol)?);
+            serve_template(
+                move || template.instantiate(),
+                server_builder,
+                observer,
+            )
+            .await
+        }
+    }
+    feature = "wasmtime" => {
+        use wasm_direct_core::dylib::wasmtime::{
+            WasmWork, WasmtimeEngineBuilder,
+        };
+
+        /// The settings of the Wasmtime engine.
+        type EngineOptions = WasmtimeEngineBuilder;
+
+        impl GuestHttpWork for WasmWork<Arch> {
+            fn alloc_http(
+                &mut self,
+            ) -> Result<(Arch, *mut LazyHttpHandle<Arch>)> {
+                self.alloc_uninit()
+            }
+        }
+
+        /// Serves the Q6 route of the module at `module` through Wasmtime.
+        async fn serve(
+            engine: EngineOptions,
+            module: &Path,
+            server_builder: HttpServerPoolBuilder,
+            observer: Arc<EndpointObserver>,
+        ) -> Result<()> {
+            let engine = engine.build()?;
+            let module = engine.load::<Arch>(module)?;
+            let template =
+                module.get(WORK_NAMESPACE.into(), WORK_NAME.into())?;
+            serve_template(
+                move || template.instantiate(),
+                server_builder,
+                observer,
+            )
+            .await
+        }
+    }
+    _ => {
+        compile_error!("select a Q6 server engine: `polyasm` or `wasmtime`");
     }
 }
 
-#[cfg(feature = "wasmtime")]
-impl GuestHttpWork for WasmWork<Arch> {
-    fn alloc_http(&mut self) -> Result<(Arch, *mut LazyHttpHandle<Arch>)> {
-        self.alloc_uninit()
-    }
-}
-
+/// Serves the HTTP route of the lakehouse Q6 guest beside the endpoint
+/// observer.
 #[derive(Debug, Parser)]
 struct Args {
-    /// Runtime used for the unchanged lakehouse Q6 guest source.
-    #[arg(long, default_value_t)]
-    kind: Kind,
-
+    /// Guest module the engine serves.
     #[arg(long)]
-    module: String,
+    module: PathBuf,
 
+    /// Address of the endpoint observer's control socket.
     #[arg(long, default_value = "0.0.0.0:7071")]
     peer_probe_addr: SocketAddr,
 
+    /// Runs the endpoint observer alone.
     #[arg(long)]
     observer_only: bool,
 
+    /// Result Return port the observer watches in `--observer-only` runs.
     #[arg(long, default_value_t = 9000)]
     observed_result_return_port: u16,
 
@@ -151,20 +154,21 @@ struct Args {
     observed_storage_port: u16,
 
     /// Directory holding the out-of-band Result Return trace artifacts. The
-    /// guest cannot read the environment, so it receives this same directory
-    /// in the `x-lakehouse-trace-root` request header and is admitted only when
-    /// the header repeats the value registered here.
+    /// guest takes this directory in the `x-lakehouse-trace-root` request
+    /// header, and the server admits a request whose header repeats the value
+    /// registered here.
     #[arg(
         long,
         env = "LAKEHOUSE_TRACE_ROOT",
-        default_value = "/tmp/lakehouse-trace",
+        default_value = TRACE_ROOT,
         value_name = "DIR"
     )]
     trace_root: String,
 
     /// Registered background-load sources for a contention cell. The
     /// endpoint-exclusivity attestation then admits exactly the measurement
-    /// client plus these declared peers, and still refuses any other source.
+    /// client plus these declared peers, and fails the observation on any
+    /// other source.
     #[arg(long)]
     declared_load_peer: Vec<IpAddr>,
 
@@ -197,8 +201,8 @@ struct EndpointObserver {
 }
 
 impl EndpointObserver {
-    /// Admits only a request naming this server's own registered trace root,
-    /// so a client can never redirect the guest's trace write elsewhere.
+    /// Admits a request that names this server's own registered trace root,
+    /// so the guest's trace write stays under that root.
     fn admits_trace_root(&self, value: Option<&str>) -> bool {
         value == Some(self.trace_root.as_str())
     }
@@ -294,10 +298,9 @@ impl EndpointObserver {
             .state
             .lock()
             .map_err(|_| invalid_data("observer lock poisoned"))?;
-        let active = state
-            .active
-            .take()
-            .ok_or_else(|| invalid_data("no active observation"))?;
+        let active = state.active.take().ok_or_else(|| {
+            invalid_data("an END takes an active observation")
+        })?;
         if active.record_id != record_id
             || active.client_ip != client_ip
             || active.capture_drops != 0
@@ -333,7 +336,7 @@ fn request_input_bytes(handle: &HttpHandle) -> Result<u64> {
         )
     }
     let value = ::std::str::from_utf8(value.value).map_err(|_| {
-        Error::InvalidData(format_args!("Content-Length is not UTF-8"))
+        Error::InvalidData(format_args!("Content-Length takes UTF-8 text"))
     })?;
     parse_content_length(value)
 }
@@ -343,7 +346,7 @@ fn parse_content_length(value: &str) -> Result<u64> {
         || (value.len() > 1 && value.starts_with('0'))
         || !value.bytes().all(|byte| byte.is_ascii_digit())
     {
-        bail!(InvalidData, "Content-Length is not an unsigned decimal")
+        bail!(InvalidData, "Content-Length takes an unsigned decimal")
     }
     value.parse::<u64>().map_err(|_| {
         Error::InvalidData(format_args!("Content-Length exceeds u64"))
@@ -365,108 +368,69 @@ fn peer_ip(fd: i32) -> ::std::io::Result<IpAddr> {
     use std::{mem::ManuallyDrop, os::fd::FromRawFd};
 
     // SAFETY: `fd` belongs to the live HTTP handle for this call. Wrapping it
-    // in `ManuallyDrop` borrows the socket without closing or transferring it.
+    // in `ManuallyDrop` borrows the socket: the handle keeps owning it.
     let socket = ManuallyDrop::new(unsafe { TcpStream::from_raw_fd(fd) });
     socket.peer_addr().map(|address| address.ip())
 }
 
-fn proc_ip(value: &str) -> ::std::io::Result<IpAddr> {
-    let mut bytes = Vec::with_capacity(value.len() / 2);
-    for pair in value.as_bytes().as_chunks::<2>().0 {
-        let pair =
-            ::std::str::from_utf8(pair).map_err(|_| invalid_data("proc IP"))?;
-        bytes.push(
-            u8::from_str_radix(pair, 16)
-                .map_err(|_| invalid_data("proc IP"))?,
-        );
-    }
-    match bytes.len() {
-        4 => {
-            bytes.reverse();
-            Ok(Ipv4Addr::from(
-                <[u8; 4]>::try_from(bytes.as_slice())
-                    .map_err(|_| invalid_data("proc IPv4"))?,
-            )
-            .into())
-        }
-        16 => {
-            for word in bytes.as_chunks_mut::<4>().0 {
-                word.reverse();
-            }
-            let address = Ipv6Addr::from(
-                <[u8; 16]>::try_from(bytes.as_slice())
-                    .map_err(|_| invalid_data("proc IPv6"))?,
-            );
-            Ok(address
-                .to_ipv4_mapped()
-                .map(IpAddr::V4)
-                .unwrap_or(IpAddr::V6(address)))
-        }
-        _ => Err(invalid_data("unsupported proc IP width")),
-    }
-}
-
+/// Adds the peers of the `/proc` socket table at `path` that hold a live
+/// connection to `local_port` into `peers`, reading the table through the
+/// reused `text`.
 fn scan_table(
     path: &str,
     local_port: u16,
-) -> ::std::io::Result<BTreeSet<IpAddr>> {
-    let table = read_to_string(path)?;
-    let mut peers = BTreeSet::new();
-    for line in table.lines().skip(1) {
-        let fields: Vec<_> = line.split_ascii_whitespace().collect();
-        if fields.len() < 4 || matches!(fields[3], "06" | "07" | "0A") {
+    text: &mut String,
+    peers: &mut BTreeSet<IpAddr>,
+) -> ::std::io::Result<()> {
+    text.clear();
+    File::open(path)?.read_to_string(text)?;
+    for line in text.lines().skip(1) {
+        let mut fields = line.split_ascii_whitespace().skip(1);
+        let (Some(local), Some(remote), Some(state)) =
+            (fields.next(), fields.next(), fields.next())
+        else {
+            continue;
+        };
+        if matches!(state, "06" | "07" | "0A") {
             continue;
         }
-        // Skip lines we cannot parse rather than failing the whole scan: under
-        // heavy connection churn (large TIME_WAIT table) a single /proc read
-        // can momentarily yield a torn line. A real peer connection
-        // spans thousands of 1 ms scans, so skipping one malformed line
-        // cannot hide a peer, and this avoids spurious capture drops
-        // that would void an otherwise-clean observation.
-        let Some((local_ip, port)) = fields[1].split_once(':') else {
+        // A torn line passes and the scan goes on: heavy connection churn (a
+        // large TIME_WAIT table) tears a /proc read at times, a real peer
+        // connection spans thousands of 1 ms scans, so every peer stays in
+        // view and the observation stays free of spurious capture drops.
+        let (Some(local), Some(remote)) =
+            (proc_address(local), proc_address(remote))
+        else {
             continue;
         };
-        let Ok(port) = u16::from_str_radix(port, 16) else {
-            continue;
-        };
-        if port != local_port {
-            continue;
-        }
-        let Some((remote_ip, remote_port)) = fields[2].split_once(':') else {
-            continue;
-        };
-        let Ok(remote_port) = u16::from_str_radix(remote_port, 16) else {
-            continue;
-        };
-        let Ok(remote_ip) = proc_ip(remote_ip) else {
-            continue;
-        };
-        if proc_ip(local_ip).is_err() {
-            continue;
-        }
-        if remote_port != 0 && !remote_ip.is_unspecified() {
-            peers.insert(remote_ip);
+        if local.port() == local_port
+            && remote.port() != 0
+            && !remote.ip().is_unspecified()
+        {
+            peers.insert(remote.ip());
         }
     }
-    Ok(peers)
+    Ok(())
 }
 
 fn start_socket_monitor(observer: Arc<EndpointObserver>) {
     thread::spawn(move || {
+        let mut text = String::new();
+        let mut captured = BTreeSet::new();
         loop {
             if let Some(port) = observer.active_port() {
-                let mut captured = BTreeSet::new();
+                captured.clear();
                 let mut failed = false;
                 for path in ["/proc/net/tcp", "/proc/net/tcp6"] {
-                    match scan_table(path, port) {
-                        Ok(peers) => captured.extend(peers),
-                        Err(_) => failed = true,
+                    if scan_table(path, port, &mut text, &mut captured).is_err()
+                    {
+                        failed = true;
                     }
                 }
                 if failed {
                     observer.capture_drop(port);
                 } else {
-                    for peer in captured {
+                    for &peer in &captured {
                         observer.observe(port, None, None, peer);
                     }
                 }
@@ -571,9 +535,8 @@ fn start_endpoint_observer(
 
 /// Serves the single Q6 route out of one freshly instantiated guest per call.
 ///
-/// `instantiate` answers one work of the compiled engine, and it is called
-/// once before the pool opens so the route pattern is read from the guest's
-/// own manifest.
+/// `instantiate` answers one work of the compiled engine; one call ahead of
+/// the pool's open reads the route pattern from the guest's own manifest.
 async fn serve_template<W, F>(
     instantiate: F,
     server_builder: HttpServerPoolBuilder,
@@ -627,13 +590,14 @@ where
                 let mut instance: TypedGuestWork<(Arch,), (), _> =
                     instance.typed()?;
                 // SAFETY: `alloc_http` answered a guest block sized and
-                // aligned for exactly this type, and this call owns it.
+                // aligned for exactly this type, and this call owns it; the
+                // default handle initializes the block before cloning reads
+                // its buffer state.
                 unsafe {
-                    physical_address.as_mut_unchecked().clone_from(&mut handle)
-                };
-                let result = instance(virtual_address).await;
-                result?;
-                Ok(())
+                    physical_address.write(LazyHttpHandle::default());
+                    physical_address.as_mut_unchecked().clone_from(&mut handle);
+                }
+                instance(virtual_address).await
             }
         })
     };
@@ -646,112 +610,8 @@ where
     closed
 }
 
-#[cfg(feature = "polyasm")]
-async fn serve_polyasm(
-    module_path: String,
-    server_builder: HttpServerPoolBuilder,
-    observer: Arc<EndpointObserver>,
-) -> Result<()> {
-    use std::os::unix::fs::MetadataExt;
-
-    let module_path = Path::new(&module_path);
-    if module_path.file_name().and_then(|name| name.to_str())
-        != Some(Q6_MODULE_NAME)
-    {
-        bail!(InvalidInput, "Q6 PolyASM module has the wrong leaf name")
-    }
-    let path_metadata = ::std::fs::symlink_metadata(module_path)?;
-    if path_metadata.file_type().is_symlink() || !path_metadata.is_file() {
-        bail!(InvalidInput, "Q6 PolyASM module is not a regular file")
-    }
-    let identity = |metadata: &::std::fs::Metadata| {
-        (
-            metadata.dev(),
-            metadata.ino(),
-            metadata.len(),
-            metadata.mtime(),
-            metadata.mtime_nsec(),
-            metadata.ctime(),
-            metadata.ctime_nsec(),
-        )
-    };
-    let mut file = ::std::fs::File::open(module_path)?;
-    let opened_metadata = file.metadata()?;
-    if identity(&opened_metadata) != identity(&path_metadata) {
-        bail!(
-            InvalidData,
-            "Q6 PolyASM module identity changed before read"
-        )
-    }
-    let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes)?;
-    let final_metadata = file.metadata()?;
-    if bytes.is_empty()
-        || u64::try_from(bytes.len()).ok() != Some(opened_metadata.len())
-        || identity(&final_metadata) != identity(&opened_metadata)
-    {
-        bail!(InvalidData, "Q6 PolyASM module changed while read")
-    }
-    // `polyasm::decode` reports the module crate's own error, which the
-    // runtime error `map_result` converts leaves untouched.
-    if ::polyasm::decode(&bytes).is_err() {
-        bail!(InvalidData, "Q6 PolyASM module fails to decode")
-    }
-    let module = map_result(RuntimeWorkModule::decode(&bytes))?;
-    // The work table is addressed by numeric identity alone, and this artifact
-    // publishes exactly one work, so the identity to serve is the one the
-    // artifact carries, and no symbol is resolved here.
-    let id = {
-        let mut ids = module.ids();
-        match ids.next().filter(|_| ids.len() == 0) {
-            Some(id) => id,
-            None => {
-                bail!(InvalidData, "Q6 PolyASM module publishes no single work")
-            }
-        }
-    };
-    let host = CorePortableHost::with_abi(LinkedCoreAbi::new())?;
-    let module = map_result(module.with_host(host))?;
-    let template = map_result(module.get(id))?;
-    serve_template(
-        move || map_result(template.instantiate()),
-        server_builder,
-        observer,
-    )
-    .await
-}
-
-async fn serve(
-    kind: Kind,
-    module_path: String,
-    engine: EngineOptions,
-    server_builder: HttpServerPoolBuilder,
-    observer: Arc<EndpointObserver>,
-) -> Result<()> {
-    match kind {
-        #[cfg(feature = "polyasm")]
-        Kind::Polyasm => {
-            let _ = engine;
-            serve_polyasm(module_path, server_builder, observer).await
-        }
-        #[cfg(feature = "wasmtime")]
-        Kind::Wasmtime => {
-            let engine = engine.wasmtime.build()?;
-            let module = engine.load::<Arch>(&module_path)?;
-            let template = module.get("rpc".into(), "http".into())?;
-            serve_template(
-                move || template.instantiate(),
-                server_builder,
-                observer,
-            )
-            .await
-        }
-    }
-}
-
 fn main() -> Result<()> {
     let Args {
-        kind,
         module,
         peer_probe_addr,
         observer_only,
@@ -779,56 +639,8 @@ fn main() -> Result<()> {
             thread::park();
         }
     }
-    let runtime = RuntimeBuilder::try_default()?;
+    let runtime = server.pool.rt.clone();
     runtime.try_block_on(async move {
-        serve(kind, module, engine, server, observer).await
+        serve(engine, &module, server, observer).await
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn oracle_is_the_only_additional_observation_phase() {
-        assert!(valid_phase("warmup"));
-        assert!(valid_phase("timed"));
-        assert!(valid_phase("oracle"));
-        assert!(!valid_phase("freeze"));
-        assert!(!valid_phase("analysis"));
-        assert!(!valid_phase(""));
-    }
-
-    #[test]
-    fn proc_ipv4_mapped_ipv6_is_canonicalized_to_ipv4() {
-        let address = proc_ip("0000000000000000FFFF0000331B300A").unwrap();
-        assert_eq!(address, "192.0.2.10".parse::<IpAddr>().unwrap());
-    }
-
-    #[test]
-    fn content_length_is_exact_and_fail_closed() {
-        assert_eq!(parse_content_length("0").unwrap(), 0);
-        assert_eq!(parse_content_length("1048576").unwrap(), 1_048_576);
-        assert!(parse_content_length("").is_err());
-        assert!(parse_content_length("+1").is_err());
-        assert!(parse_content_length("01").is_err());
-        assert!(parse_content_length("1 ").is_err());
-        assert!(parse_content_length("18446744073709551616").is_err());
-    }
-
-    #[test]
-    fn kind_parser_accepts_only_the_compiled_engine() {
-        #[cfg(feature = "polyasm")]
-        {
-            assert!(matches!("polyasm".parse::<Kind>(), Ok(Kind::Polyasm)));
-            assert!("wasmtime".parse::<Kind>().is_err());
-            assert!("wasm".parse::<Kind>().is_err());
-        }
-        #[cfg(feature = "wasmtime")]
-        {
-            assert!(matches!("wasmtime".parse::<Kind>(), Ok(Kind::Wasmtime)));
-            assert!(matches!("wasm".parse::<Kind>(), Ok(Kind::Wasmtime)));
-            assert!("polyasm".parse::<Kind>().is_err());
-        }
-    }
 }

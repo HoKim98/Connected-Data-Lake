@@ -8,7 +8,7 @@ use crate::m_fixed::Fixed;
 use crate::p_inter::CardType;
 use crate::p_mobj::{MobjId, PspDef};
 use alloc::string::String;
-#[derive(Clone, Copy, Eq, PartialEq)]
+#[derive(Copy, Clone, PartialEq, Eq)]
 pub enum AmmoType {
     Clip,
     Shell,
@@ -32,12 +32,12 @@ pub fn ammotype_from_raw(v: i32) -> AmmoType {
         n => panic!("invalid ammotype {n}"),
     }
 }
-#[derive(Clone, Copy, Eq, PartialEq)]
+#[derive(Copy, Clone, PartialEq, Eq)]
 pub enum PSpriteNum {
     Weapon,
     Flash,
 }
-#[derive(Clone, Copy, Eq, PartialEq)]
+#[derive(Copy, Clone, PartialEq, Eq)]
 pub enum PowerType {
     Invulnerability,
     Strength,
@@ -64,7 +64,7 @@ impl ArrayIndex for PowerType {
         self as usize
     }
 }
-#[derive(Clone, Copy, Eq, PartialEq)]
+#[derive(Copy, Clone, PartialEq, Eq)]
 pub enum WeaponType {
     Fist,
     Pistol,
@@ -101,7 +101,7 @@ pub fn weapontype_from_raw(v: i32) -> WeaponType {
 
 bitflags::bitflags! {
     /// A player's active cheats (`CF_*` in the C source).
-    #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+    #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
     pub struct CheatFlags: i32 {
         const NOCLIP = 1;
         const GODMODE = 2;
@@ -109,7 +109,7 @@ bitflags::bitflags! {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct PlayerId(pub u8);
 
 impl PlayerId {
@@ -150,7 +150,7 @@ impl ArrayIndex for PlayerId {
     }
 }
 
-#[derive(Clone, Copy, Eq, PartialEq)]
+#[derive(Copy, Clone, PartialEq, Eq)]
 pub enum PlayerState {
     Live,
     Dead,

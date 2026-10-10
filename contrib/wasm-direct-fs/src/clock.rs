@@ -5,6 +5,8 @@ use core::fmt::Write;
 
 use wasm_direct_core::{builtins, result::Result};
 
+use crate::consts::clock::DIGITS;
+
 pub(crate) async fn micros() -> Result<i64> {
     Ok(builtins::clock::wall_clock_now().await?.as_microsecond())
 }
@@ -13,7 +15,8 @@ pub(crate) async fn micros() -> Result<i64> {
 pub fn hex(bytes: &[u8]) -> String {
     let mut output = String::with_capacity(bytes.len() * 2);
     for byte in bytes {
-        let _ = write!(output, "{byte:02x}");
+        output.push(char::from(DIGITS[usize::from(byte >> 4)]));
+        output.push(char::from(DIGITS[usize::from(byte & 0x0f)]));
     }
     output
 }

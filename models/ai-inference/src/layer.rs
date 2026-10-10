@@ -146,8 +146,8 @@ impl RmsNorm {
         Some(scaled)
     }
 
-    /// `LlamaRMSNorm` (Qwen2, Qwen3, Mistral, ...): `self.weight *
-    /// hidden_states.to(input_dtype)`.
+    /// RMS normalization with the weight applied after the cast back:
+    /// `self.weight * hidden_states.to(input_dtype)`.
     pub fn forward(&self, hidden_states: View) -> Option<Tensor> {
         let scaled = self.normalized(hidden_states)?;
         let shape = hidden_states.sizes();
@@ -158,8 +158,9 @@ impl RmsNorm {
         Some(out)
     }
 
-    /// `GptOssRMSNorm`: `(self.weight * hidden_states).to(input_dtype)`, the
-    /// weight multiplied in binary32 before the cast back.
+    /// RMS normalization with the weight applied before the cast back:
+    /// `(self.weight * hidden_states).to(input_dtype)`, the weight multiplied
+    /// in binary32.
     pub fn forward_wide(&self, hidden_states: View) -> Option<Tensor> {
         let scaled = self.normalized(hidden_states)?;
         let shape = hidden_states.sizes();
@@ -184,7 +185,7 @@ pub enum Scaling {
         beta_fast: f64,
         /// The slow correction bound.
         beta_slow: f64,
-        /// The context the frequencies were trained at.
+        /// The context the trained frequencies cover.
         original_max_position_embeddings: f64,
         /// Whether the correction range rounds to whole dimensions.
         truncate: bool,

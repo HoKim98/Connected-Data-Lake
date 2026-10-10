@@ -7,23 +7,10 @@
 //! it. The directory spans one PCI segment's function space (256 buses, 32
 //! devices, 8 functions), so a host binds every function it carries.
 
+use crate::consts::table::{NO_DEVICE, NO_MEMORY, PAGE, PAGES, SPAN};
 use core::ffi::c_void;
 use core::ptr;
 use core::sync::atomic::{AtomicPtr, Ordering};
-
-/// Entries one page holds.
-pub(crate) const PAGE: usize = 64;
-
-/// Function indices one table addresses: one PCI segment's function space.
-pub(crate) const SPAN: usize = 256 * 32 * 8;
-
-const PAGES: usize = SPAN / PAGE;
-
-/// `-ENODEV`, an index outside the function space.
-const NO_DEVICE: i32 = -19;
-
-/// `-ENOMEM`, a page the allocator refused.
-const NO_MEMORY: i32 = -12;
 
 unsafe extern "C" {
     fn furiosa_table_page(bytes: usize) -> *mut c_void;
@@ -42,11 +29,15 @@ unsafe impl<T: Sync> Sync for Table<T> {}
 
 impl<T> Table<T> {
     pub(crate) const fn new(init: fn() -> T) -> Self {
-        Self { init, pages: [const { AtomicPtr::new(ptr::null_mut()) }; PAGES] }
+        Self {
+            init,
+            pages: [const { AtomicPtr::new(ptr::null_mut()) }; PAGES],
+        }
     }
 
     fn split(index: u32) -> Option<(usize, usize)> {
-        let index = usize::try_from(index).ok().filter(|index| *index < SPAN)?;
+        let index =
+            usize::try_from(index).ok().filter(|index| *index < SPAN)?;
         Some((index / PAGE, index % PAGE))
     }
 
@@ -64,7 +55,9 @@ impl<T> Table<T> {
         let (page, entry) = Self::split(index).ok_or(NO_DEVICE)?;
         let mut base = self.pages[page].load(Ordering::Acquire);
         if base.is_null() {
-            let bytes = core::mem::size_of::<T>().checked_mul(PAGE).ok_or(NO_MEMORY)?;
+            let bytes = core::mem::size_of::<T>()
+                .checked_mul(PAGE)
+                .ok_or(NO_MEMORY)?;
             // SAFETY: the helper answers zeroed memory of `bytes` or null.
             let fresh = unsafe { furiosa_table_page(bytes.max(1)) }.cast::<T>();
             if fresh.is_null() {
@@ -75,7 +68,10 @@ impl<T> Table<T> {
                 unsafe { fresh.add(slot).write((self.init)()) };
             }
             base = match self.pages[page].compare_exchange(
-                ptr::null_mut(), fresh, Ordering::AcqRel, Ordering::Acquire,
+                ptr::null_mut(),
+                fresh,
+                Ordering::AcqRel,
+                Ordering::Acquire,
             ) {
                 Ok(_) => fresh,
                 Err(published) => {
@@ -97,7 +93,9 @@ impl<T> Table<T> {
                 continue;
             }
             for entry in 0..PAGE {
-                let Ok(index) = u32::try_from(page * PAGE + entry) else { return };
+                let Ok(index) = u32::try_from(page * PAGE + entry) else {
+                    return;
+                };
                 // SAFETY: as in `get`.
                 work(index, unsafe { &*base.add(entry) });
             }

@@ -1,3 +1,6 @@
+//! Fuel plugin: checks and rewrites PolyASM IR, under the Plugin impl of
+//! [`FuelPlugin`].
+//!
 //! The check that charges a body for the turn it takes.
 //!
 //! Fuel is a turn, and a price is a separate question. What this crate
@@ -26,9 +29,8 @@
 //! holds. So the check is the `G` of a `polytime::Runtime` on its own, or one
 //! link of a [`::polytime_core::plugin::ChainPlugin`] pair, and a runtime
 //! turns it on by naming it there rather than by asking with a `cfg` whether
-//! the check exists. [`FuelPlugin::step_limited`] is the turn that only
-//! bounds how many steps a run takes, which is what a reference run stepped
-//! under a ceiling asks for.
+//! the check exists. A turn that bounds only how many steps a run takes is
+//! [`FuelPlugin::turn_step_limit`] with every other field at its default.
 //!
 //! Linked outside every benchmark, in every form: bench targets, `benches`
 //! directories and `benchmarks/progressing` all stay clear of this crate. A
@@ -45,7 +47,7 @@ mod global;
 use ::clap::{ArgAction, Parser, builder::BoolishValueParser};
 use ::polyasm_format::ir::Program;
 use ::polytime_core::Result;
-pub use ::polytime_core::plugin::{Guard, Plugin, Stop, Stopped};
+use ::polytime_core::plugin::{Guard, Plugin, Stop, Stopped};
 use ::std::string::String;
 use ::wasm_direct_core::error::bail;
 
@@ -54,7 +56,7 @@ use ::wasm_direct_core::error::bail;
 /// One type is both the declaration of what is tunable and the check that
 /// reads it, so a default lives in one place alone. Every field is a decision
 /// the build makes, and the guest takes each one as given.
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Parser)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Parser)]
 #[command(next_help_heading = "PolyASM fuel")]
 pub struct FuelPlugin {
     /// Whether a body is charged for the turn it takes.
@@ -73,7 +75,7 @@ pub struct FuelPlugin {
         default_missing_value = "true",
         value_parser = BoolishValueParser::new(),
     )]
-    pub metered: bool,
+    metered: bool,
 
     /// The call depth at which a turn stops being one turn.
     ///
@@ -86,7 +88,7 @@ pub struct FuelPlugin {
         long = "fuel-turn-depth-limit",
         env = "POLYTIME_FUEL_TURN_DEPTH_LIMIT"
     )]
-    pub turn_depth_limit: Option<u32>,
+    turn_depth_limit: Option<u32>,
 
     /// How many steps a run takes and still stays the one turn it is charged
     /// for.
@@ -105,7 +107,7 @@ pub struct FuelPlugin {
         long = "fuel-turn-step-limit",
         env = "POLYTIME_FUEL_TURN_STEP_LIMIT"
     )]
-    pub turn_step_limit: Option<u64>,
+    turn_step_limit: Option<u64>,
 
     /// Whether a charged body still opens into its caller.
     ///
@@ -123,91 +125,7 @@ pub struct FuelPlugin {
         default_missing_value = "true",
         value_parser = BoolishValueParser::new(),
     )]
-    pub inline_metered: bool,
-}
-
-impl Default for FuelPlugin {
-    #[inline]
-    fn default() -> Self {
-        Self {
-            metered: false,
-            turn_depth_limit: None,
-            turn_step_limit: None,
-            inline_metered: false,
-        }
-    }
-}
-
-impl FuelPlugin {
-    /// Answers the turn that admits `limit` steps of a run and stops the
-    /// next one.
-    ///
-    /// Every other field keeps its default: a body runs unmetered, a call
-    /// enters at every depth and a charged body still opens into its caller.
-    /// [`Guard::admits_steps`] then answers `taken < limit`.
-    #[inline]
-    pub const fn step_limited(limit: u64) -> Self {
-        Self {
-            metered: false,
-            turn_depth_limit: None,
-            turn_step_limit: Some(limit),
-            inline_metered: false,
-        }
-    }
-
-    /// Whether a body opens into its caller.
-    ///
-    /// An inherent method beside [`Guard`], because the trait carries no
-    /// question about where a body is placed and inlining is exactly that
-    /// question. It is still this check's to answer: an opened body is one
-    /// that skips its own separate charge.
-    #[inline]
-    pub const fn admits_inline(&self) -> bool {
-        !self.metered || self.inline_metered
-    }
-
-    /// Whether one call enters at the depth it would reach.
-    ///
-    /// The inherent spelling of [`Guard::admits_depth`]. The trait method and
-    /// [`FuelPlugin::stopped_depths`] both read it, so what this turn stops
-    /// keeps one meaning, and each of them asks an IR-free question without
-    /// naming an IR type.
-    #[inline]
-    const fn depth_admitted(&self, depth: u32) -> bool {
-        match self.turn_depth_limit {
-            Some(limit) => depth < limit,
-            None => true,
-        }
-    }
-
-    /// Reports which of `depths` this turn stops an entry at.
-    ///
-    /// The index of each stopped depth is written into `stopped` and the
-    /// number written is answered, so a lowering asks once for a whole body
-    /// and nothing allocates. Writing stops when `stopped` is full, so the
-    /// caller's slice is the bound on the answer.
-    #[::wasm_direct_core::tracing::instrument(
-        name = "stopped_depths",
-        level = Level::INFO,
-    )]
-    pub fn stopped_depths(
-        &self,
-        depths: &[u32],
-        stopped: &mut [usize],
-    ) -> usize {
-        let mut written = 0;
-        for (index, depth) in depths.iter().enumerate() {
-            if self.depth_admitted(*depth) {
-                continue;
-            }
-            let Some(slot) = stopped.get_mut(written) else {
-                break;
-            };
-            *slot = index;
-            written += 1;
-        }
-        written
-    }
+    inline_metered: bool,
 }
 
 impl Guard for FuelPlugin {
@@ -223,15 +141,12 @@ impl Guard for FuelPlugin {
 
     #[inline]
     fn admits_depth(&self, depth: u32) -> bool {
-        self.depth_admitted(depth)
+        self.turn_depth_limit.is_none_or(|limit| depth < limit)
     }
 
     #[inline]
     fn admits_steps(&self, taken: u64) -> bool {
-        match self.turn_step_limit {
-            Some(limit) => taken < limit,
-            None => true,
-        }
+        self.turn_step_limit.is_none_or(|limit| taken < limit)
     }
 
     /// Answers a stop for the two questions this check answers.
@@ -239,14 +154,11 @@ impl Guard for FuelPlugin {
     /// A stop of anything else is some other check's, and answering it
     /// here would name this one in a pair that consults both.
     #[inline]
-    #[cfg_attr(
-        feature = "tracing-debug",
-        ::wasm_direct_core::tracing::instrument(
-            name = "stop_fuel",
-            level = Level::INFO,
-            fields(stopped = ?stopped),
-            err(Display),
-        )
+    #[::wasm_direct_core::tracing::instrument(
+        name = "stop_fuel",
+        level = Level::INFO,
+        fields(stopped = ?stopped),
+        err(Display),
     )]
     fn stopped(&self, stopped: Stopped) -> Result<()> {
         let Stopped { site, stop } = stopped;

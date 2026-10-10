@@ -8,11 +8,7 @@
 //! control-plane gateway.
 
 use alloc::{
-    borrow::ToOwned,
-    collections::BTreeSet,
-    format,
-    string::{String, ToString},
-    vec::Vec,
+    borrow::ToOwned, collections::BTreeSet, format, string::String, vec::Vec,
 };
 
 use polylogy_graph::AcceleratorClass;
@@ -28,7 +24,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use wasm_direct_core::error::ErrorKind;
 
-use crate::{Fault, Result, settings::Settings};
+use crate::{Fault, Result, api::kind_of, settings::Settings};
 
 /// The objects one node agent acts on.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -59,6 +55,23 @@ pub struct StatusWrite {
     pub status: Value,
 }
 
+impl StatusWrite {
+    /// The write of `status` onto `object`.
+    pub fn of(object: &Value, status: Value) -> Self {
+        let ObjectRef {
+            namespace,
+            name,
+            uid,
+        } = ObjectRef::of(object);
+        Self {
+            namespace,
+            name,
+            uid,
+            status,
+        }
+    }
+}
+
 /// One object an agent names.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -66,6 +79,17 @@ pub struct ObjectRef {
     pub namespace: String,
     pub name: String,
     pub uid: String,
+}
+
+impl ObjectRef {
+    /// The namespace, name and uid of `object`.
+    pub fn of(object: &Value) -> Self {
+        Self {
+            namespace: json::namespace(object).to_owned(),
+            name: json::name(object).to_owned(),
+            uid: json::uid(object).to_owned(),
+        }
+    }
 }
 
 /// What one agent pass reports.
@@ -105,15 +129,8 @@ pub struct Applied {
 
 /// A store failure as a polylogy fault.
 pub fn api_fault(error: ApiError) -> Fault {
-    let kind = match error.code {
-        404 => ErrorKind::NotFound,
-        409 => ErrorKind::ResourceBusy,
-        400 | 422 => ErrorKind::InvalidInput,
-        403 => ErrorKind::PermissionDenied,
-        _ => ErrorKind::Other,
-    };
     Fault::new(
-        kind,
+        kind_of(error.code),
         format!("{} {}: {}", error.code, error.reason, error.message),
     )
 }
@@ -164,17 +181,28 @@ fn references(pod: &Value, kind: &str) -> BTreeSet<String> {
     names
 }
 
-async fn open(
+/// Opens the store of `settings`, `exclusive` for a writer, with the context
+/// of this instant.
+pub(crate) async fn open(
     settings: &Settings,
     exclusive: bool,
-) -> Result<(Store, Instant)> {
-    let now = Instant::now().await?;
+) -> Result<(Store, Ctx<'_>)> {
     let ctx = Ctx {
         settings: &settings.kube,
-        now,
+        now: Instant::now().await?,
     };
     let store = api::open(ctx, exclusive).await.map_err(api_fault)?;
-    Ok((store, now))
+    Ok((store, ctx))
+}
+
+/// One reconcile pass over `store`; answers what the controllers left
+/// undone.
+pub(crate) async fn reconcile(store: &mut Store, ctx: Ctx<'_>) -> Vec<String> {
+    control::reconcile(store, ctx)
+        .await
+        .into_iter()
+        .map(|problem| String::from(api_fault(problem).message()))
+        .collect()
 }
 
 /// Reads the objects one node acts on.
@@ -296,11 +324,7 @@ fn write_status(
 
 /// Applies one agent report.
 pub async fn apply(settings: &Settings, sync: &Sync) -> Result<Applied> {
-    let (mut store, now) = open(settings, true).await?;
-    let ctx = Ctx {
-        settings: &settings.kube,
-        now,
-    };
+    let (mut store, ctx) = open(settings, true).await?;
     let seq_before = store.seq;
     let mut writes = Vec::new();
     let result = async {
@@ -312,25 +336,53 @@ pub async fn apply(settings: &Settings, sync: &Sync) -> Result<Applied> {
                 "metadata": { "name": object_name(&class.name) },
                 "spec": class,
             });
-            upsert(ctx, &mut store, &registry, ("polylogy.io", "v1", "acceleratorclasses"), object, &["spec"], &mut writes)
-                .await?;
+            upsert(
+                ctx,
+                &mut store,
+                &registry,
+                ("polylogy.io", "v1", "acceleratorclasses"),
+                object,
+                &["spec"],
+                &mut writes,
+            )
+            .await?;
         }
         if let Some(node) = &sync.node {
-            upsert(ctx, &mut store, &registry, ("", "v1", "nodes"), node.clone(), &["status"], &mut writes).await?;
+            upsert(
+                ctx,
+                &mut store,
+                &registry,
+                ("", "v1", "nodes"),
+                node.clone(),
+                &["status"],
+                &mut writes,
+            )
+            .await?;
         }
         if sync.heartbeat && !sync.node_name.is_empty() {
             let lease = json!({
                 "apiVersion": "coordination.k8s.io/v1",
                 "kind": "Lease",
-                "metadata": { "name": sync.node_name, "namespace": "kube-node-lease" },
+                "metadata": {
+                    "name": sync.node_name,
+                    "namespace": "kube-node-lease",
+                },
                 "spec": {
                     "holderIdentity": sync.node_name,
                     "leaseDurationSeconds": sync.lease_secs,
-                    "renewTime": now.micro(),
+                    "renewTime": ctx.now.micro(),
                 },
             });
-            upsert(ctx, &mut store, &registry, ("coordination.k8s.io", "v1", "leases"), lease, &["spec"], &mut writes)
-                .await?;
+            upsert(
+                ctx,
+                &mut store,
+                &registry,
+                ("coordination.k8s.io", "v1", "leases"),
+                lease,
+                &["spec"],
+                &mut writes,
+            )
+            .await?;
         }
         if let Some(topology) = &sync.topology {
             upsert(
@@ -348,20 +400,25 @@ pub async fn apply(settings: &Settings, sync: &Sync) -> Result<Applied> {
             write_status(&mut store, "pods", write, &mut writes);
         }
         for write in &sync.device_leases {
-            write_status(&mut store, "deviceleases.polylogy.io", write, &mut writes);
+            write_status(
+                &mut store,
+                "deviceleases.polylogy.io",
+                write,
+                &mut writes,
+            );
         }
         for gone in &sync.deleted {
             let key = store::key("pods", &gone.namespace, &gone.name);
-            let confirmed = store
-                .get(&key)
-                .is_some_and(|pod| json::deleting(pod) && (gone.uid.is_empty() || json::uid(pod) == gone.uid));
+            let confirmed = store.get(&key).is_some_and(|pod| {
+                json::deleting(pod)
+                    && (gone.uid.is_empty() || json::uid(pod) == gone.uid)
+            });
             if confirmed {
                 store.delete(&key);
                 writes.push(key);
             }
         }
-        let problems = control::reconcile(&mut store, ctx).await;
-        Ok::<_, Fault>(problems.into_iter().map(|problem| api_fault(problem).message().to_string()).collect::<Vec<_>>())
+        Ok::<_, Fault>(reconcile(&mut store, ctx).await)
     }
     .await;
     let seq_after = store.seq;

@@ -85,7 +85,7 @@ pub enum Class {
 
 /// One loop of a domain.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Dim {
+pub struct Dim {
     pub looped: u32,
     /// Iterations: a constant, or an expression of the record's inputs.
     pub trip: Option<X>,

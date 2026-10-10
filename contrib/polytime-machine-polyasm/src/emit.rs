@@ -47,12 +47,9 @@ use ::core::num::NonZeroU32;
 use ::polyasm::property::{Architecture, Property};
 use ::polyasm_format::{
     access::GuardedRegisters,
-    executable::ApproximateDot,
-    executable::{
-        Opcode, PACKED_REGISTER_BITS, PACKED_SHIFT_AMOUNT_MASK, RelocationKind,
-        RelocationTarget,
-    },
+    executable::{ApproximateDot, Opcode, RelocationKind, RelocationTarget},
     ir::{Program, Request, Site},
+    register::{packed_amount, packed_registers},
     saved::{FrameSave, carried},
 };
 use ::polytime_core::{
@@ -73,7 +70,7 @@ use crate::{
     body::PacketRow,
     consts::{DISPLACEMENT_BYTES, NOTHING_RESERVED, OPCODE_TAG_BYTES, SCRATCH},
     identity::passes_through,
-    select::{self, Selected},
+    select::{self, Selected, guarded_word},
 };
 
 /// One transfer whose distance is left to be written, and the step it
@@ -281,9 +278,9 @@ impl Opened {
 /// instructions, landings, transfers, calls and records one emission holds.
 #[derive(Clone, Debug)]
 pub struct PolyasmMachine<
-    const REGISTERS: usize,
-    const CODE: usize,
-    const STEPS: usize,
+    const REGISTERS: usize = { crate::consts::OFFER_REGISTERS },
+    const CODE: usize = { crate::consts::OFFER_CODE },
+    const STEPS: usize = { crate::consts::OFFER_STEPS },
 > {
     options: crate::options::PolyasmMachineOptions,
     code: [u8; CODE],
@@ -514,8 +511,8 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize>
             let Some(operands) = select::operand_bytes(opcode) else {
                 bail!(
                     Unsupported,
-                    "{opcode:?} carries an operand this machine does not \
-                     spell yet"
+                    "{opcode:?} carries an operand outside this machine's \
+                     spelling"
                 )
             };
             let taken =
@@ -637,7 +634,7 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize>
                 )
             })?;
         let operands = u32::try_from(start).map_err(|_| {
-            error!(OutOfMemory, "this machine outgrew what an index can name")
+            error!(OutOfMemory, "this machine outgrew the index range")
         })?;
         let slot = self.frames.get_mut(self.frame_count).ok_or_else(|| {
             error!(OutOfMemory, "this machine holds no further instruction")
@@ -665,10 +662,7 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize>
         })?;
         *slot = Fixup {
             at: u32::try_from(at).map_err(|_| {
-                error!(
-                    OutOfMemory,
-                    "this machine outgrew what an index can name"
-                )
+                error!(OutOfMemory, "this machine outgrew the index range")
             })?,
             origin,
             step,
@@ -685,7 +679,7 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize>
             error!(InvalidInput, "a call arrived with no record open")
         })?;
         let at = u32::try_from(at).map_err(|_| {
-            error!(OutOfMemory, "this machine outgrew what an index can name")
+            error!(OutOfMemory, "this machine outgrew the index range")
         })?;
         let slot = self.relocations.get_mut(self.relocation_count).ok_or_else(
             || error!(OutOfMemory, "this machine holds no further call"),
@@ -804,7 +798,7 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Environment
     fn enter(&mut self, _record: u32) -> Result<u32> {
         bail!(
             Unsupported,
-            "this machine emits PolyASM bytecode and never steps it"
+            "this machine emits PolyASM bytecode and leaves stepping to an interpreter"
         )
     }
 
@@ -822,7 +816,8 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Environment
 /// register and the record, under the row's own tag, so the image this
 /// machine writes keeps every operator row a machine downstream answers.
 /// Expanded over `polyasm_format::operator_table`.
-macro_rules! operator_rows {
+#[rustc_macro_transparency = "semiopaque"]
+pub(crate) macro operator_rows {
     ($($method:ident => $row:ident;)+) => {
         $(
             #[inline]
@@ -842,7 +837,7 @@ macro_rules! operator_rows {
             }
 
         )+
-    };
+    },
 }
 
 impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
@@ -2362,14 +2357,11 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         &mut self,
         row: &::polyasm_format::operands::carried::Xadd32<'_>,
     ) -> Result<()> {
-        let packed = {
-            let destination = row.into.register;
-            let lhs = row.lhs.register;
-            let rhs = row.rhs.register;
-            u16::from(destination.number())
-                | (u16::from(lhs.number()) << PACKED_REGISTER_BITS)
-                | (u16::from(rhs.number()) << (2 * PACKED_REGISTER_BITS))
-        };
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.put(Opcode::Xadd32, &packed.to_le_bytes())?;
         self.step()
     }
@@ -2463,14 +2455,11 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         &mut self,
         row: &::polyasm_format::operands::carried::Xadd64<'_>,
     ) -> Result<()> {
-        let packed = {
-            let destination = row.into.register;
-            let lhs = row.lhs.register;
-            let rhs = row.rhs.register;
-            u16::from(destination.number())
-                | (u16::from(lhs.number()) << PACKED_REGISTER_BITS)
-                | (u16::from(rhs.number()) << (2 * PACKED_REGISTER_BITS))
-        };
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.put(Opcode::Xadd64, &packed.to_le_bytes())?;
         self.step()
     }
@@ -2546,14 +2535,11 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         &mut self,
         row: &::polyasm_format::operands::carried::Xsub32<'_>,
     ) -> Result<()> {
-        let packed = {
-            let destination = row.into.register;
-            let lhs = row.lhs.register;
-            let rhs = row.rhs.register;
-            u16::from(destination.number())
-                | (u16::from(lhs.number()) << PACKED_REGISTER_BITS)
-                | (u16::from(rhs.number()) << (2 * PACKED_REGISTER_BITS))
-        };
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.put(Opcode::Xsub32, &packed.to_le_bytes())?;
         self.step()
     }
@@ -2595,14 +2581,11 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         &mut self,
         row: &::polyasm_format::operands::carried::Xsub64<'_>,
     ) -> Result<()> {
-        let packed = {
-            let destination = row.into.register;
-            let lhs = row.lhs.register;
-            let rhs = row.rhs.register;
-            u16::from(destination.number())
-                | (u16::from(lhs.number()) << PACKED_REGISTER_BITS)
-                | (u16::from(rhs.number()) << (2 * PACKED_REGISTER_BITS))
-        };
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.put(Opcode::Xsub64, &packed.to_le_bytes())?;
         self.step()
     }
@@ -2644,14 +2627,11 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         &mut self,
         row: &::polyasm_format::operands::carried::XMul32<'_>,
     ) -> Result<()> {
-        let packed = {
-            let destination = row.into.register;
-            let lhs = row.lhs.register;
-            let rhs = row.rhs.register;
-            u16::from(destination.number())
-                | (u16::from(lhs.number()) << PACKED_REGISTER_BITS)
-                | (u16::from(rhs.number()) << (2 * PACKED_REGISTER_BITS))
-        };
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.put(Opcode::XMul32, &packed.to_le_bytes())?;
         self.step()
     }
@@ -2693,14 +2673,11 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         &mut self,
         row: &::polyasm_format::operands::carried::XMul64<'_>,
     ) -> Result<()> {
-        let packed = {
-            let destination = row.into.register;
-            let lhs = row.lhs.register;
-            let rhs = row.rhs.register;
-            u16::from(destination.number())
-                | (u16::from(lhs.number()) << PACKED_REGISTER_BITS)
-                | (u16::from(rhs.number()) << (2 * PACKED_REGISTER_BITS))
-        };
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.put(Opcode::XMul64, &packed.to_le_bytes())?;
         self.step()
     }
@@ -2814,14 +2791,11 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         &mut self,
         row: &::polyasm_format::operands::carried::Xrotl32<'_>,
     ) -> Result<()> {
-        let packed = {
-            let destination = row.into.register;
-            let lhs = row.lhs.register;
-            let rhs = row.rhs.register;
-            u16::from(destination.number())
-                | (u16::from(lhs.number()) << PACKED_REGISTER_BITS)
-                | (u16::from(rhs.number()) << (2 * PACKED_REGISTER_BITS))
-        };
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.put(Opcode::Xrotl32, &packed.to_le_bytes())?;
         self.step()
     }
@@ -2831,14 +2805,11 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         &mut self,
         row: &::polyasm_format::operands::carried::Xrotl64<'_>,
     ) -> Result<()> {
-        let packed = {
-            let destination = row.into.register;
-            let lhs = row.lhs.register;
-            let rhs = row.rhs.register;
-            u16::from(destination.number())
-                | (u16::from(lhs.number()) << PACKED_REGISTER_BITS)
-                | (u16::from(rhs.number()) << (2 * PACKED_REGISTER_BITS))
-        };
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.put(Opcode::Xrotl64, &packed.to_le_bytes())?;
         self.step()
     }
@@ -2848,14 +2819,11 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         &mut self,
         row: &::polyasm_format::operands::carried::Xrotr32<'_>,
     ) -> Result<()> {
-        let packed = {
-            let destination = row.into.register;
-            let lhs = row.lhs.register;
-            let rhs = row.rhs.register;
-            u16::from(destination.number())
-                | (u16::from(lhs.number()) << PACKED_REGISTER_BITS)
-                | (u16::from(rhs.number()) << (2 * PACKED_REGISTER_BITS))
-        };
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.put(Opcode::Xrotr32, &packed.to_le_bytes())?;
         self.step()
     }
@@ -2865,14 +2833,11 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         &mut self,
         row: &::polyasm_format::operands::carried::Xrotr64<'_>,
     ) -> Result<()> {
-        let packed = {
-            let destination = row.into.register;
-            let lhs = row.lhs.register;
-            let rhs = row.rhs.register;
-            u16::from(destination.number())
-                | (u16::from(lhs.number()) << PACKED_REGISTER_BITS)
-                | (u16::from(rhs.number()) << (2 * PACKED_REGISTER_BITS))
-        };
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.put(Opcode::Xrotr64, &packed.to_le_bytes())?;
         self.step()
     }
@@ -2882,14 +2847,11 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         &mut self,
         row: &::polyasm_format::operands::carried::Xshl32<'_>,
     ) -> Result<()> {
-        let packed = {
-            let destination = row.into.register;
-            let lhs = row.lhs.register;
-            let rhs = row.rhs.register;
-            u16::from(destination.number())
-                | (u16::from(lhs.number()) << PACKED_REGISTER_BITS)
-                | (u16::from(rhs.number()) << (2 * PACKED_REGISTER_BITS))
-        };
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.put(Opcode::Xshl32, &packed.to_le_bytes())?;
         self.step()
     }
@@ -2899,14 +2861,11 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         &mut self,
         row: &::polyasm_format::operands::carried::Xshr32S<'_>,
     ) -> Result<()> {
-        let packed = {
-            let destination = row.into.register;
-            let lhs = row.lhs.register;
-            let rhs = row.rhs.register;
-            u16::from(destination.number())
-                | (u16::from(lhs.number()) << PACKED_REGISTER_BITS)
-                | (u16::from(rhs.number()) << (2 * PACKED_REGISTER_BITS))
-        };
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.put(Opcode::Xshr32S, &packed.to_le_bytes())?;
         self.step()
     }
@@ -2916,14 +2875,11 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         &mut self,
         row: &::polyasm_format::operands::carried::Xshr32U<'_>,
     ) -> Result<()> {
-        let packed = {
-            let destination = row.into.register;
-            let lhs = row.lhs.register;
-            let rhs = row.rhs.register;
-            u16::from(destination.number())
-                | (u16::from(lhs.number()) << PACKED_REGISTER_BITS)
-                | (u16::from(rhs.number()) << (2 * PACKED_REGISTER_BITS))
-        };
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.put(Opcode::Xshr32U, &packed.to_le_bytes())?;
         self.step()
     }
@@ -2933,14 +2889,11 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         &mut self,
         row: &::polyasm_format::operands::carried::Xshl64<'_>,
     ) -> Result<()> {
-        let packed = {
-            let destination = row.into.register;
-            let lhs = row.lhs.register;
-            let rhs = row.rhs.register;
-            u16::from(destination.number())
-                | (u16::from(lhs.number()) << PACKED_REGISTER_BITS)
-                | (u16::from(rhs.number()) << (2 * PACKED_REGISTER_BITS))
-        };
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.put(Opcode::Xshl64, &packed.to_le_bytes())?;
         self.step()
     }
@@ -2950,14 +2903,11 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         &mut self,
         row: &::polyasm_format::operands::carried::Xshr64S<'_>,
     ) -> Result<()> {
-        let packed = {
-            let destination = row.into.register;
-            let lhs = row.lhs.register;
-            let rhs = row.rhs.register;
-            u16::from(destination.number())
-                | (u16::from(lhs.number()) << PACKED_REGISTER_BITS)
-                | (u16::from(rhs.number()) << (2 * PACKED_REGISTER_BITS))
-        };
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.put(Opcode::Xshr64S, &packed.to_le_bytes())?;
         self.step()
     }
@@ -2967,14 +2917,11 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         &mut self,
         row: &::polyasm_format::operands::carried::Xshr64U<'_>,
     ) -> Result<()> {
-        let packed = {
-            let destination = row.into.register;
-            let lhs = row.lhs.register;
-            let rhs = row.rhs.register;
-            u16::from(destination.number())
-                | (u16::from(lhs.number()) << PACKED_REGISTER_BITS)
-                | (u16::from(rhs.number()) << (2 * PACKED_REGISTER_BITS))
-        };
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.put(Opcode::Xshr64U, &packed.to_le_bytes())?;
         self.step()
     }
@@ -2984,26 +2931,13 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         &mut self,
         row: &::polyasm_format::operands::carried::Xlowbits32U6<'_>,
     ) -> Result<()> {
-        let packed = {
-            let destination = row.into.register;
-            let source = row.from.register;
-            let width = row.by;
-            let packed = u16::from(destination.number())
-                | (u16::from(source.number()) << PACKED_REGISTER_BITS)
-                | (u16::from(width) << (2 * PACKED_REGISTER_BITS));
-            let encoded_width = u8::try_from(
-                (packed >> (2 * PACKED_REGISTER_BITS))
-                    & PACKED_SHIFT_AMOUNT_MASK,
+        let Some(packed) =
+            packed_amount(row.into.register, row.from.register, row.by)
+        else {
+            bail!(
+                InvalidInput,
+                "a packed row names an amount wider than its six-bit field"
             )
-            .map_err(|_| {
-                error!(InvalidInput, "a low-bit width outgrew its packed field")
-            })?;
-            (encoded_width == width).then_some(packed).ok_or_else(|| {
-                error!(
-                    InvalidInput,
-                    "a low-bit row names a width the halfword cannot hold"
-                )
-            })?
         };
         self.put(Opcode::Xlowbits32U6, &packed.to_le_bytes())?;
         self.step()
@@ -3014,26 +2948,13 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         &mut self,
         row: &::polyasm_format::operands::carried::Xlowbits64U6<'_>,
     ) -> Result<()> {
-        let packed = {
-            let destination = row.into.register;
-            let source = row.from.register;
-            let width = row.by;
-            let packed = u16::from(destination.number())
-                | (u16::from(source.number()) << PACKED_REGISTER_BITS)
-                | (u16::from(width) << (2 * PACKED_REGISTER_BITS));
-            let encoded_width = u8::try_from(
-                (packed >> (2 * PACKED_REGISTER_BITS))
-                    & PACKED_SHIFT_AMOUNT_MASK,
+        let Some(packed) =
+            packed_amount(row.into.register, row.from.register, row.by)
+        else {
+            bail!(
+                InvalidInput,
+                "a packed row names an amount wider than its six-bit field"
             )
-            .map_err(|_| {
-                error!(InvalidInput, "a low-bit width outgrew its packed field")
-            })?;
-            (encoded_width == width).then_some(packed).ok_or_else(|| {
-                error!(
-                    InvalidInput,
-                    "a low-bit row names a width the halfword cannot hold"
-                )
-            })?
         };
         self.put(Opcode::Xlowbits64U6, &packed.to_le_bytes())?;
         self.step()
@@ -3044,26 +2965,13 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         &mut self,
         row: &::polyasm_format::operands::carried::Xshl32U6<'_>,
     ) -> Result<()> {
-        let packed = {
-            let destination = row.into.register;
-            let source = row.from.register;
-            let shift = row.by;
-            let packed = u16::from(destination.number())
-                | (u16::from(source.number()) << PACKED_REGISTER_BITS)
-                | (u16::from(shift) << (2 * PACKED_REGISTER_BITS));
-            let encoded_shift = u8::try_from(
-                (packed >> (2 * PACKED_REGISTER_BITS))
-                    & PACKED_SHIFT_AMOUNT_MASK,
+        let Some(packed) =
+            packed_amount(row.into.register, row.from.register, row.by)
+        else {
+            bail!(
+                InvalidInput,
+                "a packed row names an amount wider than its six-bit field"
             )
-            .map_err(|_| {
-                error!(InvalidInput, "a shift amount outgrew its packed field")
-            })?;
-            (encoded_shift == shift).then_some(packed).ok_or_else(|| {
-                error!(
-                    InvalidInput,
-                    "a shift names an amount the halfword cannot hold"
-                )
-            })?
         };
         self.put(Opcode::Xshl32U6, &packed.to_le_bytes())?;
         self.step()
@@ -3074,26 +2982,13 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         &mut self,
         row: &::polyasm_format::operands::carried::Xshr32SU6<'_>,
     ) -> Result<()> {
-        let packed = {
-            let destination = row.into.register;
-            let source = row.from.register;
-            let shift = row.by;
-            let packed = u16::from(destination.number())
-                | (u16::from(source.number()) << PACKED_REGISTER_BITS)
-                | (u16::from(shift) << (2 * PACKED_REGISTER_BITS));
-            let encoded_shift = u8::try_from(
-                (packed >> (2 * PACKED_REGISTER_BITS))
-                    & PACKED_SHIFT_AMOUNT_MASK,
+        let Some(packed) =
+            packed_amount(row.into.register, row.from.register, row.by)
+        else {
+            bail!(
+                InvalidInput,
+                "a packed row names an amount wider than its six-bit field"
             )
-            .map_err(|_| {
-                error!(InvalidInput, "a shift amount outgrew its packed field")
-            })?;
-            (encoded_shift == shift).then_some(packed).ok_or_else(|| {
-                error!(
-                    InvalidInput,
-                    "a shift names an amount the halfword cannot hold"
-                )
-            })?
         };
         self.put(Opcode::Xshr32SU6, &packed.to_le_bytes())?;
         self.step()
@@ -3104,26 +2999,13 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         &mut self,
         row: &::polyasm_format::operands::carried::Xshr32UU6<'_>,
     ) -> Result<()> {
-        let packed = {
-            let destination = row.into.register;
-            let source = row.from.register;
-            let shift = row.by;
-            let packed = u16::from(destination.number())
-                | (u16::from(source.number()) << PACKED_REGISTER_BITS)
-                | (u16::from(shift) << (2 * PACKED_REGISTER_BITS));
-            let encoded_shift = u8::try_from(
-                (packed >> (2 * PACKED_REGISTER_BITS))
-                    & PACKED_SHIFT_AMOUNT_MASK,
+        let Some(packed) =
+            packed_amount(row.into.register, row.from.register, row.by)
+        else {
+            bail!(
+                InvalidInput,
+                "a packed row names an amount wider than its six-bit field"
             )
-            .map_err(|_| {
-                error!(InvalidInput, "a shift amount outgrew its packed field")
-            })?;
-            (encoded_shift == shift).then_some(packed).ok_or_else(|| {
-                error!(
-                    InvalidInput,
-                    "a shift names an amount the halfword cannot hold"
-                )
-            })?
         };
         self.put(Opcode::Xshr32UU6, &packed.to_le_bytes())?;
         self.step()
@@ -3134,26 +3016,13 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         &mut self,
         row: &::polyasm_format::operands::carried::Xshl64U6<'_>,
     ) -> Result<()> {
-        let packed = {
-            let destination = row.into.register;
-            let source = row.from.register;
-            let shift = row.by;
-            let packed = u16::from(destination.number())
-                | (u16::from(source.number()) << PACKED_REGISTER_BITS)
-                | (u16::from(shift) << (2 * PACKED_REGISTER_BITS));
-            let encoded_shift = u8::try_from(
-                (packed >> (2 * PACKED_REGISTER_BITS))
-                    & PACKED_SHIFT_AMOUNT_MASK,
+        let Some(packed) =
+            packed_amount(row.into.register, row.from.register, row.by)
+        else {
+            bail!(
+                InvalidInput,
+                "a packed row names an amount wider than its six-bit field"
             )
-            .map_err(|_| {
-                error!(InvalidInput, "a shift amount outgrew its packed field")
-            })?;
-            (encoded_shift == shift).then_some(packed).ok_or_else(|| {
-                error!(
-                    InvalidInput,
-                    "a shift names an amount the halfword cannot hold"
-                )
-            })?
         };
         self.put(Opcode::Xshl64U6, &packed.to_le_bytes())?;
         self.step()
@@ -3164,26 +3033,13 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         &mut self,
         row: &::polyasm_format::operands::carried::Xshr64SU6<'_>,
     ) -> Result<()> {
-        let packed = {
-            let destination = row.into.register;
-            let source = row.from.register;
-            let shift = row.by;
-            let packed = u16::from(destination.number())
-                | (u16::from(source.number()) << PACKED_REGISTER_BITS)
-                | (u16::from(shift) << (2 * PACKED_REGISTER_BITS));
-            let encoded_shift = u8::try_from(
-                (packed >> (2 * PACKED_REGISTER_BITS))
-                    & PACKED_SHIFT_AMOUNT_MASK,
+        let Some(packed) =
+            packed_amount(row.into.register, row.from.register, row.by)
+        else {
+            bail!(
+                InvalidInput,
+                "a packed row names an amount wider than its six-bit field"
             )
-            .map_err(|_| {
-                error!(InvalidInput, "a shift amount outgrew its packed field")
-            })?;
-            (encoded_shift == shift).then_some(packed).ok_or_else(|| {
-                error!(
-                    InvalidInput,
-                    "a shift names an amount the halfword cannot hold"
-                )
-            })?
         };
         self.put(Opcode::Xshr64SU6, &packed.to_le_bytes())?;
         self.step()
@@ -3194,26 +3050,13 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         &mut self,
         row: &::polyasm_format::operands::carried::Xshr64UU6<'_>,
     ) -> Result<()> {
-        let packed = {
-            let destination = row.into.register;
-            let source = row.from.register;
-            let shift = row.by;
-            let packed = u16::from(destination.number())
-                | (u16::from(source.number()) << PACKED_REGISTER_BITS)
-                | (u16::from(shift) << (2 * PACKED_REGISTER_BITS));
-            let encoded_shift = u8::try_from(
-                (packed >> (2 * PACKED_REGISTER_BITS))
-                    & PACKED_SHIFT_AMOUNT_MASK,
+        let Some(packed) =
+            packed_amount(row.into.register, row.from.register, row.by)
+        else {
+            bail!(
+                InvalidInput,
+                "a packed row names an amount wider than its six-bit field"
             )
-            .map_err(|_| {
-                error!(InvalidInput, "a shift amount outgrew its packed field")
-            })?;
-            (encoded_shift == shift).then_some(packed).ok_or_else(|| {
-                error!(
-                    InvalidInput,
-                    "a shift names an amount the halfword cannot hold"
-                )
-            })?
         };
         self.put(Opcode::Xshr64UU6, &packed.to_le_bytes())?;
         self.step()
@@ -3248,14 +3091,11 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         &mut self,
         row: &::polyasm_format::operands::carried::Xeq64<'_>,
     ) -> Result<()> {
-        let packed = {
-            let destination = row.into.register;
-            let lhs = row.lhs.register;
-            let rhs = row.rhs.register;
-            u16::from(destination.number())
-                | (u16::from(lhs.number()) << PACKED_REGISTER_BITS)
-                | (u16::from(rhs.number()) << (2 * PACKED_REGISTER_BITS))
-        };
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.put(Opcode::Xeq64, &packed.to_le_bytes())?;
         self.step()
     }
@@ -3265,14 +3105,11 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         &mut self,
         row: &::polyasm_format::operands::carried::Xneq64<'_>,
     ) -> Result<()> {
-        let packed = {
-            let destination = row.into.register;
-            let lhs = row.lhs.register;
-            let rhs = row.rhs.register;
-            u16::from(destination.number())
-                | (u16::from(lhs.number()) << PACKED_REGISTER_BITS)
-                | (u16::from(rhs.number()) << (2 * PACKED_REGISTER_BITS))
-        };
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.put(Opcode::Xneq64, &packed.to_le_bytes())?;
         self.step()
     }
@@ -3282,14 +3119,11 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         &mut self,
         row: &::polyasm_format::operands::carried::Xslt64<'_>,
     ) -> Result<()> {
-        let packed = {
-            let destination = row.into.register;
-            let lhs = row.lhs.register;
-            let rhs = row.rhs.register;
-            u16::from(destination.number())
-                | (u16::from(lhs.number()) << PACKED_REGISTER_BITS)
-                | (u16::from(rhs.number()) << (2 * PACKED_REGISTER_BITS))
-        };
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.put(Opcode::Xslt64, &packed.to_le_bytes())?;
         self.step()
     }
@@ -3299,14 +3133,11 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         &mut self,
         row: &::polyasm_format::operands::carried::Xslteq64<'_>,
     ) -> Result<()> {
-        let packed = {
-            let destination = row.into.register;
-            let lhs = row.lhs.register;
-            let rhs = row.rhs.register;
-            u16::from(destination.number())
-                | (u16::from(lhs.number()) << PACKED_REGISTER_BITS)
-                | (u16::from(rhs.number()) << (2 * PACKED_REGISTER_BITS))
-        };
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.put(Opcode::Xslteq64, &packed.to_le_bytes())?;
         self.step()
     }
@@ -3316,14 +3147,11 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         &mut self,
         row: &::polyasm_format::operands::carried::Xult64<'_>,
     ) -> Result<()> {
-        let packed = {
-            let destination = row.into.register;
-            let lhs = row.lhs.register;
-            let rhs = row.rhs.register;
-            u16::from(destination.number())
-                | (u16::from(lhs.number()) << PACKED_REGISTER_BITS)
-                | (u16::from(rhs.number()) << (2 * PACKED_REGISTER_BITS))
-        };
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.put(Opcode::Xult64, &packed.to_le_bytes())?;
         self.step()
     }
@@ -3333,14 +3161,11 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         &mut self,
         row: &::polyasm_format::operands::carried::Xulteq64<'_>,
     ) -> Result<()> {
-        let packed = {
-            let destination = row.into.register;
-            let lhs = row.lhs.register;
-            let rhs = row.rhs.register;
-            u16::from(destination.number())
-                | (u16::from(lhs.number()) << PACKED_REGISTER_BITS)
-                | (u16::from(rhs.number()) << (2 * PACKED_REGISTER_BITS))
-        };
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.put(Opcode::Xulteq64, &packed.to_le_bytes())?;
         self.step()
     }
@@ -3350,14 +3175,11 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         &mut self,
         row: &::polyasm_format::operands::carried::Xeq32<'_>,
     ) -> Result<()> {
-        let packed = {
-            let destination = row.into.register;
-            let lhs = row.lhs.register;
-            let rhs = row.rhs.register;
-            u16::from(destination.number())
-                | (u16::from(lhs.number()) << PACKED_REGISTER_BITS)
-                | (u16::from(rhs.number()) << (2 * PACKED_REGISTER_BITS))
-        };
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.put(Opcode::Xeq32, &packed.to_le_bytes())?;
         self.step()
     }
@@ -3367,14 +3189,11 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         &mut self,
         row: &::polyasm_format::operands::carried::Xneq32<'_>,
     ) -> Result<()> {
-        let packed = {
-            let destination = row.into.register;
-            let lhs = row.lhs.register;
-            let rhs = row.rhs.register;
-            u16::from(destination.number())
-                | (u16::from(lhs.number()) << PACKED_REGISTER_BITS)
-                | (u16::from(rhs.number()) << (2 * PACKED_REGISTER_BITS))
-        };
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.put(Opcode::Xneq32, &packed.to_le_bytes())?;
         self.step()
     }
@@ -3384,14 +3203,11 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         &mut self,
         row: &::polyasm_format::operands::carried::Xslt32<'_>,
     ) -> Result<()> {
-        let packed = {
-            let destination = row.into.register;
-            let lhs = row.lhs.register;
-            let rhs = row.rhs.register;
-            u16::from(destination.number())
-                | (u16::from(lhs.number()) << PACKED_REGISTER_BITS)
-                | (u16::from(rhs.number()) << (2 * PACKED_REGISTER_BITS))
-        };
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.put(Opcode::Xslt32, &packed.to_le_bytes())?;
         self.step()
     }
@@ -3401,14 +3217,11 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         &mut self,
         row: &::polyasm_format::operands::carried::Xslteq32<'_>,
     ) -> Result<()> {
-        let packed = {
-            let destination = row.into.register;
-            let lhs = row.lhs.register;
-            let rhs = row.rhs.register;
-            u16::from(destination.number())
-                | (u16::from(lhs.number()) << PACKED_REGISTER_BITS)
-                | (u16::from(rhs.number()) << (2 * PACKED_REGISTER_BITS))
-        };
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.put(Opcode::Xslteq32, &packed.to_le_bytes())?;
         self.step()
     }
@@ -3418,14 +3231,11 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         &mut self,
         row: &::polyasm_format::operands::carried::Xsgt32<'_>,
     ) -> Result<()> {
-        let packed = {
-            let destination = row.into.register;
-            let lhs = row.lhs.register;
-            let rhs = row.rhs.register;
-            u16::from(destination.number())
-                | (u16::from(lhs.number()) << PACKED_REGISTER_BITS)
-                | (u16::from(rhs.number()) << (2 * PACKED_REGISTER_BITS))
-        };
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.put(Opcode::Xsgt32, &packed.to_le_bytes())?;
         self.step()
     }
@@ -3435,14 +3245,11 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         &mut self,
         row: &::polyasm_format::operands::carried::Xsgteq32<'_>,
     ) -> Result<()> {
-        let packed = {
-            let destination = row.into.register;
-            let lhs = row.lhs.register;
-            let rhs = row.rhs.register;
-            u16::from(destination.number())
-                | (u16::from(lhs.number()) << PACKED_REGISTER_BITS)
-                | (u16::from(rhs.number()) << (2 * PACKED_REGISTER_BITS))
-        };
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.put(Opcode::Xsgteq32, &packed.to_le_bytes())?;
         self.step()
     }
@@ -3452,14 +3259,11 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         &mut self,
         row: &::polyasm_format::operands::carried::Xugt32<'_>,
     ) -> Result<()> {
-        let packed = {
-            let destination = row.into.register;
-            let lhs = row.lhs.register;
-            let rhs = row.rhs.register;
-            u16::from(destination.number())
-                | (u16::from(lhs.number()) << PACKED_REGISTER_BITS)
-                | (u16::from(rhs.number()) << (2 * PACKED_REGISTER_BITS))
-        };
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.put(Opcode::Xugt32, &packed.to_le_bytes())?;
         self.step()
     }
@@ -3469,14 +3273,11 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         &mut self,
         row: &::polyasm_format::operands::carried::Xugteq32<'_>,
     ) -> Result<()> {
-        let packed = {
-            let destination = row.into.register;
-            let lhs = row.lhs.register;
-            let rhs = row.rhs.register;
-            u16::from(destination.number())
-                | (u16::from(lhs.number()) << PACKED_REGISTER_BITS)
-                | (u16::from(rhs.number()) << (2 * PACKED_REGISTER_BITS))
-        };
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.put(Opcode::Xugteq32, &packed.to_le_bytes())?;
         self.step()
     }
@@ -3486,14 +3287,11 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         &mut self,
         row: &::polyasm_format::operands::carried::Xsgt64<'_>,
     ) -> Result<()> {
-        let packed = {
-            let destination = row.into.register;
-            let lhs = row.lhs.register;
-            let rhs = row.rhs.register;
-            u16::from(destination.number())
-                | (u16::from(lhs.number()) << PACKED_REGISTER_BITS)
-                | (u16::from(rhs.number()) << (2 * PACKED_REGISTER_BITS))
-        };
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.put(Opcode::Xsgt64, &packed.to_le_bytes())?;
         self.step()
     }
@@ -3503,14 +3301,11 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         &mut self,
         row: &::polyasm_format::operands::carried::Xsgteq64<'_>,
     ) -> Result<()> {
-        let packed = {
-            let destination = row.into.register;
-            let lhs = row.lhs.register;
-            let rhs = row.rhs.register;
-            u16::from(destination.number())
-                | (u16::from(lhs.number()) << PACKED_REGISTER_BITS)
-                | (u16::from(rhs.number()) << (2 * PACKED_REGISTER_BITS))
-        };
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.put(Opcode::Xsgteq64, &packed.to_le_bytes())?;
         self.step()
     }
@@ -3520,14 +3315,11 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         &mut self,
         row: &::polyasm_format::operands::carried::Xugt64<'_>,
     ) -> Result<()> {
-        let packed = {
-            let destination = row.into.register;
-            let lhs = row.lhs.register;
-            let rhs = row.rhs.register;
-            u16::from(destination.number())
-                | (u16::from(lhs.number()) << PACKED_REGISTER_BITS)
-                | (u16::from(rhs.number()) << (2 * PACKED_REGISTER_BITS))
-        };
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.put(Opcode::Xugt64, &packed.to_le_bytes())?;
         self.step()
     }
@@ -3537,14 +3329,11 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         &mut self,
         row: &::polyasm_format::operands::carried::Xugteq64<'_>,
     ) -> Result<()> {
-        let packed = {
-            let destination = row.into.register;
-            let lhs = row.lhs.register;
-            let rhs = row.rhs.register;
-            u16::from(destination.number())
-                | (u16::from(lhs.number()) << PACKED_REGISTER_BITS)
-                | (u16::from(rhs.number()) << (2 * PACKED_REGISTER_BITS))
-        };
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.put(Opcode::Xugteq64, &packed.to_le_bytes())?;
         self.step()
     }
@@ -3554,14 +3343,11 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         &mut self,
         row: &::polyasm_format::operands::carried::Xult32<'_>,
     ) -> Result<()> {
-        let packed = {
-            let destination = row.into.register;
-            let lhs = row.lhs.register;
-            let rhs = row.rhs.register;
-            u16::from(destination.number())
-                | (u16::from(lhs.number()) << PACKED_REGISTER_BITS)
-                | (u16::from(rhs.number()) << (2 * PACKED_REGISTER_BITS))
-        };
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.put(Opcode::Xult32, &packed.to_le_bytes())?;
         self.step()
     }
@@ -3571,14 +3357,11 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         &mut self,
         row: &::polyasm_format::operands::carried::Xulteq32<'_>,
     ) -> Result<()> {
-        let packed = {
-            let destination = row.into.register;
-            let lhs = row.lhs.register;
-            let rhs = row.rhs.register;
-            u16::from(destination.number())
-                | (u16::from(lhs.number()) << PACKED_REGISTER_BITS)
-                | (u16::from(rhs.number()) << (2 * PACKED_REGISTER_BITS))
-        };
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.put(Opcode::Xulteq32, &packed.to_le_bytes())?;
         self.step()
     }
@@ -3929,24 +3712,14 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         row: &::polyasm_format::operands::carried::XLoad8U32G32<'_>,
     ) -> Result<()> {
         let opcode = Opcode::XLoad8U32G32;
-        let displacement = row.displacement;
-        let Ok(immediate) = u16::try_from(displacement) else {
-            bail!(
-                InvalidInput,
-                "{opcode:?} carries sixteen bits beside its registers and is given {displacement}"
-            );
-        };
-        let named = GuardedRegisters {
-            address: row.address.register,
-            base: row.memory.register,
-            bound: row.bound.register,
-        };
-        let Some(word) = named.into_word(immediate) else {
-            bail!(
-                InvalidInput,
-                "{opcode:?} names a register the guarded word cannot hold"
-            );
-        };
+        let word = guarded_word(
+            GuardedRegisters {
+                address: row.address.register,
+                base: row.memory.register,
+                bound: row.bound.register,
+            },
+            row.displacement,
+        )?;
         self.put_runs(
             opcode,
             &[&[row.value.register.number()], &word.to_le_bytes()],
@@ -3961,24 +3734,14 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         row: &::polyasm_format::operands::carried::XLoad8S32G32<'_>,
     ) -> Result<()> {
         let opcode = Opcode::XLoad8S32G32;
-        let displacement = row.displacement;
-        let Ok(immediate) = u16::try_from(displacement) else {
-            bail!(
-                InvalidInput,
-                "{opcode:?} carries sixteen bits beside its registers and is given {displacement}"
-            );
-        };
-        let named = GuardedRegisters {
-            address: row.address.register,
-            base: row.memory.register,
-            bound: row.bound.register,
-        };
-        let Some(word) = named.into_word(immediate) else {
-            bail!(
-                InvalidInput,
-                "{opcode:?} names a register the guarded word cannot hold"
-            );
-        };
+        let word = guarded_word(
+            GuardedRegisters {
+                address: row.address.register,
+                base: row.memory.register,
+                bound: row.bound.register,
+            },
+            row.displacement,
+        )?;
         self.put_runs(
             opcode,
             &[&[row.value.register.number()], &word.to_le_bytes()],
@@ -3993,24 +3756,14 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         row: &::polyasm_format::operands::carried::XLoad16LeU32G32<'_>,
     ) -> Result<()> {
         let opcode = Opcode::XLoad16LeU32G32;
-        let displacement = row.displacement;
-        let Ok(immediate) = u16::try_from(displacement) else {
-            bail!(
-                InvalidInput,
-                "{opcode:?} carries sixteen bits beside its registers and is given {displacement}"
-            );
-        };
-        let named = GuardedRegisters {
-            address: row.address.register,
-            base: row.memory.register,
-            bound: row.bound.register,
-        };
-        let Some(word) = named.into_word(immediate) else {
-            bail!(
-                InvalidInput,
-                "{opcode:?} names a register the guarded word cannot hold"
-            );
-        };
+        let word = guarded_word(
+            GuardedRegisters {
+                address: row.address.register,
+                base: row.memory.register,
+                bound: row.bound.register,
+            },
+            row.displacement,
+        )?;
         self.put_runs(
             opcode,
             &[&[row.value.register.number()], &word.to_le_bytes()],
@@ -4025,24 +3778,14 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         row: &::polyasm_format::operands::carried::XLoad16LeS32G32<'_>,
     ) -> Result<()> {
         let opcode = Opcode::XLoad16LeS32G32;
-        let displacement = row.displacement;
-        let Ok(immediate) = u16::try_from(displacement) else {
-            bail!(
-                InvalidInput,
-                "{opcode:?} carries sixteen bits beside its registers and is given {displacement}"
-            );
-        };
-        let named = GuardedRegisters {
-            address: row.address.register,
-            base: row.memory.register,
-            bound: row.bound.register,
-        };
-        let Some(word) = named.into_word(immediate) else {
-            bail!(
-                InvalidInput,
-                "{opcode:?} names a register the guarded word cannot hold"
-            );
-        };
+        let word = guarded_word(
+            GuardedRegisters {
+                address: row.address.register,
+                base: row.memory.register,
+                bound: row.bound.register,
+            },
+            row.displacement,
+        )?;
         self.put_runs(
             opcode,
             &[&[row.value.register.number()], &word.to_le_bytes()],
@@ -4057,24 +3800,14 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         row: &::polyasm_format::operands::carried::XLoad32LeG32<'_>,
     ) -> Result<()> {
         let opcode = Opcode::XLoad32LeG32;
-        let displacement = row.displacement;
-        let Ok(immediate) = u16::try_from(displacement) else {
-            bail!(
-                InvalidInput,
-                "{opcode:?} carries sixteen bits beside its registers and is given {displacement}"
-            );
-        };
-        let named = GuardedRegisters {
-            address: row.address.register,
-            base: row.memory.register,
-            bound: row.bound.register,
-        };
-        let Some(word) = named.into_word(immediate) else {
-            bail!(
-                InvalidInput,
-                "{opcode:?} names a register the guarded word cannot hold"
-            );
-        };
+        let word = guarded_word(
+            GuardedRegisters {
+                address: row.address.register,
+                base: row.memory.register,
+                bound: row.bound.register,
+            },
+            row.displacement,
+        )?;
         self.put_runs(
             opcode,
             &[&[row.value.register.number()], &word.to_le_bytes()],
@@ -4089,24 +3822,14 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         row: &::polyasm_format::operands::carried::XLoad64LeG32<'_>,
     ) -> Result<()> {
         let opcode = Opcode::XLoad64LeG32;
-        let displacement = row.displacement;
-        let Ok(immediate) = u16::try_from(displacement) else {
-            bail!(
-                InvalidInput,
-                "{opcode:?} carries sixteen bits beside its registers and is given {displacement}"
-            );
-        };
-        let named = GuardedRegisters {
-            address: row.address.register,
-            base: row.memory.register,
-            bound: row.bound.register,
-        };
-        let Some(word) = named.into_word(immediate) else {
-            bail!(
-                InvalidInput,
-                "{opcode:?} names a register the guarded word cannot hold"
-            );
-        };
+        let word = guarded_word(
+            GuardedRegisters {
+                address: row.address.register,
+                base: row.memory.register,
+                bound: row.bound.register,
+            },
+            row.displacement,
+        )?;
         self.put_runs(
             opcode,
             &[&[row.value.register.number()], &word.to_le_bytes()],
@@ -4121,24 +3844,14 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         row: &::polyasm_format::operands::carried::XStore8G32<'_>,
     ) -> Result<()> {
         let opcode = Opcode::XStore8G32;
-        let displacement = row.displacement;
-        let Ok(immediate) = u16::try_from(displacement) else {
-            bail!(
-                InvalidInput,
-                "{opcode:?} carries sixteen bits beside its registers and is given {displacement}"
-            );
-        };
-        let named = GuardedRegisters {
-            address: row.address.register,
-            base: row.memory.register,
-            bound: row.bound.register,
-        };
-        let Some(word) = named.into_word(immediate) else {
-            bail!(
-                InvalidInput,
-                "{opcode:?} names a register the guarded word cannot hold"
-            );
-        };
+        let word = guarded_word(
+            GuardedRegisters {
+                address: row.address.register,
+                base: row.memory.register,
+                bound: row.bound.register,
+            },
+            row.displacement,
+        )?;
         self.put_runs(
             opcode,
             &[&word.to_le_bytes(), &[row.value.register.number()]],
@@ -4153,24 +3866,14 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         row: &::polyasm_format::operands::carried::XStore16LeG32<'_>,
     ) -> Result<()> {
         let opcode = Opcode::XStore16LeG32;
-        let displacement = row.displacement;
-        let Ok(immediate) = u16::try_from(displacement) else {
-            bail!(
-                InvalidInput,
-                "{opcode:?} carries sixteen bits beside its registers and is given {displacement}"
-            );
-        };
-        let named = GuardedRegisters {
-            address: row.address.register,
-            base: row.memory.register,
-            bound: row.bound.register,
-        };
-        let Some(word) = named.into_word(immediate) else {
-            bail!(
-                InvalidInput,
-                "{opcode:?} names a register the guarded word cannot hold"
-            );
-        };
+        let word = guarded_word(
+            GuardedRegisters {
+                address: row.address.register,
+                base: row.memory.register,
+                bound: row.bound.register,
+            },
+            row.displacement,
+        )?;
         self.put_runs(
             opcode,
             &[&word.to_le_bytes(), &[row.value.register.number()]],
@@ -4185,24 +3888,14 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         row: &::polyasm_format::operands::carried::XStore32LeG32<'_>,
     ) -> Result<()> {
         let opcode = Opcode::XStore32LeG32;
-        let displacement = row.displacement;
-        let Ok(immediate) = u16::try_from(displacement) else {
-            bail!(
-                InvalidInput,
-                "{opcode:?} carries sixteen bits beside its registers and is given {displacement}"
-            );
-        };
-        let named = GuardedRegisters {
-            address: row.address.register,
-            base: row.memory.register,
-            bound: row.bound.register,
-        };
-        let Some(word) = named.into_word(immediate) else {
-            bail!(
-                InvalidInput,
-                "{opcode:?} names a register the guarded word cannot hold"
-            );
-        };
+        let word = guarded_word(
+            GuardedRegisters {
+                address: row.address.register,
+                base: row.memory.register,
+                bound: row.bound.register,
+            },
+            row.displacement,
+        )?;
         self.put_runs(
             opcode,
             &[&word.to_le_bytes(), &[row.value.register.number()]],
@@ -4217,24 +3910,14 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         row: &::polyasm_format::operands::carried::XStore64LeG32<'_>,
     ) -> Result<()> {
         let opcode = Opcode::XStore64LeG32;
-        let displacement = row.displacement;
-        let Ok(immediate) = u16::try_from(displacement) else {
-            bail!(
-                InvalidInput,
-                "{opcode:?} carries sixteen bits beside its registers and is given {displacement}"
-            );
-        };
-        let named = GuardedRegisters {
-            address: row.address.register,
-            base: row.memory.register,
-            bound: row.bound.register,
-        };
-        let Some(word) = named.into_word(immediate) else {
-            bail!(
-                InvalidInput,
-                "{opcode:?} names a register the guarded word cannot hold"
-            );
-        };
+        let word = guarded_word(
+            GuardedRegisters {
+                address: row.address.register,
+                base: row.memory.register,
+                bound: row.bound.register,
+            },
+            row.displacement,
+        )?;
         self.put_runs(
             opcode,
             &[&word.to_le_bytes(), &[row.value.register.number()]],
@@ -4249,24 +3932,14 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         row: &::polyasm_format::operands::carried::XLoad8U32G32Bne<'_>,
     ) -> Result<()> {
         let opcode = Opcode::XLoad8U32G32Bne;
-        let displacement = row.displacement;
-        let Ok(immediate) = u16::try_from(displacement) else {
-            bail!(
-                InvalidInput,
-                "{opcode:?} carries sixteen bits beside its registers and is given {displacement}"
-            );
-        };
-        let named = GuardedRegisters {
-            address: row.address.register,
-            base: row.memory.register,
-            bound: row.bound.register,
-        };
-        let Some(word) = named.into_word(immediate) else {
-            bail!(
-                InvalidInput,
-                "{opcode:?} names a register the guarded word cannot hold"
-            );
-        };
+        let word = guarded_word(
+            GuardedRegisters {
+                address: row.address.register,
+                base: row.memory.register,
+                bound: row.bound.register,
+            },
+            row.displacement,
+        )?;
         self.put_runs(
             opcode,
             &[&[row.value.register.number()], &word.to_le_bytes()],
@@ -4281,24 +3954,14 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         row: &::polyasm_format::operands::carried::XLoad8S32G32Bne<'_>,
     ) -> Result<()> {
         let opcode = Opcode::XLoad8S32G32Bne;
-        let displacement = row.displacement;
-        let Ok(immediate) = u16::try_from(displacement) else {
-            bail!(
-                InvalidInput,
-                "{opcode:?} carries sixteen bits beside its registers and is given {displacement}"
-            );
-        };
-        let named = GuardedRegisters {
-            address: row.address.register,
-            base: row.memory.register,
-            bound: row.bound.register,
-        };
-        let Some(word) = named.into_word(immediate) else {
-            bail!(
-                InvalidInput,
-                "{opcode:?} names a register the guarded word cannot hold"
-            );
-        };
+        let word = guarded_word(
+            GuardedRegisters {
+                address: row.address.register,
+                base: row.memory.register,
+                bound: row.bound.register,
+            },
+            row.displacement,
+        )?;
         self.put_runs(
             opcode,
             &[&[row.value.register.number()], &word.to_le_bytes()],
@@ -4313,24 +3976,14 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         row: &::polyasm_format::operands::carried::XLoad16LeU32G32Bne<'_>,
     ) -> Result<()> {
         let opcode = Opcode::XLoad16LeU32G32Bne;
-        let displacement = row.displacement;
-        let Ok(immediate) = u16::try_from(displacement) else {
-            bail!(
-                InvalidInput,
-                "{opcode:?} carries sixteen bits beside its registers and is given {displacement}"
-            );
-        };
-        let named = GuardedRegisters {
-            address: row.address.register,
-            base: row.memory.register,
-            bound: row.bound.register,
-        };
-        let Some(word) = named.into_word(immediate) else {
-            bail!(
-                InvalidInput,
-                "{opcode:?} names a register the guarded word cannot hold"
-            );
-        };
+        let word = guarded_word(
+            GuardedRegisters {
+                address: row.address.register,
+                base: row.memory.register,
+                bound: row.bound.register,
+            },
+            row.displacement,
+        )?;
         self.put_runs(
             opcode,
             &[&[row.value.register.number()], &word.to_le_bytes()],
@@ -4345,24 +3998,14 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         row: &::polyasm_format::operands::carried::XLoad16LeS32G32Bne<'_>,
     ) -> Result<()> {
         let opcode = Opcode::XLoad16LeS32G32Bne;
-        let displacement = row.displacement;
-        let Ok(immediate) = u16::try_from(displacement) else {
-            bail!(
-                InvalidInput,
-                "{opcode:?} carries sixteen bits beside its registers and is given {displacement}"
-            );
-        };
-        let named = GuardedRegisters {
-            address: row.address.register,
-            base: row.memory.register,
-            bound: row.bound.register,
-        };
-        let Some(word) = named.into_word(immediate) else {
-            bail!(
-                InvalidInput,
-                "{opcode:?} names a register the guarded word cannot hold"
-            );
-        };
+        let word = guarded_word(
+            GuardedRegisters {
+                address: row.address.register,
+                base: row.memory.register,
+                bound: row.bound.register,
+            },
+            row.displacement,
+        )?;
         self.put_runs(
             opcode,
             &[&[row.value.register.number()], &word.to_le_bytes()],
@@ -4377,24 +4020,14 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         row: &::polyasm_format::operands::carried::XLoad32LeG32Bne<'_>,
     ) -> Result<()> {
         let opcode = Opcode::XLoad32LeG32Bne;
-        let displacement = row.displacement;
-        let Ok(immediate) = u16::try_from(displacement) else {
-            bail!(
-                InvalidInput,
-                "{opcode:?} carries sixteen bits beside its registers and is given {displacement}"
-            );
-        };
-        let named = GuardedRegisters {
-            address: row.address.register,
-            base: row.memory.register,
-            bound: row.bound.register,
-        };
-        let Some(word) = named.into_word(immediate) else {
-            bail!(
-                InvalidInput,
-                "{opcode:?} names a register the guarded word cannot hold"
-            );
-        };
+        let word = guarded_word(
+            GuardedRegisters {
+                address: row.address.register,
+                base: row.memory.register,
+                bound: row.bound.register,
+            },
+            row.displacement,
+        )?;
         self.put_runs(
             opcode,
             &[&[row.value.register.number()], &word.to_le_bytes()],
@@ -4409,24 +4042,14 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         row: &::polyasm_format::operands::carried::XLoad64LeG32Bne<'_>,
     ) -> Result<()> {
         let opcode = Opcode::XLoad64LeG32Bne;
-        let displacement = row.displacement;
-        let Ok(immediate) = u16::try_from(displacement) else {
-            bail!(
-                InvalidInput,
-                "{opcode:?} carries sixteen bits beside its registers and is given {displacement}"
-            );
-        };
-        let named = GuardedRegisters {
-            address: row.address.register,
-            base: row.memory.register,
-            bound: row.bound.register,
-        };
-        let Some(word) = named.into_word(immediate) else {
-            bail!(
-                InvalidInput,
-                "{opcode:?} names a register the guarded word cannot hold"
-            );
-        };
+        let word = guarded_word(
+            GuardedRegisters {
+                address: row.address.register,
+                base: row.memory.register,
+                bound: row.bound.register,
+            },
+            row.displacement,
+        )?;
         self.put_runs(
             opcode,
             &[&[row.value.register.number()], &word.to_le_bytes()],
@@ -4441,24 +4064,14 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         row: &::polyasm_format::operands::carried::XStore8G32Bne<'_>,
     ) -> Result<()> {
         let opcode = Opcode::XStore8G32Bne;
-        let displacement = row.displacement;
-        let Ok(immediate) = u16::try_from(displacement) else {
-            bail!(
-                InvalidInput,
-                "{opcode:?} carries sixteen bits beside its registers and is given {displacement}"
-            );
-        };
-        let named = GuardedRegisters {
-            address: row.address.register,
-            base: row.memory.register,
-            bound: row.bound.register,
-        };
-        let Some(word) = named.into_word(immediate) else {
-            bail!(
-                InvalidInput,
-                "{opcode:?} names a register the guarded word cannot hold"
-            );
-        };
+        let word = guarded_word(
+            GuardedRegisters {
+                address: row.address.register,
+                base: row.memory.register,
+                bound: row.bound.register,
+            },
+            row.displacement,
+        )?;
         self.put_runs(
             opcode,
             &[&word.to_le_bytes(), &[row.value.register.number()]],
@@ -4473,24 +4086,14 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         row: &::polyasm_format::operands::carried::XStore16LeG32Bne<'_>,
     ) -> Result<()> {
         let opcode = Opcode::XStore16LeG32Bne;
-        let displacement = row.displacement;
-        let Ok(immediate) = u16::try_from(displacement) else {
-            bail!(
-                InvalidInput,
-                "{opcode:?} carries sixteen bits beside its registers and is given {displacement}"
-            );
-        };
-        let named = GuardedRegisters {
-            address: row.address.register,
-            base: row.memory.register,
-            bound: row.bound.register,
-        };
-        let Some(word) = named.into_word(immediate) else {
-            bail!(
-                InvalidInput,
-                "{opcode:?} names a register the guarded word cannot hold"
-            );
-        };
+        let word = guarded_word(
+            GuardedRegisters {
+                address: row.address.register,
+                base: row.memory.register,
+                bound: row.bound.register,
+            },
+            row.displacement,
+        )?;
         self.put_runs(
             opcode,
             &[&word.to_le_bytes(), &[row.value.register.number()]],
@@ -4505,24 +4108,14 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         row: &::polyasm_format::operands::carried::XStore32LeG32Bne<'_>,
     ) -> Result<()> {
         let opcode = Opcode::XStore32LeG32Bne;
-        let displacement = row.displacement;
-        let Ok(immediate) = u16::try_from(displacement) else {
-            bail!(
-                InvalidInput,
-                "{opcode:?} carries sixteen bits beside its registers and is given {displacement}"
-            );
-        };
-        let named = GuardedRegisters {
-            address: row.address.register,
-            base: row.memory.register,
-            bound: row.bound.register,
-        };
-        let Some(word) = named.into_word(immediate) else {
-            bail!(
-                InvalidInput,
-                "{opcode:?} names a register the guarded word cannot hold"
-            );
-        };
+        let word = guarded_word(
+            GuardedRegisters {
+                address: row.address.register,
+                base: row.memory.register,
+                bound: row.bound.register,
+            },
+            row.displacement,
+        )?;
         self.put_runs(
             opcode,
             &[&word.to_le_bytes(), &[row.value.register.number()]],
@@ -4537,24 +4130,14 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         row: &::polyasm_format::operands::carried::XStore64LeG32Bne<'_>,
     ) -> Result<()> {
         let opcode = Opcode::XStore64LeG32Bne;
-        let displacement = row.displacement;
-        let Ok(immediate) = u16::try_from(displacement) else {
-            bail!(
-                InvalidInput,
-                "{opcode:?} carries sixteen bits beside its registers and is given {displacement}"
-            );
-        };
-        let named = GuardedRegisters {
-            address: row.address.register,
-            base: row.memory.register,
-            bound: row.bound.register,
-        };
-        let Some(word) = named.into_word(immediate) else {
-            bail!(
-                InvalidInput,
-                "{opcode:?} names a register the guarded word cannot hold"
-            );
-        };
+        let word = guarded_word(
+            GuardedRegisters {
+                address: row.address.register,
+                base: row.memory.register,
+                bound: row.bound.register,
+            },
+            row.displacement,
+        )?;
         self.put_runs(
             opcode,
             &[&word.to_le_bytes(), &[row.value.register.number()]],
@@ -4752,14 +4335,11 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         &mut self,
         row: &::polyasm_format::operands::carried::XDiv32S<'_>,
     ) -> Result<()> {
-        let packed = {
-            let destination = row.into.register;
-            let lhs = row.lhs.register;
-            let rhs = row.rhs.register;
-            u16::from(destination.number())
-                | (u16::from(lhs.number()) << PACKED_REGISTER_BITS)
-                | (u16::from(rhs.number()) << (2 * PACKED_REGISTER_BITS))
-        };
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.put(Opcode::XDiv32S, &packed.to_le_bytes())?;
         self.step()
     }
@@ -4769,14 +4349,11 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         &mut self,
         row: &::polyasm_format::operands::carried::XDiv64S<'_>,
     ) -> Result<()> {
-        let packed = {
-            let destination = row.into.register;
-            let lhs = row.lhs.register;
-            let rhs = row.rhs.register;
-            u16::from(destination.number())
-                | (u16::from(lhs.number()) << PACKED_REGISTER_BITS)
-                | (u16::from(rhs.number()) << (2 * PACKED_REGISTER_BITS))
-        };
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.put(Opcode::XDiv64S, &packed.to_le_bytes())?;
         self.step()
     }
@@ -4786,14 +4363,11 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         &mut self,
         row: &::polyasm_format::operands::carried::XDiv32U<'_>,
     ) -> Result<()> {
-        let packed = {
-            let destination = row.into.register;
-            let lhs = row.lhs.register;
-            let rhs = row.rhs.register;
-            u16::from(destination.number())
-                | (u16::from(lhs.number()) << PACKED_REGISTER_BITS)
-                | (u16::from(rhs.number()) << (2 * PACKED_REGISTER_BITS))
-        };
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.put(Opcode::XDiv32U, &packed.to_le_bytes())?;
         self.step()
     }
@@ -4803,14 +4377,11 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         &mut self,
         row: &::polyasm_format::operands::carried::XDiv64U<'_>,
     ) -> Result<()> {
-        let packed = {
-            let destination = row.into.register;
-            let lhs = row.lhs.register;
-            let rhs = row.rhs.register;
-            u16::from(destination.number())
-                | (u16::from(lhs.number()) << PACKED_REGISTER_BITS)
-                | (u16::from(rhs.number()) << (2 * PACKED_REGISTER_BITS))
-        };
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.put(Opcode::XDiv64U, &packed.to_le_bytes())?;
         self.step()
     }
@@ -4820,14 +4391,11 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         &mut self,
         row: &::polyasm_format::operands::carried::XRem32S<'_>,
     ) -> Result<()> {
-        let packed = {
-            let destination = row.into.register;
-            let lhs = row.lhs.register;
-            let rhs = row.rhs.register;
-            u16::from(destination.number())
-                | (u16::from(lhs.number()) << PACKED_REGISTER_BITS)
-                | (u16::from(rhs.number()) << (2 * PACKED_REGISTER_BITS))
-        };
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.put(Opcode::XRem32S, &packed.to_le_bytes())?;
         self.step()
     }
@@ -4837,14 +4405,11 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         &mut self,
         row: &::polyasm_format::operands::carried::XRem64S<'_>,
     ) -> Result<()> {
-        let packed = {
-            let destination = row.into.register;
-            let lhs = row.lhs.register;
-            let rhs = row.rhs.register;
-            u16::from(destination.number())
-                | (u16::from(lhs.number()) << PACKED_REGISTER_BITS)
-                | (u16::from(rhs.number()) << (2 * PACKED_REGISTER_BITS))
-        };
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.put(Opcode::XRem64S, &packed.to_le_bytes())?;
         self.step()
     }
@@ -4854,14 +4419,11 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         &mut self,
         row: &::polyasm_format::operands::carried::XRem32U<'_>,
     ) -> Result<()> {
-        let packed = {
-            let destination = row.into.register;
-            let lhs = row.lhs.register;
-            let rhs = row.rhs.register;
-            u16::from(destination.number())
-                | (u16::from(lhs.number()) << PACKED_REGISTER_BITS)
-                | (u16::from(rhs.number()) << (2 * PACKED_REGISTER_BITS))
-        };
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.put(Opcode::XRem32U, &packed.to_le_bytes())?;
         self.step()
     }
@@ -4871,14 +4433,11 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         &mut self,
         row: &::polyasm_format::operands::carried::XRem64U<'_>,
     ) -> Result<()> {
-        let packed = {
-            let destination = row.into.register;
-            let lhs = row.lhs.register;
-            let rhs = row.rhs.register;
-            u16::from(destination.number())
-                | (u16::from(lhs.number()) << PACKED_REGISTER_BITS)
-                | (u16::from(rhs.number()) << (2 * PACKED_REGISTER_BITS))
-        };
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.put(Opcode::XRem64U, &packed.to_le_bytes())?;
         self.step()
     }
@@ -4888,14 +4447,11 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         &mut self,
         row: &::polyasm_format::operands::carried::XBand32<'_>,
     ) -> Result<()> {
-        let packed = {
-            let destination = row.into.register;
-            let lhs = row.lhs.register;
-            let rhs = row.rhs.register;
-            u16::from(destination.number())
-                | (u16::from(lhs.number()) << PACKED_REGISTER_BITS)
-                | (u16::from(rhs.number()) << (2 * PACKED_REGISTER_BITS))
-        };
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.put(Opcode::XBand32, &packed.to_le_bytes())?;
         self.step()
     }
@@ -4937,14 +4493,11 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         &mut self,
         row: &::polyasm_format::operands::carried::XBand64<'_>,
     ) -> Result<()> {
-        let packed = {
-            let destination = row.into.register;
-            let lhs = row.lhs.register;
-            let rhs = row.rhs.register;
-            u16::from(destination.number())
-                | (u16::from(lhs.number()) << PACKED_REGISTER_BITS)
-                | (u16::from(rhs.number()) << (2 * PACKED_REGISTER_BITS))
-        };
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.put(Opcode::XBand64, &packed.to_le_bytes())?;
         self.step()
     }
@@ -4986,14 +4539,11 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         &mut self,
         row: &::polyasm_format::operands::carried::XBor32<'_>,
     ) -> Result<()> {
-        let packed = {
-            let destination = row.into.register;
-            let lhs = row.lhs.register;
-            let rhs = row.rhs.register;
-            u16::from(destination.number())
-                | (u16::from(lhs.number()) << PACKED_REGISTER_BITS)
-                | (u16::from(rhs.number()) << (2 * PACKED_REGISTER_BITS))
-        };
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.put(Opcode::XBor32, &packed.to_le_bytes())?;
         self.step()
     }
@@ -5035,14 +4585,11 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         &mut self,
         row: &::polyasm_format::operands::carried::XBor64<'_>,
     ) -> Result<()> {
-        let packed = {
-            let destination = row.into.register;
-            let lhs = row.lhs.register;
-            let rhs = row.rhs.register;
-            u16::from(destination.number())
-                | (u16::from(lhs.number()) << PACKED_REGISTER_BITS)
-                | (u16::from(rhs.number()) << (2 * PACKED_REGISTER_BITS))
-        };
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.put(Opcode::XBor64, &packed.to_le_bytes())?;
         self.step()
     }
@@ -5084,14 +4631,11 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         &mut self,
         row: &::polyasm_format::operands::carried::XBxor32<'_>,
     ) -> Result<()> {
-        let packed = {
-            let destination = row.into.register;
-            let lhs = row.lhs.register;
-            let rhs = row.rhs.register;
-            u16::from(destination.number())
-                | (u16::from(lhs.number()) << PACKED_REGISTER_BITS)
-                | (u16::from(rhs.number()) << (2 * PACKED_REGISTER_BITS))
-        };
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.put(Opcode::XBxor32, &packed.to_le_bytes())?;
         self.step()
     }
@@ -5133,14 +4677,11 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         &mut self,
         row: &::polyasm_format::operands::carried::XBxor64<'_>,
     ) -> Result<()> {
-        let packed = {
-            let destination = row.into.register;
-            let lhs = row.lhs.register;
-            let rhs = row.rhs.register;
-            u16::from(destination.number())
-                | (u16::from(lhs.number()) << PACKED_REGISTER_BITS)
-                | (u16::from(rhs.number()) << (2 * PACKED_REGISTER_BITS))
-        };
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.put(Opcode::XBxor64, &packed.to_le_bytes())?;
         self.step()
     }
@@ -5206,14 +4747,11 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         &mut self,
         row: &::polyasm_format::operands::carried::Xmin32U<'_>,
     ) -> Result<()> {
-        let packed = {
-            let destination = row.into.register;
-            let lhs = row.lhs.register;
-            let rhs = row.rhs.register;
-            u16::from(destination.number())
-                | (u16::from(lhs.number()) << PACKED_REGISTER_BITS)
-                | (u16::from(rhs.number()) << (2 * PACKED_REGISTER_BITS))
-        };
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.put(Opcode::Xmin32U, &packed.to_le_bytes())?;
         self.step()
     }
@@ -5223,14 +4761,11 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         &mut self,
         row: &::polyasm_format::operands::carried::Xmin32S<'_>,
     ) -> Result<()> {
-        let packed = {
-            let destination = row.into.register;
-            let lhs = row.lhs.register;
-            let rhs = row.rhs.register;
-            u16::from(destination.number())
-                | (u16::from(lhs.number()) << PACKED_REGISTER_BITS)
-                | (u16::from(rhs.number()) << (2 * PACKED_REGISTER_BITS))
-        };
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.put(Opcode::Xmin32S, &packed.to_le_bytes())?;
         self.step()
     }
@@ -5240,14 +4775,11 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         &mut self,
         row: &::polyasm_format::operands::carried::Xmax32U<'_>,
     ) -> Result<()> {
-        let packed = {
-            let destination = row.into.register;
-            let lhs = row.lhs.register;
-            let rhs = row.rhs.register;
-            u16::from(destination.number())
-                | (u16::from(lhs.number()) << PACKED_REGISTER_BITS)
-                | (u16::from(rhs.number()) << (2 * PACKED_REGISTER_BITS))
-        };
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.put(Opcode::Xmax32U, &packed.to_le_bytes())?;
         self.step()
     }
@@ -5257,14 +4789,11 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         &mut self,
         row: &::polyasm_format::operands::carried::Xmax32S<'_>,
     ) -> Result<()> {
-        let packed = {
-            let destination = row.into.register;
-            let lhs = row.lhs.register;
-            let rhs = row.rhs.register;
-            u16::from(destination.number())
-                | (u16::from(lhs.number()) << PACKED_REGISTER_BITS)
-                | (u16::from(rhs.number()) << (2 * PACKED_REGISTER_BITS))
-        };
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.put(Opcode::Xmax32S, &packed.to_le_bytes())?;
         self.step()
     }
@@ -5274,14 +4803,11 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         &mut self,
         row: &::polyasm_format::operands::carried::Xmin64U<'_>,
     ) -> Result<()> {
-        let packed = {
-            let destination = row.into.register;
-            let lhs = row.lhs.register;
-            let rhs = row.rhs.register;
-            u16::from(destination.number())
-                | (u16::from(lhs.number()) << PACKED_REGISTER_BITS)
-                | (u16::from(rhs.number()) << (2 * PACKED_REGISTER_BITS))
-        };
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.put(Opcode::Xmin64U, &packed.to_le_bytes())?;
         self.step()
     }
@@ -5291,14 +4817,11 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         &mut self,
         row: &::polyasm_format::operands::carried::Xmin64S<'_>,
     ) -> Result<()> {
-        let packed = {
-            let destination = row.into.register;
-            let lhs = row.lhs.register;
-            let rhs = row.rhs.register;
-            u16::from(destination.number())
-                | (u16::from(lhs.number()) << PACKED_REGISTER_BITS)
-                | (u16::from(rhs.number()) << (2 * PACKED_REGISTER_BITS))
-        };
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.put(Opcode::Xmin64S, &packed.to_le_bytes())?;
         self.step()
     }
@@ -5308,14 +4831,11 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         &mut self,
         row: &::polyasm_format::operands::carried::Xmax64U<'_>,
     ) -> Result<()> {
-        let packed = {
-            let destination = row.into.register;
-            let lhs = row.lhs.register;
-            let rhs = row.rhs.register;
-            u16::from(destination.number())
-                | (u16::from(lhs.number()) << PACKED_REGISTER_BITS)
-                | (u16::from(rhs.number()) << (2 * PACKED_REGISTER_BITS))
-        };
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.put(Opcode::Xmax64U, &packed.to_le_bytes())?;
         self.step()
     }
@@ -5325,14 +4845,11 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         &mut self,
         row: &::polyasm_format::operands::carried::Xmax64S<'_>,
     ) -> Result<()> {
-        let packed = {
-            let destination = row.into.register;
-            let lhs = row.lhs.register;
-            let rhs = row.rhs.register;
-            u16::from(destination.number())
-                | (u16::from(lhs.number()) << PACKED_REGISTER_BITS)
-                | (u16::from(rhs.number()) << (2 * PACKED_REGISTER_BITS))
-        };
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.put(Opcode::Xmax64S, &packed.to_le_bytes())?;
         self.step()
     }
@@ -5467,14 +4984,11 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         &mut self,
         row: &::polyasm_format::operands::carried::Xadd32UoverflowTrap<'_>,
     ) -> Result<()> {
-        let packed = {
-            let destination = row.into.register;
-            let lhs = row.lhs.register;
-            let rhs = row.rhs.register;
-            u16::from(destination.number())
-                | (u16::from(lhs.number()) << PACKED_REGISTER_BITS)
-                | (u16::from(rhs.number()) << (2 * PACKED_REGISTER_BITS))
-        };
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.put(Opcode::Xadd32UoverflowTrap, &packed.to_le_bytes())?;
         self.step()
     }
@@ -5484,14 +4998,11 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         &mut self,
         row: &::polyasm_format::operands::carried::Xadd64UoverflowTrap<'_>,
     ) -> Result<()> {
-        let packed = {
-            let destination = row.into.register;
-            let lhs = row.lhs.register;
-            let rhs = row.rhs.register;
-            u16::from(destination.number())
-                | (u16::from(lhs.number()) << PACKED_REGISTER_BITS)
-                | (u16::from(rhs.number()) << (2 * PACKED_REGISTER_BITS))
-        };
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.put(Opcode::Xadd64UoverflowTrap, &packed.to_le_bytes())?;
         self.step()
     }
@@ -5501,14 +5012,11 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         &mut self,
         row: &::polyasm_format::operands::carried::XMulHi64S<'_>,
     ) -> Result<()> {
-        let packed = {
-            let destination = row.into.register;
-            let lhs = row.lhs.register;
-            let rhs = row.rhs.register;
-            u16::from(destination.number())
-                | (u16::from(lhs.number()) << PACKED_REGISTER_BITS)
-                | (u16::from(rhs.number()) << (2 * PACKED_REGISTER_BITS))
-        };
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.put(Opcode::XMulHi64S, &packed.to_le_bytes())?;
         self.step()
     }
@@ -5518,14 +5026,11 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         &mut self,
         row: &::polyasm_format::operands::carried::XMulHi64U<'_>,
     ) -> Result<()> {
-        let packed = {
-            let destination = row.into.register;
-            let lhs = row.lhs.register;
-            let rhs = row.rhs.register;
-            u16::from(destination.number())
-                | (u16::from(lhs.number()) << PACKED_REGISTER_BITS)
-                | (u16::from(rhs.number()) << (2 * PACKED_REGISTER_BITS))
-        };
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.put(Opcode::XMulHi64U, &packed.to_le_bytes())?;
         self.step()
     }
@@ -5951,24 +5456,14 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         row: &::polyasm_format::operands::carried::Fload32LeG32<'_>,
     ) -> Result<()> {
         let opcode = Opcode::Fload32LeG32;
-        let displacement = row.displacement;
-        let Ok(immediate) = u16::try_from(displacement) else {
-            bail!(
-                InvalidInput,
-                "{opcode:?} carries sixteen bits beside its registers and is given {displacement}"
-            );
-        };
-        let named = GuardedRegisters {
-            address: row.address.register,
-            base: row.memory.register,
-            bound: row.bound.register,
-        };
-        let Some(word) = named.into_word(immediate) else {
-            bail!(
-                InvalidInput,
-                "{opcode:?} names a register the guarded word cannot hold"
-            );
-        };
+        let word = guarded_word(
+            GuardedRegisters {
+                address: row.address.register,
+                base: row.memory.register,
+                bound: row.bound.register,
+            },
+            row.displacement,
+        )?;
         self.put_runs(
             opcode,
             &[&[row.value.register.number()], &word.to_le_bytes()],
@@ -5983,24 +5478,14 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         row: &::polyasm_format::operands::carried::Fload64LeG32<'_>,
     ) -> Result<()> {
         let opcode = Opcode::Fload64LeG32;
-        let displacement = row.displacement;
-        let Ok(immediate) = u16::try_from(displacement) else {
-            bail!(
-                InvalidInput,
-                "{opcode:?} carries sixteen bits beside its registers and is given {displacement}"
-            );
-        };
-        let named = GuardedRegisters {
-            address: row.address.register,
-            base: row.memory.register,
-            bound: row.bound.register,
-        };
-        let Some(word) = named.into_word(immediate) else {
-            bail!(
-                InvalidInput,
-                "{opcode:?} names a register the guarded word cannot hold"
-            );
-        };
+        let word = guarded_word(
+            GuardedRegisters {
+                address: row.address.register,
+                base: row.memory.register,
+                bound: row.bound.register,
+            },
+            row.displacement,
+        )?;
         self.put_runs(
             opcode,
             &[&[row.value.register.number()], &word.to_le_bytes()],
@@ -6015,24 +5500,14 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         row: &::polyasm_format::operands::carried::Fstore32LeG32<'_>,
     ) -> Result<()> {
         let opcode = Opcode::Fstore32LeG32;
-        let displacement = row.displacement;
-        let Ok(immediate) = u16::try_from(displacement) else {
-            bail!(
-                InvalidInput,
-                "{opcode:?} carries sixteen bits beside its registers and is given {displacement}"
-            );
-        };
-        let named = GuardedRegisters {
-            address: row.address.register,
-            base: row.memory.register,
-            bound: row.bound.register,
-        };
-        let Some(word) = named.into_word(immediate) else {
-            bail!(
-                InvalidInput,
-                "{opcode:?} names a register the guarded word cannot hold"
-            );
-        };
+        let word = guarded_word(
+            GuardedRegisters {
+                address: row.address.register,
+                base: row.memory.register,
+                bound: row.bound.register,
+            },
+            row.displacement,
+        )?;
         self.put_runs(
             opcode,
             &[&word.to_le_bytes(), &[row.value.register.number()]],
@@ -6047,24 +5522,14 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         row: &::polyasm_format::operands::carried::Fstore64LeG32<'_>,
     ) -> Result<()> {
         let opcode = Opcode::Fstore64LeG32;
-        let displacement = row.displacement;
-        let Ok(immediate) = u16::try_from(displacement) else {
-            bail!(
-                InvalidInput,
-                "{opcode:?} carries sixteen bits beside its registers and is given {displacement}"
-            );
-        };
-        let named = GuardedRegisters {
-            address: row.address.register,
-            base: row.memory.register,
-            bound: row.bound.register,
-        };
-        let Some(word) = named.into_word(immediate) else {
-            bail!(
-                InvalidInput,
-                "{opcode:?} names a register the guarded word cannot hold"
-            );
-        };
+        let word = guarded_word(
+            GuardedRegisters {
+                address: row.address.register,
+                base: row.memory.register,
+                bound: row.bound.register,
+            },
+            row.displacement,
+        )?;
         self.put_runs(
             opcode,
             &[&word.to_le_bytes(), &[row.value.register.number()]],
@@ -6147,24 +5612,14 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         row: &::polyasm_format::operands::carried::VLoad128G32<'_>,
     ) -> Result<()> {
         let opcode = Opcode::VLoad128G32;
-        let displacement = row.displacement;
-        let Ok(immediate) = u16::try_from(displacement) else {
-            bail!(
-                InvalidInput,
-                "{opcode:?} carries sixteen bits beside its registers and is given {displacement}"
-            );
-        };
-        let named = GuardedRegisters {
-            address: row.address.register,
-            base: row.memory.register,
-            bound: row.bound.register,
-        };
-        let Some(word) = named.into_word(immediate) else {
-            bail!(
-                InvalidInput,
-                "{opcode:?} names a register the guarded word cannot hold"
-            );
-        };
+        let word = guarded_word(
+            GuardedRegisters {
+                address: row.address.register,
+                base: row.memory.register,
+                bound: row.bound.register,
+            },
+            row.displacement,
+        )?;
         self.put_runs(
             opcode,
             &[&[row.value.register.number()], &word.to_le_bytes()],
@@ -6179,24 +5634,14 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         row: &::polyasm_format::operands::carried::Vstore128LeG32<'_>,
     ) -> Result<()> {
         let opcode = Opcode::Vstore128LeG32;
-        let displacement = row.displacement;
-        let Ok(immediate) = u16::try_from(displacement) else {
-            bail!(
-                InvalidInput,
-                "{opcode:?} carries sixteen bits beside its registers and is given {displacement}"
-            );
-        };
-        let named = GuardedRegisters {
-            address: row.address.register,
-            base: row.memory.register,
-            bound: row.bound.register,
-        };
-        let Some(word) = named.into_word(immediate) else {
-            bail!(
-                InvalidInput,
-                "{opcode:?} names a register the guarded word cannot hold"
-            );
-        };
+        let word = guarded_word(
+            GuardedRegisters {
+                address: row.address.register,
+                base: row.memory.register,
+                bound: row.bound.register,
+            },
+            row.displacement,
+        )?;
         self.put_runs(
             opcode,
             &[&word.to_le_bytes(), &[row.value.register.number()]],
@@ -6782,14 +6227,11 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         &mut self,
         row: &::polyasm_format::operands::carried::FCopySign32<'_>,
     ) -> Result<()> {
-        let packed = {
-            let destination = row.into.register;
-            let lhs = row.lhs.register;
-            let rhs = row.rhs.register;
-            u16::from(destination.number())
-                | (u16::from(lhs.number()) << PACKED_REGISTER_BITS)
-                | (u16::from(rhs.number()) << (2 * PACKED_REGISTER_BITS))
-        };
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.put(Opcode::FCopySign32, &packed.to_le_bytes())?;
         self.step()
     }
@@ -6799,14 +6241,11 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         &mut self,
         row: &::polyasm_format::operands::carried::FCopySign64<'_>,
     ) -> Result<()> {
-        let packed = {
-            let destination = row.into.register;
-            let lhs = row.lhs.register;
-            let rhs = row.rhs.register;
-            u16::from(destination.number())
-                | (u16::from(lhs.number()) << PACKED_REGISTER_BITS)
-                | (u16::from(rhs.number()) << (2 * PACKED_REGISTER_BITS))
-        };
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.put(Opcode::FCopySign64, &packed.to_le_bytes())?;
         self.step()
     }
@@ -6816,14 +6255,11 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         &mut self,
         row: &::polyasm_format::operands::carried::Fadd32<'_>,
     ) -> Result<()> {
-        let packed = {
-            let destination = row.into.register;
-            let lhs = row.lhs.register;
-            let rhs = row.rhs.register;
-            u16::from(destination.number())
-                | (u16::from(lhs.number()) << PACKED_REGISTER_BITS)
-                | (u16::from(rhs.number()) << (2 * PACKED_REGISTER_BITS))
-        };
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.put(Opcode::Fadd32, &packed.to_le_bytes())?;
         self.step()
     }
@@ -6833,14 +6269,11 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         &mut self,
         row: &::polyasm_format::operands::carried::Fsub32<'_>,
     ) -> Result<()> {
-        let packed = {
-            let destination = row.into.register;
-            let lhs = row.lhs.register;
-            let rhs = row.rhs.register;
-            u16::from(destination.number())
-                | (u16::from(lhs.number()) << PACKED_REGISTER_BITS)
-                | (u16::from(rhs.number()) << (2 * PACKED_REGISTER_BITS))
-        };
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.put(Opcode::Fsub32, &packed.to_le_bytes())?;
         self.step()
     }
@@ -6850,14 +6283,11 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         &mut self,
         row: &::polyasm_format::operands::carried::Fmul32<'_>,
     ) -> Result<()> {
-        let packed = {
-            let destination = row.into.register;
-            let lhs = row.lhs.register;
-            let rhs = row.rhs.register;
-            u16::from(destination.number())
-                | (u16::from(lhs.number()) << PACKED_REGISTER_BITS)
-                | (u16::from(rhs.number()) << (2 * PACKED_REGISTER_BITS))
-        };
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.put(Opcode::Fmul32, &packed.to_le_bytes())?;
         self.step()
     }
@@ -6867,14 +6297,11 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         &mut self,
         row: &::polyasm_format::operands::carried::Fdiv32<'_>,
     ) -> Result<()> {
-        let packed = {
-            let destination = row.into.register;
-            let lhs = row.lhs.register;
-            let rhs = row.rhs.register;
-            u16::from(destination.number())
-                | (u16::from(lhs.number()) << PACKED_REGISTER_BITS)
-                | (u16::from(rhs.number()) << (2 * PACKED_REGISTER_BITS))
-        };
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.put(Opcode::Fdiv32, &packed.to_le_bytes())?;
         self.step()
     }
@@ -6884,14 +6311,11 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         &mut self,
         row: &::polyasm_format::operands::carried::Fmaximum32<'_>,
     ) -> Result<()> {
-        let packed = {
-            let destination = row.into.register;
-            let lhs = row.lhs.register;
-            let rhs = row.rhs.register;
-            u16::from(destination.number())
-                | (u16::from(lhs.number()) << PACKED_REGISTER_BITS)
-                | (u16::from(rhs.number()) << (2 * PACKED_REGISTER_BITS))
-        };
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.put(Opcode::Fmaximum32, &packed.to_le_bytes())?;
         self.step()
     }
@@ -6901,14 +6325,11 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         &mut self,
         row: &::polyasm_format::operands::carried::Fminimum32<'_>,
     ) -> Result<()> {
-        let packed = {
-            let destination = row.into.register;
-            let lhs = row.lhs.register;
-            let rhs = row.rhs.register;
-            u16::from(destination.number())
-                | (u16::from(lhs.number()) << PACKED_REGISTER_BITS)
-                | (u16::from(rhs.number()) << (2 * PACKED_REGISTER_BITS))
-        };
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.put(Opcode::Fminimum32, &packed.to_le_bytes())?;
         self.step()
     }
@@ -7298,14 +6719,11 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         &mut self,
         row: &::polyasm_format::operands::carried::Fadd64<'_>,
     ) -> Result<()> {
-        let packed = {
-            let destination = row.into.register;
-            let lhs = row.lhs.register;
-            let rhs = row.rhs.register;
-            u16::from(destination.number())
-                | (u16::from(lhs.number()) << PACKED_REGISTER_BITS)
-                | (u16::from(rhs.number()) << (2 * PACKED_REGISTER_BITS))
-        };
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.put(Opcode::Fadd64, &packed.to_le_bytes())?;
         self.step()
     }
@@ -7315,14 +6733,11 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         &mut self,
         row: &::polyasm_format::operands::carried::Fsub64<'_>,
     ) -> Result<()> {
-        let packed = {
-            let destination = row.into.register;
-            let lhs = row.lhs.register;
-            let rhs = row.rhs.register;
-            u16::from(destination.number())
-                | (u16::from(lhs.number()) << PACKED_REGISTER_BITS)
-                | (u16::from(rhs.number()) << (2 * PACKED_REGISTER_BITS))
-        };
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.put(Opcode::Fsub64, &packed.to_le_bytes())?;
         self.step()
     }
@@ -7332,14 +6747,11 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         &mut self,
         row: &::polyasm_format::operands::carried::Fmul64<'_>,
     ) -> Result<()> {
-        let packed = {
-            let destination = row.into.register;
-            let lhs = row.lhs.register;
-            let rhs = row.rhs.register;
-            u16::from(destination.number())
-                | (u16::from(lhs.number()) << PACKED_REGISTER_BITS)
-                | (u16::from(rhs.number()) << (2 * PACKED_REGISTER_BITS))
-        };
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.put(Opcode::Fmul64, &packed.to_le_bytes())?;
         self.step()
     }
@@ -7349,14 +6761,11 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         &mut self,
         row: &::polyasm_format::operands::carried::Fdiv64<'_>,
     ) -> Result<()> {
-        let packed = {
-            let destination = row.into.register;
-            let lhs = row.lhs.register;
-            let rhs = row.rhs.register;
-            u16::from(destination.number())
-                | (u16::from(lhs.number()) << PACKED_REGISTER_BITS)
-                | (u16::from(rhs.number()) << (2 * PACKED_REGISTER_BITS))
-        };
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.put(Opcode::Fdiv64, &packed.to_le_bytes())?;
         self.step()
     }
@@ -7366,14 +6775,11 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         &mut self,
         row: &::polyasm_format::operands::carried::Fmaximum64<'_>,
     ) -> Result<()> {
-        let packed = {
-            let destination = row.into.register;
-            let lhs = row.lhs.register;
-            let rhs = row.rhs.register;
-            u16::from(destination.number())
-                | (u16::from(lhs.number()) << PACKED_REGISTER_BITS)
-                | (u16::from(rhs.number()) << (2 * PACKED_REGISTER_BITS))
-        };
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.put(Opcode::Fmaximum64, &packed.to_le_bytes())?;
         self.step()
     }
@@ -7383,14 +6789,11 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         &mut self,
         row: &::polyasm_format::operands::carried::Fminimum64<'_>,
     ) -> Result<()> {
-        let packed = {
-            let destination = row.into.register;
-            let lhs = row.lhs.register;
-            let rhs = row.rhs.register;
-            u16::from(destination.number())
-                | (u16::from(lhs.number()) << PACKED_REGISTER_BITS)
-                | (u16::from(rhs.number()) << (2 * PACKED_REGISTER_BITS))
-        };
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.put(Opcode::Fminimum64, &packed.to_le_bytes())?;
         self.step()
     }
@@ -10387,24 +9790,14 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         row: &::polyasm_format::operands::carried::XLoad8U32G64<'_>,
     ) -> Result<()> {
         let opcode = Opcode::XLoad8U32G64;
-        let displacement = row.displacement;
-        let Ok(immediate) = u16::try_from(displacement) else {
-            bail!(
-                InvalidInput,
-                "{opcode:?} carries sixteen bits beside its registers and is given {displacement}"
-            );
-        };
-        let named = GuardedRegisters {
-            address: row.address.register,
-            base: row.memory.register,
-            bound: row.bound.register,
-        };
-        let Some(word) = named.into_word(immediate) else {
-            bail!(
-                InvalidInput,
-                "{opcode:?} names a register the guarded word cannot hold"
-            );
-        };
+        let word = guarded_word(
+            GuardedRegisters {
+                address: row.address.register,
+                base: row.memory.register,
+                bound: row.bound.register,
+            },
+            row.displacement,
+        )?;
         self.put_runs(
             opcode,
             &[&[row.value.register.number()], &word.to_le_bytes()],
@@ -10419,24 +9812,14 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         row: &::polyasm_format::operands::carried::XLoad8S32G64<'_>,
     ) -> Result<()> {
         let opcode = Opcode::XLoad8S32G64;
-        let displacement = row.displacement;
-        let Ok(immediate) = u16::try_from(displacement) else {
-            bail!(
-                InvalidInput,
-                "{opcode:?} carries sixteen bits beside its registers and is given {displacement}"
-            );
-        };
-        let named = GuardedRegisters {
-            address: row.address.register,
-            base: row.memory.register,
-            bound: row.bound.register,
-        };
-        let Some(word) = named.into_word(immediate) else {
-            bail!(
-                InvalidInput,
-                "{opcode:?} names a register the guarded word cannot hold"
-            );
-        };
+        let word = guarded_word(
+            GuardedRegisters {
+                address: row.address.register,
+                base: row.memory.register,
+                bound: row.bound.register,
+            },
+            row.displacement,
+        )?;
         self.put_runs(
             opcode,
             &[&[row.value.register.number()], &word.to_le_bytes()],
@@ -10451,24 +9834,14 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         row: &::polyasm_format::operands::carried::XLoad16LeU32G64<'_>,
     ) -> Result<()> {
         let opcode = Opcode::XLoad16LeU32G64;
-        let displacement = row.displacement;
-        let Ok(immediate) = u16::try_from(displacement) else {
-            bail!(
-                InvalidInput,
-                "{opcode:?} carries sixteen bits beside its registers and is given {displacement}"
-            );
-        };
-        let named = GuardedRegisters {
-            address: row.address.register,
-            base: row.memory.register,
-            bound: row.bound.register,
-        };
-        let Some(word) = named.into_word(immediate) else {
-            bail!(
-                InvalidInput,
-                "{opcode:?} names a register the guarded word cannot hold"
-            );
-        };
+        let word = guarded_word(
+            GuardedRegisters {
+                address: row.address.register,
+                base: row.memory.register,
+                bound: row.bound.register,
+            },
+            row.displacement,
+        )?;
         self.put_runs(
             opcode,
             &[&[row.value.register.number()], &word.to_le_bytes()],
@@ -10483,24 +9856,14 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         row: &::polyasm_format::operands::carried::XLoad16LeS32G64<'_>,
     ) -> Result<()> {
         let opcode = Opcode::XLoad16LeS32G64;
-        let displacement = row.displacement;
-        let Ok(immediate) = u16::try_from(displacement) else {
-            bail!(
-                InvalidInput,
-                "{opcode:?} carries sixteen bits beside its registers and is given {displacement}"
-            );
-        };
-        let named = GuardedRegisters {
-            address: row.address.register,
-            base: row.memory.register,
-            bound: row.bound.register,
-        };
-        let Some(word) = named.into_word(immediate) else {
-            bail!(
-                InvalidInput,
-                "{opcode:?} names a register the guarded word cannot hold"
-            );
-        };
+        let word = guarded_word(
+            GuardedRegisters {
+                address: row.address.register,
+                base: row.memory.register,
+                bound: row.bound.register,
+            },
+            row.displacement,
+        )?;
         self.put_runs(
             opcode,
             &[&[row.value.register.number()], &word.to_le_bytes()],
@@ -10515,24 +9878,14 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         row: &::polyasm_format::operands::carried::XLoad32LeG64<'_>,
     ) -> Result<()> {
         let opcode = Opcode::XLoad32LeG64;
-        let displacement = row.displacement;
-        let Ok(immediate) = u16::try_from(displacement) else {
-            bail!(
-                InvalidInput,
-                "{opcode:?} carries sixteen bits beside its registers and is given {displacement}"
-            );
-        };
-        let named = GuardedRegisters {
-            address: row.address.register,
-            base: row.memory.register,
-            bound: row.bound.register,
-        };
-        let Some(word) = named.into_word(immediate) else {
-            bail!(
-                InvalidInput,
-                "{opcode:?} names a register the guarded word cannot hold"
-            );
-        };
+        let word = guarded_word(
+            GuardedRegisters {
+                address: row.address.register,
+                base: row.memory.register,
+                bound: row.bound.register,
+            },
+            row.displacement,
+        )?;
         self.put_runs(
             opcode,
             &[&[row.value.register.number()], &word.to_le_bytes()],
@@ -10547,24 +9900,14 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         row: &::polyasm_format::operands::carried::XLoad64LeG64<'_>,
     ) -> Result<()> {
         let opcode = Opcode::XLoad64LeG64;
-        let displacement = row.displacement;
-        let Ok(immediate) = u16::try_from(displacement) else {
-            bail!(
-                InvalidInput,
-                "{opcode:?} carries sixteen bits beside its registers and is given {displacement}"
-            );
-        };
-        let named = GuardedRegisters {
-            address: row.address.register,
-            base: row.memory.register,
-            bound: row.bound.register,
-        };
-        let Some(word) = named.into_word(immediate) else {
-            bail!(
-                InvalidInput,
-                "{opcode:?} names a register the guarded word cannot hold"
-            );
-        };
+        let word = guarded_word(
+            GuardedRegisters {
+                address: row.address.register,
+                base: row.memory.register,
+                bound: row.bound.register,
+            },
+            row.displacement,
+        )?;
         self.put_runs(
             opcode,
             &[&[row.value.register.number()], &word.to_le_bytes()],
@@ -10579,24 +9922,14 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         row: &::polyasm_format::operands::carried::XStore8G64<'_>,
     ) -> Result<()> {
         let opcode = Opcode::XStore8G64;
-        let displacement = row.displacement;
-        let Ok(immediate) = u16::try_from(displacement) else {
-            bail!(
-                InvalidInput,
-                "{opcode:?} carries sixteen bits beside its registers and is given {displacement}"
-            );
-        };
-        let named = GuardedRegisters {
-            address: row.address.register,
-            base: row.memory.register,
-            bound: row.bound.register,
-        };
-        let Some(word) = named.into_word(immediate) else {
-            bail!(
-                InvalidInput,
-                "{opcode:?} names a register the guarded word cannot hold"
-            );
-        };
+        let word = guarded_word(
+            GuardedRegisters {
+                address: row.address.register,
+                base: row.memory.register,
+                bound: row.bound.register,
+            },
+            row.displacement,
+        )?;
         self.put_runs(
             opcode,
             &[&word.to_le_bytes(), &[row.value.register.number()]],
@@ -10611,24 +9944,14 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         row: &::polyasm_format::operands::carried::XStore16LeG64<'_>,
     ) -> Result<()> {
         let opcode = Opcode::XStore16LeG64;
-        let displacement = row.displacement;
-        let Ok(immediate) = u16::try_from(displacement) else {
-            bail!(
-                InvalidInput,
-                "{opcode:?} carries sixteen bits beside its registers and is given {displacement}"
-            );
-        };
-        let named = GuardedRegisters {
-            address: row.address.register,
-            base: row.memory.register,
-            bound: row.bound.register,
-        };
-        let Some(word) = named.into_word(immediate) else {
-            bail!(
-                InvalidInput,
-                "{opcode:?} names a register the guarded word cannot hold"
-            );
-        };
+        let word = guarded_word(
+            GuardedRegisters {
+                address: row.address.register,
+                base: row.memory.register,
+                bound: row.bound.register,
+            },
+            row.displacement,
+        )?;
         self.put_runs(
             opcode,
             &[&word.to_le_bytes(), &[row.value.register.number()]],
@@ -10643,24 +9966,14 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         row: &::polyasm_format::operands::carried::XStore32LeG64<'_>,
     ) -> Result<()> {
         let opcode = Opcode::XStore32LeG64;
-        let displacement = row.displacement;
-        let Ok(immediate) = u16::try_from(displacement) else {
-            bail!(
-                InvalidInput,
-                "{opcode:?} carries sixteen bits beside its registers and is given {displacement}"
-            );
-        };
-        let named = GuardedRegisters {
-            address: row.address.register,
-            base: row.memory.register,
-            bound: row.bound.register,
-        };
-        let Some(word) = named.into_word(immediate) else {
-            bail!(
-                InvalidInput,
-                "{opcode:?} names a register the guarded word cannot hold"
-            );
-        };
+        let word = guarded_word(
+            GuardedRegisters {
+                address: row.address.register,
+                base: row.memory.register,
+                bound: row.bound.register,
+            },
+            row.displacement,
+        )?;
         self.put_runs(
             opcode,
             &[&word.to_le_bytes(), &[row.value.register.number()]],
@@ -10675,24 +9988,14 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         row: &::polyasm_format::operands::carried::XStore64LeG64<'_>,
     ) -> Result<()> {
         let opcode = Opcode::XStore64LeG64;
-        let displacement = row.displacement;
-        let Ok(immediate) = u16::try_from(displacement) else {
-            bail!(
-                InvalidInput,
-                "{opcode:?} carries sixteen bits beside its registers and is given {displacement}"
-            );
-        };
-        let named = GuardedRegisters {
-            address: row.address.register,
-            base: row.memory.register,
-            bound: row.bound.register,
-        };
-        let Some(word) = named.into_word(immediate) else {
-            bail!(
-                InvalidInput,
-                "{opcode:?} names a register the guarded word cannot hold"
-            );
-        };
+        let word = guarded_word(
+            GuardedRegisters {
+                address: row.address.register,
+                base: row.memory.register,
+                bound: row.bound.register,
+            },
+            row.displacement,
+        )?;
         self.put_runs(
             opcode,
             &[&word.to_le_bytes(), &[row.value.register.number()]],
@@ -10741,24 +10044,14 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         row: &::polyasm_format::operands::carried::XLoad32LeS64G32<'_>,
     ) -> Result<()> {
         let opcode = Opcode::XLoad32LeS64G32;
-        let displacement = row.displacement;
-        let Ok(immediate) = u16::try_from(displacement) else {
-            bail!(
-                InvalidInput,
-                "{opcode:?} carries sixteen bits beside its registers and is given {displacement}"
-            );
-        };
-        let named = GuardedRegisters {
-            address: row.address.register,
-            base: row.memory.register,
-            bound: row.bound.register,
-        };
-        let Some(word) = named.into_word(immediate) else {
-            bail!(
-                InvalidInput,
-                "{opcode:?} names a register the guarded word cannot hold"
-            );
-        };
+        let word = guarded_word(
+            GuardedRegisters {
+                address: row.address.register,
+                base: row.memory.register,
+                bound: row.bound.register,
+            },
+            row.displacement,
+        )?;
         self.put_runs(
             opcode,
             &[&[row.value.register.number()], &word.to_le_bytes()],
@@ -10773,24 +10066,14 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         row: &::polyasm_format::operands::carried::XLoad32LeS64G32Bne<'_>,
     ) -> Result<()> {
         let opcode = Opcode::XLoad32LeS64G32Bne;
-        let displacement = row.displacement;
-        let Ok(immediate) = u16::try_from(displacement) else {
-            bail!(
-                InvalidInput,
-                "{opcode:?} carries sixteen bits beside its registers and is given {displacement}"
-            );
-        };
-        let named = GuardedRegisters {
-            address: row.address.register,
-            base: row.memory.register,
-            bound: row.bound.register,
-        };
-        let Some(word) = named.into_word(immediate) else {
-            bail!(
-                InvalidInput,
-                "{opcode:?} names a register the guarded word cannot hold"
-            );
-        };
+        let word = guarded_word(
+            GuardedRegisters {
+                address: row.address.register,
+                base: row.memory.register,
+                bound: row.bound.register,
+            },
+            row.displacement,
+        )?;
         self.put_runs(
             opcode,
             &[&[row.value.register.number()], &word.to_le_bytes()],
@@ -10822,24 +10105,14 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         row: &::polyasm_format::operands::carried::XLoad32LeS64G64<'_>,
     ) -> Result<()> {
         let opcode = Opcode::XLoad32LeS64G64;
-        let displacement = row.displacement;
-        let Ok(immediate) = u16::try_from(displacement) else {
-            bail!(
-                InvalidInput,
-                "{opcode:?} carries sixteen bits beside its registers and is given {displacement}"
-            );
-        };
-        let named = GuardedRegisters {
-            address: row.address.register,
-            base: row.memory.register,
-            bound: row.bound.register,
-        };
-        let Some(word) = named.into_word(immediate) else {
-            bail!(
-                InvalidInput,
-                "{opcode:?} names a register the guarded word cannot hold"
-            );
-        };
+        let word = guarded_word(
+            GuardedRegisters {
+                address: row.address.register,
+                base: row.memory.register,
+                bound: row.bound.register,
+            },
+            row.displacement,
+        )?;
         self.put_runs(
             opcode,
             &[&[row.value.register.number()], &word.to_le_bytes()],
@@ -11866,7 +11139,7 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
     /// what lies between two instructions stays unknown while either of them
     /// is being encoded. It keeps no map beside the emits, because an
     /// instruction's length is decided by its opcode and its operands alone,
-    /// so walking again reproduces the same offsets.
+    /// so walking again yields the same offsets.
     #[inline]
     fn finish(&self, finishing: Finishing<'_, Self::Emit>) -> Result<usize> {
         let Finishing { emits, into } = finishing;
@@ -11952,7 +11225,7 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
             else {
                 bail!(
                     InvalidData,
-                    "a transfer reaches step {}, which is never marked",
+                    "a transfer reaches step {}, which stays unmarked",
                     fixup.step
                 )
             };
@@ -11971,7 +11244,7 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
             let Some(room) = self.code.get_mut(at..end) else {
                 bail!(
                     InvalidData,
-                    "a transfer names bytes this machine never wrote"
+                    "a transfer names bytes outside what this machine wrote"
                 )
             };
             room.copy_from_slice(&distance);
@@ -12143,6 +11416,6 @@ impl<
 #[inline]
 fn operand_position(at: usize) -> Result<u32> {
     u32::try_from(at).map_err(|_| {
-        error!(OutOfMemory, "this machine outgrew what an index can name")
+        error!(OutOfMemory, "this machine outgrew the index range")
     })
 }

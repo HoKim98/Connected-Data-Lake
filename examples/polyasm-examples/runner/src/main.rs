@@ -1,6 +1,6 @@
 //! The example compiler building each standalone Rust example through the
 //! installed PolyASM toolchain and presenting a shader example in a native
-//! Polyverse window.
+//! Polyverse window through `wasm-direct`.
 
 use std::{
     io,
@@ -14,9 +14,9 @@ use clap::{Parser, ValueEnum};
 /// Standalone example the tool compiles.
 #[derive(Copy, Clone, Debug, ValueEnum)]
 enum Example {
-    /// Atomic counter for an FPGA.
+    /// Atomic counter.
     Atomic,
-    /// Byte checksum for Wasm.
+    /// Byte checksum.
     Checksum,
     /// Smooth curve shader.
     Curve,
@@ -26,11 +26,24 @@ enum Example {
     Palette,
     /// Central pulse shader.
     Pulse,
-    /// IPv4 packet filter for XDP.
+    /// IPv4 packet filter.
     Xdp,
 }
 
 impl Example {
+    /// Name of the example in the window title.
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Atomic => "atomic",
+            Self::Checksum => "checksum",
+            Self::Curve => "curve",
+            Self::Gradient => "gradient",
+            Self::Palette => "palette",
+            Self::Pulse => "pulse",
+            Self::Xdp => "xdp",
+        }
+    }
+
     /// Cargo package of the example guest.
     const fn package(self) -> &'static str {
         match self {
@@ -72,18 +85,6 @@ impl Target {
             Self::Polyasm64 => "polyasm64-unknown-unknown",
         }
     }
-
-    /// Cargo variable carrying the target's rustc flags.
-    const fn flags(self) -> &'static str {
-        match self {
-            Self::Polyasm32 => {
-                "CARGO_TARGET_POLYASM32_UNKNOWN_UNKNOWN_RUSTFLAGS"
-            }
-            Self::Polyasm64 => {
-                "CARGO_TARGET_POLYASM64_UNKNOWN_UNKNOWN_RUSTFLAGS"
-            }
-        }
-    }
 }
 
 /// Code generator of the PolyASM toolchain.
@@ -108,21 +109,29 @@ impl Backend {
 /// Command-line arguments of the example compiler.
 #[derive(Debug, Parser)]
 struct Args {
-    /// Example to compile; its absence runs the checksum natively.
+    /// Example to compile; without one, the checksum example sums the bytes
+    /// of `hello-world` on the host.
     #[arg(value_enum)]
     example: Option<Example>,
-    /// Directory receiving the `.poly` artifact.
+    /// Directory receiving the `.poly` artifact, relative to the repository
+    /// root.
     #[arg(
         long,
         env = "POLYASM_EXAMPLE_OUTPUT",
         default_value = "target/polyasm-examples"
     )]
     output: PathBuf,
-    /// Cargo target directory of the guest build.
+    /// Cargo target directory of the guest build; `<output>/build` serves by
+    /// default.
     #[arg(long, env = "POLYASM_EXAMPLE_BUILD_DIR")]
     build_dir: Option<PathBuf>,
     /// Code generator of the toolchain.
-    #[arg(long, value_enum, default_value = "llvm")]
+    #[arg(
+        long,
+        value_enum,
+        env = "POLYASM_EXAMPLE_BACKEND",
+        default_value = "llvm"
+    )]
     backend: Backend,
     /// PolyASM toolchain that compiles the guest.
     #[arg(
@@ -131,26 +140,9 @@ struct Args {
         default_value = "polyasm-stage1-llvm"
     )]
     toolchain: String,
-    /// PolyASM target overriding the example's own.
+    /// PolyASM target in place of the example's own.
     #[arg(long, value_enum)]
     target: Option<Target>,
-    /// Rustc flags of 32-bit PolyASM guests, extended by the backend flag.
-    #[arg(long, env = "CARGO_TARGET_POLYASM32_UNKNOWN_UNKNOWN_RUSTFLAGS")]
-    polyasm32_rustflags: Option<String>,
-    /// Rustc flags of 64-bit PolyASM guests, extended by the backend flag.
-    #[arg(long, env = "CARGO_TARGET_POLYASM64_UNKNOWN_UNKNOWN_RUSTFLAGS")]
-    polyasm64_rustflags: Option<String>,
-    /// Encoded rustc flags of the guest build, extended by the backend flag.
-    #[arg(long, env = "CARGO_ENCODED_RUSTFLAGS")]
-    encoded_rustflags: Option<String>,
-    /// Rustc flags of the guest build, extended by the backend flag when
-    /// encoded flags are absent.
-    #[arg(long, env = "RUSTFLAGS")]
-    rustflags: Option<String>,
-    /// LLVM emitter of the toolchain; `polyasm-llvm-emit` beside this
-    /// program serves by default.
-    #[arg(long, env = "POLYASM_LLVM_EMITTER")]
-    llvm_emitter: Option<PathBuf>,
     /// Presents the compiled shader in a native Polyverse window.
     #[arg(long)]
     window: bool,
@@ -160,7 +152,8 @@ struct Args {
     /// Window height in pixels.
     #[arg(long, env = "EXAMPLE_GUI_HEIGHT", default_value = "540")]
     height: NonZeroU32,
-    /// Close after a number of presented frames; otherwise stay open.
+    /// Closes the window after this many presented frames; the window stays
+    /// open until it closes by hand when absent.
     #[arg(long, env = "EXAMPLE_GUI_FRAMES")]
     frames: Option<NonZeroU64>,
     /// Presents through the software fallback adapter.
@@ -174,7 +167,6 @@ struct Args {
     #[arg(long, env = "CARGO_TARGET_DIR", default_value = "target")]
     target_dir: PathBuf,
     /// Log level and export of every event the compiler records.
-    #[cfg(feature = "tracing")]
     #[command(flatten)]
     runtime: ::wasm_direct_core::RuntimeBuilder,
 }
@@ -184,7 +176,6 @@ fn main() -> ExitCode {
     let args = Args::parse();
 
     // Print every event to the terminal
-    #[cfg(feature = "tracing")]
     ::wasm_direct_core::edma::EDMABuilder::observe(
         args.runtime.edma.openark.clone(),
     );
@@ -194,15 +185,15 @@ fn main() -> ExitCode {
         Err(error) => {
             ::wasm_direct_core::tracing::error!(
                 %error,
-                "the example compiler failed"
+                "the example compiler stopped"
             );
             ExitCode::FAILURE
         }
     }
 }
 
-/// Compiles the example into a `.poly` artifact, decodes its container and
-/// presents it when the window is on.
+/// Compiles the example into a `.poly` artifact and presents it when the
+/// window is on.
 fn build(args: &Args) -> io::Result<()> {
     let Some(example) = args.example else {
         let checksum = wasm_direct_example_polyasm_checksum_guest::checksum(
@@ -211,121 +202,66 @@ fn build(args: &Args) -> io::Result<()> {
         ::wasm_direct_core::tracing::info!(checksum, "the bytes sum up");
         return Ok(());
     };
-    let mut command = Command::new("cargo");
-    // Custom compiler metadata keeps away from the host runner cache.
-    command.env(
-        "CARGO_TARGET_DIR",
-        args.build_dir
-            .clone()
-            .unwrap_or_else(|| args.output.join("build")),
-    );
-    let flag = args.backend.flag();
+    let repository = wasm_direct_example_base::repository();
+    let output = repository.join(&args.output);
+    let build_dir = args
+        .build_dir
+        .as_ref()
+        .map_or_else(|| output.join("build"), |dir| repository.join(dir));
     let target = args.target.unwrap_or_else(|| example.target());
-    let mut flags = match target {
-        Target::Polyasm32 => args.polyasm32_rustflags.clone(),
-        Target::Polyasm64 => args.polyasm64_rustflags.clone(),
-    }
-    .unwrap_or_default();
-    flags.push(' ');
-    flags.push_str(flag);
-    command.env(target.flags(), flags);
-    if let Some(mut flags) = args.encoded_rustflags.clone() {
-        if !flags.is_empty() {
-            flags.push('\u{1f}');
-        }
-        flags.push_str(flag);
-        command.env("CARGO_ENCODED_RUSTFLAGS", flags);
-    } else if let Some(mut flags) = args.rustflags.clone() {
-        flags.push(' ');
-        flags.push_str(flag);
-        command.env("RUSTFLAGS", flags);
-    }
-    if let Some(emitter) = &args.llvm_emitter {
-        command.env("POLYASM_LLVM_EMITTER", emitter);
-    } else {
-        let emitter = wasm_direct_example_base::current_executable()?
-            .with_file_name("polyasm-llvm-emit");
-        if emitter.is_file() {
-            command.env("POLYASM_LLVM_EMITTER", emitter);
-        }
-    }
-    let status = command
+    let flags = format!(
+        "target.{}.rustflags=[\"{}\"]",
+        target.triple(),
+        args.backend.flag(),
+    );
+    // The `+toolchain` argument reaches the rustup proxy named `cargo`.
+    let status = Command::new("cargo")
+        .current_dir(&repository)
         .arg(format!("+{}", args.toolchain))
-        .args([
-            "-Z",
-            "unstable-options",
-            "build",
-            "--release",
-            "--lib",
-            "--package",
-        ])
+        .args(["-Z", "unstable-options", "--config", &flags])
+        .args(["build", "--release", "--lib", "--package"])
         .arg(example.package())
-        .args(["--target", target.triple(), "--artifact-dir"])
-        .arg(&args.output)
+        .args(["--target", target.triple(), "--target-dir"])
+        .arg(&build_dir)
+        .arg("--artifact-dir")
+        .arg(&output)
         .status()?;
     if !status.success() {
         return Err(io::Error::other("the toolchain stopped on the example"));
     }
     let file_name = format!("{}.poly", example.package().replace('-', "_"));
-    let artifact = args.output.join(file_name);
-    let bytes = std::fs::read(&artifact)?;
-    polyasm_format::decode_container(&bytes).map_err(|error| {
-        io::Error::other(format!("invalid PolyASM artifact: {error:?}"))
-    })?;
+    let artifact = output.join(file_name);
+    ::wasm_direct_core::tracing::info!(
+        artifact = %artifact.display(),
+        "the example compiled"
+    );
     if args.window {
-        present(args, example, &artifact, &bytes)?;
+        present(args, example, &repository, &artifact)?;
     }
     Ok(())
 }
 
-/// Links the shader artifact for its entry record and presents it through
-/// `wasm-direct` in a native window.
+/// Presents the shader artifact through `wasm-direct` in a native window.
 fn present(
     args: &Args,
     example: Example,
+    repository: &Path,
     artifact: &Path,
-    bytes: &[u8],
 ) -> io::Result<()> {
-    let opened = polytime_core::portable::container::decode(bytes)
-        .map_err(|e| io::Error::other(format!("invalid GUI artifact: {e}")))?;
-    let linked = polytime_core::portable::link::link(
-        polytime_core::portable::link::Linkable {
-            sections: &opened.sections,
-            header: opened.header,
-            heap_end: polytime_core::geometry::stack_base(),
-        },
-    )
-    .map_err(|e| io::Error::other(format!("GUI link failed: {e}")))?;
-    let mut entries = linked
-        .functions
-        .iter()
-        .filter(|f| f.name.contains("polyasm_entry"));
-    let entry = entries
-        .next()
-        .ok_or_else(|| io::Error::other("GUI guest entry is missing"))?
-        .record;
-    if entries.next().is_some() {
-        return Err(io::Error::other("GUI guest entry is ambiguous"));
-    }
-    let name = example
-        .to_possible_value()
-        .ok_or_else(|| io::Error::other("the example carries a name"))?;
-    let repository = wasm_direct_example_base::repository();
     let mut command = Command::new(&args.cargo);
     command
-        .current_dir(&repository)
+        .current_dir(repository)
         .args(["run", "--release", "--manifest-path"])
         .arg(repository.join("crates/wasm-direct/Cargo.toml"))
         .arg("--target-dir")
         .arg(repository.join(&args.target_dir))
         .args(["--no-default-features", "--features", "polyverse"])
         .args(["--", "run"])
-        .arg(std::path::absolute(artifact)?)
-        .args(["--machine-record", &entry.to_string()])
+        .arg(artifact)
         .args([
             "--gui",
             "--gui-title",
-            &format!("Polytime · {}", name.get_name()),
+            &format!("Polytime · {}", example.name()),
             "--gui-width",
             &args.width.to_string(),
             "--gui-height",
@@ -349,7 +285,7 @@ fn present(
         command.arg("--gui-fallback-adapter");
     }
     if !command.status()?.success() {
-        return Err(io::Error::other("GUI presentation failed"));
+        return Err(io::Error::other("the window host stopped"));
     }
     Ok(())
 }

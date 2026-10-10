@@ -18,8 +18,8 @@ version = { workspace = true }
 workspace = true
 
 [features]
-default = []
-tracing = ["wasm-direct-example-web/tracing"]
+default = ["tracing"]
+tracing = ["wasm-direct-core/opentelemetry", "wasm-direct-core/tracing"]
 
 [dependencies]
 clap = { workspace = true, features = ["derive", "env", "error-context", "help", "std", "usage"] }
@@ -28,10 +28,9 @@ wasm-direct-core = { workspace = true, features = [
     "builtins-clock",
     "builtins-socket",
     "builtins-stdio",
+    "clap",
     "dylib-wasm-wasmtime",
     "edma-blocking",
-    "macros",
-    "nvme",
     "runtime",
     "std",
 ] }

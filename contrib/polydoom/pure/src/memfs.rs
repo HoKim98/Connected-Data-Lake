@@ -4,7 +4,8 @@
 //! `wad_len` bytes, so every engine read is a plain copy out of linear memory.
 //! The CPU work stages PWADs and demo files before boot with [`stage`]. Files
 //! the engine writes (savegames, screenshots, recorded demos) stay in the
-//! [`Store`] and wait in its pending set; the CPU work writes them into `RUN`.
+//! [`Store`] and wait in its pending set; the CPU work writes them into its
+//! wasm-direct-fs store.
 
 use alloc::{
     collections::{BTreeMap, BTreeSet},
@@ -74,7 +75,7 @@ impl Store {
             .collect()
     }
 
-    /// Answers whether the engine wrote files that `RUN` lacks.
+    /// Answers whether the engine wrote files the CPU work has yet to store.
     #[inline]
     pub fn has_pending(&self) -> bool {
         !self.pending.is_empty()

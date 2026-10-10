@@ -20,12 +20,12 @@ use super::*;
 
 /// One scalar integer store the scalar path of [`Lowering::store`] reached.
 pub(super) struct OddStore<'w, 'ctx> {
-    pub kept: BasicValueEnum<'ctx>,
-    pub value: Register,
-    pub address: Register,
-    pub displacement: i32,
-    pub width: u32,
-    pub address_width: &'w address::Width,
+    pub(crate) kept: BasicValueEnum<'ctx>,
+    pub(crate) value: Register,
+    pub(crate) address: Register,
+    pub(crate) displacement: i32,
+    pub(crate) width: u32,
+    pub(crate) address_width: &'w address::Width,
 }
 
 impl<'a, 'ctx> Lowering<'a, 'ctx> {
@@ -92,26 +92,17 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 bail!(OutOfMemory, "a store piece sits past a displacement");
             };
             let displacement = self.placed(at, displacement)?;
-            macro_rules! store {
-                ($row:ident) => {
-                    Emitter::emit(
-                        &mut self.body,
-                        &OpCode::$row(operands::$row {
-                            value,
-                            base,
-                            displacement,
-                        }),
-                    )
-                };
-            }
-            match (address_width, piece) {
-                (address::Width::ThirtyTwo, 4) => store!(XStore32LeO32),
-                (address::Width::SixtyFour, 4) => store!(XStore32LeO64),
-                (address::Width::ThirtyTwo, 2) => store!(XStore16LeO32),
-                (address::Width::SixtyFour, 2) => store!(XStore16LeO64),
-                (address::Width::ThirtyTwo, _) => store!(XStore8O32),
-                (address::Width::SixtyFour, _) => store!(XStore8O64),
-            }?;
+            Emitter::emit(
+                &mut self.body,
+                &address_width.store(
+                    piece,
+                    address::Piece {
+                        value,
+                        base,
+                        displacement,
+                    },
+                ),
+            )?;
             offset += piece;
         }
         Ok(true)
@@ -135,7 +126,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             .checked_sub(bits)
             .and_then(|amount| u8::try_from(amount).ok())
         else {
-            bail!(Unsupported, "a {bits}-bit load names no shift");
+            bail!(Unsupported, "a {bits}-bit load names zero shift");
         };
         let register = Banked {
             register: destination,

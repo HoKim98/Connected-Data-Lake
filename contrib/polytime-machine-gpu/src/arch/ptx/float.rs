@@ -6,7 +6,7 @@ use crate::{
 use polyasm_format::{
     access::{Value, access},
     executable::Opcode,
-    width::{Width as Tested, condition, precision},
+    width::{Width as IntegerWidth, condition, precision},
 };
 use polytime_core::Result;
 use wasm_direct_core::error::bail;
@@ -20,9 +20,9 @@ impl Width {
     #[inline]
     pub fn answering(opcode: Opcode) -> Option<Self> {
         Some(match precision(opcode)? {
-            Tested::Sixteen => return None,
-            Tested::Low => Self::Single,
-            Tested::Whole => Self::Double,
+            IntegerWidth::Sixteen => return None,
+            IntegerWidth::Low => Self::Single,
+            IntegerWidth::Whole => Self::Double,
         })
     }
 
@@ -87,17 +87,17 @@ pub enum Shape {
     /// One integer register into one float register.
     FromInteger {
         /// The whole PTX `cvt`, its rounding mode present exactly where the
-        /// conversion can round.
+        /// conversion rounds.
         mnemonic: &'static str,
 
         /// The file the destination names.
         into: Width,
 
         /// The part of the integer source register the conversion reads.
-        integer: Tested,
+        integer: IntegerWidth,
     },
 
-    /// A whole file entry copied, at a width the opcode does not name.
+    /// A whole file entry copied, at a width the opcode leaves unnamed.
     Move,
 
     /// One of two float registers, chosen by an integer one.
@@ -107,10 +107,10 @@ pub enum Shape {
 
         /// How much of the integer register the condition is, which
         /// [`::polyasm_format::width::condition`] answers and this machine
-        /// does not decide. It is a separate field from `width` because it is
+        /// takes as given. It is a separate field from `width` because it is
         /// a separate fact: `width` is the precision of the three float slots
         /// and says nothing about the integer one between them.
-        tested: Tested,
+        condition_width: IntegerWidth,
     },
 
     /// One float register into one integer register.
@@ -122,7 +122,7 @@ pub enum Shape {
         from: Width,
 
         /// The part of the integer destination register the conversion writes.
-        integer: Tested,
+        integer: IntegerWidth,
     },
 
     /// One register of one float file into another of the same file.
@@ -200,7 +200,7 @@ pub fn shape(opcode: Opcode) -> Option<Shape> {
         Opcode::Fmov => Some(Shape::Move),
         Opcode::FSelect32 | Opcode::FSelect64 => Some(Shape::Select {
             width: Width::answering(opcode)?,
-            tested: condition(opcode)?,
+            condition_width: condition(opcode)?,
         }),
         Opcode::F32FromF64 => Some(Shape::Convert {
             mnemonic: "cvt.rn.f32.f64",
@@ -213,52 +213,52 @@ pub fn shape(opcode: Opcode) -> Option<Shape> {
             from: Width::Single,
         }),
         Opcode::F32FromX32S => {
-            from("cvt.rn.f32.s32", Width::Single, Tested::Low)
+            from("cvt.rn.f32.s32", Width::Single, IntegerWidth::Low)
         }
         Opcode::F32FromX32U => {
-            from("cvt.rn.f32.u32", Width::Single, Tested::Low)
+            from("cvt.rn.f32.u32", Width::Single, IntegerWidth::Low)
         }
         Opcode::F32FromX64S => {
-            from("cvt.rn.f32.s64", Width::Single, Tested::Whole)
+            from("cvt.rn.f32.s64", Width::Single, IntegerWidth::Whole)
         }
         Opcode::F32FromX64U => {
-            from("cvt.rn.f32.u64", Width::Single, Tested::Whole)
+            from("cvt.rn.f32.u64", Width::Single, IntegerWidth::Whole)
         }
         Opcode::F64FromX32S => {
-            from("cvt.rn.f64.s32", Width::Double, Tested::Low)
+            from("cvt.rn.f64.s32", Width::Double, IntegerWidth::Low)
         }
         Opcode::F64FromX32U => {
-            from("cvt.rn.f64.u32", Width::Double, Tested::Low)
+            from("cvt.rn.f64.u32", Width::Double, IntegerWidth::Low)
         }
         Opcode::F64FromX64S => {
-            from("cvt.rn.f64.s64", Width::Double, Tested::Whole)
+            from("cvt.rn.f64.s64", Width::Double, IntegerWidth::Whole)
         }
         Opcode::F64FromX64U => {
-            from("cvt.rn.f64.u64", Width::Double, Tested::Whole)
+            from("cvt.rn.f64.u64", Width::Double, IntegerWidth::Whole)
         }
         Opcode::X32FromF32SSat => {
-            to("cvt.rzi.sat.s32.f32", Width::Single, Tested::Low)
+            to("cvt.rzi.sat.s32.f32", Width::Single, IntegerWidth::Low)
         }
         Opcode::X32FromF32USat => {
-            to("cvt.rzi.sat.u32.f32", Width::Single, Tested::Low)
+            to("cvt.rzi.sat.u32.f32", Width::Single, IntegerWidth::Low)
         }
         Opcode::X32FromF64SSat => {
-            to("cvt.rzi.sat.s32.f64", Width::Double, Tested::Low)
+            to("cvt.rzi.sat.s32.f64", Width::Double, IntegerWidth::Low)
         }
         Opcode::X32FromF64USat => {
-            to("cvt.rzi.sat.u32.f64", Width::Double, Tested::Low)
+            to("cvt.rzi.sat.u32.f64", Width::Double, IntegerWidth::Low)
         }
         Opcode::X64FromF32SSat => {
-            to("cvt.rzi.sat.s64.f32", Width::Single, Tested::Whole)
+            to("cvt.rzi.sat.s64.f32", Width::Single, IntegerWidth::Whole)
         }
         Opcode::X64FromF32USat => {
-            to("cvt.rzi.sat.u64.f32", Width::Single, Tested::Whole)
+            to("cvt.rzi.sat.u64.f32", Width::Single, IntegerWidth::Whole)
         }
         Opcode::X64FromF64SSat => {
-            to("cvt.rzi.sat.s64.f64", Width::Double, Tested::Whole)
+            to("cvt.rzi.sat.s64.f64", Width::Double, IntegerWidth::Whole)
         }
         Opcode::X64FromF64USat => {
-            to("cvt.rzi.sat.u64.f64", Width::Double, Tested::Whole)
+            to("cvt.rzi.sat.u64.f64", Width::Double, IntegerWidth::Whole)
         }
         Opcode::BitcastIntFromFloat32 => Some(Shape::Bitcast {
             to_float: false,
@@ -333,7 +333,7 @@ pub fn unsupported(opcode: Opcode) -> Result<()> {
     if traps_rather_than_saturating(opcode) {
         bail!(
             Unsupported,
-            "{opcode:?} ends the record when the value does not fit, and PTX \
+            "{opcode:?} ends the record when the value overflows, and PTX \
              float-to-integer conversions clamp to the destination range \
              instead: `cvt.rzi.s32.f32` answers the largest `s32` where the \
              format ends the body. The saturating row beside this one is \

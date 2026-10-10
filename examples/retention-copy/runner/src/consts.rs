@@ -23,6 +23,10 @@ pub mod dataset {
     /// Batches, in source blocks, the dataset measurement takes.
     pub const BATCHES: [usize; 2] = [32, 64];
 
+    /// The name the left-relation records take inside the wasm-direct-fs
+    /// root of the output root.
+    pub const INPUT: &str = "left.rows";
+
     /// Price thresholds, in decimal coefficients at scale two, the dataset
     /// measurement filters by.
     pub const MINIMUMS: [u32; 2] = [4_000_000, 6_000_000];

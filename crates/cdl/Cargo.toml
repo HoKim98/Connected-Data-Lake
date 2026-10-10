@@ -34,13 +34,6 @@ unwind = ["wasm-direct-core/unwind"]
 serde-urlencoded = ["wasm-direct-http/serde-urlencoded"]
 serde-xml = ["wasm-direct-http/serde-xml"]
 
-# Tracing
-tracing = [
-    "wasm-direct-core/tracing",
-    "wasm-direct-http/tracing",
-    "wasm-direct-s3v4/tracing",
-]
-
 [dependencies]
 cdl-model-s3 = { workspace = true, features = ["serde"] }
 wasm-direct-core = { workspace = true, features = [

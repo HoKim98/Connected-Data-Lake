@@ -1,6 +1,7 @@
 use crate::am_map::am_responder;
 use crate::am_map::am_stop;
 use crate::am_map::am_ticker;
+use crate::console::doom_println;
 use crate::d_event::EvType;
 use crate::d_event::Event;
 use crate::d_event::GameAction;
@@ -316,7 +317,7 @@ impl GGameState {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 pub struct WeaponOrder {
     pub weapon: WeaponType,
     pub weapon_num: WeaponType,
@@ -390,7 +391,7 @@ fn weapon_selectable(
 }
 /// Which way a "previous/next weapon" key or button steps through the weapon
 /// order.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum WeaponCycle {
     Previous = -1,
     Next = 1,

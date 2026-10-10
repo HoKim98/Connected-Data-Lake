@@ -24,18 +24,18 @@ use crate::{
 
 /// Returns whether one non-writable extent of a guest is one the host guards.
 ///
-/// One extent and never a run of them. The linker records where each of the
-/// guest's non-writable objects begins and ends, and the writable heap stands
-/// between two of them as often as not; a caller that took the first start
-/// and the last end would hand this a window with the heap inside it and the
-/// host would fault on the guest's own first allocation.
+/// One extent, in place of a run of them. The linker records where each of
+/// the guest's non-writable objects begins and ends, and the writable heap
+/// stands between two of them as often as beside them; a caller that took the
+/// first start and the last end would hand this a window with the heap inside
+/// it and the host would fault on the guest's own first allocation.
 ///
 /// The linker records where a non-writable object actually ends and rounds to
 /// nothing, because a page belongs to the host that maps. Narrowing inward is
 /// what keeps the two answers safe together: the start climbs to the next
 /// page and the end falls to the one below, so every byte protected is one
 /// the image forbids writing, and an extent too short to hold a whole page
-/// protects nothing and leaves the compiled lane its own test.
+/// protects nothing and leaves the compiled lane its own check.
 fn protect_one(layout: MemoryLayout, range: &Range<usize>) -> bool {
     if range.end > layout.bytes() {
         return false;
@@ -63,9 +63,9 @@ fn protect_one(layout: MemoryLayout, range: &Range<usize>) -> bool {
 /// heap writable.
 ///
 /// A guest with no such extent has nothing to guard and is answered `true`,
-/// which is what makes a lane emit no test for it at all: this is a PolyASM
-/// semantic that WebAssembly has no counterpart for, so a guest that does not
-/// use it must not pay for it.
+/// which is what makes a lane emit no check for it at all: this is a PolyASM
+/// semantic that WebAssembly has no counterpart for, so a guest that leaves it
+/// unused pays nothing for it.
 fn protect_read_only(layout: MemoryLayout, read_only: &[Range<usize>]) -> bool {
     if read_only.is_empty() {
         return true;
@@ -80,22 +80,12 @@ fn protect_read_only(layout: MemoryLayout, read_only: &[Range<usize>]) -> bool {
     enforced
 }
 
-/// Where one instance keeps its private PolyASM execution stack.
+/// What a capture leaves in the bytes outside the image it lands.
 ///
-/// The compiled lane resolves a guest address by adding it to one base, and the
-/// private stack is reachable that way only where it sits at its own guest
-/// address inside the reservation the linear memory is taken from. Where that
-/// placement is available it is taken; where it is not (an instance whose
-/// linear memory is an ordinary allocation rather than the reservation) the
-/// stack is an ordinary allocation too and only the switch loop can run the
-/// guest.
-/// What a capture leaves in the bytes the image it lands does not cover.
-///
-/// A schema and not a `bool`. `build(.., true, true)` said neither which of
-/// the two flags it was answering nor what either answer meant, and the two
-/// stood side by side so a call written the other way round was the same
-/// program; these names cannot be handed to each other's slot.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+/// A schema in place of a `bool`: a pair of positional flags names neither
+/// which flag a value answers nor what the answer means, and two such flags
+/// side by side trade places silently. These names stay in their own slot.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Residue {
     /// Every byte outside the image is written to zero first.
     Zeroed,
@@ -118,9 +108,9 @@ impl Residue {
 
 /// Whether the window a capture takes carries the guest's own private stack.
 ///
-/// The second of the two flags `build` took positionally, named apart from
-/// the first so that neither can stand in the other's slot.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+/// The second of the two flags `build` reads, named apart from the first so
+/// that each stays in its own slot.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum PrivateStack {
     /// The window holds a stack for portable code, and must have room for it.
     Present,
@@ -141,6 +131,14 @@ impl PrivateStack {
     }
 }
 
+/// Where one instance keeps its private PolyASM execution stack.
+///
+/// The compiled lane resolves a guest address by adding it to one base, and the
+/// private stack is reachable that way only where it sits at its own guest
+/// address inside the reservation the linear memory is taken from. Where that
+/// placement is available it is taken; elsewhere (an instance whose linear
+/// memory is an ordinary allocation rather than the reservation) the stack is
+/// an ordinary allocation too and the switch loop alone runs the guest.
 enum StackStore {
     /// An ordinary allocation, at whatever address it is given.
     Owned(Vec<u8>),
@@ -158,7 +156,7 @@ unsafe impl Send for StackStore {}
 unsafe impl Sync for StackStore {}
 
 impl StackStore {
-    /// Answers the private stack of one window, or why none could be held.
+    /// Answers the private stack of one window, or why none is held.
     ///
     /// What is checked is the reservation: a stack the guest's own address
     /// space already holds is taken where the layout reserved one of exactly
@@ -188,8 +186,8 @@ impl StackStore {
         let ptr = ::core::ptr::without_provenance_mut::<u8>(address);
         // SAFETY: a reserved layout heads the guest address-space
         // reservation, and this window of it is the one the private stack's
-        // own guest address names. `mprotect` fails rather than corrupts if
-        // it does not.
+        // own guest address names. `mprotect` fails rather than corrupts
+        // otherwise.
         unsafe { crate::sys::linux::virtual_memory::commit_at(ptr, bytes) }
             .ok()?;
         let ptr = ::core::ptr::NonNull::new(ptr)?;
@@ -243,10 +241,10 @@ impl Drop for StackStore {
 /// Returns whether one fixed linear extent leaves the 32-bit stack namespace
 /// disjoint. The global format limit remains larger for stackless engines.
 ///
-/// A method and no `const fn`, because the page the two windows meet at is
-/// this run's and not this build's: the stack the host lends decides how many
-/// pages are left below it. A host that lends none states no boundary, and
-/// then no extent leaves the namespace disjoint.
+/// A method in place of a `const fn`, because the page the two windows meet
+/// at belongs to this run, outside what a build fixes: the stack the host
+/// lends decides how many pages are left below it. A host that lends none
+/// states no boundary, and then no extent leaves the namespace disjoint.
 pub fn private_stack_pages(pages: u32) -> bool {
     private_stack_pages_for(pages, PointerWidth::Bits32)
 }
@@ -273,7 +271,7 @@ pub trait PortableGuestMemory {
     /// Returns the fixed linear-memory byte length.
     fn len(&self) -> usize;
 
-    /// Borrows a validated linear-memory or private-stack range.
+    /// Borrows an admitted linear-memory or private-stack range.
     fn read(
         &self,
         address: u64,
@@ -281,7 +279,7 @@ pub trait PortableGuestMemory {
         site: Option<Site>,
     ) -> Result<&[u8]>;
 
-    /// Mutably borrows a validated writable range.
+    /// Mutably borrows an admitted writable range.
     fn write(
         &mut self,
         address: u64,
@@ -306,7 +304,7 @@ pub struct Memory<M> {
     /// Lowest private-stack offset any guest write has reached.
     ///
     /// The stack is entered at its top and grows down, so every byte a guest
-    /// can still observe from an earlier entry lies at or above this offset,
+    /// still observes from an earlier entry lies at or above this offset,
     /// and nothing below it carries a guest write. Clearing the stack for the
     /// following entry therefore has to clear exactly this suffix; clearing
     /// the whole eight-megabyte extent restates the same guarantee at the cost
@@ -322,7 +320,7 @@ pub struct Memory<M> {
 /// `Primitive` names lossless conversions, checked ones and
 /// saturating ones, and a width-defined discard is none of the three, so it is
 /// named here: every implementation reads the little-endian bytes it keeps and
-/// the array widths are what prove nothing is read that is not there.
+/// the array widths bound every read to bytes that are there.
 trait Narrowed: Sized {
     /// Answers the low bytes of `value` at this width.
     fn narrowed(value: u64) -> Self;
@@ -369,9 +367,9 @@ impl Narrowed for u64 {
 /// A plain load and a plain store stop before reaching here, because
 /// neither is a read-modify-write; the arms for them answer nothing.
 ///
-/// A compare-and-swap reports the value it observed whether or not it replaced
-/// it, so both outcomes carry that value back.
-macro_rules! atomic_fold {
+/// A compare-and-swap reports the value it observed whether it replaced it or
+/// left it, so both outcomes carry that value back.
+macro atomic_fold {
     ($fold:expr, $from:ident, $to:ident, $unsigned:ty, $signed:ty) => {{
         let (slot, operation, expected, operand) = $fold;
         let expected = <$unsigned as Narrowed>::narrowed(expected);
@@ -413,7 +411,7 @@ macro_rules! atomic_fold {
         match outcome {
             Ok(stored) | Err(stored) => u64::from(<$unsigned>::$from(stored)),
         }
-    }};
+    }},
 }
 
 /// Defines one atomic load, one atomic store and one atomic read-modify-write
@@ -421,9 +419,9 @@ macro_rules! atomic_fold {
 /// requested width and then names its byte order through the `$from`/`$to`
 /// host conversions, exactly as the plain accesses beside them name theirs.
 /// Only a compare-and-swap reads `expected`, and it reports the value it
-/// observed whether or not it replaced it, so an exchange that leaves the
+/// observed whether it replaced it or left it, so an exchange that leaves the
 /// slot as it was answers success.
-macro_rules! impl_atomic_accesses {
+macro impl_atomic_accesses {
     [ $(
         { $load:ident, $store:ident, $update:ident, $from:ident, $to:ident }
     ),* $(,)? ] => {
@@ -497,15 +495,12 @@ macro_rules! impl_atomic_accesses {
             /// is a read-modify-write and neither belongs here; both stop
             /// before the slot is touched.
             ///
-            /// The two are named rather than asked about. The format answered
-            /// this through `names_destination` and `names_source`, each a
-            /// `matches!` against one operation name, and both are gone: the
-            /// registry states `AtomicLoad`, `AtomicStore` and `Atomic` as
-            /// three schemas, so a row reaches the body its schema names and
-            /// the question no longer has an opcode to be asked of. What
-            /// arrives here is a decoded operation and not a row, so the pair
-            /// that is no fold is stated here, at the one body that cannot
-            /// perform it.
+            /// The two are named rather than asked about. The registry states
+            /// `AtomicLoad`, `AtomicStore` and `Atomic` as three schemas, so a
+            /// row reaches the body its schema names and the question has no
+            /// opcode to be asked of. What arrives here is a decoded operation
+            /// apart from any row, so the pair that is no fold is stated here,
+            /// at the one body that leaves it unperformed.
             ///
             /// One atomic names more values than Clippy's argument count
             /// allows, and the narrowing and the widening around the accessed
@@ -545,7 +540,7 @@ macro_rules! impl_atomic_accesses {
                 })
             }
         )*
-    };
+    },
 }
 
 impl<M> Memory<M>
@@ -569,7 +564,7 @@ where
         },
     ];
 
-    /// Captures one allocation, zeroing everything the image does not cover.
+    /// Captures one allocation, zeroing everything outside the image.
     ///
     /// Named for what it does to the bytes, which is the whole of what parts
     /// it from [`Self::preserving`].
@@ -607,7 +602,7 @@ where
         )
     }
 
-    /// Captures one allocation, leaving what the image does not cover alone.
+    /// Captures one allocation, leaving everything outside the image alone.
     pub fn preserving(
         linear: M,
         pages: u32,
@@ -647,9 +642,9 @@ where
 
     /// Captures one fixed allocation as this instance's guest memory.
     ///
-    /// A previous instance over this same allocation may have left part of it
-    /// non-writable, so a reserved layout is committed again before the image
-    /// is written; the image is written before it is guarded again.
+    /// A previous instance over this same allocation leaves part of it
+    /// non-writable at times, so a reserved layout is committed again before
+    /// the image is written; the image is written before it is guarded again.
     ///
     /// A domain carrying no linked PolyASM image runs no portable code and
     /// therefore owns no private stack; it is exactly as complete over its
@@ -657,10 +652,10 @@ where
     /// `observe` names that capture instead of the constant.
     ///
     /// LANG rule 12 makes an atomic unconditional, so an instance exists only
-    /// over memory an atomic can be performed on: every base it has carries
-    /// [`ATOMIC_ALIGNMENT`]. `observe` re-proves both pointers against exactly
+    /// over memory an atomic is performed on: every base it has carries
+    /// [`ATOMIC_ALIGNMENT`]. `observe` re-checks both pointers against exactly
     /// the values checked here, so `atomic_slot` decides on the guest address
-    /// and never on where the host placed the memory.
+    /// alone, whatever place the host gave the memory.
     #[::wasm_direct_core::tracing::instrument(
         name = "build_memory",
         level = Level::INFO,
@@ -722,7 +717,7 @@ where
             if committed.is_err() {
                 ::wasm_direct_core::tracing::error!(
                     bytes = layout.bytes(),
-                    "a reserved guest window did not commit",
+                    "a reserved guest window stayed uncommitted",
                 );
             }
         }
@@ -815,8 +810,8 @@ where
 
     /// Returns whether one linear-memory extent is non-writable.
     ///
-    /// This is the exact test `write` performs, reached from compiled code
-    /// only for a store the inline hull test could not answer.
+    /// This is the exact check `write` performs, reached from compiled code
+    /// only for a store the inline hull check leaves undecided.
     pub fn forbids_write(&self, offset: usize, len: usize) -> bool {
         match offset.checked_add(len) {
             Some(end) => self.is_read_only(&(offset..end)),
@@ -863,9 +858,9 @@ where
     /// Answers the address this process mapped the guest's memory at.
     ///
     /// Zero where nothing has mapped one, which is an address every access
-    /// then faults on, and never a page it quietly reaches. It stands as a
-    /// method and no `const fn`, because the answer is the kernel's and not
-    /// this build's.
+    /// then faults on, in place of a page it quietly reaches. It stands as a
+    /// method in place of a `const fn`, because the answer belongs to the
+    /// kernel, outside what a build fixes.
     #[inline]
     pub fn linear_base(&self) -> u64 {
         crate::global::linear_memory_base().map_or(0, u64::from_usize)
@@ -1008,7 +1003,7 @@ where
 
     /// Resolves one indivisible access to a host slot, or stops it.
     ///
-    /// No machine an FPGA board can synthesize keeps an access that straddles
+    /// No machine an FPGA board synthesizes keeps an access that straddles
     /// its own width indivisible, so a misaligned address stops exactly as an
     /// address outside the memory does. The guest address alone decides
     /// that: `build` proved both bases carry [`ATOMIC_ALIGNMENT`], so the host
@@ -1057,7 +1052,7 @@ where
     /// size of a lakehouse guest carries hundreds of thousands of them and a
     /// scan here would cost that whole vector on every guest write. Only
     /// `valid_read_only` builds it, and it admits ascending, disjoint ranges
-    /// alone, so the one item that can overlap is the last starting before
+    /// alone, so the one candidate for an overlap is the last starting before
     /// `range` ends: any earlier overlap implies that one overlaps too.
     fn is_read_only(&self, range: &Range<usize>) -> bool {
         let index = self
@@ -1072,8 +1067,8 @@ where
     /// Re-proves both extents against exactly what is captured.
     ///
     /// The captured stack extent is what [`stack_bytes`] answered where the
-    /// instance owns the private stack and zero where it does not, so a domain
-    /// built without one serves its linear memory while a stack that moved or
+    /// instance owns the private stack and zero elsewhere, so a domain built
+    /// without one serves its linear memory while a stack that moved or
     /// changed length still fails closed.
     #[inline]
     fn observe(&self) -> bool {
@@ -1160,16 +1155,16 @@ where
     /// Borrows a range through [`Self::region`], which is what `write` reads
     /// its range through.
     ///
-    /// One resolution for both halves, so the two prove the same things about
-    /// the memory before they answer. That matters to a caller holding both
-    /// answers: `stepped` discards the error `write` carries and
+    /// One resolution for both halves, so the two establish the same things
+    /// about the memory before they answer. That matters to a caller holding
+    /// both answers: `stepped` discards the error `write` carries and
     /// `polytime-backend-interpret` rebuilds a reason from the difference
     /// between the two, and a span lent for reading while closed for writing
-    /// names the image's non-writable spans only where reading proved
-    /// everything writing did. Reading three probes of its own proved the
-    /// range and not the memory, so a provider that had moved underneath both
-    /// failed the write for a reason the reader could not see and the caller
-    /// stated the one reason left, which was the wrong one.
+    /// names the image's non-writable spans only where reading established
+    /// everything writing did. A reading half with probes of its own covers
+    /// the range alone and leaves the memory out, so a provider moved
+    /// underneath both fails the write for a reason the reader misses, and
+    /// the caller states the one reason left, which is the wrong one.
     #[inline]
     fn read(
         &self,
@@ -1240,7 +1235,7 @@ enum Region {
 /// lowers to one move of a known size rather than to a call whose length is
 /// only known at run time. A run too short for the width answers an error:
 /// the callers derive both lengths from the same access, so the error is
-/// dead, and it is an error because that is the form a reader can check.
+/// dead, and it is an error because that is the form a reader checks.
 #[inline]
 fn copy_head<const N: usize>(
     destination: &mut [u8],

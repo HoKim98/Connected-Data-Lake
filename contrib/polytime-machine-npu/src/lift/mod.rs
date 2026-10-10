@@ -12,16 +12,12 @@
 //! Every step reads the image alone: opcode rows, operand schemas, access
 //! tables and the call graph. Names of records play no part.
 
-pub mod access;
-pub mod calls;
-pub(crate) mod canon;
-pub mod elemental;
-pub mod eval;
-pub mod format;
-pub mod image;
-pub mod ir;
-pub mod loops;
-pub mod observe;
-pub mod outline;
-pub mod raise;
-pub mod ssa;
+pub(crate) mod access;
+pub(crate) mod calls;
+pub(crate) mod eval;
+pub(crate) mod format;
+pub(crate) mod ir;
+pub(crate) mod loops;
+pub(crate) mod observe;
+pub(crate) mod raise;
+pub(crate) mod ssa;

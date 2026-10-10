@@ -11,7 +11,8 @@ use ::wasm_direct_core::{
 pub struct MapValueRelocation {
     /// Index of the first eight-byte native instruction, after all sizing.
     pub instruction: usize,
-    /// Byte offset within the owned linked data, never a host address or fd.
+    /// Byte offset within the owned linked data, apart from host addresses and
+    /// fds.
     pub data_offset: u32,
 }
 
@@ -33,7 +34,7 @@ pub struct LinkedProgram {
     pub data: LinkedData,
 }
 
-/// One complete eBPF program; descriptors never occur in its stored image.
+/// One complete eBPF program; its stored image holds zero descriptors.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Program {
     instructions: Vec<Insn>,
@@ -145,7 +146,10 @@ pub(super) fn decode_instructions(bytes: &[u8]) -> Result<Vec<Insn>> {
 
 fn check_instructions(instructions: &[Insn]) -> Result<()> {
     if instructions.is_empty() {
-        bail!(InvalidInput, "an eBPF program cannot be empty")
+        bail!(
+            InvalidInput,
+            "an eBPF program holds at least one instruction"
+        )
     }
     let mut instruction = 0;
     while instruction < instructions.len() {
@@ -164,7 +168,7 @@ fn check_instructions(instructions: &[Insn]) -> Result<()> {
             {
                 bail!(
                     InvalidInput,
-                    "an artifact cannot carry a bound fd, pseudo address, or malformed LD_IMM64"
+                    "an artifact carries a bound fd, pseudo address, or malformed LD_IMM64"
                 )
             }
             instruction += 2;

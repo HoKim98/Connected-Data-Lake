@@ -1,0 +1,622 @@
+//! The just-in-time form of a program whose frontend carried every record on
+//! into a machine's code.
+//!
+//! A frontend that translates PolyASM on into target code writes each part of
+//! that code as one target section of the container, one section kind per
+//! instruction set. The just-in-time form loads those parts into the process
+//! that reaches them: every allocated section of every part is laid into one
+//! mapping of this process, every relocation is bound against the other parts
+//! and against the symbols this process defines, and the code is turned
+//! executable where it stands. The image is made in the memory of the run
+//! that enters it, from the parts alone, with zero files and zero linker
+//! runs; keeping one object for later runs is the ahead-of-time form.
+//!
+//! The parts are x86-64 ELF relocatable objects. A call that leaves the image
+//! reaches its callee through a stub of this mapping, an address read
+//! through the global offset table reads a slot of this mapping, and a
+//! thread-local symbol of this process is read at the offset from the thread
+//! pointer the process placed it at.
+
+use ::alloc::{
+    collections::BTreeMap, ffi::CString, string::String, sync::Arc, vec::Vec,
+};
+use ::core::{any::Any, ffi::c_void, ptr::NonNull};
+
+use ::object::{
+    Object, ObjectSection, ObjectSymbol, RelocationFlags, RelocationTarget,
+    SectionFlags, SectionKind as ObjectSectionKind, SymbolKind, SymbolSection,
+    elf,
+    read::{File, Relocation},
+};
+use ::polyasm_format::{SectionKind, ir::Program};
+use ::polytime_core::{
+    Result,
+    capability::Arch,
+    machine::Machines,
+    portable::container::{ExecutableContainer, decode},
+};
+use ::wasm_direct_core::{
+    error::{bail, error},
+    primitive::U64Primitive,
+};
+
+use crate::consts::target::{
+    GOT_BYTES, PAGE_BYTES, STUB_BYTES, STUB_JUMP, STUB_PADDING,
+};
+
+/// Every symbol the loaded image defines, by name, at its address in this
+/// process, and the mapping that keeps those addresses standing.
+pub(crate) type Loaded = (BTreeMap<String, usize>, Arc<dyn Any + Send + Sync>);
+
+/// Loads the target code of the first machine whose instruction set the
+/// program carries code for, and answers nothing where it carries none.
+pub(crate) fn loaded<P, M>(program: &P, machines: &M) -> Result<Option<Loaded>>
+where
+    P: Program + ?Sized,
+    M: Machines<P> + ?Sized,
+{
+    let Some(encoded) = program.encoded() else {
+        return Ok(None);
+    };
+    let ExecutableContainer { sections, .. } = match decode(encoded) {
+        Err(error) => {
+            bail!(InvalidData, "the program holds no container: {error}")
+        }
+        Ok(container) => container,
+    };
+    for index in 0..M::COUNT {
+        let Some(kind) = machines
+            .capabilities(index)
+            .and_then(|capabilities| self::kind(capabilities.arch))
+        else {
+            continue;
+        };
+        let parts: Vec<&[u8]> = sections
+            .iter()
+            .filter(|section| section.standardized_kind() == kind)
+            .map(|section| section.contents())
+            .collect();
+        if parts.is_empty() {
+            continue;
+        }
+        let loaded = self::load(&parts)?;
+        ::wasm_direct_core::tracing::info!(
+            parts = parts.len(),
+            symbols = loaded.0.len(),
+            "every part is loaded into this process"
+        );
+        return Ok(Some(loaded));
+    }
+    Ok(None)
+}
+
+/// Answers the section kind an instruction set's code stands under, for the
+/// instruction sets this form binds relocations of.
+const fn kind(arch: Arch) -> Option<SectionKind> {
+    match arch {
+        Arch::X86_64 => Some(SectionKind::NativeX86_64),
+        _ => None,
+    }
+}
+
+/// One mapping of this process, unmapped when the last holder drops it.
+struct Mapping {
+    /// Where the kernel placed it.
+    base: NonNull<u8>,
+    /// How many bytes it covers.
+    len: usize,
+}
+
+// SAFETY: the mapping is plain memory owned by this value; after the load it
+// is read and executed alone, from any thread.
+unsafe impl Send for Mapping {}
+// SAFETY: as above, every access after the load reads.
+unsafe impl Sync for Mapping {}
+
+impl Drop for Mapping {
+    fn drop(&mut self) {
+        // SAFETY: `base` and `len` name the mapping this value created.
+        unsafe {
+            ::libc::munmap(self.base.as_ptr().cast::<c_void>(), self.len);
+        }
+    }
+}
+
+/// Where one allocated section of one part stands in the mapping.
+#[derive(Copy, Clone)]
+struct Placed {
+    /// The byte offset from the mapping's base.
+    offset: usize,
+}
+
+/// Who a relocation names, before any address is known.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum Named {
+    /// A symbol every part shares by name: one of the image's own globals,
+    /// or one this process defines.
+    Global(String),
+    /// A symbol one part keeps to itself: the part and the symbol's index.
+    Local(usize, usize),
+    /// A section of one part, at its first byte: the part and the section's
+    /// index.
+    Section(usize, usize),
+}
+
+/// What a global offset table slot holds.
+#[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum Slot {
+    /// The address of the symbol.
+    Address,
+    /// The symbol's offset from the thread pointer.
+    ThreadOffset,
+}
+
+/// Every part parsed, with where each of its sections stands.
+struct Parts<'a> {
+    /// Each part, read as an object file.
+    files: Vec<File<'a>>,
+    /// For each part, where each section index stands, where it is laid.
+    placed: Vec<BTreeMap<usize, Placed>>,
+    /// Every global the image defines: the part, the section and the value.
+    globals: BTreeMap<String, (usize, usize, u64)>,
+}
+
+/// Loads every part into one mapping, and answers the image's globals.
+#[allow(clippy::too_many_lines)]
+fn load(parts: &[&[u8]]) -> Result<Loaded> {
+    let mut files = Vec::with_capacity(parts.len());
+    for part in parts {
+        match File::parse(*part) {
+            Err(error) => {
+                bail!(InvalidData, "a part reads as no object: {error}")
+            }
+            Ok(file) => files.push(file),
+        }
+    }
+
+    // The sections that execute or are only read stand first, in one span
+    // the stubs and the slots follow; the writable ones follow that span on
+    // a page of their own.
+    let mut placed: Vec<BTreeMap<usize, Placed>> =
+        Vec::with_capacity(files.len());
+    let mut read_only = 0_usize;
+    let mut writable = Vec::new();
+    for (part, file) in files.iter().enumerate() {
+        let mut sections = BTreeMap::new();
+        for section in file.sections() {
+            let SectionFlags::Elf { sh_flags } = section.flags() else {
+                continue;
+            };
+            if sh_flags & u64::from(elf::SHF_ALLOC) == 0 || section.size() == 0
+            {
+                continue;
+            }
+            if sh_flags & u64::from(elf::SHF_TLS) != 0 {
+                bail!(
+                    Unsupported,
+                    "a part defines thread-local storage of its own"
+                )
+            }
+            let align = usize::try_from(section.align().max(1))
+                .map_err(|_| error!(InvalidData, "a section alignment"))?;
+            let size = usize::try_from(section.size())
+                .map_err(|_| error!(InvalidData, "a section size"))?;
+            if sh_flags & u64::from(elf::SHF_WRITE) == 0 {
+                let offset = read_only.next_multiple_of(align);
+                read_only = offset + size;
+                sections.insert(section.index().0, Placed { offset });
+            } else {
+                writable.push((part, section.index().0, align, size));
+            }
+        }
+        placed.push(sections);
+    }
+
+    let mut globals = BTreeMap::new();
+    for (part, file) in files.iter().enumerate() {
+        for symbol in file.symbols() {
+            if symbol.is_local() || symbol.is_undefined() {
+                continue;
+            }
+            let SymbolSection::Section(section) = symbol.section() else {
+                continue;
+            };
+            let Ok(name) = symbol.name() else { continue };
+            globals.entry(String::from(name)).or_insert((
+                part,
+                section.0,
+                symbol.address(),
+            ));
+        }
+    }
+    let parts_read = Parts {
+        files,
+        placed,
+        globals,
+    };
+
+    // Every slot and every stub a relocation asks for, named before any
+    // address is known.
+    let mut slots: BTreeMap<(Named, Slot), usize> = BTreeMap::new();
+    let mut stubs: BTreeMap<Named, usize> = BTreeMap::new();
+    for (part, file) in parts_read.files.iter().enumerate() {
+        for section in file.sections() {
+            if !parts_read.placed[part].contains_key(&section.index().0)
+                && !writable.iter().any(|&(at, index, _, _)| {
+                    at == part && index == section.index().0
+                })
+            {
+                continue;
+            }
+            for (_, relocation) in section.relocations() {
+                let RelocationFlags::Elf { r_type } = relocation.flags() else {
+                    continue;
+                };
+                let named = self::named(&parts_read, part, &relocation)?;
+                match r_type {
+                    elf::R_X86_64_GOTPCREL
+                    | elf::R_X86_64_GOTPCRELX
+                    | elf::R_X86_64_REX_GOTPCRELX => {
+                        let next = slots.len();
+                        slots.entry((named, Slot::Address)).or_insert(next);
+                    }
+                    elf::R_X86_64_GOTTPOFF => {
+                        let next = slots.len();
+                        slots
+                            .entry((named, Slot::ThreadOffset))
+                            .or_insert(next);
+                    }
+                    elf::R_X86_64_PLT32 | elf::R_X86_64_PC32 => {
+                        if let Named::Global(name) = &named
+                            && !parts_read.globals.contains_key(name)
+                        {
+                            let next = stubs.len();
+                            stubs.entry(named).or_insert(next);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    let stub_base = read_only.next_multiple_of(STUB_BYTES);
+    let slot_base = stub_base + stubs.len() * STUB_BYTES;
+    let executable = (slot_base + slots.len() * GOT_BYTES)
+        .next_multiple_of(PAGE_BYTES)
+        .max(PAGE_BYTES);
+    let mut parts_read = parts_read;
+    let mut end = executable;
+    for &(part, index, align, size) in &writable {
+        let offset = end.next_multiple_of(align);
+        end = offset + size;
+        parts_read.placed[part].insert(index, Placed { offset });
+    }
+    let len = end.next_multiple_of(PAGE_BYTES);
+
+    // SAFETY: a private anonymous mapping of `len` bytes; the answer is
+    // checked before it is read.
+    let raw = unsafe {
+        ::libc::mmap(
+            ::core::ptr::null_mut(),
+            len,
+            ::libc::PROT_READ | ::libc::PROT_WRITE,
+            ::libc::MAP_PRIVATE | ::libc::MAP_ANONYMOUS,
+            -1,
+            0,
+        )
+    };
+    if raw == ::libc::MAP_FAILED {
+        bail!(OutOfMemory, "this process maps no {len} bytes for an image")
+    }
+    let Some(base) = NonNull::new(raw.cast::<u8>()) else {
+        bail!(OutOfMemory, "this process maps no {len} bytes for an image")
+    };
+    let mapping = Mapping { base, len };
+    // SAFETY: the mapping is `len` writable bytes this call owns alone.
+    let image =
+        unsafe { ::core::slice::from_raw_parts_mut(base.as_ptr(), len) };
+
+    for (part, file) in parts_read.files.iter().enumerate() {
+        for section in file.sections() {
+            let Some(placed) = parts_read.placed[part].get(&section.index().0)
+            else {
+                continue;
+            };
+            if matches!(
+                section.kind(),
+                ObjectSectionKind::UninitializedData
+                    | ObjectSectionKind::UninitializedTls
+            ) {
+                continue;
+            }
+            let data = section
+                .data()
+                .map_err(|error| error!(InvalidData, "a section: {error}"))?;
+            let Some(into) =
+                image.get_mut(placed.offset..placed.offset + data.len())
+            else {
+                bail!(InvalidData, "a section lands past the image")
+            };
+            into.copy_from_slice(data);
+        }
+    }
+
+    let origin = base.as_ptr().addr();
+    let resolve = |named: &Named| -> Result<usize> {
+        self::address(&parts_read, origin, named)
+    };
+    for (named, stub) in &stubs {
+        let target = resolve(named)?;
+        let at = stub_base + stub * STUB_BYTES;
+        let Some(into) = image.get_mut(at..at + STUB_BYTES) else {
+            bail!(InvalidData, "a stub lands past the image")
+        };
+        into[..STUB_JUMP.len()].copy_from_slice(&STUB_JUMP);
+        into[STUB_JUMP.len()..STUB_JUMP.len() + size_of::<u64>()]
+            .copy_from_slice(&target.to_u64().to_le_bytes());
+        into[STUB_JUMP.len() + size_of::<u64>()..].fill(STUB_PADDING);
+    }
+    for ((named, slot), index) in &slots {
+        let target = resolve(named)?;
+        let value = match slot {
+            Slot::Address => target.to_u64(),
+            Slot::ThreadOffset => target
+                .to_u64()
+                .wrapping_sub(self::thread_pointer().to_u64()),
+        };
+        let at = slot_base + index * GOT_BYTES;
+        let Some(into) = image.get_mut(at..at + GOT_BYTES) else {
+            bail!(InvalidData, "a slot lands past the image")
+        };
+        into.copy_from_slice(&value.to_le_bytes());
+    }
+
+    for (part, file) in parts_read.files.iter().enumerate() {
+        for section in file.sections() {
+            let Some(placed) = parts_read.placed[part].get(&section.index().0)
+            else {
+                continue;
+            };
+            for (offset, relocation) in section.relocations() {
+                let RelocationFlags::Elf { r_type } = relocation.flags() else {
+                    bail!(
+                        InvalidData,
+                        "a part carries a relocation of no ELF type"
+                    )
+                };
+                let named = self::named(&parts_read, part, &relocation)?;
+                let addend = relocation.addend();
+                let place = placed.offset
+                    + usize::try_from(offset).map_err(|_| {
+                        error!(InvalidData, "a relocation offset")
+                    })?;
+                let here = (origin + place).to_i64();
+                let target = |named: &Named| -> Result<i64> {
+                    Ok(resolve(named)?.to_i64())
+                };
+                let slot = |slot: Slot| -> Result<i64> {
+                    match slots.get(&(named.clone(), slot)) {
+                        Some(index) => {
+                            Ok((origin + slot_base + index * GOT_BYTES)
+                                .to_i64())
+                        }
+                        None => {
+                            bail!(InvalidData, "a relocation names no slot")
+                        }
+                    }
+                };
+                let called = |named: &Named| -> Result<i64> {
+                    match stubs.get(named) {
+                        Some(stub) => {
+                            Ok((origin + stub_base + stub * STUB_BYTES)
+                                .to_i64())
+                        }
+                        None => target(named),
+                    }
+                };
+                match r_type {
+                    elf::R_X86_64_NONE => {}
+                    elf::R_X86_64_64 => {
+                        self::write(
+                            image,
+                            place,
+                            &(target(&named)? + addend).to_le_bytes(),
+                        )?;
+                    }
+                    elf::R_X86_64_PC64 => {
+                        self::write(
+                            image,
+                            place,
+                            &(target(&named)? + addend - here).to_le_bytes(),
+                        )?;
+                    }
+                    elf::R_X86_64_PC32 | elf::R_X86_64_PLT32 => {
+                        let value = called(&named)? + addend - here;
+                        self::write(
+                            image,
+                            place,
+                            &self::narrow(value)?.to_le_bytes(),
+                        )?;
+                    }
+                    elf::R_X86_64_GOTPCREL
+                    | elf::R_X86_64_GOTPCRELX
+                    | elf::R_X86_64_REX_GOTPCRELX => {
+                        let value = slot(Slot::Address)? + addend - here;
+                        self::write(
+                            image,
+                            place,
+                            &self::narrow(value)?.to_le_bytes(),
+                        )?;
+                    }
+                    elf::R_X86_64_GOTTPOFF => {
+                        let value = slot(Slot::ThreadOffset)? + addend - here;
+                        self::write(
+                            image,
+                            place,
+                            &self::narrow(value)?.to_le_bytes(),
+                        )?;
+                    }
+                    elf::R_X86_64_32 | elf::R_X86_64_32S => {
+                        let value = target(&named)? + addend;
+                        self::write(
+                            image,
+                            place,
+                            &self::narrow(value)?.to_le_bytes(),
+                        )?;
+                    }
+                    elf::R_X86_64_TPOFF32 => {
+                        let value = target(&named)?
+                            .wrapping_sub(self::thread_pointer().to_i64())
+                            + addend;
+                        self::write(
+                            image,
+                            place,
+                            &self::narrow(value)?.to_le_bytes(),
+                        )?;
+                    }
+                    _ => bail!(
+                        Unsupported,
+                        "a part carries x86-64 relocation type {r_type}, which \
+                         this form binds nowhere"
+                    ),
+                }
+            }
+        }
+    }
+
+    // SAFETY: the span names the start of the mapping this call owns; the
+    // code and the read-only data turn executable and stop being written.
+    let protected = unsafe {
+        ::libc::mprotect(
+            base.as_ptr().cast::<c_void>(),
+            executable,
+            ::libc::PROT_READ | ::libc::PROT_EXEC,
+        )
+    };
+    if protected != 0 {
+        bail!(PermissionDenied, "this process turns no image executable")
+    }
+
+    let mut symbols = BTreeMap::new();
+    for (name, &(part, section, value)) in &parts_read.globals {
+        let Some(placed) = parts_read.placed[part].get(&section) else {
+            continue;
+        };
+        let value = usize::try_from(value)
+            .map_err(|_| error!(InvalidData, "a symbol value"))?;
+        symbols.insert(name.clone(), origin + placed.offset + value);
+    }
+    Ok((symbols, Arc::new(mapping)))
+}
+
+/// Answers who one relocation of one part names.
+fn named(
+    parts: &Parts<'_>,
+    part: usize,
+    relocation: &Relocation,
+) -> Result<Named> {
+    match relocation.target() {
+        RelocationTarget::Section(section) => {
+            Ok(Named::Section(part, section.0))
+        }
+        RelocationTarget::Symbol(index) => {
+            let symbol =
+                parts.files[part].symbol_by_index(index).map_err(|error| {
+                    error!(InvalidData, "a relocation symbol: {error}")
+                })?;
+            if symbol.is_local() {
+                if symbol.kind() == SymbolKind::Section
+                    && let SymbolSection::Section(section) = symbol.section()
+                {
+                    return Ok(Named::Section(part, section.0));
+                }
+                return Ok(Named::Local(part, index.0));
+            }
+            match symbol.name() {
+                Ok(name) => Ok(Named::Global(String::from(name))),
+                Err(error) => bail!(InvalidData, "a symbol name: {error}"),
+            }
+        }
+        _ => bail!(Unsupported, "a part carries a relocation of no symbol"),
+    }
+}
+
+/// Answers where one named symbol stands in this process.
+fn address(parts: &Parts<'_>, origin: usize, named: &Named) -> Result<usize> {
+    let defined = |part: usize, section: usize, value: u64| -> Result<usize> {
+        let Some(placed) = parts.placed[part].get(&section) else {
+            bail!(InvalidData, "a symbol stands in a section left unloaded")
+        };
+        let value = usize::try_from(value)
+            .map_err(|_| error!(InvalidData, "a symbol value"))?;
+        Ok(origin + placed.offset + value)
+    };
+    match named {
+        Named::Section(part, section) => defined(*part, *section, 0),
+        Named::Local(part, index) => {
+            let symbol = parts.files[*part]
+                .symbol_by_index(::object::SymbolIndex(*index))
+                .map_err(|error| {
+                    error!(InvalidData, "a local symbol: {error}")
+                })?;
+            match symbol.section() {
+                SymbolSection::Section(section) => {
+                    defined(*part, section.0, symbol.address())
+                }
+                SymbolSection::Absolute => usize::try_from(symbol.address())
+                    .map_err(|_| error!(InvalidData, "an absolute symbol")),
+                _ => bail!(InvalidData, "a local symbol stands nowhere"),
+            }
+        }
+        Named::Global(name) => {
+            if let Some(&(part, section, value)) = parts.globals.get(name) {
+                return defined(part, section, value);
+            }
+            let Ok(text) = CString::new(name.as_bytes()) else {
+                bail!(InvalidData, "a symbol name carries a zero byte")
+            };
+            // SAFETY: a lookup of a zero-terminated name in every object this
+            // process has loaded.
+            let found =
+                unsafe { ::libc::dlsym(::libc::RTLD_DEFAULT, text.as_ptr()) };
+            if found.is_null() {
+                bail!(
+                    NotFound,
+                    "this process defines no {name}, which a part imports"
+                )
+            }
+            Ok(found.addr())
+        }
+    }
+}
+
+/// Writes `bytes` at `place` of the image.
+fn write(image: &mut [u8], place: usize, bytes: &[u8]) -> Result<()> {
+    let Some(into) = image.get_mut(place..place + bytes.len()) else {
+        bail!(InvalidData, "a relocation lands past the image")
+    };
+    into.copy_from_slice(bytes);
+    Ok(())
+}
+
+/// Answers a relocation value narrowed to the 32 bits its field holds.
+fn narrow(value: i64) -> Result<i32> {
+    i32::try_from(value)
+        .map_err(|_| error!(InvalidData, "a relocation reaches past 32 bits"))
+}
+
+/// Answers the calling thread's thread pointer.
+fn thread_pointer() -> usize {
+    let pointer: usize;
+    // SAFETY: the first word of the x86-64 thread control block holds the
+    // thread pointer itself, and reading it changes nothing.
+    unsafe {
+        ::core::arch::asm!(
+            "mov {}, fs:0",
+            out(reg) pointer,
+            options(nostack, readonly, preserves_flags)
+        );
+    }
+    pointer
+}

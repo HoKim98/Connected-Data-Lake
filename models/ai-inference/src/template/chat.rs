@@ -62,13 +62,24 @@ impl Template for ChatMl {
             ),
         }
         let mut has_user = false;
-        for message in messages {
+        while let Some(message) = messages.next() {
             match message.role {
                 Role::User => has_user = true,
                 Role::Assistant => {}
                 Role::System | Role::Developer => {
                     return Err(Rejection::UnsupportedConversation);
                 }
+            }
+            // The final assistant message a request continues stays open.
+            if request.continue_final_message
+                && message.role == Role::Assistant
+                && messages.peek().is_none()
+            {
+                prompt.push_str(CHATML_START);
+                prompt.push_str(message.role.name());
+                prompt.push('\n');
+                prompt.extend(message.content.chars());
+                continue;
             }
             Self::message(
                 &mut prompt,
@@ -79,9 +90,11 @@ impl Template for ChatMl {
         if !has_user {
             return Err(Rejection::EmptyConversation);
         }
-        prompt.push_str(CHATML_START);
-        prompt.push_str(Role::Assistant.name());
-        prompt.push('\n');
+        if request.add_generation_prompt {
+            prompt.push_str(CHATML_START);
+            prompt.push_str(Role::Assistant.name());
+            prompt.push('\n');
+        }
         Ok(prompt)
     }
 

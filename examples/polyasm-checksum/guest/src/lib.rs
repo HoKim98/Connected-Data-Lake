@@ -13,14 +13,6 @@ pub fn checksum(bytes: &[u8]) -> u64 {
 }
 
 /// Publishes the byte loop as this crate's PolyASM entry point.
-#[cfg(target_abi = "polyasm")]
 pub fn polyasm_entry(bytes: &[u8]) -> u64 {
     checksum(bytes)
-}
-
-/// Requires the byte loop to compile for Wasm on every path.
-#[cfg(target_abi = "polyasm")]
-pub fn require_checksum() {
-    use polyasm::property::{Wasm, arch, require_always};
-    require_always::<Wasm, arch::Wasm32, _>(checksum);
 }

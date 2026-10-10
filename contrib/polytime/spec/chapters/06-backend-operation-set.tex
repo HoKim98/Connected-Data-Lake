@@ -1,0 +1,953 @@
+\chapter{Backend Operation Set}\label{ch:backend-operation-set}
+
+A Backend operation names an operation the Runtime issues to the Backend of a composition.
+Figure~\ref{fig:bos-operations} lists the Backend operations every Backend defines.
+The following subsections provide definitions for each operation.
+For the required and the optional operations of each role, see Section~\ref{sec:arch-support}.
+The following subsections describe the definition for each of these operations.
+
+The form of the target depends on the Backend.
+Each Backend section from Section~\ref{sec:bos-aot} to Section~\ref{sec:bos-pulley} defines a form of the target.
+The identity Backend follows in Section~\ref{sec:bos-identity}.
+
+The Runtime issues each Backend operation after the caller composes the Runtime.
+For an operation directing a Machine, the caller lends that Machine first.
+Section~\ref{sec:arch-initialization} describes the composition of a Runtime.
+
+Section~\ref{ch:data-structures} defines the program, the records, and the steps every Backend operation reads.
+The reach of a Backend follows in Section~\ref{sec:arch-record-models}.
+This section defines the operation specific fields and the answer of each Backend operation.
+
+Figure~\ref{fig:bos-operations} defines all Backend operations.
+
+\def\bosnoteone{\textsuperscript{1}}%
+\def\bosnotetwo{\textsuperscript{2}}%
+\begin{spectable}{Backend Operations}{|L{56bp}|L{128bp}|L{78bp}|L{108bp}|C{44.08bp}|}{\spechd{Operation} & \spechd{Fields Used\bosnoteone} & \spechd{Machine at the Call\bosnotetwo} & \spechd{Answer} & \spechd{Reference}}\label{fig:bos-operations}
+
+Name & Zero fields. & Zero Machines. & The name of the form. &\ref{sec:bos-name}\tabularnewline\cline{1-5}
+
+Extent & Program, Reach, Plugin, Capabilities. & The capabilities of a Machine. & The extent of the walk. &\ref{sec:bos-extent}\tabularnewline\cline{1-5}
+
+Reach & Program, Reach, Plugin, Machine. & A single Machine. & The count of opened records. &\ref{sec:bos-reach}\tabularnewline\cline{1-5}
+
+Compile & Program, Plugin, Machine Set, Placement. & The Machine set of the Backend. & The artifact of the form. &\ref{sec:bos-compile}\tabularnewline\cline{1-5}
+
+\specnotes{5}{\item The Program field of each operation holds the program in either spelling of Figure~\ref{fig:bos-spellings}.
+\item The Extent operation reads the capabilities of a Machine and directs zero Machines.}
+\end{spectable}
+
+A Backend defines the form the target takes.
+A Frontend carries PolyASM IR all the way to the target, in the form the Backend defines.
+A Machine stands as the target and spells every instruction of the target.
+The form of the Backend decides the result of the Frontend.
+The inner steps of a Frontend stay within the Frontend.
+Every combination of a Frontend, a Backend form, and a Machine target composes a Runtime.
+Section~\ref{ch:runtime-operation-set} defines how the Runtime binds the Backend with the other roles.
+
+Every Backend holds zero hardware detail, and the target stays with the Machine.
+A Backend picks the records to open and the moment of opening.
+The Machine picks the instructions each opened record becomes.
+A Backend walks PolyASM IR and directs the lowering.
+The Machine spells every instruction of the lowering.
+
+Each Backend exposes the implementation of the Backend role alone.
+Each Backend performs the Backend role alone.
+Work outside the Backend role belongs to the component whose role holds that work.
+Every setting of a Backend lives as a field of the implementation.
+The caller builds a Backend through a default or through the command line structure of the caller.
+The caller hands each setting to the Backend as a value.
+Every caller reaches a Backend through the Backend role interface and the Runtime alone.
+A caller holds zero private role interfaces for the Backend role.
+
+Figure~\ref{fig:bos-forms} shows the four Backends of Polytime.
+Each Backend defines a single form of the target.
+The Ahead-of-Time Backend defines the ahead-of-time form, as Section~\ref{sec:bos-aot} describes.
+The Upon-Entry Backend defines the upon-entry form, as Section~\ref{sec:bos-entry} describes.
+The Interpret Backend defines the stepping form, as Section~\ref{sec:bos-interpret} describes.
+The Pulley Backend defines the Pulley bytecode form, as Section~\ref{sec:bos-pulley} describes.
+A PolyASM model reaches an offload in the ahead-of-time form or in the upon-entry form.
+
+\def\bosdrawforms{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0,0) rectangle (468,89.09);
+  \begin{scope}[nodes={anchor=base, inner sep=0pt, font=\specnarrowfont\fontsize{11bp}{13.2bp}\selectfont}]
+    \node at (234.00,12.95) {Backend};
+    \node at (58.50,86.05) {Ahead-of-Time Backend};
+    \node at (175.50,86.05) {Upon-Entry Backend};
+    \node at (292.50,86.05) {Interpret Backend};
+    \node at (409.50,86.05) {Pulley Backend};
+  \end{scope}
+  \begin{scope}[spectree, line width=2.2bp, line cap=round]
+    \draw (218.50,23.75) -- (62.30,68.75);
+    \draw (228.80,23.75) -- (176.00,68.75);
+    \draw (239.20,23.75) -- (292.00,68.75);
+    \draw (249.50,23.75) -- (405.70,68.75);
+  \end{scope}
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Backend Forms\label{fig:bos-forms}}
+\bosdrawforms%
+\end{specdrawing}
+
+Figure~\ref{fig:bos-flow} shows the sequence of the Backend operations for a single program.
+The Runtime requests the extent of the walk and sizes each Machine from the extent.
+The Runtime then compiles the program over the Machine set.
+During the Compile operation, the Placement settles the Machine for every record.
+Each entry into a record then reaches that record through the Reach operation.
+
+\def\bosdrawflow{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0,0) rectangle (468,278.81);
+  \draw[speclife] (129.13,0.76) -- (129.13,277.67);
+  \draw[speclife] (315.80,0.76) -- (315.80,277.67);
+  \filldraw[fill=specfamilygray, draw=specbrace, line width=1bp] (129.13,103.66) rectangle (315.79,126.49);
+  \node[anchor=base, inner sep=0pt, font=\speccalibrifont\fontsize{8.98bp}{10.8bp}\selectfont] at (222.47,118.10) {PROGRAM COMPILED};
+  \draw[specmsg] (129.13,20.74) -- (315.80,26.45);
+  \draw[specmsg] (315.80,39.92) -- (129.59,45.00);
+  \draw[specmsg] (129.13,68.47) -- (315.80,74.18);
+  \draw[specmsg] (315.58,89.18) -- (129.38,94.25);
+  \draw[specmsg] (129.13,149.62) -- (315.80,155.32);
+  \draw[specmsg] (315.58,169.52) -- (129.38,174.60);
+  \draw[specmsg] (129.13,217.42) -- (315.80,223.13);
+  \draw[specmsg] (315.58,238.03) -- (129.38,243.11);
+  \begin{scope}[nodes={speclabel, anchor=base}]
+    \node at (222.47,16.98) {Extent Operation};
+    \node at (222.47,35.85) {Extent};
+    \node at (222.47,64.72) {Compile Operation};
+    \node at (222.47,85.10) {Artifact};
+    \node at (222.47,145.86) {Reach Operation, Loaded};
+    \node at (222.47,165.44) {Records Opened};
+    \node at (222.47,213.66) {Reach Operation, Entered};
+    \node at (222.47,233.96) {Records Opened};
+  \end{scope}
+  \foreach \y in {186.80, 192.50, 198.30} \fill (223.70,\y) circle[radius=1.2bp];
+  \begin{scope}[nodes={anchor=base west, inner sep=0pt, font=\speccalibrifont\fontsize{9.73bp}{11.7bp}\selectfont}]
+    \node at (44.20,90.96) {Placement settled};
+    \node at (48.70,102.97) {for every record};
+    \node[font=\speccalibrifont\bfseries\fontsize{9.73bp}{11.7bp}\selectfont] at (76.00,270.61) {RUNTIME};
+    \node[font=\speccalibrifont\bfseries\fontsize{9.73bp}{11.7bp}\selectfont] at (323.04,270.61) {BACKEND};
+    \node[font=\speccalibrifont\fontsize{8.98bp}{10.8bp}\selectfont] at (356.04,202.64) {For each entry};
+  \end{scope}
+  \draw[draw=specbrace, line width=0.75bp] (319.49,146.40).. controls (342,146.40) and (348.01,150).. (348.01,165)
+    -- (348.01,236).. controls (348.01,250) and (342,254.36).. (319.49,254.36);
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Backend Operation Flow\label{fig:bos-flow}}
+\bosdrawflow%
+\end{specdrawing}
+
+A program reaches a Backend operation in two spellings.
+Figure~\ref{fig:bos-spellings} defines the two spellings of a program.
+Both spellings of a program answer the same counts for the same walk.
+
+\begin{spectable}{Program Spellings}{|L{80bp}|D{366.48bp}|}{\spechd{Spelling} & \spechd{Description}}\label{fig:bos-spellings}
+
+Image Bytes & The program arrives as the bytes of a PolyASM image.
+The Backend decodes the image and walks the records of the image.
+\tabularnewline\cline{1-2}
+
+PolyASM IR & The program arrives as the PolyASM IR a Frontend answers.
+A program of PolyASM IR carrying the bytes of an image hands those bytes to the Backend.
+A Backend walking PolyASM IR in place reads the records of the PolyASM IR directly.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+A Backend reading image bytes serves every program of PolyASM IR carrying the bytes of an image.
+For such a program, the Backend answers with the image bytes the PolyASM IR carries.
+A program of PolyASM IR holding zero image bytes reaches a Backend walking PolyASM IR in place.
+Section~\ref{sec:bos-extent-completion} defines the status of a walk over such a program.
+
+A Backend held in storage answers every operation as the held Backend answers it.
+A borrowed Backend answers every operation as the original Backend answers it.
+The stored form hands each operation in either spelling to the original Backend.
+The borrowed form hands each operation in either spelling to the original Backend likewise.
+A borrow thus gives the answer of the Backend it borrows.
+
+\section{Name operation}\label{sec:bos-name}
+
+The Name operation requests the name of the form the Backend defines.
+The name describes how the Backend reaches a body.
+A Backend holds zero hardware detail, and the name thus names a policy.
+The target stays with the Machine, and the name of a Backend names zero Machines.
+Each Backend holds the name as a setting.
+The caller hands that setting to the Backend as a value upon building the Backend.
+A report printing the bound Backend prints this name.
+A log line naming the bound Backend carries this name as well.
+
+All operation specific fields stay reserved.
+The Name operation walks zero programs and directs zero Machines.
+The Runtime issues the Name operation at any point after the Runtime binds the Backend.
+A Name operation reads zero records and writes zero bytes.
+
+Upon completion of the Name operation, the Backend answers the name of the form.
+Figure~\ref{fig:bos-name-answer} defines the answer of the Name operation.
+
+\begin{spectable}{Name \textendash{} Completion Fields}{|C{35.4bp}|D{411.08bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:bos-name-answer}
+
+1 & \textbf{Name:} this field indicates the name of the form the Backend defines.
+The name holds the same value for every program the Backend walks.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The Name operation completes for every Backend.
+The identity Backend answers the name of the identity form.
+A report printing the bound Backend then shows the identity form by that name.
+
+\section{Extent operation}\label{sec:bos-extent}
+
+The Extent operation requests the extent the Reach operation asks of a Machine.
+The extent counts the records the Reach operation opens.
+The extent also counts the directives the Reach operation issues.
+A Machine runs with zero heap.
+The caller sizes the Machine from the extent before the Backend opens the first record.
+
+The extent of a walk takes both sides of the walk.
+The Backend knows the records and the directives surviving the decisions of the Backend.
+The Machine knows the cost of a directive on the target.
+The extent carries the half the Backend knows, and the extent holds an exact count.
+A guard of the Plugin adds directives, and each Machine capability removes directives.
+The Extent operation reads both, and the answer matches the walk of the Reach operation.
+
+The Extent operation uses the Program field, the Reach field, the Plugin field, and the Capabilities field.
+Every other operation specific field stays reserved.
+
+\begin{spectable}{Extent \textendash{} Operation Fields}{|C{35.4bp}|D{411.08bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:bos-extent-fields}
+
+1 & \textbf{Program:} this field specifies the program the walk reads.
+Figure~\ref{fig:bos-spellings} defines the spellings of the program.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Reach:} this field specifies the part of the program the walk makes runnable.
+\begin{specsubvalues}[Definition][56.04bp]
+Loaded & The program loads, and every record waits for entry.
+\tabularnewline\cline{1-2}
+Entered & The record of the named ordinal enters, and the Machine holds a body of zero steps for that record.
+\tabularnewline\cline{1-2}
+\end{specsubvalues}
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Plugin:} this field specifies the Plugin deciding what the walk admits.
+The Plugin rewrites the program before the walk begins, and the walk reads the rewritten program.
+The Backend reads the guard half of the Plugin alone.
+\tabularnewline\cline{1-2}
+
+4 & \textbf{Capabilities:} this field specifies the capabilities of the Machine receiving the directives.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsection{Extent requirements}\label{sec:bos-extent-requirements}
+
+The Backend answers the extent with the walk the Reach operation performs.
+The Backend runs that walk over the same program, the same reach, and the same Plugin.
+The Backend reads the capabilities in the place of the Machine.
+The walk of the extent writes zero bytes into any Machine.
+A Backend counting directives runs the walk over a counter.
+The counter spells zero instructions and adds a count for each directive.
+
+The extent holds the same count for both spellings of the program.
+For a program of PolyASM IR with zero image bytes, a Backend reading image bytes stops the operation.
+A Backend walking PolyASM IR in place answers the extent of such a program.
+
+An eager Backend answers the loaded reach with the counts of every record of the program.
+The same Backend answers the entered reach with zero for every field, because the load opens every record.
+A lazy Backend answers the loaded reach with the counts of the records the load opens.
+The same Backend answers the entered reach with the counts of the entered record.
+A stepping Backend answers zero for every field, because a run opens zero records.
+Figure~\ref{fig:bos-extent-forms} defines the extent each Backend answers.
+
+\begin{spectable}{Extent \textendash{} Answer of Each Backend}{|L{90bp}|D{172.84bp}|D{172.84bp}|}{\spechd{Backend} & \spechd{Loaded Reach} & \spechd{Entered Reach}}\label{fig:bos-extent-forms}
+
+Ahead-of-Time & The counts of every record of the program. & Zero for every field.
+\tabularnewline\cline{1-3}
+
+Upon-Entry & The counts of the records the load opens. & The counts of the entered record.
+\tabularnewline\cline{1-3}
+
+Interpret & Zero for every field. & Zero for every field.
+\tabularnewline\cline{1-3}
+
+Pulley & Zero for every field. & Zero for every field.
+\tabularnewline\cline{1-3}
+
+Identity & Zero for every field. & Zero for every field.
+\tabularnewline\cline{1-3}
+
+\end{spectable}
+
+\subsection{Operation Completion}\label{sec:bos-extent-completion}
+
+Upon completion of the Extent operation, the Backend answers the extent of the walk.
+The answer of the Extent operation contains the counts of the walk.
+Figure~\ref{fig:bos-extent-answer} defines the answer of the Extent operation.
+
+\begin{spectable}{Extent \textendash{} Completion Fields}{|C{35.4bp}|D{411.08bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:bos-extent-answer}
+
+1 & \textbf{Records:} this field indicates the count of records the Reach operation opens.
+A value of 0 indicates the reach opens zero records.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Directives:} this field indicates the count of directives across all records of the reach.
+A value of 0 indicates the reach issues zero directives.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Widest:} this field indicates the largest count of directives of a single record.
+A caller sizing the scratch space of a single record reads this field.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Each field of the extent holds a 32-bit count.
+The caller relies on the extent and sizes every buffer of the Machine from the extent.
+A stop of the Extent operation hands a status value to the caller.
+Figure~\ref{fig:bos-extent-status} defines the Extent operation specific status values.
+Section~\ref{ch:error-reporting-and-recovery} defines every status value of Polytime.
+
+\begin{spectable}{Extent \textendash{} Operation Specific Status Values}{|L{100bp}|D{346.48bp}|}{\spechd{Status Value} & \spechd{Description}}\label{fig:bos-extent-status}
+
+Outside Supported Set & \textbf{Image Bytes Required:} the Backend reads image bytes, and the program holds zero image bytes.
+\tabularnewline\cline{1-2}
+
+Data Outside Layout & \textbf{Image Outside Layout:} the bytes of the program hold zero containers or zero executable sections.
+\tabularnewline\cline{1-2}
+
+Storage Full & \textbf{Ordinal Range Exceeded:} the program names more records than a record ordinal counts.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\section{Reach operation}\label{sec:bos-reach}
+
+The Reach operation requests the Backend to make the named part of a program runnable on a Machine.
+The Reach operation answers the count of records the operation opens.
+The program arrives translated by the Frontend and rewritten by the Plugin.
+The Plugin guards every place of the walk.
+
+A caller reaching record by record translates the program a single time.
+The caller then issues the Reach operation for each record the guest enters.
+A Backend of the upon-entry form and a Backend of the stepping form reach record by record.
+A Backend of the ahead-of-time form reaches the whole program at load.
+
+The Reach operation uses the Program field, the Reach field, the Plugin field, and the Machine field.
+Every other operation specific field stays reserved.
+
+\begin{spectable}{Reach \textendash{} Operation Fields}{|C{35.4bp}|D{411.08bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:bos-reach-fields}
+
+1 & \textbf{Program:} this field specifies the program the walk reads.
+Figure~\ref{fig:bos-spellings} defines the spellings of the program.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Reach:} this field specifies the part of the program to make runnable.
+Figure~\ref{fig:bos-extent-fields} defines the values of this field.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Plugin:} this field specifies the Plugin the walk consults at every place.
+\tabularnewline\cline{1-2}
+
+4 & \textbf{Machine:} this field specifies the Machine receiving the directives.
+A Backend of the stepping form reads the environment of this Machine alone.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsection{Reach requirements}\label{sec:bos-reach-requirements}
+
+Before the walk, the Runtime meets the Machine with the Require operation.
+A stop of the Require operation stops the Reach operation with the same status.
+Section~\ref{ch:runtime-operation-set} defines the Require operation.
+
+The Backend directs each opened record into the Machine of the Machine field.
+The Machine writes the bytes of each directive into the buffers of the caller.
+The caller sizes those buffers from the extent of the same reach before the walk.
+A Backend of the stepping form issues zero directives and steps through the environment of the Machine.
+
+Where the Backend keeps a placement, the Reach operation reads the placement of the Compile operation.
+A record placed on another Machine stays with that Machine.
+A call into such a record becomes a handshake with the owner of both Machines.
+Figure~\ref{fig:bos-reach-forms} defines the records each Backend opens.
+
+\begin{spectable}{Reach \textendash{} Records Opened by Each Backend}{|L{90bp}|D{172.84bp}|D{172.84bp}|}{\spechd{Backend} & \spechd{Loaded Reach} & \spechd{Entered Reach}}\label{fig:bos-reach-forms}
+
+Ahead-of-Time & Every record of the program. & Zero records, because the load opens every record.
+\tabularnewline\cline{1-3}
+
+Upon-Entry & Zero records, or the entry record under the Entry at Load setting. & The entered record alone.
+\tabularnewline\cline{1-3}
+
+Interpret & The count of record entries of the run from the entry record. & The count of record entries of the run from the entered record.
+\tabularnewline\cline{1-3}
+
+Pulley & Zero records. & Zero records.
+\tabularnewline\cline{1-3}
+
+Identity & Zero records. & Zero records.
+\tabularnewline\cline{1-3}
+
+\end{spectable}
+
+\subsection{Operation Completion}\label{sec:bos-reach-completion}
+
+Upon completion of the Reach operation, the Backend answers the count of opened records.
+Figure~\ref{fig:bos-reach-answer} defines the answer of the Reach operation.
+
+\begin{spectable}{Reach \textendash{} Completion Fields}{|C{35.4bp}|D{411.08bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:bos-reach-answer}
+
+1 & \textbf{Records Opened:} this field indicates the count of records the walk opens on the Machine.
+A value of 0 indicates the walk opens zero records.
+For a Backend of the stepping form, this field indicates the count of record entries of the run.
+The count includes the first entry.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+A guard stop at a place of the walk stops the Reach operation.
+The stop names the record, the program counter, the step, and the guard question.
+Section~\ref{ch:plugin-operation-set} defines the guard questions of a Plugin.
+Figure~\ref{fig:bos-reach-status} defines the Reach operation specific status values.
+
+\begin{spectable}{Reach \textendash{} Operation Specific Status Values}{|L{100bp}|D{346.48bp}|}{\spechd{Status Value} & \spechd{Description}}\label{fig:bos-reach-status}
+
+Outside Supported Set & \textbf{Image Bytes Required:} the Backend reads image bytes, and the program holds zero image bytes.
+\tabularnewline\cline{1-2}
+
+Data Outside Layout & \textbf{Image Outside Layout:} the bytes of the program hold zero containers or zero executable sections.
+\tabularnewline\cline{1-2}
+
+Data Outside Layout & \textbf{Zero Entry Records:} the loaded reach meets a program declaring zero entry records.
+\tabularnewline\cline{1-2}
+
+Resource Busy & \textbf{Concurrent Compilation:} a Compile operation settles the placement during the reach.
+\tabularnewline\cline{1-2}
+
+Data Outside Layout & \textbf{Zero Steps:} the run of a Backend of the stepping form takes zero steps.
+\tabularnewline\cline{1-2}
+
+Privilege Required & \textbf{Guard Stop:} a guard of the Plugin stops the walk at a place.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\section{Compile operation}\label{sec:bos-compile}
+
+The Compile operation requests the Backend to compile a whole program over a set of Machines.
+Each record serves as the unit of placement.
+The Backend asks the Placement a single time for each record.
+The Backend then directs the record into the Machine of the answer.
+A record the Placement leaves to the stepping form stays out of every Machine.
+The compilation goes on with the other records.
+Each body thus holds a place, and the Placement stays total.
+
+The Plugin arrives beside the Machines.
+An attribute a guard establishes for a record reaches the Placement as an established attribute.
+A place the guard stops ends the walk at that place.
+
+The Compile operation uses the Program field, the Plugin field, the Machine Set field, and the Placement field.
+Every other operation specific field stays reserved.
+
+\begin{spectable}{Compile \textendash{} Operation Fields}{|C{35.4bp}|D{411.08bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:bos-compile-fields}
+
+1 & \textbf{Program:} this field specifies the complete program the Backend compiles.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Plugin:} this field specifies the composed Plugin the Backend consults at every record and every place.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Machine Set:} this field specifies the Machines the compilation directs into.
+The caller lends the set with exclusive access for the full compilation.
+\tabularnewline\cline{1-2}
+
+4 & \textbf{Placement:} this field specifies the policy the Backend asks for each record.
+The Placement answers an index into the Machine set or the stepping form.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsection{Compile requirements}\label{sec:bos-compile-requirements}
+
+The Backend names the set of Machines it drives.
+The members of that set fix the Machines of the compilation.
+A misfit combination of Machines stops the build of the caller ahead of the run.
+The Backend also names the Placement, because the Placement answers an index into the same set.
+
+A Machine writing bytes per directive receives the writes of every record directed at the Machine.
+The caller thus lends the Machine set with exclusive access.
+Before the walk, every member of the Machine set meets the Require operation.
+
+The Backend asks the Placement for each record with the Machine of the calling record.
+A program begins on the default Machine, and the entry record leaves from that Machine.
+The Backend settles the place of every record before the Backend directs any record.
+A call becomes a local call where the called record stands on the same Machine.
+The call becomes a handshake where the called record stands on another Machine.
+A record placed on a Machine outside the set stands on the Machine of the Reach operation for that record.
+That Reach operation opens the record.
+
+\subsection{Operation Completion}\label{sec:bos-compile-completion}
+
+Upon completion of the Compile operation, the Backend answers the artifact of the form.
+The artifact of each Backend takes the shape of the form of that Backend.
+An ahead-of-time compilation answers an object.
+A compilation upon entry answers the place to enter.
+A stepping Backend answers the unit, because stepping writes zero bytes.
+Figure~\ref{fig:bos-compile-answer} defines the artifact of each Backend.
+
+\begin{spectable}{Compile \textendash{} Artifact of Each Backend}{|L{90bp}|D{356.48bp}|}{\spechd{Backend} & \spechd{Artifact}}\label{fig:bos-compile-answer}
+
+Ahead-of-Time & An object holding every compiled record, together with the laying of every record.
+Figure~\ref{fig:bos-aot-artifact} defines this artifact.
+\tabularnewline\cline{1-2}
+
+Upon-Entry & The entry record where a run begins, the symbols of the loaded image, and the loaded image.
+Figure~\ref{fig:bos-entry-artifact} defines this artifact.
+\tabularnewline\cline{1-2}
+
+Interpret & The unit, because stepping writes zero bytes.
+\tabularnewline\cline{1-2}
+
+Pulley & The unit, because stepping writes zero bytes.
+\tabularnewline\cline{1-2}
+
+Identity & The unit, because the identity Backend compiles zero records.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+A stop of the Compile operation hands a status value to the caller.
+Figure~\ref{fig:bos-compile-status} defines the Compile operation specific status values.
+
+\begin{spectable}{Compile \textendash{} Operation Specific Status Values}{|L{100bp}|D{346.48bp}|}{\spechd{Status Value} & \spechd{Description}}\label{fig:bos-compile-status}
+
+Data Outside Layout & \textbf{Machine Index Width:} the Placement names a Machine index beyond the width of the index field.
+\tabularnewline\cline{1-2}
+
+Data Outside Layout & \textbf{Call Outside Program:} a call reaches a record outside the records of the program.
+\tabularnewline\cline{1-2}
+
+Input Outside Range & \textbf{Machine Index Outside Set:} the Machine set holds zero Machines at an index of the Placement.
+\tabularnewline\cline{1-2}
+
+Storage Full & \textbf{Record Capacity Exceeded:} the program names more records than the capacity of the Backend.
+\tabularnewline\cline{1-2}
+
+Storage Full & \textbf{Object Range Exceeded:} the object outgrows the bytes the object addresses.
+\tabularnewline\cline{1-2}
+
+Resource Busy & \textbf{Concurrent Reach:} a Reach operation reads the placement during the compilation.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\section{Ahead-of-Time Form}\label{sec:bos-aot}
+
+This section describes the Backend operations of the ahead-of-time form.
+The Ahead-of-Time Backend defines the ahead-of-time form of the target.
+In the ahead-of-time form, every record of a program stands runnable before the guest enters a record.
+The ahead-of-time form follows the loaded record model of Section~\ref{sec:arch-loaded}.
+
+The ahead-of-time form belongs to the Ahead-of-Time Backend.
+The Ahead-of-Time Backend defines the ahead-of-time form the target of a Frontend takes.
+The Low Level Virtual Machine compiler lives in the Low Level Virtual Machine Frontend alone.
+The Ahead-of-Time Backend holds zero parts of that compiler.
+That Frontend carries PolyASM IR through that compiler all the way to the target.
+The target of that Frontend takes the ahead-of-time form.
+Native PolyASM IR compiles ahead of time through that Frontend.
+The performance of that code matches the performance of native code.
+
+Figure~\ref{fig:bos-aot-composition} shows a Runtime binding this Frontend and the Ahead-of-Time Backend.
+The central processor Machine stands as the target of that Runtime.
+The Frontend carries PolyASM IR through that compiler to the target of the central processor.
+The Frontend delivers that target in the ahead-of-time form the Backend defines.
+
+\begin{spectable}{Ahead-of-Time Form \textendash{} Composition for the Central Processor}{|L{70bp}|L{130bp}|D{235.68bp}|}{\spechd{Role} & \spechd{Member} & \spechd{Work in the Composition}}\label{fig:bos-aot-composition}
+
+Frontend & Low Level Virtual Machine Frontend & Carries PolyASM IR through that compiler to the target.
+\tabularnewline\cline{1-3}
+
+Backend & Ahead-of-Time Backend & Defines the ahead-of-time form the target takes.
+\tabularnewline\cline{1-3}
+
+Machine & Central processor Machine & Stands as the target of the central processor.
+\tabularnewline\cline{1-3}
+
+\end{spectable}
+
+On the neural processor Machine, the ahead-of-time form of a marked function takes the binary form of the device.
+Each part of a marked function compiles into a program element in the official form of the device.
+The program elements pack into the device binary of the device.
+The official serving of the vendor loads that device binary as the binary stands.
+
+\subsection{Ahead-of-Time Operations}\label{sec:bos-aot-operations}
+
+An image compiled ahead of time holds the upon-entry compilation of every record, taken together.
+The Ahead-of-Time Backend stands on the Upon-Entry Backend.
+The Ahead-of-Time Backend reaches the Upon-Entry Backend through the Backend role interface.
+The Ahead-of-Time Backend shapes the program a single time under the policy of the Upon-Entry Backend.
+The Ahead-of-Time Backend settles a placement over that shape.
+Each record then opens as the Upon-Entry Backend opens a record on first entry.
+
+Taking every record together earns the difference of the ahead-of-time form.
+A Backend of the upon-entry form reaches a called record after that record compiles.
+That Backend leaves a trampoline at every call place.
+In the ahead-of-time form, every called record stands in the image.
+A call naming a record of the image binds straight to that record, and the trampoline goes away.
+A call through the outgoing call interface keeps a trampoline.
+The ahead-of-time form and the upon-entry form share a single outgoing call interface.
+That interface keeps the names of the symbols of the interface.
+
+Figure~\ref{fig:bos-aot-answers} defines the answer of each Backend operation in the ahead-of-time form.
+
+\begin{spectable}{Ahead-of-Time Form \textendash{} Operation Answers}{|L{70bp}|D{376.48bp}|}{\spechd{Operation} & \spechd{Answer of the Ahead-of-Time Backend}}\label{fig:bos-aot-answers}
+
+Name & The name setting of Figure~\ref{fig:bos-aot-settings}.
+\tabularnewline\cline{1-2}
+
+Extent & For the loaded reach, the counts of every record over a single shape of the program.
+The Widest field holds the largest count over every record.
+For the entered reach, zero for every field.
+\tabularnewline\cline{1-2}
+
+Reach & For the loaded reach, every record opens on the default Machine before any entry.
+For the entered reach, zero records open, because the load opens every record.
+A caller entering a record after the reach finds the body of the record in place.
+\tabularnewline\cline{1-2}
+
+Compile & The Backend writes every record of the program, each on the Machine of the placement.
+The Backend settles the placement in call order from the entry record.
+A record left to the stepping form adds zero bytes, and the compilation goes on.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Upon completion of the Compile operation, the Ahead-of-Time Backend answers the artifact of Figure~\ref{fig:bos-aot-artifact}.
+
+\begin{spectable}{Ahead-of-Time Form \textendash{} Artifact}{|C{35.4bp}|D{411.08bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:bos-aot-artifact}
+
+1 & \textbf{Object:} this field holds the object of the compilation.
+Figure~\ref{fig:bos-aot-object} shows the format of the object.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Laying:} this field holds every record the Backend directs step by step.
+This field also holds the cause of each record the compilation keeps out of the image.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The object holds three parts in order.
+The index names every record a Machine takes whole.
+The call graph names every call place of the image.
+The bytes of those records follow the call graph.
+An object of the ahead-of-time form outlives the compiling Runtime.
+
+\def\bosdrawobject{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0,0) rectangle (468,85.61);
+  \filldraw[draw=white, line width=0.99bp, rounded corners=3.4bp, fill=specmidblue] (33.06,18.65) rectangle (162.29,62.99);
+  \filldraw[draw=white, line width=0.99bp, rounded corners=3.4bp, fill=specmidblue] (163.40,18.65) rectangle (292.63,62.99);
+  \filldraw[draw=white, line width=0.99bp, rounded corners=3.4bp, fill=specnavy] (293.74,18.65) rectangle (440.79,62.99);
+  \begin{scope}[nodes={inner sep=0pt, font=\specnarrowfont\fontsize{11.95bp}{14.3bp}\selectfont}]
+    \node[anchor=base, text=white] at (97.68,44.73) {Index};
+    \node[anchor=base, text=white] at (228.02,44.73) {Call Graph};
+    \node[anchor=base, text=white] at (367.27,44.73) {Record Bytes};
+  \end{scope}
+  \begin{scope}[nodes={anchor=base west, inner sep=0pt, font=\specnarrowfont\fontsize{11.21bp}{13.5bp}\selectfont}]
+    \node at (21.90,14.87) {Byte 0};
+    \node at (427.59,14.16) {(\textit{N}-1)};
+    \node at (168.29,89.12) {Object of Size N Bytes};
+  \end{scope}
+  \draw[line width=0.74bp] (33.29,71.86) -- (33.29,81.20);
+  \draw[line width=0.74bp] (443.02,71.63) -- (443.02,80.96);
+  \draw[line width=0.74bp] (33.06,76.29) -- (443.02,76.29);
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Ahead-of-Time Object Format\label{fig:bos-aot-object}}
+\bosdrawobject%
+\end{specdrawing}
+
+\subsection{Ahead-of-Time Settings}\label{sec:bos-aot-settings}
+
+The Ahead-of-Time Backend holds the settings of Figure~\ref{fig:bos-aot-settings} as fields of the implementation.
+The caller hands each setting as a value upon building the Backend.
+The default of each setting comes from the constant the setting names as the default.
+The command line structure of the caller reads the environment and the command line.
+The Backend reads the values of that structure alone.
+
+\begin{spectable}{Ahead-of-Time Form \textendash{} Settings}{|L{100bp}|D{346.48bp}|}{\spechd{Setting} & \spechd{Description}}\label{fig:bos-aot-settings}
+
+Name & The answer of the Name operation.
+\tabularnewline\cline{1-2}
+
+Record Capacity & The largest count of records an image carries.
+\tabularnewline\cline{1-2}
+
+Record Scratch & The bytes of scratch space for the compilation of a single record.
+\tabularnewline\cline{1-2}
+
+Code Alignment & The byte alignment of the compiled body of each record.
+\tabularnewline\cline{1-2}
+
+Direct Call Binding & The choice to bind each call naming a record of the image straight to that record.
+Clearing this setting to 0 leaves a trampoline at every call place, as the upon-entry form does.
+\tabularnewline\cline{1-2}
+
+Stop Policy & The scope the first stop of a walk ends.
+Figure~\ref{fig:bos-aot-stop} defines the values of this setting.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\begin{specvalues}{Ahead-of-Time Form \textendash{} Stop Policy Values}[Definition][100bp]\label{fig:bos-aot-stop}
+
+Per Record & The stopped record stays out of the image, and the first stop of the record names the cause.
+The compilation lays every other record.
+Each record walks first over a counter, and the counter spells zero instructions and admits every directive.
+The record then walks over a scratch Machine, where the caller lends a scratch Machine.
+The kept Machine receives the records walking to the end.
+\tabularnewline\cline{1-2}
+
+Whole Compilation & The first stop ends the compilation.
+The stop names the record, the program counter, the step spelled there, and the stop.
+\tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+\section{Upon-Entry Form}\label{sec:bos-entry}
+
+This section describes the Backend operations of the upon-entry form.
+The Upon-Entry Backend defines the upon-entry form of the target.
+In the upon-entry form, the Backend reaches a body when the guest first enters the body.
+The upon-entry form follows the entered record model of Section~\ref{sec:arch-entered}.
+
+At load, the Upon-Entry Backend opens zero records.
+For an entered record with zero bodies on every Machine, the Backend opens that record alone.
+Every other decision of the walk matches the decisions of every other compiling Backend.
+The Upon-Entry Backend exposes the implementation of the Backend role alone.
+The Ahead-of-Time Backend reaches the Upon-Entry Backend through the Backend role interface.
+
+A program takes a single shape for each call.
+Every record the call reaches walks over that shape.
+A call thus costs a single walk over the program in total.
+
+The Upon-Entry Backend settles the Machine of every record in the Compile operation and keeps the answer.
+Each Reach operation then reads that answer.
+The Machine a reach receives stands as the default Machine.
+The Backend opens a record placed on the default Machine.
+The Backend leaves a record placed on another Machine to that Machine.
+A call into such a record becomes the seam directive, a handshake with the owner of both Machines.
+
+A Frontend carrying PolyASM IR into the code of a Machine writes each part of that code as a target section.
+For such parts of a Machine of the set, the Compile operation loads the parts into the process.
+The load uses zero files and zero linker runs.
+The answer names every symbol of the image at the address of the symbol.
+
+Figure~\ref{fig:bos-entry-answers} defines the answer of each Backend operation in the upon-entry form.
+
+\begin{spectable}{Upon-Entry Form \textendash{} Operation Answers}{|L{70bp}|D{376.48bp}|}{\spechd{Operation} & \spechd{Answer of the Upon-Entry Backend}}\label{fig:bos-entry-answers}
+
+Name & The name setting of Figure~\ref{fig:bos-entry-settings}.
+\tabularnewline\cline{1-2}
+
+Extent & The counts of the walk of the Reach operation over a counter.
+The counter writes zero bytes and adds a count for each directive.
+\tabularnewline\cline{1-2}
+
+Reach & For the loaded reach, zero records, or the entry record under the Entry at Load setting.
+For the entered reach, the entered record alone, on the default Machine.
+\tabularnewline\cline{1-2}
+
+Compile & The Backend settles the placement of every record and opens what a load opens.
+The Backend answers the artifact of Figure~\ref{fig:bos-entry-artifact}.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\begin{spectable}{Upon-Entry Form \textendash{} Artifact}{|C{35.4bp}|D{411.08bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:bos-entry-artifact}
+
+1 & \textbf{Entry:} this field indicates the ordinal of the record where a run begins.
+A program declares an entry where the program holds an entry.
+A library of records entered from outside holds zero entries, and this field then holds zero ordinals.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Symbols:} this field indicates every symbol of the loaded image at the address of the symbol.
+A program of PolyASM IR alone answers zero symbols.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Image:} this field holds the loaded image.
+The caller enters a symbol at the address of the symbol during the hold of the image.
+A program of PolyASM IR alone answers zero images.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The Upon-Entry Backend holds the settings of Figure~\ref{fig:bos-entry-settings} as fields of the implementation.
+
+\begin{spectable}{Upon-Entry Form \textendash{} Settings}{|L{100bp}|D{346.48bp}|}{\spechd{Setting} & \spechd{Description}}\label{fig:bos-entry-settings}
+
+Name & The answer of the Name operation.
+\tabularnewline\cline{1-2}
+
+Entry at Load & The choice to open the entry record of the program at load.
+Opening the entry record costs a compilation ahead of the first entry and saves the first entry the wait.
+Every other record opens upon entry.
+The default clears this setting to 0.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\section{Stepping Form}\label{sec:bos-interpret}
+
+This section describes the Backend operations of the stepping form.
+The Interpret Backend defines the stepping form of the target.
+The Backend of the stepping form performs each body and compiles zero bodies.
+The Interpret Backend reads a step and performs the step.
+The Machine spells zero instructions for the run, and every target stays out of the run.
+
+The Interpret Backend steps through the environment of a Machine.
+The environment holds the memory a guest addresses, the registers of the guest, and the outgoing calls.
+The environment carries zero emission.
+The Interpret Backend thus issues zero directives.
+A caller sizing a Machine for the stepping form learns the Machine needs zero bytes of arena.
+
+The stepping form makes every Placement total.
+A record with zero spellings on every Machine runs as a program in the stepping form.
+The stepping form asks zero work of a target, and the Placement gives the stepping answer for any record.
+The environment of the run answers for the role a particular instruction requires.
+
+The Placement of the Interpret Backend decides the records the Backend steps.
+The Interpret Backend steps a record placed on the default Machine.
+The Interpret Backend steps a record the Placement leaves to the stepping form.
+A record placed on another Machine belongs to that Machine, and an entry into such a record stops the run.
+The identity Placement places every record on the default Machine.
+With the identity Placement, the Interpret Backend steps every record.
+
+The Interpret Backend drives zero Machines, and the Machine set holds zero Machines.
+The Interpret Backend lives on the environment alone, and every Machine stays outside the work.
+The Compile operation shapes the program a single time and settles the place of each record.
+The Backend keeps both for every reach.
+The Compile operation thus forms a preparation of the program.
+Every run reads the preparation, and zero runs write the preparation.
+A single Interpret Backend steps concurrent runs on separate threads.
+
+Figure~\ref{fig:bos-interpret-answers} defines the answer of each Backend operation in the stepping form.
+
+\begin{spectable}{Stepping Form \textendash{} Operation Answers}{|L{70bp}|D{376.48bp}|}{\spechd{Operation} & \spechd{Answer of the Interpret Backend}}\label{fig:bos-interpret-answers}
+
+Name & The name setting of Figure~\ref{fig:bos-interpret-settings}.
+\tabularnewline\cline{1-2}
+
+Extent & Zero for every field, because a run opens zero records and directs zero steps.
+\tabularnewline\cline{1-2}
+
+Reach & The Backend steps the part of the program the Reach field names, through the environment of the Machine alone.
+The Backend steps the preparation of the Compile operation as the preparation stands.
+The run shapes the program zero times.
+For a program with zero preparations, the Backend prepares the program from the image bytes.
+A run of zero steps stops the Reach operation.
+\tabularnewline\cline{1-2}
+
+Compile & The Backend prepares the program and settles the place of each record.
+A preparation during a run stops the Compile operation with the Resource Busy status value.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The Interpret Backend holds the settings of Figure~\ref{fig:bos-interpret-settings} as fields of the implementation.
+Every ceiling of a run belongs to a Plugin.
+Plugin guards hold the step count of a run and the depth of a call.
+
+\begin{spectable}{Stepping Form \textendash{} Settings}{|L{100bp}|D{346.48bp}|}{\spechd{Setting} & \spechd{Description}}\label{fig:bos-interpret-settings}
+
+Name & The answer of the Name operation.
+\tabularnewline\cline{1-2}
+
+Call Arguments & The count of registers an outgoing call receives.
+The PolyASM calling convention places integer arguments in the lowest registers.
+An outgoing call reads that count of registers and writes the answers back over the same registers.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\section{Pulley Form}\label{sec:bos-pulley}
+
+This section describes the Backend operations of the Pulley bytecode form.
+The Pulley Backend defines the Pulley bytecode form of the target.
+In the Pulley bytecode form, the target takes the form of Pulley bytecode, and an interpreter steps that bytecode.
+The Pulley Backend emits zero instructions of a Machine.
+The Pulley Backend thus names zero Machines and holds zero hardware dependencies.
+
+The Pulley Backend stays a member of Polytime as a Backend implementation.
+Every other component of Polytime serves a user.
+The Pulley Backend keeps a place in the Backend role at every count of users, zero included.
+
+The Pulley Backend shares the decision of admission with every compiling Backend.
+The Pulley Backend puts every question a guard answers to each body.
+The Pulley Backend stops each body a guard stops.
+The Machine set of the Pulley Backend holds zero Machines.
+The Placement of the Pulley Backend keeps every record where the record stands.
+
+Figure~\ref{fig:bos-pulley-answers} defines the answer of each Backend operation in the Pulley bytecode form.
+
+\begin{spectable}{Pulley Form \textendash{} Operation Answers}{|L{70bp}|D{376.48bp}|}{\spechd{Operation} & \spechd{Answer of the Pulley Backend}}\label{fig:bos-pulley-answers}
+
+Name & The name of the Pulley bytecode form.
+\tabularnewline\cline{1-2}
+
+Extent & Zero for every field, for every moment, every guard, and every Machine.
+\tabularnewline\cline{1-2}
+
+Reach & The Backend shapes the program and admits each body under the Plugin.
+The Backend answers zero opened records, and the Machine keeps every value on every path.
+A guard stop stops the Reach operation with the Privilege Required status value.
+\tabularnewline\cline{1-2}
+
+Compile & The Backend compiles zero records and answers the unit.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The Pulley Backend holds the settings of Figure~\ref{fig:bos-pulley-settings} as fields of the implementation.
+
+\begin{spectable}{Pulley Form \textendash{} Settings}{|L{100bp}|D{346.48bp}|}{\spechd{Setting} & \spechd{Description}}\label{fig:bos-pulley-settings}
+
+Stack Top & The offset in the linear memory of the guest where the stack pointer stands at the start of a run.
+The stack grows down from this offset.
+A caller leaving this setting clear puts the stack at the end of the linear memory.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\section{Identity Backend}\label{sec:bos-identity}
+
+This section describes the Backend operations of the identity Backend.
+The identity Backend reaches zero records.
+The identity Backend stands where a composition turns the Backend off.
+Every role over the identity Backend then composes with zero conditional builds.
+A single identity value serves as the identity Backend and as the program of zero records.
+The identity Plugin and the identity Placement take that value as well.
+
+The identity Backend answers each Backend operation as Figure~\ref{fig:bos-identity} defines.
+
+\begin{spectable}{Identity Backend \textendash{} Operation Answers}{|L{70bp}|D{376.48bp}|}{\spechd{Operation} & \spechd{Answer of the Identity Backend}}\label{fig:bos-identity}
+
+Name & The name of the identity form.
+A report printing the bound Backend shows the identity form by that name.
+\tabularnewline\cline{1-2}
+
+Extent & Zero for every field, because the identity Backend writes zero bytes.
+A caller sizing buffers from that answer reserves zero bytes.
+\tabularnewline\cline{1-2}
+
+Reach & Zero opened records.
+\tabularnewline\cline{1-2}
+
+Compile & The unit, after zero compiled records.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The Machine set of the identity Backend holds zero Machines.
+The Placement of the identity Backend keeps every record where the record stands.
+The Compile operation of the identity Backend completes with success.
+A Runtime with the identity Backend builds and walks the program.
+The stop of such a Runtime lands where the guest enters the program.
+The stop paths of the Runtime thus hold zero stops of the identity Backend.

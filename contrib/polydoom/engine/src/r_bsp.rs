@@ -63,7 +63,7 @@ impl Default for RBspState {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 pub struct ClipRange {
     pub first: i32,
     pub last: i32,
@@ -331,11 +331,7 @@ pub fn check_bbox(
     while r_bsp.solidsegs[start].last < sx2 {
         start += 1;
     }
-    if sx1 >= r_bsp.solidsegs[start].first && sx2 <= r_bsp.solidsegs[start].last
-    {
-        return false;
-    }
-    true
+    !(sx1 >= r_bsp.solidsegs[start].first && sx2 <= r_bsp.solidsegs[start].last)
 }
 pub fn r_subsector(state: &mut GameState, num: i32) {
     if num >= state.world.p_setup.numsubsectors {

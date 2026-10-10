@@ -21,8 +21,9 @@ crate-type = ["cdylib", "rlib"]
 
 [features]
 default = []
-std = ["wasm-direct-core/std"]
+std = ["dep:wasm-direct-fs", "wasm-direct-core/std"]
 unwind = ["wasm-direct-core/unwind"]
 
 [dependencies]
 wasm-direct-core = { workspace = true, features = ["alloc", "epipe", "macros"] }
+wasm-direct-fs = { workspace = true, optional = true, features = ["std"] }

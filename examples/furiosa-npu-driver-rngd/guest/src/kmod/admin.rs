@@ -1,36 +1,28 @@
 // SPDX-License-Identifier: GPL-2.0
 //! BAR0 management queue shared by sysfs and the management character node.
 //!
-//! The register layout and framing are derived from the installed RNGD
-//! 2026.3.1 source; see `REVERSE_ENGINEERING.md`. A slot is published only
-//! while its PCI BAR is mapped. The per-slot lock covers management commands
-//! and transfer lease acquisition. Removal withdraws the BAR, then waits for
-//! every channel lease before unmapping it.
+//! The register layout and framing come from the installed RNGD 2026.3.1
+//! source, as
+//! `contrib/polytime-machine-npu/docs/furiosa/rngd/DRIVER_INTERFACE.md` records
+//! them. A slot stands published while its PCI BAR is mapped. The per-slot lock
+//! covers management commands, and a transfer takes a reference on the
+//! published bridge beside that lock, so a DMA request proceeds while a
+//! management command waits on firmware, as the vendor's DMA path runs beside
+//! its admin queue. Removal withdraws the BAR, then waits for every reference
+//! before unmapping it.
 
 use core::ffi::c_void;
 use core::ptr;
-use core::sync::atomic::{fence, AtomicBool, AtomicPtr, AtomicU32, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, Ordering, fence};
 
+use crate::consts::admin::{
+    BUSY, COMPLETION_NS, COMPLETION_SPINS, CQ_HEAD, CQ_TAIL, CQE,
+    ELEMENT_MEMORY_BASE, FIRMWARE_RESERVATION, HBM_MIB_WORD, HW_ERROR, INVALID,
+    IO, MEMORY, NO_DEVICE, PAYLOAD, SQ_HEAD, SQ_TAIL, SQE, TIMEOUT, TIMEOUT_MS,
+    WORDS,
+};
 use kernel::bindings;
 use kernel::prelude::*;
-
-const MEMORY: usize = 0x0010_0000;
-const CONTROL: usize = 0x0010_0400;
-const CQ_TAIL: usize = MEMORY + 0x164;
-const CQ_HEAD: usize = MEMORY + 0x168;
-const SQE: usize = MEMORY + 0x16c;
-const CQE: usize = MEMORY + 0x1ec;
-const SQ_TAIL: usize = CONTROL;
-const SQ_HEAD: usize = CONTROL + 8;
-const HW_ERROR: usize = MEMORY + 0x3fc;
-const WORDS: u32 = 32;
-pub(crate) const PAYLOAD: usize = 29;
-const TIMEOUT_MS: usize = 1000;
-const NO_DEVICE: i32 = -19;
-const BUSY: i32 = -16;
-const INVALID: i32 = -22;
-const IO: i32 = -5;
-const TIMEOUT: i32 = -110;
 
 unsafe extern "C" {
     /// Exported Linux scheduler sleep; all callers run in process context.
@@ -38,12 +30,6 @@ unsafe extern "C" {
     fn usleep_range_state(min: usize, max: usize, state: u32);
     fn ktime_get_mono_fast_ns() -> u64;
 }
-
-/// Completion polls before the wait yields; firmware answers most commands
-/// within this span, so a command costs microseconds instead of a jiffy.
-const COMPLETION_SPINS: u32 = 256;
-/// Bound on one command's completion in monotonic time.
-const COMPLETION_NS: u64 = 5_000_000_000;
 
 struct Slot {
     bar: AtomicPtr<c_void>,
@@ -88,7 +74,7 @@ impl Drop for TransferUse<'_> {
     }
 }
 
-/// Serializes requests for one physical PLDA channel. Distinct channels can
+/// Serializes requests for one physical PLDA channel. Distinct channels
 /// progress together, matching the vendor's per-channel `xfer_lock`.
 struct ChannelGuard<'a>(&'a AtomicBool);
 
@@ -112,26 +98,45 @@ impl BridgeLease {
         unsafe { &*self.bridge }
     }
 
-    pub(crate) fn channel(&self) -> usize { self.channel }
+    pub(crate) fn channel(&self) -> usize {
+        self.channel
+    }
 }
 
-/// Admits an available DMA channel with one attempt at each short lock.
-pub(crate) fn try_bridge(chip: u32) -> Result<Option<BridgeLease>, i32> {
-    let slot = slot(chip)?;
-    if slot.lock.compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed).is_err() {
-        return Ok(None);
-    }
-    let _guard = Guard(slot);
-    let bridge = slot.bridge.load(Ordering::Acquire);
-    if bridge.is_null() || slot.bar.load(Ordering::Acquire).is_null() {
+/// Takes a transfer reference on the published bridge. The reference
+/// stands before the bridge is read, and `deactivate` withdraws the bridge
+/// before it reads the references, both in one sequentially consistent
+/// order: a transfer either reads the withdrawn bridge and leaves, or holds
+/// a reference that removal joins.
+fn admit(
+    slot: &Slot,
+) -> Result<(*mut crate::transfer::Bridge, TransferUse<'_>), i32> {
+    slot.transfers.fetch_add(1, Ordering::SeqCst);
+    let active = TransferUse(slot);
+    let bridge = slot.bridge.load(Ordering::SeqCst);
+    if bridge.is_null() || slot.bar.load(Ordering::SeqCst).is_null() {
         return Err(NO_DEVICE);
     }
-    if slot.faulted.load(Ordering::Acquire) { return Err(IO); }
+    if slot.faulted.load(Ordering::Acquire) {
+        return Err(IO);
+    }
+    Ok((bridge, active))
+}
+
+/// Admits an available DMA channel with one attempt at each channel lock.
+pub(crate) fn try_bridge(chip: u32) -> Result<Option<BridgeLease>, i32> {
+    let slot = slot(chip)?;
+    let (bridge, active) = admit(slot)?;
     for (channel, lock) in slot.channel_locks.iter().enumerate() {
-        if lock.compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed).is_ok() {
-            slot.transfers.fetch_add(1, Ordering::AcqRel);
+        if lock
+            .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .is_ok()
+        {
             return Ok(Some(BridgeLease {
-                bridge, channel, _channel: ChannelGuard(lock), _active: TransferUse(slot),
+                bridge,
+                channel,
+                _channel: ChannelGuard(lock),
+                _active: active,
             }));
         }
     }
@@ -146,7 +151,9 @@ pub(crate) fn try_bridge(chip: u32) -> Result<Option<BridgeLease>, i32> {
 /// `xfer_lock` waiter wakes at the unlock.
 pub(crate) fn lease_channel(chip: u32) -> Result<BridgeLease, i32> {
     loop {
-        if let Some(lease) = try_bridge(chip)? { return Ok(lease); }
+        if let Some(lease) = try_bridge(chip)? {
+            return Ok(lease);
+        }
         crate::transfer::poll_pause();
     }
 }
@@ -216,7 +223,7 @@ pub(crate) struct Reply {
     pub(crate) data: [u32; PAYLOAD],
 }
 
-/// Publishes BAR0 after validating the idle queue, matching vendor bring-up.
+/// Publishes BAR0 once the queue reads idle, matching vendor bring-up.
 ///
 /// # Safety
 ///
@@ -242,7 +249,7 @@ pub(crate) unsafe fn activate(
     if head != tail || head >= WORDS {
         return Err(BUSY);
     }
-    // Firmware may have left an old completion after a prior driver. The
+    // A prior driver leaves its last completion in firmware memory. The
     // vendor resets both CQ pointers before it accepts new commands.
     // SAFETY: the caller supplies the live BAR0 mapping.
     let cq_head = unsafe { read(bar, CQ_HEAD) };
@@ -266,16 +273,16 @@ pub(crate) fn deactivate(chip: u32) {
     if let Ok(slot) = slot(chip) {
         loop {
             if let Ok(_guard) = take(slot) {
-                slot.bar.store(ptr::null_mut(), Ordering::Release);
-                slot.bridge.store(ptr::null_mut(), Ordering::Release);
+                slot.bar.store(ptr::null_mut(), Ordering::SeqCst);
+                slot.bridge.store(ptr::null_mut(), Ordering::SeqCst);
                 slot.faulted.store(false, Ordering::Release);
                 break;
             }
         }
-        // A transfer acquired its reference while the slot lock was held.
-        // After publishing null above, no new reference can enter. Removal
-        // waits for every channel owner and queued waiter before unmapping.
-        while slot.transfers.load(Ordering::Acquire) != 0 {
+        // After the null publication above, every new reference reads the
+        // withdrawn bridge and leaves (`admit`). Removal waits for every
+        // channel owner and queued waiter before unmapping.
+        while slot.transfers.load(Ordering::SeqCst) != 0 {
             unsafe { msleep(1) };
         }
     }
@@ -288,29 +295,16 @@ pub(crate) fn with_bridge<T>(
     work: impl FnOnce(&crate::transfer::Bridge) -> Result<T, i32>,
 ) -> Result<T, i32> {
     let slot = slot(chip)?;
-    if channel >= slot.channel_locks.len() { return Err(INVALID); }
-    let (bridge, _active) = {
-        let _guard = match take(slot) {
-            Ok(guard) => guard,
-            Err(code) => {
-                pr_err!("admin: npu{chip} ch{channel} BAR lease admission returned {code}\n");
-                return Err(code);
-            }
-        };
-        let bridge = slot.bridge.load(Ordering::Acquire);
-        if bridge.is_null() || slot.bar.load(Ordering::Acquire).is_null() {
-            return Err(NO_DEVICE);
-        }
-        if slot.faulted.load(Ordering::Acquire) {
-            return Err(IO);
-        }
-        slot.transfers.fetch_add(1, Ordering::AcqRel);
-        (bridge, TransferUse(slot))
-    };
+    if channel >= slot.channel_locks.len() {
+        return Err(INVALID);
+    }
+    let (bridge, _active) = admit(slot)?;
     let _channel = match take_channel(slot, channel) {
         Ok(guard) => guard,
         Err(code) => {
-            pr_err!("admin: npu{chip} ch{channel} channel lease returned {code}\n");
+            pr_err!(
+                "admin: npu{chip} ch{channel} channel lease returned {code}\n"
+            );
             return Err(code);
         }
     };
@@ -346,38 +340,31 @@ pub(crate) fn function_elements(chip: u32) -> Result<u32, i32> {
     memory_word(chip, 4)
 }
 
-/// The DMA channels the function's configuration word assigns it, as a mask
-/// (`npu_fn_hw_config.dma_ch_bitmap`, word 2).
-pub(crate) fn function_channels(chip: u32) -> Result<u32, i32> {
-    memory_word(chip, 8)
-}
-
-/// The doorbell word the firmware publishes the card's HBM size in, in MiB:
-/// the word after the eight function data words (`INFO_HBM_SZ_MB_ADDR`).
-const HBM_MIB_WORD: usize = 0x40;
-
-/// HBM as the elements address it (`PE_HBM_ADDR_BASE`).
-const ELEMENT_MEMORY_BASE: u64 = 0xc0_0000_0000;
-
-/// The span the firmware keeps for itself at the bottom of HBM
-/// (`NPU_FW_SIZE`), which element addresses skip.
-const FIRMWARE_RESERVATION: u64 = 512 << 20;
-
 /// The device memory the elements address: its base and the bytes the
 /// firmware's own reservation leaves of the HBM size the card publishes.
 pub(crate) fn element_memory(chip: u32) -> Result<(u64, u64), i32> {
     let mib = u64::from(memory_word(chip, HBM_MIB_WORD)?);
-    let bytes = (mib << 20).checked_sub(FIRMWARE_RESERVATION).ok_or(NO_DEVICE)?;
+    let bytes = (mib << 20)
+        .checked_sub(FIRMWARE_RESERVATION)
+        .ok_or(NO_DEVICE)?;
     Ok((ELEMENT_MEMORY_BASE, bytes))
 }
 
 /// Sends one serialized admin command and reads its bounded completion.
-pub(crate) fn exchange(chip: u32, command: u16, payload: &[u32]) -> Result<Reply, i32> {
+pub(crate) fn exchange(
+    chip: u32,
+    command: u16,
+    payload: &[u32],
+) -> Result<Reply, i32> {
     exchange_raw(chip, u32::from(command), payload)
 }
 
 /// Sends the full four-byte command word supplied by the management ioctl.
-pub(crate) fn exchange_raw(chip: u32, raw: u32, payload: &[u32]) -> Result<Reply, i32> {
+pub(crate) fn exchange_raw(
+    chip: u32,
+    raw: u32,
+    payload: &[u32],
+) -> Result<Reply, i32> {
     if payload.len() > PAYLOAD {
         return Err(INVALID);
     }
@@ -393,10 +380,10 @@ pub(crate) fn exchange_raw(chip: u32, raw: u32, payload: &[u32]) -> Result<Reply
     // SAFETY: the lock keeps the mapping live and exclusive until completion.
     unsafe {
         // The reference admin gate uses its software dev_error counter
-        // (`npu_trace.h:npu_hw_is_err`), not this raw doorbell word. Probe
-        // rejects fatal PLL/HBM bits; power-sense bit 2 is diagnostic and
-        // leaves admin commands usable. `slot.faulted` above carries this
-        // implementation's unresolved queue errors.
+        // (`npu_trace.h:npu_hw_is_err`) in place of this raw doorbell word.
+        // Probe rejects fatal PLL/HBM bits; power-sense bit 2 is
+        // diagnostic and leaves admin commands usable. `slot.faulted`
+        // above carries this implementation's unresolved queue errors.
         let mut head = read(bar, SQ_HEAD);
         let mut tail = read(bar, SQ_TAIL);
         let mut cq_head = read(bar, CQ_HEAD);
@@ -412,7 +399,9 @@ pub(crate) fn exchange_raw(chip: u32, raw: u32, payload: &[u32]) -> Result<Reply
             cq_tail = read(bar, CQ_TAIL);
         }
         if head != tail || head >= WORDS || cq_head != cq_tail {
-            pr_err!("admin: npu{chip} command {raw:#x} occupied SQ={head}/{tail} CQ={cq_head}/{cq_tail}\n");
+            pr_err!(
+                "admin: npu{chip} command {raw:#x} occupied SQ={head}/{tail} CQ={cq_head}/{cq_tail}\n"
+            );
             return Err(BUSY);
         }
         write(bar, SQE, raw);
@@ -447,9 +436,15 @@ pub(crate) fn exchange_raw(chip: u32, raw: u32, payload: &[u32]) -> Result<Reply
                 if status != 0 {
                     return Err(i32::from(status));
                 }
-                return Ok(Reply { raw: answer_raw, count, data });
+                return Ok(Reply {
+                    raw: answer_raw,
+                    count,
+                    data,
+                });
             }
-            if ktime_get_mono_fast_ns() >= deadline { break; }
+            if ktime_get_mono_fast_ns() >= deadline {
+                break;
+            }
             if spins < COMPLETION_SPINS {
                 spins += 1;
                 core::hint::spin_loop();
@@ -464,7 +459,9 @@ pub(crate) fn exchange_raw(chip: u32, raw: u32, payload: &[u32]) -> Result<Reply
         let cq_tail = read(bar, CQ_TAIL);
         let hw_error = read(bar, HW_ERROR);
         slot.faulted.store(true, Ordering::Release);
-        pr_err!("admin: npu{chip} command {raw:#x} timeout; SQ head={sq_head} tail={sq_tail}, CQ head={cq_head} tail={cq_tail}, HW error={hw_error:#x}\n");
+        pr_err!(
+            "admin: npu{chip} command {raw:#x} timeout; SQ head={sq_head} tail={sq_tail}, CQ head={cq_head} tail={cq_tail}, HW error={hw_error:#x}\n"
+        );
     }
     Err(TIMEOUT)
 }

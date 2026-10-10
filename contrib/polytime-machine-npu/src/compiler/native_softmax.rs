@@ -26,37 +26,36 @@ use crate::compiler::{
 };
 use crate::consts::compiler::native_softmax::{
     BATCH, BATCH_TOKENS, BOUNDED, BOUNDS_OFFSET, CHUNK_ROWS, DC_CIVAC, DC_CVAC,
-    DC_IVAC, DESCRIPTOR_OFFSET, DESCRIPTORS, DMC, DMW, DS, DV, DZERO, E_FRAME,
-    E_GROUP, E_HEADS, E_KV, E_LEFT, E_LOCALS, E_MC, E_MW, E_N, E_OPS, E_P,
-    E_PES, E_POS, E_REGION, E_S, E_SHARE, E_SLOTS, E_TICKS, E_UNITS, E_W2,
-    E_WINDOW, ER_CHUNK, ER_PAIR, ER_VECTOR, ER_ZERO, FLOOR, FRAME, GROUP,
-    HEADS, IN_BYTES, IN_OFFSET, IN_STRIDE, KV, LANES_BYTES, LANES_OFFSET,
+    DC_IVAC, DESCRIPTOR_OFFSET, DMC, DMW, DS, DV, DZERO, E_FRAME, E_GROUP,
+    E_HEADS, E_KV, E_LEFT, E_LOCALS, E_MC, E_MW, E_N, E_OPS, E_P, E_PES, E_POS,
+    E_REGION, E_S, E_SHARE, E_SLOTS, E_TICKS, E_UNITS, E_W2, E_WINDOW,
+    ER_CHUNK, ER_PAIR, ER_VECTOR, ER_ZERO, FLOOR, FRAME, GROUP, HEADS,
+    IN_BYTES, IN_OFFSET, IN_STRIDE, KV, LANES_BYTES, LANES_OFFSET,
     LOCAL_WINDOW, LOCALS, M_PTR, MAIN_STEP, MAINS_OFFSET, MASK_BYTES,
     MASK_OFFSET, MASKS_BYTES, MASKS_OFFSET, MAX_POSITIONS, NEXT_T0, OPERANDS,
-    OUT_BYTES, OUT_OFFSET, OUT_STRIDE, P_BYTES, P_PTR, PHASE_TICKS,
-    PIECES_OFFSET, POSITIONS, ROWS, ROWS_LEFT, RUN, S_BYTES, S_PTR, SCALE,
-    SET_COUNT, SET_NB, SET_T0, SLICE_STRIDE, SLICE_WINDOW, T_OFFSET, TOKEN,
-    VECTOR, VECTOR_TOKENS, ZERO_OFFSET,
+    OUT_BYTES, OUT_OFFSET, OUT_STRIDE, P_BYTES, P_PTR, PHASE_TICKS, POSITIONS,
+    ROWS, ROWS_LEFT, RUN, S_BYTES, S_PTR, SCALE, SET_COUNT, SET_NB, SET_T0,
+    SLICE_STRIDE, SLICE_WINDOW, T_OFFSET, TOKEN, VECTOR, VECTOR_TOKENS,
+    ZERO_OFFSET,
 };
 pub(crate) use crate::consts::compiler::native_softmax::{
     DECODE_IMAGE_BYTES, DECODE_MAIN_STEP, DECODE_PIECES,
 };
-pub use crate::consts::compiler::native_softmax::{
-    DENSE_STACK_BYTES, STACK_BYTES, TOKEN_POSITIONS, TOKEN_SCORE_BYTES,
-    VECTOR_HEADS,
+pub(crate) use crate::consts::compiler::native_softmax::{
+    DENSE_STACK_BYTES, STACK_BYTES, VECTOR_HEADS,
 };
 
 /// Register-file slots of the leaf: seven integer slots and the FP32 scale.
 #[derive(Copy, Clone, Debug)]
 pub(crate) struct SoftmaxArguments {
-    pub scores: u32,
-    pub mask: u32,
-    pub probabilities: u32,
-    pub rows: u32,
-    pub heads: u32,
-    pub kv_heads: u32,
-    pub positions: u32,
-    pub scale: u32,
+    pub(crate) scores: u32,
+    pub(crate) mask: u32,
+    pub(crate) probabilities: u32,
+    pub(crate) rows: u32,
+    pub(crate) heads: u32,
+    pub(crate) kv_heads: u32,
+    pub(crate) positions: u32,
+    pub(crate) scale: u32,
 }
 
 /// Base address of the telemetry `{count, ticks}` pairs of a profiled
@@ -523,8 +522,8 @@ fn token(a: &mut RngdAssembler) -> Result<(), String> {
     a.sub_imm64(6, 6, 1)?;
     a.b(sum_one)?;
     a.bind(summed)?;
-    // Probabilities of positions 0..n8 into the KV block at X13; a sum not
-    // above zero leaves the block at +0.
+    // Probabilities of positions 0..n8 into the KV block at X13; a sum at or
+    // below zero leaves the block at +0.
     buffer(a, 7, T_OFFSET, None)?;
     a.mov_reg64(8, 13)?;
     a.mov_reg64(6, 10)?;
@@ -1883,12 +1882,12 @@ pub(crate) fn emit_softmax_rows_on(
     a.ret(30)?;
     if vector {
         // Main templates and the SRAM page table on 64-byte boundaries.
-        while a.word_count() % 16 != 0 {
+        while !a.word_count().is_multiple_of(16) {
             a.emit_word(0xd503_201f);
         }
         a.bind(vector_data)?;
         a.append_data_aligned(&vector_mains()?, 4)?;
-        while a.word_count() % 16 != 0 {
+        while !a.word_count().is_multiple_of(16) {
             a.emit_word(0);
         }
         a.bind(vector_page)?;
@@ -1903,7 +1902,7 @@ pub(crate) fn emit_softmax_rows_on(
 /// Leaf lowering of the masked row softmaxes `(scores, mask, probabilities,
 /// rows, heads, kv_heads, positions, scale)` of each marked closure, selected
 /// by structure.
-pub struct SoftmaxLeaves;
+pub(crate) struct SoftmaxLeaves;
 
 impl crate::compiler::descriptor::LeafLowering for SoftmaxLeaves {
     fn name(&self) -> &str {
@@ -1947,12 +1946,12 @@ impl crate::compiler::descriptor::LeafLowering for SoftmaxLeaves {
 /// source_stride, target_stride)`.
 #[derive(Copy, Clone, Debug)]
 pub(crate) struct TransposeArguments {
-    pub source: u32,
-    pub target: u32,
-    pub rows: u32,
-    pub columns: u32,
-    pub source_stride: u32,
-    pub target_stride: u32,
+    pub(crate) source: u32,
+    pub(crate) target: u32,
+    pub(crate) rows: u32,
+    pub(crate) columns: u32,
+    pub(crate) source_stride: u32,
+    pub(crate) target_stride: u32,
 }
 
 /// `target[c·target_stride + r] = source[r·source_stride + c]`. Operands in
@@ -2096,7 +2095,7 @@ pub(crate) fn emit_transpose_bf16(
 
 /// Leaf lowering of the strided BF16 transposes of each closure, selected by
 /// structure.
-pub struct TransposeLeaves;
+pub(crate) struct TransposeLeaves;
 
 impl crate::compiler::descriptor::LeafLowering for TransposeLeaves {
     fn name(&self) -> &str {
@@ -2182,7 +2181,7 @@ pub(crate) fn transfer_descriptor(
 
 /// X{dst} = the widest of 256, 128, 64 and 32 bytes that divides X{value}.
 /// Uses X{scratch}.
-pub fn fragment_of(
+pub(crate) fn fragment_of(
     a: &mut RngdAssembler,
     dst: u8,
     value: u8,
@@ -2239,7 +2238,7 @@ fn dense_region(
 /// BF16, rows, heads, kv heads, positions. The caller holds heads within
 /// VECTOR_HEADS, positions a multiple of 32 within 256, and every operand on
 /// 256-byte boundaries in HBM.
-pub fn emit_dense_probabilities() -> Result<NativeDeviceTask, String> {
+pub(crate) fn emit_dense_probabilities() -> Result<NativeDeviceTask, String> {
     use crate::compiler::isa::TucCommand as C;
     use crate::compiler::native_stream::{
         BRANCH_COUNT16, Pair, pair_main, pair_main_f32, pair_patch,

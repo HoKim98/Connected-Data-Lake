@@ -22,16 +22,15 @@ crate-type = ["cdylib", "rlib"]
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
 [features]
-default = ["std"]
+default = ["unwind"]
 std = ["byte-unit/std", "serde/std", "wasm-direct-core/std"]
 debug-counter = ["wasm-direct-core/debug-counter"]
-tracing = ["wasm-direct-core/tracing"]
-tracing-debug = ["tracing", "wasm-direct-core/tracing-debug"]
 unwind = ["wasm-direct-core/unwind"]
 
 [dependencies]
 wasm-direct-core = { workspace = true, features = [
     "builtins-epipe",
+    "builtins-pipe",
     "epipe-full",
     "epipe-parser",
     "macros",
@@ -39,3 +38,5 @@ wasm-direct-core = { workspace = true, features = [
 
 byte-unit = { workspace = true, features = ["byte"] }
 serde = { workspace = true, features = ["alloc", "derive"] }
+# The controller address, read once per instance.
+spin = { workspace = true, features = ["once"] }

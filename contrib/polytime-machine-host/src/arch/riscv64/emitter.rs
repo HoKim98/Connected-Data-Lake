@@ -39,7 +39,7 @@ use crate::{
 };
 
 /// Which file one elementary operand or answer word sits in.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 enum Seat {
     /// An integer guest register.
     Integer(::polyasm_format::register::Register),
@@ -47,7 +47,7 @@ enum Seat {
     Float(::polyasm_format::register::Register),
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 struct Opened {
     record: u32,
     code: usize,
@@ -319,7 +319,7 @@ impl Environment for Emission<'_> {
     fn enter(&mut self, record: u32) -> Result<u32> {
         bail!(
             Unsupported,
-            "record {record} is being emitted and cannot be entered"
+            "record {record} is being emitted, so entering it stops here"
         )
     }
 
@@ -327,7 +327,7 @@ impl Environment for Emission<'_> {
     fn call(&mut self, calling: Calling<'_>) -> Result<usize> {
         bail!(
             Unsupported,
-            "host operation {} is being emitted and cannot be called",
+            "host operation {} is being emitted, so calling it stops here",
             calling.ordinal
         )
     }
@@ -335,14 +335,14 @@ impl Environment for Emission<'_> {
 
 /// Answers every operator row through its operator host entry; expanded
 /// over `polyasm_format::operator_table`.
-macro_rules! host_operators {
+pub(crate) macro host_operators {
     ($($method:ident => $row:ident;)+) => {$(
         #[doc = concat!("Answers `", stringify!($row), "` through its operator host entry.")]
         #[inline]
         fn $method(&mut self, operands: &carried::$row<'_>) -> Result<()> {
             self.operator(Opcode::$row, operands.argument0.register)
         }
-    )+};
+    )+},
 }
 
 impl Emitter for Emission<'_> {
@@ -8222,10 +8222,7 @@ impl Emitter for Emission<'_> {
     ) -> Result<()> {
         let carried::PushFrameSave { extent, preserved } = *operands;
         if !saved::preservable(preserved) {
-            bail!(
-                InvalidInput,
-                "a frame names a register no body may preserve"
-            )
+            bail!(InvalidInput, "a frame names a register no body preserves")
         }
         self.assembler.addi(IntegerImmediate {
             destination: Register::Sp,
@@ -8313,7 +8310,7 @@ impl Emitter for Emission<'_> {
     ) -> Result<()> {
         let carried::PopFrameRestore { extent, preserved } = *operands;
         if !saved::preservable(preserved) {
-            bail!(InvalidInput, "a frame names a register no body may restore")
+            bail!(InvalidInput, "a frame names a register no body restores")
         }
         for extent in extent.as_slice() {
             self.assembler.load_guest(GuestLoad {
@@ -44084,7 +44081,7 @@ impl Emitter for Emission<'_> {
     ) -> Result<usize> {
         bail!(
             Unsupported,
-            "{:?} at {:?} is emitted directly and cannot be selected",
+            "{:?} at {:?} is emitted directly, outside selection",
             selecting.opcode.opcode(),
             self.pc
         )
@@ -44094,7 +44091,7 @@ impl Emitter for Emission<'_> {
     fn finish(&self, finishing: Finishing<'_, Self::Emit>) -> Result<usize> {
         bail!(
             Unsupported,
-            "{} selected emissions cannot be finished by a direct RV64GC writer",
+            "{} selected emissions reach a direct RV64GC writer, which finishes none",
             finishing.emits.len()
         )
     }

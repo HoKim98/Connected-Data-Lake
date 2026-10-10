@@ -26,8 +26,8 @@
 //!                      | attribute count (24-31)
 //! words 1.. operand i  sixteen words:
 //!   +0       address   guest byte address of element (0, .., 0)
-//!   +1       encoding  code (bits 0-7) | scale slot + 1 (8-15, 0: none)
-//!                      | rounding (16-19) | zero slot + 1 (24-31, 0: none)
+//!   +1       encoding  code (bits 0-7) | scale slot + 1 (8-15, 0: absent)
+//!                      | rounding (16-19) | zero slot + 1 (24-31, 0: absent)
 //!   +2       rank      0..=6 (0: one scalar at the address)
 //!   +3..+8   extents   outermost first, unused 1
 //!   +9..+14  strides   signed, in elements of the encoding, 0 broadcasts
@@ -407,8 +407,8 @@ impl Head {
             | u64::from(self.attributes) << 24
     }
 
-    /// Reads the head out of its word, and nothing for a word whose counts
-    /// leave the descriptor bounds.
+    /// Reads the head out of its word, and an absent head for a word whose
+    /// counts leave the descriptor bounds.
     #[inline]
     #[must_use]
     pub const fn from_word(word: u64) -> Option<Self> {
@@ -460,8 +460,8 @@ pub struct Operand {
 }
 
 impl Operand {
-    /// Reads one operand record, and nothing for a record whose encoding,
-    /// rank or role names nothing.
+    /// Reads one operand record, and an absent record for a record whose
+    /// encoding, rank or role lies outside its table.
     #[must_use]
     pub fn read(words: &[u64]) -> Option<Self> {
         let words = words.get(..OPERAND_WORDS)?;
@@ -514,7 +514,7 @@ impl Operand {
     }
 
     /// Answers the lowest and the highest element offset the operand names,
-    /// and nothing for an operand of no elements.
+    /// and an absent answer for an operand of zero elements.
     #[must_use]
     pub fn span(&self) -> Option<(i64, i64)> {
         let mut low = 0_i64;
@@ -536,8 +536,8 @@ impl Operand {
     }
 
     /// Answers the guest bytes the operand names, as the address of the
-    /// first and the count, and nothing for an operand of no elements or one
-    /// whose span leaves the address space.
+    /// first and the count, and an absent answer for an operand of zero
+    /// elements or one whose span leaves the address space.
     #[must_use]
     pub fn run(&self) -> Option<(u64, u64)> {
         let (low, high) = self.span()?;
@@ -574,8 +574,8 @@ pub struct Descriptor {
 }
 
 impl Descriptor {
-    /// Reads a descriptor out of its words, and nothing for words that
-    /// leave the layout.
+    /// Reads a descriptor out of its words, and an absent descriptor for words
+    /// that leave the layout.
     #[must_use]
     pub fn read(words: &[u64]) -> Option<Self> {
         let head = Head::from_word(*words.first()?)?;
@@ -664,8 +664,8 @@ pub fn runs(
 /// registry row, its [`layout`] and its intrinsic in
 /// `core::polyasm::intrinsics`. The callback is a macro path, written as its
 /// tokens.
-#[macro_export]
-macro_rules! operator_table {
+#[rustc_macro_transparency = "semiopaque"]
+pub macro operator_table {
     ($($callback:tt)+) => {
         $($callback)+! {
             emit_Gemm => Gemm;
@@ -691,50 +691,50 @@ macro_rules! operator_table {
             emit_Quantize => Quantize;
             emit_Compact => Compact;
         }
-    };
+    },
 }
 
 /// Expands to the pattern that matches every operator row.
 ///
-/// A pattern and not a function, so a reader that matches the call rows by
+/// A pattern rather than a function, so a reader that matches the call rows by
 /// name adds the operator rows in the same arm: every operator row executes
 /// what `Call1` executes.
-#[macro_export]
-macro_rules! operator_rows {
+#[rustc_macro_transparency = "semiopaque"]
+pub macro operator_rows {
     () => {
-        $crate::operator_table!($crate::__operator_row_pattern)
-    };
+        $crate::operator_table!($crate::operator::__operator_row_pattern)
+    },
 }
 
 /// The pattern [`crate::operator_rows!`] expands to, over
 /// [`crate::operator_table!`].
 #[doc(hidden)]
-#[macro_export]
-macro_rules! __operator_row_pattern {
+#[rustc_macro_transparency = "semiopaque"]
+pub macro __operator_row_pattern {
     ($($method:ident => $row:ident;)+) => {
         $($crate::executable::Opcode::$row)|+
-    };
+    },
 }
 
 /// Expands to the pattern that matches every carried operator row.
 ///
 /// The [`crate::operands::OpCode`] twin of [`crate::operator_rows!`], for a
 /// reader that matches whole instructions.
-#[macro_export]
-macro_rules! operator_codes {
+#[rustc_macro_transparency = "semiopaque"]
+pub macro operator_codes {
     () => {
-        $crate::operator_table!($crate::__operator_code_pattern)
-    };
+        $crate::operator_table!($crate::operator::__operator_code_pattern)
+    },
 }
 
 /// The pattern [`crate::operator_codes!`] expands to, over
 /// [`crate::operator_table!`].
 #[doc(hidden)]
-#[macro_export]
-macro_rules! __operator_code_pattern {
+#[rustc_macro_transparency = "semiopaque"]
+pub macro __operator_code_pattern {
     ($($method:ident => $row:ident;)+) => {
         $($crate::operands::OpCode::$row(_))|+
-    };
+    },
 }
 
 /// Answers whether one row is an operator row.
@@ -778,9 +778,9 @@ pub const fn layout(opcode: Opcode) -> Option<(u8, u8)> {
 }
 
 /// Answers the call one operator row executes: `Call1` over the row's
-/// descriptor register and record. Nothing for every other row.
+/// descriptor register and record. An absent call for every other row.
 ///
-/// A machine with no engines for an operator reads the row through this and
+/// A machine with zero engines for an operator reads the row through this and
 /// answers the call; a reader that walks calls by row reads the operator rows
 /// as the calls they are.
 #[must_use]
@@ -788,13 +788,14 @@ pub fn call(
     opcode: &crate::operands::OpCode<'_>,
 ) -> Option<crate::operands::Call1> {
     use crate::operands::OpCode;
-    macro_rules! split {
+    #[rustc_macro_transparency = "semiopaque"]
+    macro split {
         ($($method:ident => $row:ident;)+) => {
             match *opcode {
                 $(OpCode::$row(row) => (row.argument0, row.record),)+
                 _ => return None,
             }
-        };
+        },
     }
     let (argument0, record) = crate::operator_table!(split);
     Some(crate::operands::Call1 { argument0, record })
@@ -814,7 +815,7 @@ pub fn as_call<'a>(
 
 /// Answers the operator row `row` carrying one descriptor register and one
 /// record, the instruction a producer emits where its source calls the
-/// row's kernel entry. Nothing for every other row.
+/// row's kernel entry. An absent row for every other row.
 #[must_use]
 pub fn carried(
     row: Opcode,
@@ -822,13 +823,14 @@ pub fn carried(
     record: u32,
 ) -> Option<crate::operands::OpCode<'static>> {
     use crate::operands::{self as rows, OpCode};
-    macro_rules! carry {
+    #[rustc_macro_transparency = "semiopaque"]
+    macro carry {
         ($($method:ident => $held:ident;)+) => {
             match row {
                 $(Opcode::$held => OpCode::$held(rows::$held { argument0, record }),)+
                 _ => return None,
             }
-        };
+        },
     }
     Some(crate::operator_table!(carry))
 }

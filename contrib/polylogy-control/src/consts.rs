@@ -83,6 +83,21 @@ pub(crate) mod vfio {
     pub const DRIVER: &str = "vfio-pci";
 }
 
+pub(crate) mod vm {
+    /// The `meminfo` field of a host node's free memory, in KiB.
+    pub(crate) const FREE_FIELD: &str = "MemFree:";
+
+    /// The `meminfo` field of a host node's page cache, in KiB: memory the
+    /// kernel reclaims for a new allocation.
+    pub(crate) const CACHE_FIELD: &str = "FilePages:";
+
+    /// The unit suffix of a `meminfo` field.
+    pub(crate) const FIELD_UNIT: &str = "kB";
+
+    /// KiB per MiB.
+    pub(crate) const KIB_PER_MIB: u64 = 1024;
+}
+
 #[cfg(feature = "works")]
 pub(crate) mod works {
     /// Bytes one read of standard input asks for.

@@ -1,22 +1,19 @@
-//! The query streams the online placement replays.
+//! The query streams.
 //!
-//! Query `q` of a stream first commits one delta and then reads the join
-//! under `left.value >= minimum`. The delta rewrites left rows from row
+//! Query `q` of a stream commits sequence `q + 1` and then reads the join
+//! under `left.value >= minimum`. Its delta rewrites left rows from row
 //! `q * changed` on: row `id` keys on `id % keys`, NULL where `id + q` is a
 //! multiple of 31, with value `(id + q) % 1000`. [`Scenario`] names how the
 //! minimum moves and how many rows each delta rewrites; the generated left
 //! values span `0..1000`, so a minimum of 900 selects one row in ten.
 
 use alloc::vec::Vec;
-use core::{fmt, str::FromStr};
+use core::fmt;
 
-use ::serde::{Deserialize, Serialize};
-use ::wasm_direct_core::{
-    error::{Error, bail},
-    result::Result,
-};
-use ::wasm_direct_example_placement_cost_guest::{
-    engine::{Change, Delta, Header, Row, Side},
+use serde::{Deserialize, Serialize};
+use wasm_direct_core::{error::bail, result::Result};
+use wasm_direct_example_placement_cost_guest::{
+    engine::{Change, Delta, Row, Side},
     workload::Dimensions,
 };
 
@@ -26,7 +23,7 @@ use crate::consts::scenario::{
     VALUE_MODULUS,
 };
 
-/// How the predicate moves and how much each delta rewrites.
+/// How the minimum moves and how much each delta rewrites.
 #[derive(
     Copy,
     Clone,
@@ -36,11 +33,10 @@ use crate::consts::scenario::{
     Eq,
     PartialOrd,
     Ord,
-    Hash,
     Serialize,
     Deserialize,
 )]
-#[serde(rename_all = "kebab-case")]
+#[serde(rename_all = "snake_case")]
 pub enum Scenario {
     /// Every query reads the selective minimum; each delta rewrites one row.
     #[default]
@@ -57,7 +53,7 @@ pub enum Scenario {
 }
 
 impl Scenario {
-    /// Every scenario, in the default order.
+    /// Every scenario, in replay order.
     pub const ALL: [Self; 5] = [
         Self::Sparse,
         Self::Dense,
@@ -67,7 +63,6 @@ impl Scenario {
     ];
 
     /// Answers the name this scenario is spelled as.
-    #[inline]
     pub const fn name(self) -> &'static str {
         match self {
             Self::Sparse => "sparse",
@@ -79,7 +74,6 @@ impl Scenario {
     }
 
     /// Answers the minimum query `query` reads.
-    #[inline]
     pub const fn minimum(self, query: u64) -> i64 {
         match self {
             Self::Sparse | Self::Churn => SELECTIVE_MINIMUM,
@@ -100,7 +94,6 @@ impl Scenario {
     }
 
     /// Answers the left rows one delta rewrites over `left` left rows.
-    #[inline]
     pub const fn changed(self, left: u64) -> u64 {
         match self {
             Self::Churn => {
@@ -111,17 +104,12 @@ impl Scenario {
         }
     }
 
-    /// Answers the delta committed before query `query`, after `header`,
-    /// over relations of `dimensions`.
-    pub fn delta(
-        self,
-        header: &Header,
-        dimensions: &Dimensions,
-        query: u64,
-    ) -> Result<Delta> {
+    /// Answers the delta query `query` commits over relations of
+    /// `dimensions`.
+    pub fn delta(self, dimensions: &Dimensions, query: u64) -> Result<Delta> {
         let Dimensions { left, keys, .. } = *dimensions;
         if left == 0 || keys == 0 {
-            bail!(InvalidInput, "a stream rewrites rows over keys")
+            bail!(InvalidInput, "a stream rewrites left rows over keys")
         }
         let changed = self.changed(left);
         let first = query.saturating_mul(changed);
@@ -141,32 +129,15 @@ impl Scenario {
             })
             .collect::<Vec<_>>();
         Ok(Delta {
-            header: header.next(self.minimum(query)),
+            sequence: query.saturating_add(1),
+            minimum: self.minimum(query),
             changes,
         })
     }
 }
 
 impl fmt::Display for Scenario {
-    #[inline]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.name())
-    }
-}
-
-impl FromStr for Scenario {
-    type Err = Error;
-
-    fn from_str(name: &str) -> Result<Self> {
-        match Self::ALL
-            .into_iter()
-            .find(|scenario| scenario.name() == name)
-        {
-            Some(scenario) => Ok(scenario),
-            None => bail!(
-                InvalidInput,
-                "scenario {name:?}: sparse, dense, alternating, burst, churn"
-            ),
-        }
     }
 }

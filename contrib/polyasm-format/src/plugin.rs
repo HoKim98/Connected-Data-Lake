@@ -1,25 +1,25 @@
 //! Which plugin a guard is.
 //!
-//! A guard names itself so a stop can say which guard stopped, and a machine
+//! A guard names itself so a stop says which guard stopped, and a machine
 //! names the plugins its emission stands on so a chain missing one stops
 //! where it is assembled. Both questions take the same answer, and it lives
 //! here because `polyasm-format` is where the names this bytecode's tooling
 //! agrees on are declared.
 //!
-//! It is an enum and never a string, so every plugin a machine asks for is a
+//! It is an enum rather than a string, so every plugin a machine asks for is a
 //! name the compiler checks.
 
 /// A guard, by the role it fills.
 ///
-/// One variant per role and none per crate, because a machine requires a
+/// One variant per role and zero per crate, because a machine requires a
 /// question answered and stays indifferent to which code answers it. Two
 /// implementations of bounds checking are the same requirement.
 ///
 /// `#[repr(u8)]` because a role travels beside bytecode, and the three
 /// conversions come from `num_enum` rather than from a `match` written here:
 /// [`Into`] leaves the enum, [`TryFrom`] enters it and answers the byte that
-/// names no role, and `unsafe_from_unchecked` enters it where the caller
-/// proves the byte comes from this type. A `match` written by hand
+/// lies outside the roles, and `unsafe_from_unchecked` enters it where the
+/// caller proves the byte comes from this type. A `match` written by hand
 /// beside the numbers is a second answer that drifts from the first.
 #[derive(
     Copy,
@@ -51,7 +51,7 @@ pub enum Role {
     /// Establishes that every loop in a body ends.
     Loops,
 
-    /// The identity: the link a chain has when it is assembled from nothing.
+    /// The identity: the link a chain has when it is assembled from zero links.
     ///
     /// Named, so a chain that prints its links shows the
     /// identity instead of showing a gap, and so a name stays total.

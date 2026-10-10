@@ -153,3 +153,15 @@ pub const SCRATCH: usize = 24;
 /// Seven: a range names three registers and a four-byte length, and every
 /// other packet schema spells fewer.
 pub const PACKET_ROW_BYTES: usize = 7;
+
+/// The integer registers of the machine [`crate::PolyasmMachine`] holds
+/// by default.
+pub(crate) const OFFER_REGISTERS: usize = 32;
+
+/// The code bytes of the machine [`crate::PolyasmMachine`] holds by
+/// default.
+pub(crate) const OFFER_CODE: usize = 4096;
+
+/// The steps one record of the machine [`crate::PolyasmMachine`] holds by
+/// default.
+pub(crate) const OFFER_STEPS: usize = 256;

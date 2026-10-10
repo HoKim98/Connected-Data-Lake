@@ -1,4 +1,6 @@
-//! The machine this host itself is.
+//! The machine this host itself is. A machine is the target: this crate is
+//! the x86-64, aarch64 and riscv64 host target, and its Machine impl is the
+//! target a frontend carries PolyASM IR to, in the form a backend defines.
 //!
 //! Every hardware dependency lives in a `polytime-machine-*` crate and is
 //! reached through [`::polytime_core::machine::Machine`], so the layers above
@@ -36,7 +38,9 @@
 
 #![feature(const_convert)]
 #![feature(const_trait_impl)]
+#![feature(decl_macro)]
 #![feature(macro_attr)]
+#![feature(macro_metavar_expr_concat)]
 #![feature(thread_local)]
 #![no_std]
 
@@ -102,6 +106,10 @@ cfg_select! {
 
 pub use self::{
     file::Region,
+    library::{
+        elementary_symbol_prefix, host_call_symbol_prefix,
+        linear_memory_base_symbol, operator_symbol_prefix,
+    },
     native::{
         NativeDataBindings, NativeEntryStub, NativeIndirectStub,
         NativeMachineInput, NativeMachineOutput, NativeManifestLengthStub,

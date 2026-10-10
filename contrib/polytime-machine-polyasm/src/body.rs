@@ -42,11 +42,10 @@ use ::polyasm_format::{
     access::GuardedRegisters,
     executable::{
         InstructionRecord, InstructionStream, Opcode, OperandLayout,
-        OperandSite, PACKED_REGISTER_BITS, PACKED_SHIFT_AMOUNT_MASK,
-        Relocation, RelocationKind, RelocationTarget,
+        OperandSite, Relocation, RelocationKind, RelocationTarget,
     },
     ir::Request,
-    register::Register,
+    register::{Register, packed_amount, packed_registers},
     saved::{FrameSave, carried},
     written::{Written, written},
 };
@@ -67,7 +66,7 @@ use crate::{
         REGISTER_LIMIT, SCRATCH,
     },
     emit::PolyasmMachine,
-    select::{Selected, operand_bytes},
+    select::{Selected, guarded_word, operand_bytes},
 };
 
 /// One emitted instruction whose branch target is still a label.
@@ -178,7 +177,7 @@ pub struct PacketRow {
     /// The register the row answers in.
     pub answer: Register,
     /// The bits of the displacement an absolute load carries, or the length
-    /// a range tests.
+    /// a range checks.
     pub constant: Option<u32>,
     /// The packet context register, or the window start a range reads.
     pub context: Register,
@@ -395,16 +394,10 @@ impl Body {
     #[inline]
     fn target_label(&mut self, target: u32) -> Result<usize> {
         let label = usize::try_from(target).map_err(|_| {
-            error!(
-                InvalidInput,
-                "a target does not fit this body's label table"
-            )
+            error!(InvalidInput, "a target outgrew this body's label table")
         })?;
         let length = label.checked_add(1).ok_or_else(|| {
-            error!(
-                InvalidInput,
-                "a target does not fit this body's label table"
-            )
+            error!(InvalidInput, "a target outgrew this body's label table")
         })?;
         if self.labels.len() < length {
             self.labels.resize(length, None);
@@ -511,7 +504,7 @@ impl Body {
         if pending.operands.len() != written.len() {
             bail!(
                 InvalidInput,
-                "the row at {at} carries {} operand bytes and not one word",
+                "the row at {at} carries {} operand bytes in place of one word",
                 pending.operands.len()
             );
         }
@@ -584,7 +577,10 @@ impl Body {
                     .checked_sub(i64::from(origin))
                     .and_then(|delta| i32::try_from(delta).ok())
                 else {
-                    bail!(InvalidInput, "branch displacement does not fit");
+                    bail!(
+                        InvalidInput,
+                        "branch displacement outgrew its field"
+                    );
                 };
                 let Some(slot) = at
                     .checked_add(DISPLACEMENT_BYTES)
@@ -611,7 +607,7 @@ impl Body {
             });
         }
         let stream = match InstructionStream::try_encoded(&records) {
-            Err(error) => bail!(InvalidData, "stream does not frame: {error}"),
+            Err(error) => bail!(InvalidData, "stream framing stops: {error}"),
             Ok(stream) => stream,
         };
         let mut relocations = Vec::with_capacity(self.sites.len());
@@ -681,7 +677,7 @@ impl Environment for Body {
     fn enter(&mut self, _record: u32) -> Result<u32> {
         bail!(
             Unsupported,
-            "this body emits PolyASM bytecode and never steps it"
+            "this body emits PolyASM bytecode and leaves stepping to an interpreter"
         )
     }
 
@@ -698,7 +694,8 @@ impl Environment for Body {
 /// register and the record, under the row's own tag, so the image this
 /// machine writes keeps every operator row a machine downstream answers.
 /// Expanded over `polyasm_format::operator_table`.
-macro_rules! operator_rows {
+#[rustc_macro_transparency = "semiopaque"]
+pub(crate) macro operator_rows {
     ($($method:ident => $row:ident;)+) => {
         $(
             #[inline]
@@ -731,7 +728,7 @@ macro_rules! operator_rows {
             }
 
         )+
-    };
+    },
 }
 
 impl Emitter for Body {
@@ -2163,12 +2160,11 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::Xadd32<'_>,
     ) -> Result<()> {
-        let into = u16::from(row.into.register.number());
-        let lhs = u16::from(row.lhs.register.number());
-        let rhs = u16::from(row.rhs.register.number());
-        let packed = into
-            | (lhs << PACKED_REGISTER_BITS)
-            | (rhs << (PACKED_REGISTER_BITS * 2));
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.queue(Opcode::Xadd32, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
@@ -2310,12 +2306,11 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::Xadd64<'_>,
     ) -> Result<()> {
-        let into = u16::from(row.into.register.number());
-        let lhs = u16::from(row.lhs.register.number());
-        let rhs = u16::from(row.rhs.register.number());
-        let packed = into
-            | (lhs << PACKED_REGISTER_BITS)
-            | (rhs << (PACKED_REGISTER_BITS * 2));
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.queue(Opcode::Xadd64, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
@@ -2397,12 +2392,11 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::Xsub32<'_>,
     ) -> Result<()> {
-        let into = u16::from(row.into.register.number());
-        let lhs = u16::from(row.lhs.register.number());
-        let rhs = u16::from(row.rhs.register.number());
-        let packed = into
-            | (lhs << PACKED_REGISTER_BITS)
-            | (rhs << (PACKED_REGISTER_BITS * 2));
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.queue(Opcode::Xsub32, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
@@ -2446,12 +2440,11 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::Xsub64<'_>,
     ) -> Result<()> {
-        let into = u16::from(row.into.register.number());
-        let lhs = u16::from(row.lhs.register.number());
-        let rhs = u16::from(row.rhs.register.number());
-        let packed = into
-            | (lhs << PACKED_REGISTER_BITS)
-            | (rhs << (PACKED_REGISTER_BITS * 2));
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.queue(Opcode::Xsub64, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
@@ -2495,12 +2488,11 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::XMul32<'_>,
     ) -> Result<()> {
-        let into = u16::from(row.into.register.number());
-        let lhs = u16::from(row.lhs.register.number());
-        let rhs = u16::from(row.rhs.register.number());
-        let packed = into
-            | (lhs << PACKED_REGISTER_BITS)
-            | (rhs << (PACKED_REGISTER_BITS * 2));
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.queue(Opcode::XMul32, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
@@ -2544,12 +2536,11 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::XMul64<'_>,
     ) -> Result<()> {
-        let into = u16::from(row.into.register.number());
-        let lhs = u16::from(row.lhs.register.number());
-        let rhs = u16::from(row.rhs.register.number());
-        let packed = into
-            | (lhs << PACKED_REGISTER_BITS)
-            | (rhs << (PACKED_REGISTER_BITS * 2));
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.queue(Opcode::XMul64, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
@@ -2677,12 +2668,11 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::Xrotl32<'_>,
     ) -> Result<()> {
-        let into = u16::from(row.into.register.number());
-        let lhs = u16::from(row.lhs.register.number());
-        let rhs = u16::from(row.rhs.register.number());
-        let packed = into
-            | (lhs << PACKED_REGISTER_BITS)
-            | (rhs << (PACKED_REGISTER_BITS * 2));
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.queue(Opcode::Xrotl32, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
@@ -2692,12 +2682,11 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::Xrotl64<'_>,
     ) -> Result<()> {
-        let into = u16::from(row.into.register.number());
-        let lhs = u16::from(row.lhs.register.number());
-        let rhs = u16::from(row.rhs.register.number());
-        let packed = into
-            | (lhs << PACKED_REGISTER_BITS)
-            | (rhs << (PACKED_REGISTER_BITS * 2));
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.queue(Opcode::Xrotl64, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
@@ -2707,12 +2696,11 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::Xrotr32<'_>,
     ) -> Result<()> {
-        let into = u16::from(row.into.register.number());
-        let lhs = u16::from(row.lhs.register.number());
-        let rhs = u16::from(row.rhs.register.number());
-        let packed = into
-            | (lhs << PACKED_REGISTER_BITS)
-            | (rhs << (PACKED_REGISTER_BITS * 2));
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.queue(Opcode::Xrotr32, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
@@ -2722,12 +2710,11 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::Xrotr64<'_>,
     ) -> Result<()> {
-        let into = u16::from(row.into.register.number());
-        let lhs = u16::from(row.lhs.register.number());
-        let rhs = u16::from(row.rhs.register.number());
-        let packed = into
-            | (lhs << PACKED_REGISTER_BITS)
-            | (rhs << (PACKED_REGISTER_BITS * 2));
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.queue(Opcode::Xrotr64, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
@@ -2737,12 +2724,11 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::Xshl32<'_>,
     ) -> Result<()> {
-        let into = u16::from(row.into.register.number());
-        let lhs = u16::from(row.lhs.register.number());
-        let rhs = u16::from(row.rhs.register.number());
-        let packed = into
-            | (lhs << PACKED_REGISTER_BITS)
-            | (rhs << (PACKED_REGISTER_BITS * 2));
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.queue(Opcode::Xshl32, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
@@ -2752,12 +2738,11 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::Xshr32S<'_>,
     ) -> Result<()> {
-        let into = u16::from(row.into.register.number());
-        let lhs = u16::from(row.lhs.register.number());
-        let rhs = u16::from(row.rhs.register.number());
-        let packed = into
-            | (lhs << PACKED_REGISTER_BITS)
-            | (rhs << (PACKED_REGISTER_BITS * 2));
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.queue(Opcode::Xshr32S, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
@@ -2767,12 +2752,11 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::Xshr32U<'_>,
     ) -> Result<()> {
-        let into = u16::from(row.into.register.number());
-        let lhs = u16::from(row.lhs.register.number());
-        let rhs = u16::from(row.rhs.register.number());
-        let packed = into
-            | (lhs << PACKED_REGISTER_BITS)
-            | (rhs << (PACKED_REGISTER_BITS * 2));
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.queue(Opcode::Xshr32U, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
@@ -2782,12 +2766,11 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::Xshl64<'_>,
     ) -> Result<()> {
-        let into = u16::from(row.into.register.number());
-        let lhs = u16::from(row.lhs.register.number());
-        let rhs = u16::from(row.rhs.register.number());
-        let packed = into
-            | (lhs << PACKED_REGISTER_BITS)
-            | (rhs << (PACKED_REGISTER_BITS * 2));
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.queue(Opcode::Xshl64, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
@@ -2797,12 +2780,11 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::Xshr64S<'_>,
     ) -> Result<()> {
-        let into = u16::from(row.into.register.number());
-        let lhs = u16::from(row.lhs.register.number());
-        let rhs = u16::from(row.rhs.register.number());
-        let packed = into
-            | (lhs << PACKED_REGISTER_BITS)
-            | (rhs << (PACKED_REGISTER_BITS * 2));
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.queue(Opcode::Xshr64S, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
@@ -2812,12 +2794,11 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::Xshr64U<'_>,
     ) -> Result<()> {
-        let into = u16::from(row.into.register.number());
-        let lhs = u16::from(row.lhs.register.number());
-        let rhs = u16::from(row.rhs.register.number());
-        let packed = into
-            | (lhs << PACKED_REGISTER_BITS)
-            | (rhs << (PACKED_REGISTER_BITS * 2));
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.queue(Opcode::Xshr64U, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
@@ -2827,12 +2808,14 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::Xlowbits32U6<'_>,
     ) -> Result<()> {
-        let into = u16::from(row.into.register.number());
-        let from = u16::from(row.from.register.number());
-        let by = u16::from(row.by) & PACKED_SHIFT_AMOUNT_MASK;
-        let packed = into
-            | (from << PACKED_REGISTER_BITS)
-            | (by << (PACKED_REGISTER_BITS * 2));
+        let Some(packed) =
+            packed_amount(row.into.register, row.from.register, row.by)
+        else {
+            bail!(
+                InvalidInput,
+                "a packed row names an amount wider than its six-bit field"
+            )
+        };
         self.queue(Opcode::Xlowbits32U6, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
@@ -2842,12 +2825,14 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::Xlowbits64U6<'_>,
     ) -> Result<()> {
-        let into = u16::from(row.into.register.number());
-        let from = u16::from(row.from.register.number());
-        let by = u16::from(row.by) & PACKED_SHIFT_AMOUNT_MASK;
-        let packed = into
-            | (from << PACKED_REGISTER_BITS)
-            | (by << (PACKED_REGISTER_BITS * 2));
+        let Some(packed) =
+            packed_amount(row.into.register, row.from.register, row.by)
+        else {
+            bail!(
+                InvalidInput,
+                "a packed row names an amount wider than its six-bit field"
+            )
+        };
         self.queue(Opcode::Xlowbits64U6, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
@@ -2857,12 +2842,14 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::Xshl32U6<'_>,
     ) -> Result<()> {
-        let into = u16::from(row.into.register.number());
-        let from = u16::from(row.from.register.number());
-        let by = u16::from(row.by) & PACKED_SHIFT_AMOUNT_MASK;
-        let packed = into
-            | (from << PACKED_REGISTER_BITS)
-            | (by << (PACKED_REGISTER_BITS * 2));
+        let Some(packed) =
+            packed_amount(row.into.register, row.from.register, row.by)
+        else {
+            bail!(
+                InvalidInput,
+                "a packed row names an amount wider than its six-bit field"
+            )
+        };
         self.queue(Opcode::Xshl32U6, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
@@ -2872,12 +2859,14 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::Xshr32SU6<'_>,
     ) -> Result<()> {
-        let into = u16::from(row.into.register.number());
-        let from = u16::from(row.from.register.number());
-        let by = u16::from(row.by) & PACKED_SHIFT_AMOUNT_MASK;
-        let packed = into
-            | (from << PACKED_REGISTER_BITS)
-            | (by << (PACKED_REGISTER_BITS * 2));
+        let Some(packed) =
+            packed_amount(row.into.register, row.from.register, row.by)
+        else {
+            bail!(
+                InvalidInput,
+                "a packed row names an amount wider than its six-bit field"
+            )
+        };
         self.queue(Opcode::Xshr32SU6, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
@@ -2887,12 +2876,14 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::Xshr32UU6<'_>,
     ) -> Result<()> {
-        let into = u16::from(row.into.register.number());
-        let from = u16::from(row.from.register.number());
-        let by = u16::from(row.by) & PACKED_SHIFT_AMOUNT_MASK;
-        let packed = into
-            | (from << PACKED_REGISTER_BITS)
-            | (by << (PACKED_REGISTER_BITS * 2));
+        let Some(packed) =
+            packed_amount(row.into.register, row.from.register, row.by)
+        else {
+            bail!(
+                InvalidInput,
+                "a packed row names an amount wider than its six-bit field"
+            )
+        };
         self.queue(Opcode::Xshr32UU6, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
@@ -2902,12 +2893,14 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::Xshl64U6<'_>,
     ) -> Result<()> {
-        let into = u16::from(row.into.register.number());
-        let from = u16::from(row.from.register.number());
-        let by = u16::from(row.by) & PACKED_SHIFT_AMOUNT_MASK;
-        let packed = into
-            | (from << PACKED_REGISTER_BITS)
-            | (by << (PACKED_REGISTER_BITS * 2));
+        let Some(packed) =
+            packed_amount(row.into.register, row.from.register, row.by)
+        else {
+            bail!(
+                InvalidInput,
+                "a packed row names an amount wider than its six-bit field"
+            )
+        };
         self.queue(Opcode::Xshl64U6, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
@@ -2917,12 +2910,14 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::Xshr64SU6<'_>,
     ) -> Result<()> {
-        let into = u16::from(row.into.register.number());
-        let from = u16::from(row.from.register.number());
-        let by = u16::from(row.by) & PACKED_SHIFT_AMOUNT_MASK;
-        let packed = into
-            | (from << PACKED_REGISTER_BITS)
-            | (by << (PACKED_REGISTER_BITS * 2));
+        let Some(packed) =
+            packed_amount(row.into.register, row.from.register, row.by)
+        else {
+            bail!(
+                InvalidInput,
+                "a packed row names an amount wider than its six-bit field"
+            )
+        };
         self.queue(Opcode::Xshr64SU6, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
@@ -2932,12 +2927,14 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::Xshr64UU6<'_>,
     ) -> Result<()> {
-        let into = u16::from(row.into.register.number());
-        let from = u16::from(row.from.register.number());
-        let by = u16::from(row.by) & PACKED_SHIFT_AMOUNT_MASK;
-        let packed = into
-            | (from << PACKED_REGISTER_BITS)
-            | (by << (PACKED_REGISTER_BITS * 2));
+        let Some(packed) =
+            packed_amount(row.into.register, row.from.register, row.by)
+        else {
+            bail!(
+                InvalidInput,
+                "a packed row names an amount wider than its six-bit field"
+            )
+        };
         self.queue(Opcode::Xshr64UU6, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
@@ -2975,12 +2972,11 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::Xeq64<'_>,
     ) -> Result<()> {
-        let into = u16::from(row.into.register.number());
-        let lhs = u16::from(row.lhs.register.number());
-        let rhs = u16::from(row.rhs.register.number());
-        let packed = into
-            | (lhs << PACKED_REGISTER_BITS)
-            | (rhs << (PACKED_REGISTER_BITS * 2));
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.queue(Opcode::Xeq64, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
@@ -2990,12 +2986,11 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::Xneq64<'_>,
     ) -> Result<()> {
-        let into = u16::from(row.into.register.number());
-        let lhs = u16::from(row.lhs.register.number());
-        let rhs = u16::from(row.rhs.register.number());
-        let packed = into
-            | (lhs << PACKED_REGISTER_BITS)
-            | (rhs << (PACKED_REGISTER_BITS * 2));
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.queue(Opcode::Xneq64, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
@@ -3005,12 +3000,11 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::Xslt64<'_>,
     ) -> Result<()> {
-        let into = u16::from(row.into.register.number());
-        let lhs = u16::from(row.lhs.register.number());
-        let rhs = u16::from(row.rhs.register.number());
-        let packed = into
-            | (lhs << PACKED_REGISTER_BITS)
-            | (rhs << (PACKED_REGISTER_BITS * 2));
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.queue(Opcode::Xslt64, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
@@ -3020,12 +3014,11 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::Xslteq64<'_>,
     ) -> Result<()> {
-        let into = u16::from(row.into.register.number());
-        let lhs = u16::from(row.lhs.register.number());
-        let rhs = u16::from(row.rhs.register.number());
-        let packed = into
-            | (lhs << PACKED_REGISTER_BITS)
-            | (rhs << (PACKED_REGISTER_BITS * 2));
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.queue(Opcode::Xslteq64, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
@@ -3035,12 +3028,11 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::Xult64<'_>,
     ) -> Result<()> {
-        let into = u16::from(row.into.register.number());
-        let lhs = u16::from(row.lhs.register.number());
-        let rhs = u16::from(row.rhs.register.number());
-        let packed = into
-            | (lhs << PACKED_REGISTER_BITS)
-            | (rhs << (PACKED_REGISTER_BITS * 2));
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.queue(Opcode::Xult64, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
@@ -3050,12 +3042,11 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::Xulteq64<'_>,
     ) -> Result<()> {
-        let into = u16::from(row.into.register.number());
-        let lhs = u16::from(row.lhs.register.number());
-        let rhs = u16::from(row.rhs.register.number());
-        let packed = into
-            | (lhs << PACKED_REGISTER_BITS)
-            | (rhs << (PACKED_REGISTER_BITS * 2));
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.queue(Opcode::Xulteq64, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
@@ -3065,12 +3056,11 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::Xeq32<'_>,
     ) -> Result<()> {
-        let into = u16::from(row.into.register.number());
-        let lhs = u16::from(row.lhs.register.number());
-        let rhs = u16::from(row.rhs.register.number());
-        let packed = into
-            | (lhs << PACKED_REGISTER_BITS)
-            | (rhs << (PACKED_REGISTER_BITS * 2));
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.queue(Opcode::Xeq32, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
@@ -3080,12 +3070,11 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::Xneq32<'_>,
     ) -> Result<()> {
-        let into = u16::from(row.into.register.number());
-        let lhs = u16::from(row.lhs.register.number());
-        let rhs = u16::from(row.rhs.register.number());
-        let packed = into
-            | (lhs << PACKED_REGISTER_BITS)
-            | (rhs << (PACKED_REGISTER_BITS * 2));
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.queue(Opcode::Xneq32, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
@@ -3095,12 +3084,11 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::Xslt32<'_>,
     ) -> Result<()> {
-        let into = u16::from(row.into.register.number());
-        let lhs = u16::from(row.lhs.register.number());
-        let rhs = u16::from(row.rhs.register.number());
-        let packed = into
-            | (lhs << PACKED_REGISTER_BITS)
-            | (rhs << (PACKED_REGISTER_BITS * 2));
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.queue(Opcode::Xslt32, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
@@ -3110,12 +3098,11 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::Xslteq32<'_>,
     ) -> Result<()> {
-        let into = u16::from(row.into.register.number());
-        let lhs = u16::from(row.lhs.register.number());
-        let rhs = u16::from(row.rhs.register.number());
-        let packed = into
-            | (lhs << PACKED_REGISTER_BITS)
-            | (rhs << (PACKED_REGISTER_BITS * 2));
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.queue(Opcode::Xslteq32, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
@@ -3125,12 +3112,11 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::Xsgt32<'_>,
     ) -> Result<()> {
-        let into = u16::from(row.into.register.number());
-        let lhs = u16::from(row.lhs.register.number());
-        let rhs = u16::from(row.rhs.register.number());
-        let packed = into
-            | (lhs << PACKED_REGISTER_BITS)
-            | (rhs << (PACKED_REGISTER_BITS * 2));
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.queue(Opcode::Xsgt32, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
@@ -3140,12 +3126,11 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::Xsgteq32<'_>,
     ) -> Result<()> {
-        let into = u16::from(row.into.register.number());
-        let lhs = u16::from(row.lhs.register.number());
-        let rhs = u16::from(row.rhs.register.number());
-        let packed = into
-            | (lhs << PACKED_REGISTER_BITS)
-            | (rhs << (PACKED_REGISTER_BITS * 2));
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.queue(Opcode::Xsgteq32, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
@@ -3155,12 +3140,11 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::Xugt32<'_>,
     ) -> Result<()> {
-        let into = u16::from(row.into.register.number());
-        let lhs = u16::from(row.lhs.register.number());
-        let rhs = u16::from(row.rhs.register.number());
-        let packed = into
-            | (lhs << PACKED_REGISTER_BITS)
-            | (rhs << (PACKED_REGISTER_BITS * 2));
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.queue(Opcode::Xugt32, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
@@ -3170,12 +3154,11 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::Xugteq32<'_>,
     ) -> Result<()> {
-        let into = u16::from(row.into.register.number());
-        let lhs = u16::from(row.lhs.register.number());
-        let rhs = u16::from(row.rhs.register.number());
-        let packed = into
-            | (lhs << PACKED_REGISTER_BITS)
-            | (rhs << (PACKED_REGISTER_BITS * 2));
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.queue(Opcode::Xugteq32, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
@@ -3185,12 +3168,11 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::Xsgt64<'_>,
     ) -> Result<()> {
-        let into = u16::from(row.into.register.number());
-        let lhs = u16::from(row.lhs.register.number());
-        let rhs = u16::from(row.rhs.register.number());
-        let packed = into
-            | (lhs << PACKED_REGISTER_BITS)
-            | (rhs << (PACKED_REGISTER_BITS * 2));
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.queue(Opcode::Xsgt64, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
@@ -3200,12 +3182,11 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::Xsgteq64<'_>,
     ) -> Result<()> {
-        let into = u16::from(row.into.register.number());
-        let lhs = u16::from(row.lhs.register.number());
-        let rhs = u16::from(row.rhs.register.number());
-        let packed = into
-            | (lhs << PACKED_REGISTER_BITS)
-            | (rhs << (PACKED_REGISTER_BITS * 2));
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.queue(Opcode::Xsgteq64, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
@@ -3215,12 +3196,11 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::Xugt64<'_>,
     ) -> Result<()> {
-        let into = u16::from(row.into.register.number());
-        let lhs = u16::from(row.lhs.register.number());
-        let rhs = u16::from(row.rhs.register.number());
-        let packed = into
-            | (lhs << PACKED_REGISTER_BITS)
-            | (rhs << (PACKED_REGISTER_BITS * 2));
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.queue(Opcode::Xugt64, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
@@ -3230,12 +3210,11 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::Xugteq64<'_>,
     ) -> Result<()> {
-        let into = u16::from(row.into.register.number());
-        let lhs = u16::from(row.lhs.register.number());
-        let rhs = u16::from(row.rhs.register.number());
-        let packed = into
-            | (lhs << PACKED_REGISTER_BITS)
-            | (rhs << (PACKED_REGISTER_BITS * 2));
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.queue(Opcode::Xugteq64, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
@@ -3413,12 +3392,11 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::Xult32<'_>,
     ) -> Result<()> {
-        let into = u16::from(row.into.register.number());
-        let lhs = u16::from(row.lhs.register.number());
-        let rhs = u16::from(row.rhs.register.number());
-        let packed = into
-            | (lhs << PACKED_REGISTER_BITS)
-            | (rhs << (PACKED_REGISTER_BITS * 2));
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.queue(Opcode::Xult32, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
@@ -3428,12 +3406,11 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::Xulteq32<'_>,
     ) -> Result<()> {
-        let into = u16::from(row.into.register.number());
-        let lhs = u16::from(row.lhs.register.number());
-        let rhs = u16::from(row.rhs.register.number());
-        let packed = into
-            | (lhs << PACKED_REGISTER_BITS)
-            | (rhs << (PACKED_REGISTER_BITS * 2));
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.queue(Opcode::Xulteq32, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
@@ -3783,17 +3760,14 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::XLoad8U32G32<'_>,
     ) -> Result<()> {
-        let Ok(displacement) = u16::try_from(row.displacement) else {
-            bail!(InvalidInput, "a guarded displacement exceeds its word")
-        };
-        let Some(address) = (GuardedRegisters {
-            address: row.address.register,
-            base: row.memory.register,
-            bound: row.bound.register,
-        })
-        .into_word(displacement) else {
-            bail!(InvalidInput, "a guarded address exceeds its word")
-        };
+        let address = guarded_word(
+            GuardedRegisters {
+                address: row.address.register,
+                base: row.memory.register,
+                bound: row.bound.register,
+            },
+            row.displacement,
+        )?;
         self.queue(
             Opcode::XLoad8U32G32,
             &[&[row.value.register.number()], &address.to_le_bytes()],
@@ -3807,17 +3781,14 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::XLoad8S32G32<'_>,
     ) -> Result<()> {
-        let Ok(displacement) = u16::try_from(row.displacement) else {
-            bail!(InvalidInput, "a guarded displacement exceeds its word")
-        };
-        let Some(address) = (GuardedRegisters {
-            address: row.address.register,
-            base: row.memory.register,
-            bound: row.bound.register,
-        })
-        .into_word(displacement) else {
-            bail!(InvalidInput, "a guarded address exceeds its word")
-        };
+        let address = guarded_word(
+            GuardedRegisters {
+                address: row.address.register,
+                base: row.memory.register,
+                bound: row.bound.register,
+            },
+            row.displacement,
+        )?;
         self.queue(
             Opcode::XLoad8S32G32,
             &[&[row.value.register.number()], &address.to_le_bytes()],
@@ -3831,17 +3802,14 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::XLoad16LeU32G32<'_>,
     ) -> Result<()> {
-        let Ok(displacement) = u16::try_from(row.displacement) else {
-            bail!(InvalidInput, "a guarded displacement exceeds its word")
-        };
-        let Some(address) = (GuardedRegisters {
-            address: row.address.register,
-            base: row.memory.register,
-            bound: row.bound.register,
-        })
-        .into_word(displacement) else {
-            bail!(InvalidInput, "a guarded address exceeds its word")
-        };
+        let address = guarded_word(
+            GuardedRegisters {
+                address: row.address.register,
+                base: row.memory.register,
+                bound: row.bound.register,
+            },
+            row.displacement,
+        )?;
         self.queue(
             Opcode::XLoad16LeU32G32,
             &[&[row.value.register.number()], &address.to_le_bytes()],
@@ -3855,17 +3823,14 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::XLoad16LeS32G32<'_>,
     ) -> Result<()> {
-        let Ok(displacement) = u16::try_from(row.displacement) else {
-            bail!(InvalidInput, "a guarded displacement exceeds its word")
-        };
-        let Some(address) = (GuardedRegisters {
-            address: row.address.register,
-            base: row.memory.register,
-            bound: row.bound.register,
-        })
-        .into_word(displacement) else {
-            bail!(InvalidInput, "a guarded address exceeds its word")
-        };
+        let address = guarded_word(
+            GuardedRegisters {
+                address: row.address.register,
+                base: row.memory.register,
+                bound: row.bound.register,
+            },
+            row.displacement,
+        )?;
         self.queue(
             Opcode::XLoad16LeS32G32,
             &[&[row.value.register.number()], &address.to_le_bytes()],
@@ -3879,17 +3844,14 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::XLoad32LeG32<'_>,
     ) -> Result<()> {
-        let Ok(displacement) = u16::try_from(row.displacement) else {
-            bail!(InvalidInput, "a guarded displacement exceeds its word")
-        };
-        let Some(address) = (GuardedRegisters {
-            address: row.address.register,
-            base: row.memory.register,
-            bound: row.bound.register,
-        })
-        .into_word(displacement) else {
-            bail!(InvalidInput, "a guarded address exceeds its word")
-        };
+        let address = guarded_word(
+            GuardedRegisters {
+                address: row.address.register,
+                base: row.memory.register,
+                bound: row.bound.register,
+            },
+            row.displacement,
+        )?;
         self.queue(
             Opcode::XLoad32LeG32,
             &[&[row.value.register.number()], &address.to_le_bytes()],
@@ -3903,17 +3865,14 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::XLoad64LeG32<'_>,
     ) -> Result<()> {
-        let Ok(displacement) = u16::try_from(row.displacement) else {
-            bail!(InvalidInput, "a guarded displacement exceeds its word")
-        };
-        let Some(address) = (GuardedRegisters {
-            address: row.address.register,
-            base: row.memory.register,
-            bound: row.bound.register,
-        })
-        .into_word(displacement) else {
-            bail!(InvalidInput, "a guarded address exceeds its word")
-        };
+        let address = guarded_word(
+            GuardedRegisters {
+                address: row.address.register,
+                base: row.memory.register,
+                bound: row.bound.register,
+            },
+            row.displacement,
+        )?;
         self.queue(
             Opcode::XLoad64LeG32,
             &[&[row.value.register.number()], &address.to_le_bytes()],
@@ -3927,17 +3886,14 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::XStore8G32<'_>,
     ) -> Result<()> {
-        let Ok(displacement) = u16::try_from(row.displacement) else {
-            bail!(InvalidInput, "a guarded displacement exceeds its word")
-        };
-        let Some(address) = (GuardedRegisters {
-            address: row.address.register,
-            base: row.memory.register,
-            bound: row.bound.register,
-        })
-        .into_word(displacement) else {
-            bail!(InvalidInput, "a guarded address exceeds its word")
-        };
+        let address = guarded_word(
+            GuardedRegisters {
+                address: row.address.register,
+                base: row.memory.register,
+                bound: row.bound.register,
+            },
+            row.displacement,
+        )?;
         self.queue(
             Opcode::XStore8G32,
             &[&address.to_le_bytes(), &[row.value.register.number()]],
@@ -3951,17 +3907,14 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::XStore16LeG32<'_>,
     ) -> Result<()> {
-        let Ok(displacement) = u16::try_from(row.displacement) else {
-            bail!(InvalidInput, "a guarded displacement exceeds its word")
-        };
-        let Some(address) = (GuardedRegisters {
-            address: row.address.register,
-            base: row.memory.register,
-            bound: row.bound.register,
-        })
-        .into_word(displacement) else {
-            bail!(InvalidInput, "a guarded address exceeds its word")
-        };
+        let address = guarded_word(
+            GuardedRegisters {
+                address: row.address.register,
+                base: row.memory.register,
+                bound: row.bound.register,
+            },
+            row.displacement,
+        )?;
         self.queue(
             Opcode::XStore16LeG32,
             &[&address.to_le_bytes(), &[row.value.register.number()]],
@@ -3975,17 +3928,14 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::XStore32LeG32<'_>,
     ) -> Result<()> {
-        let Ok(displacement) = u16::try_from(row.displacement) else {
-            bail!(InvalidInput, "a guarded displacement exceeds its word")
-        };
-        let Some(address) = (GuardedRegisters {
-            address: row.address.register,
-            base: row.memory.register,
-            bound: row.bound.register,
-        })
-        .into_word(displacement) else {
-            bail!(InvalidInput, "a guarded address exceeds its word")
-        };
+        let address = guarded_word(
+            GuardedRegisters {
+                address: row.address.register,
+                base: row.memory.register,
+                bound: row.bound.register,
+            },
+            row.displacement,
+        )?;
         self.queue(
             Opcode::XStore32LeG32,
             &[&address.to_le_bytes(), &[row.value.register.number()]],
@@ -3999,17 +3949,14 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::XStore64LeG32<'_>,
     ) -> Result<()> {
-        let Ok(displacement) = u16::try_from(row.displacement) else {
-            bail!(InvalidInput, "a guarded displacement exceeds its word")
-        };
-        let Some(address) = (GuardedRegisters {
-            address: row.address.register,
-            base: row.memory.register,
-            bound: row.bound.register,
-        })
-        .into_word(displacement) else {
-            bail!(InvalidInput, "a guarded address exceeds its word")
-        };
+        let address = guarded_word(
+            GuardedRegisters {
+                address: row.address.register,
+                base: row.memory.register,
+                bound: row.bound.register,
+            },
+            row.displacement,
+        )?;
         self.queue(
             Opcode::XStore64LeG32,
             &[&address.to_le_bytes(), &[row.value.register.number()]],
@@ -4023,17 +3970,14 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::XLoad8U32G32Bne<'_>,
     ) -> Result<()> {
-        let Ok(displacement) = u16::try_from(row.displacement) else {
-            bail!(InvalidInput, "a guarded displacement exceeds its word")
-        };
-        let Some(address) = (GuardedRegisters {
-            address: row.address.register,
-            base: row.memory.register,
-            bound: row.bound.register,
-        })
-        .into_word(displacement) else {
-            bail!(InvalidInput, "a guarded address exceeds its word")
-        };
+        let address = guarded_word(
+            GuardedRegisters {
+                address: row.address.register,
+                base: row.memory.register,
+                bound: row.bound.register,
+            },
+            row.displacement,
+        )?;
         self.queue(
             Opcode::XLoad8U32G32Bne,
             &[&[row.value.register.number()], &address.to_le_bytes()],
@@ -4047,17 +3991,14 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::XLoad8S32G32Bne<'_>,
     ) -> Result<()> {
-        let Ok(displacement) = u16::try_from(row.displacement) else {
-            bail!(InvalidInput, "a guarded displacement exceeds its word")
-        };
-        let Some(address) = (GuardedRegisters {
-            address: row.address.register,
-            base: row.memory.register,
-            bound: row.bound.register,
-        })
-        .into_word(displacement) else {
-            bail!(InvalidInput, "a guarded address exceeds its word")
-        };
+        let address = guarded_word(
+            GuardedRegisters {
+                address: row.address.register,
+                base: row.memory.register,
+                bound: row.bound.register,
+            },
+            row.displacement,
+        )?;
         self.queue(
             Opcode::XLoad8S32G32Bne,
             &[&[row.value.register.number()], &address.to_le_bytes()],
@@ -4071,17 +4012,14 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::XLoad16LeU32G32Bne<'_>,
     ) -> Result<()> {
-        let Ok(displacement) = u16::try_from(row.displacement) else {
-            bail!(InvalidInput, "a guarded displacement exceeds its word")
-        };
-        let Some(address) = (GuardedRegisters {
-            address: row.address.register,
-            base: row.memory.register,
-            bound: row.bound.register,
-        })
-        .into_word(displacement) else {
-            bail!(InvalidInput, "a guarded address exceeds its word")
-        };
+        let address = guarded_word(
+            GuardedRegisters {
+                address: row.address.register,
+                base: row.memory.register,
+                bound: row.bound.register,
+            },
+            row.displacement,
+        )?;
         self.queue(
             Opcode::XLoad16LeU32G32Bne,
             &[&[row.value.register.number()], &address.to_le_bytes()],
@@ -4095,17 +4033,14 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::XLoad16LeS32G32Bne<'_>,
     ) -> Result<()> {
-        let Ok(displacement) = u16::try_from(row.displacement) else {
-            bail!(InvalidInput, "a guarded displacement exceeds its word")
-        };
-        let Some(address) = (GuardedRegisters {
-            address: row.address.register,
-            base: row.memory.register,
-            bound: row.bound.register,
-        })
-        .into_word(displacement) else {
-            bail!(InvalidInput, "a guarded address exceeds its word")
-        };
+        let address = guarded_word(
+            GuardedRegisters {
+                address: row.address.register,
+                base: row.memory.register,
+                bound: row.bound.register,
+            },
+            row.displacement,
+        )?;
         self.queue(
             Opcode::XLoad16LeS32G32Bne,
             &[&[row.value.register.number()], &address.to_le_bytes()],
@@ -4119,17 +4054,14 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::XLoad32LeG32Bne<'_>,
     ) -> Result<()> {
-        let Ok(displacement) = u16::try_from(row.displacement) else {
-            bail!(InvalidInput, "a guarded displacement exceeds its word")
-        };
-        let Some(address) = (GuardedRegisters {
-            address: row.address.register,
-            base: row.memory.register,
-            bound: row.bound.register,
-        })
-        .into_word(displacement) else {
-            bail!(InvalidInput, "a guarded address exceeds its word")
-        };
+        let address = guarded_word(
+            GuardedRegisters {
+                address: row.address.register,
+                base: row.memory.register,
+                bound: row.bound.register,
+            },
+            row.displacement,
+        )?;
         self.queue(
             Opcode::XLoad32LeG32Bne,
             &[&[row.value.register.number()], &address.to_le_bytes()],
@@ -4143,17 +4075,14 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::XLoad64LeG32Bne<'_>,
     ) -> Result<()> {
-        let Ok(displacement) = u16::try_from(row.displacement) else {
-            bail!(InvalidInput, "a guarded displacement exceeds its word")
-        };
-        let Some(address) = (GuardedRegisters {
-            address: row.address.register,
-            base: row.memory.register,
-            bound: row.bound.register,
-        })
-        .into_word(displacement) else {
-            bail!(InvalidInput, "a guarded address exceeds its word")
-        };
+        let address = guarded_word(
+            GuardedRegisters {
+                address: row.address.register,
+                base: row.memory.register,
+                bound: row.bound.register,
+            },
+            row.displacement,
+        )?;
         self.queue(
             Opcode::XLoad64LeG32Bne,
             &[&[row.value.register.number()], &address.to_le_bytes()],
@@ -4167,17 +4096,14 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::XStore8G32Bne<'_>,
     ) -> Result<()> {
-        let Ok(displacement) = u16::try_from(row.displacement) else {
-            bail!(InvalidInput, "a guarded displacement exceeds its word")
-        };
-        let Some(address) = (GuardedRegisters {
-            address: row.address.register,
-            base: row.memory.register,
-            bound: row.bound.register,
-        })
-        .into_word(displacement) else {
-            bail!(InvalidInput, "a guarded address exceeds its word")
-        };
+        let address = guarded_word(
+            GuardedRegisters {
+                address: row.address.register,
+                base: row.memory.register,
+                bound: row.bound.register,
+            },
+            row.displacement,
+        )?;
         self.queue(
             Opcode::XStore8G32Bne,
             &[&address.to_le_bytes(), &[row.value.register.number()]],
@@ -4191,17 +4117,14 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::XStore16LeG32Bne<'_>,
     ) -> Result<()> {
-        let Ok(displacement) = u16::try_from(row.displacement) else {
-            bail!(InvalidInput, "a guarded displacement exceeds its word")
-        };
-        let Some(address) = (GuardedRegisters {
-            address: row.address.register,
-            base: row.memory.register,
-            bound: row.bound.register,
-        })
-        .into_word(displacement) else {
-            bail!(InvalidInput, "a guarded address exceeds its word")
-        };
+        let address = guarded_word(
+            GuardedRegisters {
+                address: row.address.register,
+                base: row.memory.register,
+                bound: row.bound.register,
+            },
+            row.displacement,
+        )?;
         self.queue(
             Opcode::XStore16LeG32Bne,
             &[&address.to_le_bytes(), &[row.value.register.number()]],
@@ -4215,17 +4138,14 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::XStore32LeG32Bne<'_>,
     ) -> Result<()> {
-        let Ok(displacement) = u16::try_from(row.displacement) else {
-            bail!(InvalidInput, "a guarded displacement exceeds its word")
-        };
-        let Some(address) = (GuardedRegisters {
-            address: row.address.register,
-            base: row.memory.register,
-            bound: row.bound.register,
-        })
-        .into_word(displacement) else {
-            bail!(InvalidInput, "a guarded address exceeds its word")
-        };
+        let address = guarded_word(
+            GuardedRegisters {
+                address: row.address.register,
+                base: row.memory.register,
+                bound: row.bound.register,
+            },
+            row.displacement,
+        )?;
         self.queue(
             Opcode::XStore32LeG32Bne,
             &[&address.to_le_bytes(), &[row.value.register.number()]],
@@ -4239,17 +4159,14 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::XStore64LeG32Bne<'_>,
     ) -> Result<()> {
-        let Ok(displacement) = u16::try_from(row.displacement) else {
-            bail!(InvalidInput, "a guarded displacement exceeds its word")
-        };
-        let Some(address) = (GuardedRegisters {
-            address: row.address.register,
-            base: row.memory.register,
-            bound: row.bound.register,
-        })
-        .into_word(displacement) else {
-            bail!(InvalidInput, "a guarded address exceeds its word")
-        };
+        let address = guarded_word(
+            GuardedRegisters {
+                address: row.address.register,
+                base: row.memory.register,
+                bound: row.bound.register,
+            },
+            row.displacement,
+        )?;
         self.queue(
             Opcode::XStore64LeG32Bne,
             &[&address.to_le_bytes(), &[row.value.register.number()]],
@@ -4455,12 +4372,11 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::XDiv32S<'_>,
     ) -> Result<()> {
-        let into = u16::from(row.into.register.number());
-        let lhs = u16::from(row.lhs.register.number());
-        let rhs = u16::from(row.rhs.register.number());
-        let packed = into
-            | (lhs << PACKED_REGISTER_BITS)
-            | (rhs << (PACKED_REGISTER_BITS * 2));
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.queue(Opcode::XDiv32S, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
@@ -4470,12 +4386,11 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::XDiv64S<'_>,
     ) -> Result<()> {
-        let into = u16::from(row.into.register.number());
-        let lhs = u16::from(row.lhs.register.number());
-        let rhs = u16::from(row.rhs.register.number());
-        let packed = into
-            | (lhs << PACKED_REGISTER_BITS)
-            | (rhs << (PACKED_REGISTER_BITS * 2));
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.queue(Opcode::XDiv64S, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
@@ -4485,12 +4400,11 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::XDiv32U<'_>,
     ) -> Result<()> {
-        let into = u16::from(row.into.register.number());
-        let lhs = u16::from(row.lhs.register.number());
-        let rhs = u16::from(row.rhs.register.number());
-        let packed = into
-            | (lhs << PACKED_REGISTER_BITS)
-            | (rhs << (PACKED_REGISTER_BITS * 2));
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.queue(Opcode::XDiv32U, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
@@ -4500,12 +4414,11 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::XDiv64U<'_>,
     ) -> Result<()> {
-        let into = u16::from(row.into.register.number());
-        let lhs = u16::from(row.lhs.register.number());
-        let rhs = u16::from(row.rhs.register.number());
-        let packed = into
-            | (lhs << PACKED_REGISTER_BITS)
-            | (rhs << (PACKED_REGISTER_BITS * 2));
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.queue(Opcode::XDiv64U, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
@@ -4515,12 +4428,11 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::XRem32S<'_>,
     ) -> Result<()> {
-        let into = u16::from(row.into.register.number());
-        let lhs = u16::from(row.lhs.register.number());
-        let rhs = u16::from(row.rhs.register.number());
-        let packed = into
-            | (lhs << PACKED_REGISTER_BITS)
-            | (rhs << (PACKED_REGISTER_BITS * 2));
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.queue(Opcode::XRem32S, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
@@ -4530,12 +4442,11 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::XRem64S<'_>,
     ) -> Result<()> {
-        let into = u16::from(row.into.register.number());
-        let lhs = u16::from(row.lhs.register.number());
-        let rhs = u16::from(row.rhs.register.number());
-        let packed = into
-            | (lhs << PACKED_REGISTER_BITS)
-            | (rhs << (PACKED_REGISTER_BITS * 2));
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.queue(Opcode::XRem64S, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
@@ -4545,12 +4456,11 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::XRem32U<'_>,
     ) -> Result<()> {
-        let into = u16::from(row.into.register.number());
-        let lhs = u16::from(row.lhs.register.number());
-        let rhs = u16::from(row.rhs.register.number());
-        let packed = into
-            | (lhs << PACKED_REGISTER_BITS)
-            | (rhs << (PACKED_REGISTER_BITS * 2));
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.queue(Opcode::XRem32U, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
@@ -4560,12 +4470,11 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::XRem64U<'_>,
     ) -> Result<()> {
-        let into = u16::from(row.into.register.number());
-        let lhs = u16::from(row.lhs.register.number());
-        let rhs = u16::from(row.rhs.register.number());
-        let packed = into
-            | (lhs << PACKED_REGISTER_BITS)
-            | (rhs << (PACKED_REGISTER_BITS * 2));
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.queue(Opcode::XRem64U, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
@@ -4575,12 +4484,11 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::XBand32<'_>,
     ) -> Result<()> {
-        let into = u16::from(row.into.register.number());
-        let lhs = u16::from(row.lhs.register.number());
-        let rhs = u16::from(row.rhs.register.number());
-        let packed = into
-            | (lhs << PACKED_REGISTER_BITS)
-            | (rhs << (PACKED_REGISTER_BITS * 2));
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.queue(Opcode::XBand32, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
@@ -4624,12 +4532,11 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::XBand64<'_>,
     ) -> Result<()> {
-        let into = u16::from(row.into.register.number());
-        let lhs = u16::from(row.lhs.register.number());
-        let rhs = u16::from(row.rhs.register.number());
-        let packed = into
-            | (lhs << PACKED_REGISTER_BITS)
-            | (rhs << (PACKED_REGISTER_BITS * 2));
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.queue(Opcode::XBand64, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
@@ -4673,12 +4580,11 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::XBor32<'_>,
     ) -> Result<()> {
-        let into = u16::from(row.into.register.number());
-        let lhs = u16::from(row.lhs.register.number());
-        let rhs = u16::from(row.rhs.register.number());
-        let packed = into
-            | (lhs << PACKED_REGISTER_BITS)
-            | (rhs << (PACKED_REGISTER_BITS * 2));
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.queue(Opcode::XBor32, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
@@ -4722,12 +4628,11 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::XBor64<'_>,
     ) -> Result<()> {
-        let into = u16::from(row.into.register.number());
-        let lhs = u16::from(row.lhs.register.number());
-        let rhs = u16::from(row.rhs.register.number());
-        let packed = into
-            | (lhs << PACKED_REGISTER_BITS)
-            | (rhs << (PACKED_REGISTER_BITS * 2));
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.queue(Opcode::XBor64, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
@@ -4771,12 +4676,11 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::XBxor32<'_>,
     ) -> Result<()> {
-        let into = u16::from(row.into.register.number());
-        let lhs = u16::from(row.lhs.register.number());
-        let rhs = u16::from(row.rhs.register.number());
-        let packed = into
-            | (lhs << PACKED_REGISTER_BITS)
-            | (rhs << (PACKED_REGISTER_BITS * 2));
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.queue(Opcode::XBxor32, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
@@ -4820,12 +4724,11 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::XBxor64<'_>,
     ) -> Result<()> {
-        let into = u16::from(row.into.register.number());
-        let lhs = u16::from(row.lhs.register.number());
-        let rhs = u16::from(row.rhs.register.number());
-        let packed = into
-            | (lhs << PACKED_REGISTER_BITS)
-            | (rhs << (PACKED_REGISTER_BITS * 2));
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.queue(Opcode::XBxor64, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
@@ -4897,12 +4800,11 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::Xmin32U<'_>,
     ) -> Result<()> {
-        let into = u16::from(row.into.register.number());
-        let lhs = u16::from(row.lhs.register.number());
-        let rhs = u16::from(row.rhs.register.number());
-        let packed = into
-            | (lhs << PACKED_REGISTER_BITS)
-            | (rhs << (PACKED_REGISTER_BITS * 2));
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.queue(Opcode::Xmin32U, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
@@ -4912,12 +4814,11 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::Xmin32S<'_>,
     ) -> Result<()> {
-        let into = u16::from(row.into.register.number());
-        let lhs = u16::from(row.lhs.register.number());
-        let rhs = u16::from(row.rhs.register.number());
-        let packed = into
-            | (lhs << PACKED_REGISTER_BITS)
-            | (rhs << (PACKED_REGISTER_BITS * 2));
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.queue(Opcode::Xmin32S, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
@@ -4927,12 +4828,11 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::Xmax32U<'_>,
     ) -> Result<()> {
-        let into = u16::from(row.into.register.number());
-        let lhs = u16::from(row.lhs.register.number());
-        let rhs = u16::from(row.rhs.register.number());
-        let packed = into
-            | (lhs << PACKED_REGISTER_BITS)
-            | (rhs << (PACKED_REGISTER_BITS * 2));
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.queue(Opcode::Xmax32U, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
@@ -4942,12 +4842,11 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::Xmax32S<'_>,
     ) -> Result<()> {
-        let into = u16::from(row.into.register.number());
-        let lhs = u16::from(row.lhs.register.number());
-        let rhs = u16::from(row.rhs.register.number());
-        let packed = into
-            | (lhs << PACKED_REGISTER_BITS)
-            | (rhs << (PACKED_REGISTER_BITS * 2));
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.queue(Opcode::Xmax32S, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
@@ -4957,12 +4856,11 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::Xmin64U<'_>,
     ) -> Result<()> {
-        let into = u16::from(row.into.register.number());
-        let lhs = u16::from(row.lhs.register.number());
-        let rhs = u16::from(row.rhs.register.number());
-        let packed = into
-            | (lhs << PACKED_REGISTER_BITS)
-            | (rhs << (PACKED_REGISTER_BITS * 2));
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.queue(Opcode::Xmin64U, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
@@ -4972,12 +4870,11 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::Xmin64S<'_>,
     ) -> Result<()> {
-        let into = u16::from(row.into.register.number());
-        let lhs = u16::from(row.lhs.register.number());
-        let rhs = u16::from(row.rhs.register.number());
-        let packed = into
-            | (lhs << PACKED_REGISTER_BITS)
-            | (rhs << (PACKED_REGISTER_BITS * 2));
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.queue(Opcode::Xmin64S, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
@@ -4987,12 +4884,11 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::Xmax64U<'_>,
     ) -> Result<()> {
-        let into = u16::from(row.into.register.number());
-        let lhs = u16::from(row.lhs.register.number());
-        let rhs = u16::from(row.rhs.register.number());
-        let packed = into
-            | (lhs << PACKED_REGISTER_BITS)
-            | (rhs << (PACKED_REGISTER_BITS * 2));
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.queue(Opcode::Xmax64U, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
@@ -5002,12 +4898,11 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::Xmax64S<'_>,
     ) -> Result<()> {
-        let into = u16::from(row.into.register.number());
-        let lhs = u16::from(row.lhs.register.number());
-        let rhs = u16::from(row.rhs.register.number());
-        let packed = into
-            | (lhs << PACKED_REGISTER_BITS)
-            | (rhs << (PACKED_REGISTER_BITS * 2));
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.queue(Opcode::Xmax64S, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
@@ -5071,7 +4966,7 @@ impl Emitter for Body {
             .ok_or_else(|| {
                 error!(
                     InvalidInput,
-                    "syscall {} is not registered", row.syscall
+                    "syscall {} is outside the registered table", row.syscall
                 )
             })?;
         self.queue(
@@ -5179,12 +5074,11 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::Xadd32UoverflowTrap<'_>,
     ) -> Result<()> {
-        let into = u16::from(row.into.register.number());
-        let lhs = u16::from(row.lhs.register.number());
-        let rhs = u16::from(row.rhs.register.number());
-        let packed = into
-            | (lhs << PACKED_REGISTER_BITS)
-            | (rhs << (PACKED_REGISTER_BITS * 2));
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.queue(
             Opcode::Xadd32UoverflowTrap,
             &[&packed.to_le_bytes()],
@@ -5198,12 +5092,11 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::Xadd64UoverflowTrap<'_>,
     ) -> Result<()> {
-        let into = u16::from(row.into.register.number());
-        let lhs = u16::from(row.lhs.register.number());
-        let rhs = u16::from(row.rhs.register.number());
-        let packed = into
-            | (lhs << PACKED_REGISTER_BITS)
-            | (rhs << (PACKED_REGISTER_BITS * 2));
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.queue(
             Opcode::Xadd64UoverflowTrap,
             &[&packed.to_le_bytes()],
@@ -5217,12 +5110,11 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::XMulHi64S<'_>,
     ) -> Result<()> {
-        let into = u16::from(row.into.register.number());
-        let lhs = u16::from(row.lhs.register.number());
-        let rhs = u16::from(row.rhs.register.number());
-        let packed = into
-            | (lhs << PACKED_REGISTER_BITS)
-            | (rhs << (PACKED_REGISTER_BITS * 2));
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.queue(Opcode::XMulHi64S, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
@@ -5232,12 +5124,11 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::XMulHi64U<'_>,
     ) -> Result<()> {
-        let into = u16::from(row.into.register.number());
-        let lhs = u16::from(row.lhs.register.number());
-        let rhs = u16::from(row.rhs.register.number());
-        let packed = into
-            | (lhs << PACKED_REGISTER_BITS)
-            | (rhs << (PACKED_REGISTER_BITS * 2));
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.queue(Opcode::XMulHi64U, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
@@ -5666,17 +5557,14 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::Fload32LeG32<'_>,
     ) -> Result<()> {
-        let Ok(displacement) = u16::try_from(row.displacement) else {
-            bail!(InvalidInput, "a guarded displacement exceeds its word")
-        };
-        let Some(address) = (GuardedRegisters {
-            address: row.address.register,
-            base: row.memory.register,
-            bound: row.bound.register,
-        })
-        .into_word(displacement) else {
-            bail!(InvalidInput, "a guarded address exceeds its word")
-        };
+        let address = guarded_word(
+            GuardedRegisters {
+                address: row.address.register,
+                base: row.memory.register,
+                bound: row.bound.register,
+            },
+            row.displacement,
+        )?;
         self.queue(
             Opcode::Fload32LeG32,
             &[&[row.value.register.number()], &address.to_le_bytes()],
@@ -5690,17 +5578,14 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::Fload64LeG32<'_>,
     ) -> Result<()> {
-        let Ok(displacement) = u16::try_from(row.displacement) else {
-            bail!(InvalidInput, "a guarded displacement exceeds its word")
-        };
-        let Some(address) = (GuardedRegisters {
-            address: row.address.register,
-            base: row.memory.register,
-            bound: row.bound.register,
-        })
-        .into_word(displacement) else {
-            bail!(InvalidInput, "a guarded address exceeds its word")
-        };
+        let address = guarded_word(
+            GuardedRegisters {
+                address: row.address.register,
+                base: row.memory.register,
+                bound: row.bound.register,
+            },
+            row.displacement,
+        )?;
         self.queue(
             Opcode::Fload64LeG32,
             &[&[row.value.register.number()], &address.to_le_bytes()],
@@ -5714,17 +5599,14 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::Fstore32LeG32<'_>,
     ) -> Result<()> {
-        let Ok(displacement) = u16::try_from(row.displacement) else {
-            bail!(InvalidInput, "a guarded displacement exceeds its word")
-        };
-        let Some(address) = (GuardedRegisters {
-            address: row.address.register,
-            base: row.memory.register,
-            bound: row.bound.register,
-        })
-        .into_word(displacement) else {
-            bail!(InvalidInput, "a guarded address exceeds its word")
-        };
+        let address = guarded_word(
+            GuardedRegisters {
+                address: row.address.register,
+                base: row.memory.register,
+                bound: row.bound.register,
+            },
+            row.displacement,
+        )?;
         self.queue(
             Opcode::Fstore32LeG32,
             &[&address.to_le_bytes(), &[row.value.register.number()]],
@@ -5738,17 +5620,14 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::Fstore64LeG32<'_>,
     ) -> Result<()> {
-        let Ok(displacement) = u16::try_from(row.displacement) else {
-            bail!(InvalidInput, "a guarded displacement exceeds its word")
-        };
-        let Some(address) = (GuardedRegisters {
-            address: row.address.register,
-            base: row.memory.register,
-            bound: row.bound.register,
-        })
-        .into_word(displacement) else {
-            bail!(InvalidInput, "a guarded address exceeds its word")
-        };
+        let address = guarded_word(
+            GuardedRegisters {
+                address: row.address.register,
+                base: row.memory.register,
+                bound: row.bound.register,
+            },
+            row.displacement,
+        )?;
         self.queue(
             Opcode::Fstore64LeG32,
             &[&address.to_le_bytes(), &[row.value.register.number()]],
@@ -5830,17 +5709,14 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::VLoad128G32<'_>,
     ) -> Result<()> {
-        let Ok(displacement) = u16::try_from(row.displacement) else {
-            bail!(InvalidInput, "a guarded displacement exceeds its word")
-        };
-        let Some(address) = (GuardedRegisters {
-            address: row.address.register,
-            base: row.memory.register,
-            bound: row.bound.register,
-        })
-        .into_word(displacement) else {
-            bail!(InvalidInput, "a guarded address exceeds its word")
-        };
+        let address = guarded_word(
+            GuardedRegisters {
+                address: row.address.register,
+                base: row.memory.register,
+                bound: row.bound.register,
+            },
+            row.displacement,
+        )?;
         self.queue(
             Opcode::VLoad128G32,
             &[&[row.value.register.number()], &address.to_le_bytes()],
@@ -5854,17 +5730,14 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::Vstore128LeG32<'_>,
     ) -> Result<()> {
-        let Ok(displacement) = u16::try_from(row.displacement) else {
-            bail!(InvalidInput, "a guarded displacement exceeds its word")
-        };
-        let Some(address) = (GuardedRegisters {
-            address: row.address.register,
-            base: row.memory.register,
-            bound: row.bound.register,
-        })
-        .into_word(displacement) else {
-            bail!(InvalidInput, "a guarded address exceeds its word")
-        };
+        let address = guarded_word(
+            GuardedRegisters {
+                address: row.address.register,
+                base: row.memory.register,
+                bound: row.bound.register,
+            },
+            row.displacement,
+        )?;
         self.queue(
             Opcode::Vstore128LeG32,
             &[&address.to_le_bytes(), &[row.value.register.number()]],
@@ -6536,12 +6409,11 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::FCopySign32<'_>,
     ) -> Result<()> {
-        let into = u16::from(row.into.register.number());
-        let lhs = u16::from(row.lhs.register.number());
-        let rhs = u16::from(row.rhs.register.number());
-        let packed = into
-            | (lhs << PACKED_REGISTER_BITS)
-            | (rhs << (PACKED_REGISTER_BITS * 2));
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.queue(Opcode::FCopySign32, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
@@ -6551,12 +6423,11 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::FCopySign64<'_>,
     ) -> Result<()> {
-        let into = u16::from(row.into.register.number());
-        let lhs = u16::from(row.lhs.register.number());
-        let rhs = u16::from(row.rhs.register.number());
-        let packed = into
-            | (lhs << PACKED_REGISTER_BITS)
-            | (rhs << (PACKED_REGISTER_BITS * 2));
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.queue(Opcode::FCopySign64, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
@@ -6566,12 +6437,11 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::Fadd32<'_>,
     ) -> Result<()> {
-        let into = u16::from(row.into.register.number());
-        let lhs = u16::from(row.lhs.register.number());
-        let rhs = u16::from(row.rhs.register.number());
-        let packed = into
-            | (lhs << PACKED_REGISTER_BITS)
-            | (rhs << (PACKED_REGISTER_BITS * 2));
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.queue(Opcode::Fadd32, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
@@ -6581,12 +6451,11 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::Fsub32<'_>,
     ) -> Result<()> {
-        let into = u16::from(row.into.register.number());
-        let lhs = u16::from(row.lhs.register.number());
-        let rhs = u16::from(row.rhs.register.number());
-        let packed = into
-            | (lhs << PACKED_REGISTER_BITS)
-            | (rhs << (PACKED_REGISTER_BITS * 2));
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.queue(Opcode::Fsub32, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
@@ -6596,12 +6465,11 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::Fmul32<'_>,
     ) -> Result<()> {
-        let into = u16::from(row.into.register.number());
-        let lhs = u16::from(row.lhs.register.number());
-        let rhs = u16::from(row.rhs.register.number());
-        let packed = into
-            | (lhs << PACKED_REGISTER_BITS)
-            | (rhs << (PACKED_REGISTER_BITS * 2));
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.queue(Opcode::Fmul32, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
@@ -6611,12 +6479,11 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::Fdiv32<'_>,
     ) -> Result<()> {
-        let into = u16::from(row.into.register.number());
-        let lhs = u16::from(row.lhs.register.number());
-        let rhs = u16::from(row.rhs.register.number());
-        let packed = into
-            | (lhs << PACKED_REGISTER_BITS)
-            | (rhs << (PACKED_REGISTER_BITS * 2));
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.queue(Opcode::Fdiv32, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
@@ -6626,12 +6493,11 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::Fmaximum32<'_>,
     ) -> Result<()> {
-        let into = u16::from(row.into.register.number());
-        let lhs = u16::from(row.lhs.register.number());
-        let rhs = u16::from(row.rhs.register.number());
-        let packed = into
-            | (lhs << PACKED_REGISTER_BITS)
-            | (rhs << (PACKED_REGISTER_BITS * 2));
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.queue(Opcode::Fmaximum32, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
@@ -6641,12 +6507,11 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::Fminimum32<'_>,
     ) -> Result<()> {
-        let into = u16::from(row.into.register.number());
-        let lhs = u16::from(row.lhs.register.number());
-        let rhs = u16::from(row.rhs.register.number());
-        let packed = into
-            | (lhs << PACKED_REGISTER_BITS)
-            | (rhs << (PACKED_REGISTER_BITS * 2));
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.queue(Opcode::Fminimum32, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
@@ -7074,12 +6939,11 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::Fadd64<'_>,
     ) -> Result<()> {
-        let into = u16::from(row.into.register.number());
-        let lhs = u16::from(row.lhs.register.number());
-        let rhs = u16::from(row.rhs.register.number());
-        let packed = into
-            | (lhs << PACKED_REGISTER_BITS)
-            | (rhs << (PACKED_REGISTER_BITS * 2));
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.queue(Opcode::Fadd64, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
@@ -7089,12 +6953,11 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::Fsub64<'_>,
     ) -> Result<()> {
-        let into = u16::from(row.into.register.number());
-        let lhs = u16::from(row.lhs.register.number());
-        let rhs = u16::from(row.rhs.register.number());
-        let packed = into
-            | (lhs << PACKED_REGISTER_BITS)
-            | (rhs << (PACKED_REGISTER_BITS * 2));
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.queue(Opcode::Fsub64, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
@@ -7104,12 +6967,11 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::Fmul64<'_>,
     ) -> Result<()> {
-        let into = u16::from(row.into.register.number());
-        let lhs = u16::from(row.lhs.register.number());
-        let rhs = u16::from(row.rhs.register.number());
-        let packed = into
-            | (lhs << PACKED_REGISTER_BITS)
-            | (rhs << (PACKED_REGISTER_BITS * 2));
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.queue(Opcode::Fmul64, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
@@ -7119,12 +6981,11 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::Fdiv64<'_>,
     ) -> Result<()> {
-        let into = u16::from(row.into.register.number());
-        let lhs = u16::from(row.lhs.register.number());
-        let rhs = u16::from(row.rhs.register.number());
-        let packed = into
-            | (lhs << PACKED_REGISTER_BITS)
-            | (rhs << (PACKED_REGISTER_BITS * 2));
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.queue(Opcode::Fdiv64, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
@@ -7134,12 +6995,11 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::Fmaximum64<'_>,
     ) -> Result<()> {
-        let into = u16::from(row.into.register.number());
-        let lhs = u16::from(row.lhs.register.number());
-        let rhs = u16::from(row.rhs.register.number());
-        let packed = into
-            | (lhs << PACKED_REGISTER_BITS)
-            | (rhs << (PACKED_REGISTER_BITS * 2));
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.queue(Opcode::Fmaximum64, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
@@ -7149,12 +7009,11 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::Fminimum64<'_>,
     ) -> Result<()> {
-        let into = u16::from(row.into.register.number());
-        let lhs = u16::from(row.lhs.register.number());
-        let rhs = u16::from(row.rhs.register.number());
-        let packed = into
-            | (lhs << PACKED_REGISTER_BITS)
-            | (rhs << (PACKED_REGISTER_BITS * 2));
+        let packed = packed_registers([
+            row.into.register,
+            row.lhs.register,
+            row.rhs.register,
+        ]);
         self.queue(Opcode::Fminimum64, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
@@ -10388,17 +10247,14 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::XLoad8U32G64<'_>,
     ) -> Result<()> {
-        let Ok(displacement) = u16::try_from(row.displacement) else {
-            bail!(InvalidInput, "a guarded displacement exceeds its word")
-        };
-        let Some(address) = (GuardedRegisters {
-            address: row.address.register,
-            base: row.memory.register,
-            bound: row.bound.register,
-        })
-        .into_word(displacement) else {
-            bail!(InvalidInput, "a guarded address exceeds its word")
-        };
+        let address = guarded_word(
+            GuardedRegisters {
+                address: row.address.register,
+                base: row.memory.register,
+                bound: row.bound.register,
+            },
+            row.displacement,
+        )?;
         self.queue(
             Opcode::XLoad8U32G64,
             &[&[row.value.register.number()], &address.to_le_bytes()],
@@ -10412,17 +10268,14 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::XLoad8S32G64<'_>,
     ) -> Result<()> {
-        let Ok(displacement) = u16::try_from(row.displacement) else {
-            bail!(InvalidInput, "a guarded displacement exceeds its word")
-        };
-        let Some(address) = (GuardedRegisters {
-            address: row.address.register,
-            base: row.memory.register,
-            bound: row.bound.register,
-        })
-        .into_word(displacement) else {
-            bail!(InvalidInput, "a guarded address exceeds its word")
-        };
+        let address = guarded_word(
+            GuardedRegisters {
+                address: row.address.register,
+                base: row.memory.register,
+                bound: row.bound.register,
+            },
+            row.displacement,
+        )?;
         self.queue(
             Opcode::XLoad8S32G64,
             &[&[row.value.register.number()], &address.to_le_bytes()],
@@ -10436,17 +10289,14 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::XLoad16LeU32G64<'_>,
     ) -> Result<()> {
-        let Ok(displacement) = u16::try_from(row.displacement) else {
-            bail!(InvalidInput, "a guarded displacement exceeds its word")
-        };
-        let Some(address) = (GuardedRegisters {
-            address: row.address.register,
-            base: row.memory.register,
-            bound: row.bound.register,
-        })
-        .into_word(displacement) else {
-            bail!(InvalidInput, "a guarded address exceeds its word")
-        };
+        let address = guarded_word(
+            GuardedRegisters {
+                address: row.address.register,
+                base: row.memory.register,
+                bound: row.bound.register,
+            },
+            row.displacement,
+        )?;
         self.queue(
             Opcode::XLoad16LeU32G64,
             &[&[row.value.register.number()], &address.to_le_bytes()],
@@ -10460,17 +10310,14 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::XLoad16LeS32G64<'_>,
     ) -> Result<()> {
-        let Ok(displacement) = u16::try_from(row.displacement) else {
-            bail!(InvalidInput, "a guarded displacement exceeds its word")
-        };
-        let Some(address) = (GuardedRegisters {
-            address: row.address.register,
-            base: row.memory.register,
-            bound: row.bound.register,
-        })
-        .into_word(displacement) else {
-            bail!(InvalidInput, "a guarded address exceeds its word")
-        };
+        let address = guarded_word(
+            GuardedRegisters {
+                address: row.address.register,
+                base: row.memory.register,
+                bound: row.bound.register,
+            },
+            row.displacement,
+        )?;
         self.queue(
             Opcode::XLoad16LeS32G64,
             &[&[row.value.register.number()], &address.to_le_bytes()],
@@ -10484,17 +10331,14 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::XLoad32LeG64<'_>,
     ) -> Result<()> {
-        let Ok(displacement) = u16::try_from(row.displacement) else {
-            bail!(InvalidInput, "a guarded displacement exceeds its word")
-        };
-        let Some(address) = (GuardedRegisters {
-            address: row.address.register,
-            base: row.memory.register,
-            bound: row.bound.register,
-        })
-        .into_word(displacement) else {
-            bail!(InvalidInput, "a guarded address exceeds its word")
-        };
+        let address = guarded_word(
+            GuardedRegisters {
+                address: row.address.register,
+                base: row.memory.register,
+                bound: row.bound.register,
+            },
+            row.displacement,
+        )?;
         self.queue(
             Opcode::XLoad32LeG64,
             &[&[row.value.register.number()], &address.to_le_bytes()],
@@ -10508,17 +10352,14 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::XLoad64LeG64<'_>,
     ) -> Result<()> {
-        let Ok(displacement) = u16::try_from(row.displacement) else {
-            bail!(InvalidInput, "a guarded displacement exceeds its word")
-        };
-        let Some(address) = (GuardedRegisters {
-            address: row.address.register,
-            base: row.memory.register,
-            bound: row.bound.register,
-        })
-        .into_word(displacement) else {
-            bail!(InvalidInput, "a guarded address exceeds its word")
-        };
+        let address = guarded_word(
+            GuardedRegisters {
+                address: row.address.register,
+                base: row.memory.register,
+                bound: row.bound.register,
+            },
+            row.displacement,
+        )?;
         self.queue(
             Opcode::XLoad64LeG64,
             &[&[row.value.register.number()], &address.to_le_bytes()],
@@ -10532,17 +10373,14 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::XStore8G64<'_>,
     ) -> Result<()> {
-        let Ok(displacement) = u16::try_from(row.displacement) else {
-            bail!(InvalidInput, "a guarded displacement exceeds its word")
-        };
-        let Some(address) = (GuardedRegisters {
-            address: row.address.register,
-            base: row.memory.register,
-            bound: row.bound.register,
-        })
-        .into_word(displacement) else {
-            bail!(InvalidInput, "a guarded address exceeds its word")
-        };
+        let address = guarded_word(
+            GuardedRegisters {
+                address: row.address.register,
+                base: row.memory.register,
+                bound: row.bound.register,
+            },
+            row.displacement,
+        )?;
         self.queue(
             Opcode::XStore8G64,
             &[&address.to_le_bytes(), &[row.value.register.number()]],
@@ -10556,17 +10394,14 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::XStore16LeG64<'_>,
     ) -> Result<()> {
-        let Ok(displacement) = u16::try_from(row.displacement) else {
-            bail!(InvalidInput, "a guarded displacement exceeds its word")
-        };
-        let Some(address) = (GuardedRegisters {
-            address: row.address.register,
-            base: row.memory.register,
-            bound: row.bound.register,
-        })
-        .into_word(displacement) else {
-            bail!(InvalidInput, "a guarded address exceeds its word")
-        };
+        let address = guarded_word(
+            GuardedRegisters {
+                address: row.address.register,
+                base: row.memory.register,
+                bound: row.bound.register,
+            },
+            row.displacement,
+        )?;
         self.queue(
             Opcode::XStore16LeG64,
             &[&address.to_le_bytes(), &[row.value.register.number()]],
@@ -10580,17 +10415,14 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::XStore32LeG64<'_>,
     ) -> Result<()> {
-        let Ok(displacement) = u16::try_from(row.displacement) else {
-            bail!(InvalidInput, "a guarded displacement exceeds its word")
-        };
-        let Some(address) = (GuardedRegisters {
-            address: row.address.register,
-            base: row.memory.register,
-            bound: row.bound.register,
-        })
-        .into_word(displacement) else {
-            bail!(InvalidInput, "a guarded address exceeds its word")
-        };
+        let address = guarded_word(
+            GuardedRegisters {
+                address: row.address.register,
+                base: row.memory.register,
+                bound: row.bound.register,
+            },
+            row.displacement,
+        )?;
         self.queue(
             Opcode::XStore32LeG64,
             &[&address.to_le_bytes(), &[row.value.register.number()]],
@@ -10604,17 +10436,14 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::XStore64LeG64<'_>,
     ) -> Result<()> {
-        let Ok(displacement) = u16::try_from(row.displacement) else {
-            bail!(InvalidInput, "a guarded displacement exceeds its word")
-        };
-        let Some(address) = (GuardedRegisters {
-            address: row.address.register,
-            base: row.memory.register,
-            bound: row.bound.register,
-        })
-        .into_word(displacement) else {
-            bail!(InvalidInput, "a guarded address exceeds its word")
-        };
+        let address = guarded_word(
+            GuardedRegisters {
+                address: row.address.register,
+                base: row.memory.register,
+                bound: row.bound.register,
+            },
+            row.displacement,
+        )?;
         self.queue(
             Opcode::XStore64LeG64,
             &[&address.to_le_bytes(), &[row.value.register.number()]],
@@ -10662,17 +10491,14 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::XLoad32LeS64G32<'_>,
     ) -> Result<()> {
-        let Ok(displacement) = u16::try_from(row.displacement) else {
-            bail!(InvalidInput, "a guarded displacement exceeds its word")
-        };
-        let Some(address) = (GuardedRegisters {
-            address: row.address.register,
-            base: row.memory.register,
-            bound: row.bound.register,
-        })
-        .into_word(displacement) else {
-            bail!(InvalidInput, "a guarded address exceeds its word")
-        };
+        let address = guarded_word(
+            GuardedRegisters {
+                address: row.address.register,
+                base: row.memory.register,
+                bound: row.bound.register,
+            },
+            row.displacement,
+        )?;
         self.queue(
             Opcode::XLoad32LeS64G32,
             &[&[row.value.register.number()], &address.to_le_bytes()],
@@ -10686,17 +10512,14 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::XLoad32LeS64G32Bne<'_>,
     ) -> Result<()> {
-        let Ok(displacement) = u16::try_from(row.displacement) else {
-            bail!(InvalidInput, "a guarded displacement exceeds its word")
-        };
-        let Some(address) = (GuardedRegisters {
-            address: row.address.register,
-            base: row.memory.register,
-            bound: row.bound.register,
-        })
-        .into_word(displacement) else {
-            bail!(InvalidInput, "a guarded address exceeds its word")
-        };
+        let address = guarded_word(
+            GuardedRegisters {
+                address: row.address.register,
+                base: row.memory.register,
+                bound: row.bound.register,
+            },
+            row.displacement,
+        )?;
         self.queue(
             Opcode::XLoad32LeS64G32Bne,
             &[&[row.value.register.number()], &address.to_le_bytes()],
@@ -10727,17 +10550,14 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::XLoad32LeS64G64<'_>,
     ) -> Result<()> {
-        let Ok(displacement) = u16::try_from(row.displacement) else {
-            bail!(InvalidInput, "a guarded displacement exceeds its word")
-        };
-        let Some(address) = (GuardedRegisters {
-            address: row.address.register,
-            base: row.memory.register,
-            bound: row.bound.register,
-        })
-        .into_word(displacement) else {
-            bail!(InvalidInput, "a guarded address exceeds its word")
-        };
+        let address = guarded_word(
+            GuardedRegisters {
+                address: row.address.register,
+                base: row.memory.register,
+                bound: row.bound.register,
+            },
+            row.displacement,
+        )?;
         self.queue(
             Opcode::XLoad32LeS64G64,
             &[&[row.value.register.number()], &address.to_le_bytes()],
@@ -11859,7 +11679,7 @@ impl Emitter for Body {
     fn emit_call_foreign(&mut self, called: Called) -> Result<()> {
         bail!(
             Unsupported,
-            "this body cannot place record {} on {:?}",
+            "this body places record {} on its own machine alone, and the call names {:?}",
             called.record,
             called.machine
         )

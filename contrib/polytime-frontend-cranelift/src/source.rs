@@ -1,10 +1,10 @@
 //! The guest language this frontend accepts, and how one unit is read.
 //!
-//! The language is line-oriented and names nothing a lowering has to guess at:
+//! The language is line-oriented and names every fact a lowering reads:
 //! a record is a body, a body is statements, and every value a statement names
-//! is a local. Locals are what make the frontend's claim testable. They are
-//! raised as Cranelift `Variable`s, so a local never becomes a frame cell and a
-//! test may insist that no frame is ever taken.
+//! is a local. Locals are what make the frontend's claim observable. They are
+//! raised as Cranelift `Variable`s, so a local stays out of every frame cell
+//! and a reader of the image sees zero frames taken.
 //!
 //! ```text
 //! host host-allocate
@@ -20,14 +20,14 @@ use ::alloc::{string::String, vec::Vec};
 use ::polytime_core::Result;
 use ::wasm_direct_core::error::bail;
 
-pub use crate::consts::polysrc::{
+pub(crate) use crate::consts::polysrc::{
     BASE_LOCAL, END_KEYWORD, HOST_KEYWORD, RECORD_KEYWORD, REMARK_PREFIX,
     REPEAT_KEYWORD,
 };
 
 /// One statement in a record body.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Statement {
+pub(crate) enum Statement {
     /// Binds a local to an integer.
     Constant {
         /// The local defined.
@@ -113,9 +113,8 @@ pub enum Statement {
 
 /// One record read from a source unit.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Record {
+pub(crate) struct Record {
     body: Vec<Statement>,
-    host: bool,
     locals: Vec<String>,
     name: String,
 }
@@ -123,45 +122,39 @@ pub struct Record {
 impl Record {
     /// Answers the statements this record runs.
     #[inline]
-    pub fn body(&self) -> &[Statement] {
+    pub(crate) fn body(&self) -> &[Statement] {
         &self.body
-    }
-
-    /// Answers whether this record stands for a host operation.
-    #[inline]
-    pub const fn is_host(&self) -> bool {
-        self.host
     }
 
     /// Answers how many locals this record names.
     #[inline]
-    pub fn locals(&self) -> usize {
+    pub(crate) fn locals(&self) -> usize {
         self.locals.len()
     }
 
     /// Names this record.
     #[inline]
-    pub fn name(&self) -> &str {
+    pub(crate) fn name(&self) -> &str {
         &self.name
     }
 }
 
 /// One source unit, read into records.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Unit {
+pub(crate) struct Unit {
     records: Vec<Record>,
 }
 
 impl Unit {
     /// Answers the records this unit declares, in the order they are read.
     #[inline]
-    pub fn records(&self) -> &[Record] {
+    pub(crate) fn records(&self) -> &[Record] {
         &self.records
     }
 
     /// Answers the index of the record one name reaches.
     #[inline]
-    pub fn resolve(&self, name: &str) -> Option<usize> {
+    pub(crate) fn resolve(&self, name: &str) -> Option<usize> {
         self.records.iter().position(|record| record.name == name)
     }
 }
@@ -242,15 +235,15 @@ fn open(reader: &mut Reader, name: &str, host: bool) -> Result<()> {
     });
     if host {
         reader.push(Statement::Return { source: base })?;
-        close(reader, host)?;
+        close(reader)?;
     }
     Ok(())
 }
 
-fn close(reader: &mut Reader, host: bool) -> Result<()> {
+fn close(reader: &mut Reader) -> Result<()> {
     let frame = match reader.frames.pop() {
         Some(frame) => frame,
-        None => bail!(InvalidInput, "an end closed nothing"),
+        None => bail!(InvalidInput, "an end closed zero constructs"),
     };
     match frame.count {
         Some(count) => reader.push(Statement::Repeat {
@@ -260,13 +253,12 @@ fn close(reader: &mut Reader, host: bool) -> Result<()> {
         None => {
             let name = match reader.name.take() {
                 Some(name) => name,
-                None => bail!(InvalidInput, "an end closed nothing"),
+                None => bail!(InvalidInput, "an end closed zero constructs"),
             };
             let mut locals = Vec::new();
             ::core::mem::swap(&mut locals, &mut reader.locals);
             reader.unit.records.push(Record {
                 body: frame.body,
-                host,
                 locals,
                 name,
             });
@@ -284,10 +276,7 @@ fn statement(reader: &mut Reader, line: &str) -> Result<()> {
     match head {
         HOST_KEYWORD => open(reader, word(tokens.next())?, true),
         RECORD_KEYWORD => open(reader, word(tokens.next())?, false),
-        END_KEYWORD => {
-            let host = false;
-            close(reader, host)
-        }
+        END_KEYWORD => close(reader),
         REPEAT_KEYWORD => {
             let count = integer(tokens.next())?;
             reader.frames.push(Frame {
@@ -373,7 +362,10 @@ fn statement(reader: &mut Reader, line: &str) -> Result<()> {
             let source = reader.local(word(tokens.next())?);
             reader.push(Statement::Return { source })
         }
-        _ => bail!(InvalidInput, "a statement named nothing this reader knows"),
+        _ => bail!(
+            InvalidInput,
+            "a statement named something outside this reader's vocabulary"
+        ),
     }
 }
 
@@ -384,7 +376,7 @@ fn statement(reader: &mut Reader, line: &str) -> Result<()> {
     skip(source),
     err(Display),
 )]
-pub fn read(source: &[u8]) -> Result<Unit> {
+pub(crate) fn read(source: &[u8]) -> Result<Unit> {
     let text = ::core::str::from_utf8(source)?;
     let mut reader = Reader::new();
     for line in text.lines() {
@@ -395,7 +387,7 @@ pub fn read(source: &[u8]) -> Result<Unit> {
         statement(&mut reader, line)?;
     }
     if reader.name.is_some() || !reader.frames.is_empty() {
-        bail!(InvalidInput, "a record is never closed")
+        bail!(InvalidInput, "a record stays open at the end of the unit")
     }
     Ok(reader.unit)
 }

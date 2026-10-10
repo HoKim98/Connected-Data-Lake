@@ -1,3 +1,4 @@
+use crate::console::doom_println;
 use crate::consts::d_iwad::DIR_SEPARATOR_S;
 use crate::filesystem::DoomFileSystem;
 use crate::options::Options;
@@ -14,7 +15,10 @@ pub struct MConfigState {
     default_main_config: &'static str,
 }
 
-pub fn set_config_filename(state: &mut MConfigState, main_config: &'static str) {
+pub fn set_config_filename(
+    state: &mut MConfigState,
+    main_config: &'static str,
+) {
     state.default_main_config = main_config;
 }
 pub fn load_defaults(

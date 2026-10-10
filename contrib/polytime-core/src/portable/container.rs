@@ -8,7 +8,9 @@ use core::fmt;
 use alloc::vec::Vec;
 
 use crate::portable::error::{At, Error, ErrorKind, Result};
-use ::polyasm_format::{Header, Section, decode_container, decode_sections};
+use ::polyasm_format::{
+    Header, Section, SectionKind, decode_container, decode_sections, executable,
+};
 
 /// One decoded v6 envelope with one exact section-table boundary.
 #[derive(Debug)]
@@ -80,7 +82,7 @@ pub struct NeitherCandidate {
 
 /// Which of this pass's stops answered, and what it had read.
 ///
-/// The pass stops in four places, and each stop carries one variant here
+/// The pass stops in five places, and each stop carries one variant here
 /// beside the category: what the decoder rejected and which reader rejected
 /// it. A closed name per stop, rather than a number or a string, means a
 /// stop that gains a cause gains a variant here, and the compiler asks for
@@ -99,6 +101,14 @@ pub enum ContainerReason {
     /// The envelope itself failed to decode.
     Envelope {
         /// What the wire-format reader answered.
+        error: ::polyasm_format::Error,
+    },
+
+    /// The executable section opens with a revision other than the one this
+    /// reader reads, or fails to decode.
+    Executable {
+        /// What the wire-format reader answered, the revision it met among
+        /// it.
         error: ::polyasm_format::Error,
     },
 
@@ -124,6 +134,9 @@ impl fmt::Display for ContainerReason {
             ),
             Self::Envelope { error } => {
                 write!(f, "the envelope failed to decode: {error}")
+            }
+            Self::Executable { error } => {
+                write!(f, "the executable section failed to decode: {error}")
             }
             Self::Neither(NeitherCandidate {
                 source_domain,
@@ -209,5 +222,18 @@ pub fn decode(bytes: &[u8]) -> Result<ExecutableContainer> {
             .from_origin(::core::panic::Location::caller()));
         }
     };
+    // The executable section's revision is read here, ahead of every
+    // placement, so an image built for another revision stops with the
+    // revision named rather than with a length read under the wrong layout.
+    for section in &sections {
+        if section.standardized_kind() != SectionKind::PolytimeExecutable {
+            continue;
+        }
+        if let Err(error) = executable::check_revision(section) {
+            return Err(Error::in_module(ErrorKind::InvalidModule)
+                .from_container(ContainerReason::Executable { error })
+                .from_origin(::core::panic::Location::caller()));
+        }
+    }
     Ok(ExecutableContainer { header, sections })
 }

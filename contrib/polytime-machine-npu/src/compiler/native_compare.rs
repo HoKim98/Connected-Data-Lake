@@ -3,38 +3,35 @@
 use crate::compiler::{
     device::NativeDeviceTask,
     device_compare, device_vector,
-    isa::{
-        Condition, Label, RngdAssembler, TUC_YIELD_STACK_BYTES, TucCommand,
-        TucOperand, Width,
-    },
+    isa::{Condition, Label, RngdAssembler, TucCommand, TucOperand, Width},
 };
 use crate::consts::compiler::native_compare::{
     ARRAY_FRAME_BYTES, BATCH_ELEMENTS, FRAME_BYTES, OUTPUT_OFFSET,
 };
-pub use crate::consts::compiler::native_compare::{
+pub(crate) use crate::consts::compiler::native_compare::{
     ARRAY_STACK_BYTES, ARRAY_WORKSPACE_BYTES, STACK_BYTES, WORKSPACE_BYTES,
 };
 
 /// Float fields are byte offsets; output is an integer register slot.
 #[derive(Copy, Clone, Debug)]
-pub struct ScalarArguments {
-    pub lhs_float: u32,
-    pub rhs_float: u32,
-    pub output: u32,
+pub(crate) struct ScalarArguments {
+    pub(crate) lhs_float: u32,
+    pub(crate) rhs_float: u32,
+    pub(crate) output: u32,
 }
 
 /// Pointer and length fields are integer slots; threshold is a float offset.
 #[derive(Copy, Clone, Debug)]
-pub struct ArrayArguments {
-    pub input: u32,
-    pub output: u32,
-    pub threshold_float: u32,
-    pub length: u32,
+pub(crate) struct ArrayArguments {
+    pub(crate) input: u32,
+    pub(crate) output: u32,
+    pub(crate) threshold_float: u32,
+    pub(crate) length: u32,
 }
 
 /// X19 supplies registers and X20 supplies guest memory. Branch compares the
 /// two FP32 values and Logic emits the bool representation in the low word.
-pub fn emit_scalar_callable(
+pub(crate) fn emit_scalar_callable(
     arguments: ScalarArguments,
     workspace: u64,
 ) -> Result<NativeDeviceTask, String> {
@@ -77,7 +74,7 @@ pub fn emit_scalar_callable(
 
 /// Compare contiguous FP32 input with a scalar threshold and write one bool
 /// byte per element. Four values occupy each physical slice's 32-byte packet.
-pub fn emit_array_callable(
+pub(crate) fn emit_array_callable(
     arguments: ArrayArguments,
     workspace: u64,
 ) -> Result<NativeDeviceTask, String> {

@@ -9,6 +9,7 @@ use polyasm_format::{
 
 use crate::{
     DebugProjection, Function, INSTRUCTION_SIZE, Module, Register, ValueType,
+    check,
     error::{Error, ErrorKind},
     format::{
         ALWAYS_SCOPE_SIZE, DEBUG_PROJECTION_SIZE, DEBUG_RANGE_SIZE,
@@ -16,7 +17,6 @@ use crate::{
         RECORD_FUNCTION_HEADER_BYTES, SOURCE_HEADER_SIZE, narrow,
     },
     result::Result,
-    verify,
 };
 
 /// A deterministic `.poly` encoder.
@@ -24,7 +24,7 @@ use crate::{
 pub struct Encoder;
 
 impl Encoder {
-    /// Encodes a verified module.
+    /// Encodes a checked module.
     #[cfg_attr(feature = "tracing", ::wasm_direct_core::tracing::instrument(
         name = "encode_module",
         level = Level::INFO,
@@ -32,12 +32,12 @@ impl Encoder {
         err(Display),
     ))]
     pub fn encode(&self, module: &Module) -> Result<Vec<u8>> {
-        verify(module)?;
+        check(module)?;
         self.encode_structural(module)
     }
 
     /// Encodes every source record, function record and section of a module
-    /// as it stands, with semantic verification left to a separate pass.
+    /// as it stands, with semantic checking left to a separate pass.
     ///
     /// The mirror of [`crate::Decoder::decode_structural`]: a producer that
     /// holds its own admission rules, the compiler's final link among them,
@@ -91,9 +91,9 @@ pub fn encode(module: &Module) -> Result<Vec<u8>> {
 /// Writes one function's header and body.
 ///
 /// Every count is narrowed with a checked conversion and a failure is
-/// `LimitExceeded`, not a truncated field: a function with more registers than
-/// the header can name must fail to encode rather than encode to a container
-/// that decodes as a smaller function.
+/// `LimitExceeded` rather than a truncated field: a function with more
+/// registers than the header names fails to encode rather than encode to a
+/// container that decodes as a smaller function.
 fn encode_function(writer: &mut Writer, function: &Function) -> Result<()> {
     let name_len = narrow::<u16>(function.name().len())?;
     let param_count = narrow::<u16>(function.params().len())?;
@@ -252,7 +252,7 @@ little_endian_writer! {
     /// The little-endian writer every field of the container is written through.
     ///
     /// The mirror of the decoder's cursor and declared through the matching macro,
-    /// so the two cannot disagree about byte order. The accessor list matches the
+    /// so the two agree about byte order. The accessor list matches the
     /// widths this encoder writes.
     #[derive(Debug, Default)]
     struct Writer {

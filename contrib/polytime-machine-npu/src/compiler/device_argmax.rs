@@ -4,19 +4,19 @@ use crate::compiler::{
     device_reduce,
     isa::{DirectDmaDescriptor, MainSfrImage},
 };
-pub use crate::consts::compiler::device_argmax::{
+pub(crate) use crate::consts::compiler::device_argmax::{
     CANDIDATES, INPUT_BYTES, OUTPUT_BYTES,
 };
 
 pub(crate) struct NativeArgmaxConfiguration {
-    pub main_sfr: [MainSfrImage; 2],
-    pub dma: [DirectDmaDescriptor; 3],
+    pub(crate) main_sfr: [MainSfrImage; 2],
+    pub(crate) dma: [DirectDmaDescriptor; 3],
 }
 
 /// Pack each candidate as its original BF16 bits above a descending position
 /// tag. Branch and Logic turn the word into a signed integer ordering key;
 /// IntMax then selects both the value and its earliest position.
-pub fn configuration(
+pub(crate) fn configuration(
     input: u64,
     output: u64,
 ) -> Result<NativeArgmaxConfiguration, String> {

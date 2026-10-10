@@ -17,7 +17,7 @@ use wasm_direct_core::{
 
 impl super::Machine<'_> {
     pub(crate) fn executable(plan: &Plan) -> Result<Vec<u8>> {
-        let window = crate::executable::window::Proof::establish(plan)?;
+        let window = crate::executable::window::Admission::establish(plan)?;
         let mut storage = Storage::create(plan)?;
         let mut machine = super::Machine::create(storage.input(
             polytime_core::capability::Capabilities {
@@ -74,7 +74,10 @@ impl super::Machine<'_> {
                 .find(|(candidate, _)| *candidate == record)
                 .map(|(_, offset)| *offset)
                 .ok_or_else(|| {
-                    error!(InvalidData, "CPU callee {record} was not emitted")
+                    error!(
+                        InvalidData,
+                        "CPU callee {record} is missing from the emitted image"
+                    )
                 })?;
             machine.assembler.resolve(Resolved {
                 transfer: relocation.transfer,
@@ -92,7 +95,7 @@ impl super::Machine<'_> {
             .checked_add(placements.len() * 32)
             .filter(|end| *end <= machine.assembler.into.len())
             .ok_or_else(|| {
-                error!(OutOfMemory, "CPU indirect index does not fit")
+                error!(OutOfMemory, "CPU indirect index exceeds the image")
             })?;
         machine.assembler.into[dispatcher..dispatcher + stub.code.len()]
             .copy_from_slice(&stub.code);
@@ -156,7 +159,12 @@ impl super::Machine<'_> {
             .iter()
             .find(|(record, _)| *record == plan.entry)
             .map(|(_, offset)| *offset)
-            .ok_or_else(|| error!(InvalidData, "CPU entry was not emitted"))?;
+            .ok_or_else(|| {
+                error!(
+                    InvalidData,
+                    "CPU entry is missing from the emitted image"
+                )
+            })?;
         let text_bytes = machine.assembler.written;
         let layout = Layout::after(text_bytes)?;
         machine.assembler.written = 0;

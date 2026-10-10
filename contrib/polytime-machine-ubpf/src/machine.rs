@@ -129,10 +129,11 @@ struct ImmediateHalves {
 
 /// One data record's placement in the linked guest image.
 ///
-/// The index is the original executable data-record ordinal, never a byte
-/// offset. The linker supplies the address after alignment, grouping and heap
-/// boundary placement; a consumer must not reconstruct it from declaration
-/// order. Address formation permits the object's one-past address.
+/// The index is the original executable data-record ordinal rather than a
+/// byte offset. The linker supplies the address after alignment, grouping and
+/// heap boundary placement; a consumer reads it from the linker alone, apart
+/// from declaration order. Address formation permits the object's one-past
+/// address.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct DataSymbol {
     pub target_index: u32,
@@ -144,7 +145,7 @@ pub struct DataSymbol {
 ///
 /// Bind before emitting any records. Copy the same linker's initialized data
 /// into guest linear memory separately. `Xpcadd` already carries a resolved
-/// address and does not consult this table. Rebinding requires `forget` and
+/// address and skips this table. Rebinding requires `forget` and
 /// re-emission because emitted words contain the resolved address.
 pub struct DataSymbols<'a> {
     pub symbols: &'a [DataSymbol],
@@ -248,10 +249,10 @@ impl BpfRegister {
 
 /// One call into an eBPF helper namespace supplied by the machine's host.
 ///
-/// This is deliberately not [`Calling`]. A PolyASM host call names a typed
-/// descriptor in the closed syscall table, while an adopted eBPF program
+/// This is deliberately apart from [`Calling`]. A PolyASM host call names a
+/// typed descriptor in the closed syscall table, while an adopted eBPF program
 /// names a helper in the namespace of the runtime that supplied that program.
-/// The two namespaces can contain the same number and mean different things,
+/// The two namespaces hold the same number with different meanings at times,
 /// so a caller opts into this boundary explicitly with
 /// [`UbpfMachine::serve_helpers`].
 pub struct HelperCalling<'a> {
@@ -261,7 +262,7 @@ pub struct HelperCalling<'a> {
     /// The five argument registers, `r1` through `r5`, in wire order.
     pub arguments: [u64; 5],
 
-    /// The guest address space the helper may read or write.
+    /// The guest address space the helper reads and writes.
     pub memory: &'a mut [u8],
 }
 
@@ -287,7 +288,7 @@ pub struct Return {
     /// What the caller's preserved registers held when it called.
     ///
     /// eBPF's calling convention divides the file: `r0` answers, `r1` through
-    /// `r5` are the arguments a callee may spend, and
+    /// `r5` are the arguments a callee spends, and
     /// [`::polytime_machine_ebpf::consts::FIRST_PRESERVED`] up to the frame
     /// pointer are the caller's to get back. The kernel's own interpreter
     /// gives a called body a register file of its own and its compilers spill
@@ -308,15 +309,15 @@ pub struct Return {
 ///
 /// `REGISTERS` is the guest file, `STEPS` the arena this machine writes into,
 /// and `DEPTH` how many suspended callers the return stack holds. All
-/// three are const generics because a machine can be hardware and hardware
-/// has no heap; this one is not hardware, and is written under the same
+/// three are const generics because a machine is often hardware and hardware
+/// has no heap; this one runs in software, and is written under the same
 /// constraint anyway so that the two machines sharing this instruction set
 /// are written the same way.
 pub struct UbpfMachine<
     'a,
-    const REGISTERS: usize,
-    const STEPS: usize,
-    const DEPTH: usize,
+    const REGISTERS: usize = { crate::consts::OFFER_REGISTERS },
+    const STEPS: usize = { crate::consts::OFFER_STEPS },
+    const DEPTH: usize = { crate::consts::OFFER_DEPTH },
 > {
     emission: BpfMachineOptions,
     code: [Insn; STEPS],
@@ -348,6 +349,18 @@ pub struct UbpfMachine<
     record_slot: usize,
     frame_steps: [crate::frame::Step; STEPS],
     transfer_origins: [u32; STEPS],
+}
+
+impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Default
+    for UbpfMachine<'_, REGISTERS, STEPS, DEPTH>
+{
+    /// Reads a machine under the default policy over zero bytes of linear
+    /// memory: it answers what this machine is, and steps a program that
+    /// addresses none.
+    #[inline]
+    fn default() -> Self {
+        Self::new(&mut [], UbpfMachineOptions::default())
+    }
 }
 
 impl<'a, const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
@@ -398,8 +411,9 @@ impl<'a, const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
 
     /// Binds authoritative data placements before an instruction image opens.
     ///
-    /// Invalid bindings leave the previous table intact. This validates the
-    /// 32-bit linked address domain, not runtime load/store admission.
+    /// Invalid bindings leave the previous table intact. This checks the
+    /// 32-bit linked address domain; runtime load/store admission stays with
+    /// the run.
     #[inline]
     pub fn bind_data_symbols(
         &mut self,
@@ -441,7 +455,7 @@ impl<'a, const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
     #[inline]
     pub fn bind_packets(&mut self, binding: Packets<'a>) -> Result<()> {
         for (index, context) in binding.contexts.iter().copied().enumerate() {
-            packet::validate(context)?;
+            packet::admit(context)?;
             if binding.contexts[..index].iter().any(|previous| {
                 previous.address == context.address
                     || previous.identity == context.identity
@@ -479,14 +493,14 @@ impl<'a, const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
             .unwrap_or_default()
     }
 
-    /// Takes instruction words this machine did not write, as one record.
+    /// Takes instruction words another writer produced, as one record.
     ///
     /// It stands here because this is the machine that *runs* an arena: an
     /// outside program reaches a run through this door and through no other.
     ///
     /// A record taken in this way is entered exactly as an emitted one is.
     /// [`Machine::enter`] finds it the same way, because it reads
-    /// [`Self::opened`] and not how a record came to be there.
+    /// [`Self::opened`] rather than how a record came to be there.
     ///
     /// [`Machine::enter`]: ::polytime_core::machine::Machine::enter
     #[inline]
@@ -494,7 +508,7 @@ impl<'a, const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
         if !self.options.frame_bytes.is_multiple_of(16) {
             bail!(
                 InvalidInput,
-                "local function stack use ({}) is not aligned to sixteen bytes",
+                "local function stack use ({}) misses the sixteen-byte alignment",
                 self.options.frame_bytes
             )
         }
@@ -511,7 +525,7 @@ impl<'a, const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
                 "the adopted program exceeds the instruction arena"
             )
         }
-        Self::validate(words)?;
+        Self::admit(words)?;
         let Some(slots) = self
             .code
             .get_mut(first..)
@@ -564,7 +578,7 @@ impl<'a, const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
     /// Selects the eBPF helper whose zero answer unwinds the whole program.
     ///
     /// This is uBPF's optional helper extension. It applies only to an
-    /// explicitly installed eBPF dispatcher and never to PolyASM syscalls.
+    /// explicitly installed eBPF dispatcher, apart from PolyASM syscalls.
     #[inline]
     pub fn unwind_on_zero(&mut self, ordinal: u32) -> Result<()> {
         if self.unwind_helper.is_some() {
@@ -577,8 +591,8 @@ impl<'a, const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
     /// Checks outside instruction boundaries before publishing an adoption.
     ///
     /// These checks describe the bytecode format and local-call boundaries;
-    /// plugin proofs and execution budgets remain owned by their callers.
-    fn validate(words: &[Insn]) -> Result<()> {
+    /// plugin bounds and execution budgets remain owned by their callers.
+    fn admit(words: &[Insn]) -> Result<()> {
         if words.is_empty() {
             bail!(InvalidData, "an adopted program contains no instructions")
         }
@@ -630,7 +644,7 @@ impl<'a, const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
                         if shape(*arm)? != Shape::TableLanding {
                             bail!(
                                 InvalidData,
-                                "a native table arm is not a landing word"
+                                "a native table arm lacks a landing word"
                             )
                         }
                         continuations[slot + 1 + index] = true;
@@ -1221,7 +1235,7 @@ impl<'a, const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
             bail!(InvalidInput, "a directive arrived with no record open")
         }
         let Some(at) = u32::try_from_usize(self.written) else {
-            bail!(OutOfMemory, "this machine wrote past what a step can count")
+            bail!(OutOfMemory, "this machine wrote past what a step counts")
         };
         let Some(slot) = self.code.get_mut(self.written) else {
             bail!(
@@ -1233,7 +1247,7 @@ impl<'a, const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
         };
         *slot = instruction;
         let Some(next) = self.written.checked_add(1) else {
-            bail!(OutOfMemory, "this machine wrote past what a slot can count")
+            bail!(OutOfMemory, "this machine wrote past what a slot counts")
         };
         self.written = next;
         Ok(at)
@@ -1273,7 +1287,7 @@ impl<'a, const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
         i16::try_from(offset).map_err(|_| {
             error!(
                 InvalidInput,
-                "eBPF's displacement halfword cannot hold {offset}"
+                "eBPF's displacement halfword stops short of {offset}"
             )
         })
     }
@@ -1334,7 +1348,7 @@ impl<'a, const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
     /// kernel.
     fn write(&mut self, register: BpfRegister, value: u64) -> Result<()> {
         if register == BpfRegister::FramePointer {
-            bail!(InvalidInput, "the frame pointer is not writable")
+            bail!(InvalidInput, "the frame pointer is read-only")
         }
         self.provenance[register.index()] = None;
         *self.registers.get_mut(register.index()).ok_or_else(|| {
@@ -1355,7 +1369,10 @@ impl<'a, const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
             .and_then(|base| base.checked_add(i64::from(offset)))
             .and_then(|address| usize::try_from(address).ok())
             .ok_or_else(|| {
-                error!(InvalidInput, "the guest named an address it has not")
+                error!(
+                    InvalidInput,
+                    "the guest named an address outside its memory"
+                )
             })?;
         let end = address
             .checked_add(bytes.to_usize())
@@ -1458,7 +1475,7 @@ impl<'a, const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
         value: u64,
     ) -> Result<()> {
         if self.provenance[base.index()].is_some() {
-            bail!(InvalidInput, "borrowed packet storage is not writable")
+            bail!(InvalidInput, "borrowed packet storage is read-only")
         }
         let address = self.cell(base, offset, bytes)?;
         for stored in &mut self.stored_pointers {
@@ -1496,8 +1513,8 @@ impl<'a, const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
     ///
     /// # One thread runs an atomic as it is
     ///
-    /// Indivisibility is a claim about what another thread can observe in the
-    /// middle, and a run with no other thread has no middle anything can
+    /// Indivisibility is a claim about what another thread observes in the
+    /// middle, and a run with no other thread has no middle for anything to
     /// observe: the read, the step and the write back *are* the atomic here,
     /// and performing them is exactly right. The kernel runs a program holding
     /// an atomic, and this runtime runs the same program the same way.
@@ -1511,8 +1528,9 @@ impl<'a, const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
     /// The source register, for a fetching operation and for an exchange,
     /// which is the eBPF rule and why the emitter stops with an error at a
     /// fetching atomic
-    /// whose destination is not its operand. A compare-and-swap answers into
-    /// `r0` instead, because `r0` is where it read the expected value from.
+    /// whose destination differs from its operand. A compare-and-swap answers
+    /// into `r0` instead, because `r0` is where it read the expected value
+    /// from.
     fn atomically(
         &mut self,
         atomic: Atomic,
@@ -1561,7 +1579,7 @@ impl<'a, const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
     /// Two channels name it and the relocation table is read first, because
     /// that is the one the emitter beside this runtime fills: it writes a call
     /// with an empty immediate and a relocation naming the record, since the
-    /// displacement between the two records is not known when the word is
+    /// displacement between the two records is still unknown when the word is
     /// written. A word carrying both would otherwise be read the other way,
     /// and an empty immediate is a legal displacement — it names the very next
     /// instruction — so the two readings collide at exactly the word this
@@ -1570,10 +1588,9 @@ impl<'a, const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
     /// The word's own immediate is the second answer and it is the whole of
     /// what a program from anywhere else carries: eBPF names a local call's
     /// target as a count of instruction slots from the word after the call.
-    /// This machine read the relocation table alone and answered "names no
-    /// record" for every call in a program it did not write, which is what
-    /// upstream's corpus said on the first run it ever had. A `call` is not a
-    /// word this runtime lacks — it is a word it ran only for itself.
+    /// Reading the relocation table alone answers "names no record" for every
+    /// call in a program from another writer; reading the immediate second
+    /// runs those calls the way upstream's corpus expects.
     fn landing(&self, slot: u32, immediate: i32) -> Result<u32> {
         if let Some(relocation) = self
             .relocations()
@@ -1669,12 +1686,13 @@ impl<'a, const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
 impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Environment
     for UbpfMachine<'_, REGISTERS, STEPS, DEPTH>
 {
-    /// Answers what userspace BPF can do, which is the same instruction set
-    /// under none of the verifier's restrictions.
+    /// Answers what userspace BPF does, which is the same instruction set
+    /// free of the kernel checker's restrictions.
     ///
     /// Describes the hosted register file and caller-supplied address space.
-    /// Plugin requirements remain placement policy; the execution engine does
-    /// not substitute a verifier or invent a cooperative suspension point.
+    /// Plugin requirements remain placement policy; the execution engine runs
+    /// the program as given, with zero added checker and zero cooperative
+    /// suspension points.
     fn capabilities(&self) -> Capabilities {
         let mut instructions =
             Instructions::FUSED_BRANCH.union(Instructions::FOLD_IMMEDIATE);
@@ -1724,7 +1742,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Environment
     }
 
     /// Lends the requested writable channels; the frame pointer is separate.
-    /// Mutably lending values invalidates pointer proofs before external
+    /// Mutably lending values drops pointer facts before external
     /// writes.
     #[inline]
     fn registers(&mut self) -> &mut [u64] {
@@ -1807,7 +1825,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Environment
                     })?;
                     let window = if let Some(pointer) = self.provenance[source.index()] {
                         if pointer.address != self.read(source)? || pointer.address > u64::from(u32::MAX) {
-                            bail!(InvalidInput, "a 32-bit guest load cannot truncate packet provenance")
+                            bail!(InvalidInput, "a 32-bit guest load keeps packet provenance whole")
                         }
                         let context = self.packets.iter().find(|context| context.identity == pointer.identity)
                             .ok_or_else(|| error!(InvalidInput, "packet pointer lost its context"))?;
@@ -1843,7 +1861,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Environment
                     })?;
                     let window = if let Some(pointer) = self.provenance[source.index()] {
                         if pointer.address != self.read(source)? || pointer.address > u64::from(u32::MAX) {
-                            bail!(InvalidInput, "a 32-bit guest load cannot truncate packet provenance")
+                            bail!(InvalidInput, "a 32-bit guest load keeps packet provenance whole")
                         }
                         let context = self.packets.iter().find(|context| context.identity == pointer.identity)
                             .ok_or_else(|| error!(InvalidInput, "packet pointer lost its context"))?;
@@ -1880,7 +1898,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Environment
                     })?;
                     let window = if let Some(pointer) = self.provenance[source.index()] {
                         if pointer.address != self.read(source)? || pointer.address > u64::from(u32::MAX) {
-                            bail!(InvalidInput, "a 32-bit guest load cannot truncate packet provenance")
+                            bail!(InvalidInput, "a 32-bit guest load keeps packet provenance whole")
                         }
                         let context = self.packets.iter().find(|context| context.identity == pointer.identity)
                             .ok_or_else(|| error!(InvalidInput, "packet pointer lost its context"))?;
@@ -1916,7 +1934,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Environment
                     })?;
                     let window = if let Some(pointer) = self.provenance[source.index()] {
                         if pointer.address != self.read(source)? || pointer.address > u64::from(u32::MAX) {
-                            bail!(InvalidInput, "a 32-bit guest load cannot truncate packet provenance")
+                            bail!(InvalidInput, "a 32-bit guest load keeps packet provenance whole")
                         }
                         let context = self.packets.iter().find(|context| context.identity == pointer.identity)
                             .ok_or_else(|| error!(InvalidInput, "packet pointer lost its context"))?;
@@ -1954,7 +1972,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Environment
                     })?;
                     let window = if let Some(pointer) = self.provenance[source.index()] {
                         if pointer.address != self.read(source)? || pointer.address > u64::from(u32::MAX) {
-                            bail!(InvalidInput, "a 32-bit guest load cannot truncate packet provenance")
+                            bail!(InvalidInput, "a 32-bit guest load keeps packet provenance whole")
                         }
                         let context = self.packets.iter().find(|context| context.identity == pointer.identity)
                             .ok_or_else(|| error!(InvalidInput, "packet pointer lost its context"))?;
@@ -1990,7 +2008,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Environment
                     })?;
                     let window = if let Some(pointer) = self.provenance[source.index()] {
                         if pointer.address != self.read(source)? || pointer.address > u64::from(u32::MAX) {
-                            bail!(InvalidInput, "a 32-bit guest load cannot truncate packet provenance")
+                            bail!(InvalidInput, "a 32-bit guest load keeps packet provenance whole")
                         }
                         let context = self.packets.iter().find(|context| context.identity == pointer.identity)
                             .ok_or_else(|| error!(InvalidInput, "packet pointer lost its context"))?;
@@ -2035,7 +2053,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Environment
                     if self.provenance[source.index()].is_some() {
                         bail!(
                             InvalidInput,
-                            "borrowed packet storage is not writable"
+                            "borrowed packet storage is read-only"
                         )
                     }
                     let value = self.read(destination)?.to_le_bytes();
@@ -2083,7 +2101,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Environment
                     if self.provenance[source.index()].is_some() {
                         bail!(
                             InvalidInput,
-                            "borrowed packet storage is not writable"
+                            "borrowed packet storage is read-only"
                         )
                     }
                     let value = self.read(destination)?.to_le_bytes();
@@ -2131,7 +2149,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Environment
                     if self.provenance[source.index()].is_some() {
                         bail!(
                             InvalidInput,
-                            "borrowed packet storage is not writable"
+                            "borrowed packet storage is read-only"
                         )
                     }
                     let value = self.read(destination)?.to_le_bytes();
@@ -2179,7 +2197,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Environment
                     if self.provenance[source.index()].is_some() {
                         bail!(
                             InvalidInput,
-                            "borrowed packet storage is not writable"
+                            "borrowed packet storage is read-only"
                         )
                     }
                     let value = self.read(destination)?.to_le_bytes();
@@ -2389,7 +2407,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Environment
                     let right = self.read(BpfRegister::decode(
                         (insn.immediate as u32 & 0xf) as u8,
                     )?)? as u32;
-                    let answer = if right == 0 { 0 } else { left / right };
+                    let answer = left.checked_div(right).unwrap_or(0);
                     self.write(destination, u64::from(answer))?;
                 }
                 Shape::XDiv64U => {
@@ -2397,7 +2415,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Environment
                     let right = self.read(BpfRegister::decode(
                         (insn.immediate as u32 & 0xf) as u8,
                     )?)?;
-                    let answer = if right == 0 { 0 } else { left / right };
+                    let answer = left.checked_div(right).unwrap_or(0);
                     self.write(destination, answer)?;
                 }
                 Shape::XRem32S => {
@@ -2692,7 +2710,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Environment
                     if shape(landing)? != Shape::TableLanding {
                         bail!(
                             InvalidData,
-                            "a native table arm is not a landing word"
+                            "a native table arm lacks a landing word"
                         )
                     }
                     slot = usize::try_from(
@@ -4770,7 +4788,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Environment
                     let Some(here) = u32::try_from_usize(slot) else {
                         bail!(
                             InvalidData,
-                            "a run reached a slot no program can name"
+                            "a run reached a slot outside every program"
                         )
                     };
                     let entered = self.landing(here, insn.immediate)?;
@@ -4858,7 +4876,10 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Environment
                     depth -= 1;
                     let frame =
                         self.returns.get(depth).copied().ok_or_else(|| {
-                            error!(StorageFull, "a run left a frame it has not")
+                            error!(
+                                StorageFull,
+                                "a run left a frame outside its return stack"
+                            )
                         })?;
                     self.pointer = frame.pointer;
                     for (held, name) in
@@ -5042,7 +5063,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Environment
                     if shape(upper)? != Shape::Continuation {
                         bail!(
                             InvalidData,
-                            "a wide constant is not followed by its upper half"
+                            "a wide constant lacks its upper half"
                         )
                     }
                     let value = u64::from(insn.immediate.to_unsigned())
@@ -5056,11 +5077,11 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Environment
         }
     }
 
-    /// Serves the host calls a run in this process can be served here.
+    /// Serves the host calls this process serves for a run.
     ///
     /// Everything else ends with an error, because a host call is a service of
     /// whatever stands above this machine and inventing one here would be
-    /// answering for a host that never agreed to it.
+    /// answering for a host outside this agreement.
     fn call(&mut self, calling: Calling<'_>) -> Result<usize> {
         let Calling {
             ordinal,
@@ -26228,9 +26249,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
     ) -> Result<()> {
         let ::polyasm_format::operands::CallIndirectHost { syscall } =
             *operands;
-        let immediate = i32::try_from(syscall).map_err(|_| {
-            error!(InvalidInput, "the host-call ordinal exceeds an eBPF word")
-        })?;
+        let immediate = i32::from(syscall);
         self.encode(Insn {
             opcode: JMP | OP_CALL,
             registers: RegisterPair {
@@ -32516,7 +32535,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
         } = *operands;
         bail!(
             Unsupported,
-            "eBPF cannot materialize the linked-image address for `FunctionAddress`"
+            "eBPF lacks a way to materialize the linked-image address for `FunctionAddress`"
         )
     }
 
@@ -33300,14 +33319,14 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
         };
         for index in 0..self.fixup_count {
             let Some(fixup) = self.fixups.get(index).copied() else {
-                bail!(InvalidData, "a transfer is counted but never written")
+                bail!(InvalidData, "a transfer is counted and left unwritten")
             };
             let Some(landing) =
                 self.labels.get(fixup.step.to_usize()).copied().flatten()
             else {
                 bail!(
                     InvalidData,
-                    "a transfer reaches step {}, which is never marked",
+                    "a transfer reaches step {}, which stays unmarked",
                     fixup.step
                 )
             };
@@ -33319,10 +33338,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 )
             };
             let Some(transfer) = self.code.get_mut(fixup.at.to_usize()) else {
-                bail!(
-                    InvalidData,
-                    "a transfer names an instruction not written"
-                )
+                bail!(InvalidData, "a transfer names an unwritten instruction")
             };
             transfer.offset = distance;
         }
@@ -33348,7 +33364,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 .and_then(u32::try_from_usize),
             u32::try_from_usize(self.record_slot),
         ) else {
-            bail!(OutOfMemory, "this machine wrote past what a step can count")
+            bail!(OutOfMemory, "this machine wrote past what a step counts")
         };
         let Some(slot) = self.opened.get_mut(self.opened_count) else {
             bail!(OutOfMemory, "this machine holds no further record")
@@ -33381,7 +33397,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
             bail!(OutOfMemory, "this machine holds no further landing")
         };
         let Some(at) = u32::try_from_usize(self.written) else {
-            bail!(OutOfMemory, "this machine wrote past what a step can count")
+            bail!(OutOfMemory, "this machine wrote past what a step counts")
         };
         *slot = Some(at);
         Ok(())
@@ -33452,8 +33468,8 @@ impl<
 
 /// The low half of a register, which is what an eBPF exit answers.
 ///
-/// A program's status is the low half of `r0` and the high half is not part
-/// of the answer, so dropping it is the reading itself.
+/// A program's status is the low half of `r0` and the high half lies outside
+/// the answer, so dropping it is the reading itself.
 #[inline]
 const fn low(value: u64) -> u32 {
     let [first, second, third, fourth, ..] = value.to_le_bytes();

@@ -1,12 +1,12 @@
 //! The lifecycle table a guest is driven through.
 //!
-//! An image that decodes and links still exposes nothing to call: the runtime
-//! reaches a guest through works, and a work is five records (allocate, start,
-//! poll, drop, deallocate) named by one identity. The `#[export]` macro
+//! An image that decodes and links still exposes zero callable records: the
+//! runtime reaches a guest through works, and a work is five records (allocate,
+//! start, poll, drop, deallocate) named by one identity. The `#[export]` macro
 //! emits those five as ordinary symbols under one prefix, so this reads the
 //! prefix back out of the record names and rebuilds the table from them.
-//! Nothing here invents an index; every one is a record the image
-//! defines.
+//! Every index here is read rather than invented; every one is a record the
+//! image defines.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -14,7 +14,7 @@ use ::polyasm_format::{
     Section,
     executable::Data,
     work::{
-        Contract, Symbol, Table, Work, closed, compiler_id, lifecycle_role,
+        AbiPlace, Symbol, Table, Work, closed, compiler_id, lifecycle_role,
         terminated,
     },
 };
@@ -29,15 +29,18 @@ use crate::{consts, options::LlvmFrontendOptions};
 /// guest, so its signature is the runtime's to decide, outside what the
 /// module declares. Every other record keeps the signature its own body
 /// declares.
-pub fn contract(name: &str, options: &LlvmFrontendOptions) -> Option<Contract> {
+pub(crate) fn held_signature(
+    name: &str,
+    options: &LlvmFrontendOptions,
+) -> Option<AbiPlace> {
     if name == options.heap_alloc {
-        return Some(Contract::HeapAlloc);
+        return Some(AbiPlace::HeapAlloc);
     }
     if name == options.heap_dealloc {
-        return Some(Contract::HeapDealloc);
+        return Some(AbiPlace::HeapDealloc);
     }
     let (_, role) = lifecycle_role(name, options.guest_prefix.as_str())?;
-    Some(Contract::from(role))
+    Some(AbiPlace::from(role))
 }
 
 /// Builds the lifecycle section one image's records describe.
@@ -51,9 +54,9 @@ pub fn contract(name: &str, options: &LlvmFrontendOptions) -> Option<Contract> {
 /// stand in the image beside the work, and the data object alone says what
 /// they are.
 ///
-/// Answers `None` when the image names no guest heap or no complete work,
+/// Answers `None` when the image names zero guest heaps or zero complete works,
 /// which is what a library of records is, short of a loadable guest.
-pub fn section(
+pub(crate) fn section(
     index_of: &HashMap<String, u32>,
     data: &[Data],
     options: &LlvmFrontendOptions,
@@ -99,7 +102,7 @@ pub fn section(
             );
         };
         let Some((namespace, name)) = label.split_once("::") else {
-            bail!(Unsupported, "the work {label} names no namespace");
+            bail!(Unsupported, "the work {label} names zero namespace");
         };
         let symbol = Symbol { namespace, name };
         let id = compiler_id(symbol);
@@ -154,8 +157,8 @@ pub fn section(
 /// after itself, which is the one place in an image those bytes stand under a
 /// name. The frontend reads them rather than deriving anything, so what a host
 /// reads out of the work table is what the guest wrote; a work that declares
-/// no such object is identified by its own label instead, which is what a work
-/// with nothing to say about itself publishes.
+/// zero such objects is identified by its own label instead, which is what a
+/// work silent about itself publishes.
 ///
 /// Answers `None` for a manifest carrying a NUL of its own, so a manifest
 /// keeps its whole length.

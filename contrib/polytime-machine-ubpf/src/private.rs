@@ -1,6 +1,7 @@
 //! Invocation-private full-width storage for the independent native ISA.
 //!
-//! These words are separate native operations, not Linux memory instructions.
+//! These words are separate native operations, apart from Linux memory
+//! instructions.
 //! Their nonzero tag markers prevent ordinary BPF words from acquiring access.
 
 use crate::{

@@ -22,8 +22,6 @@ serde = ["bitflags/serde", "dep:serde"]
 # `foreign-lang-items` hands `panic_impl` and the global allocator over to the
 # linked `std`, which owns both in a hosted build.
 std = ["polyasm-format/std", "wasm-direct-core/foreign-lang-items"]
-tracing = ["wasm-direct-core/tracing"]
-tracing-debug = ["tracing", "wasm-direct-core/tracing-debug"]
 
 [dependencies]
 bitflags = { workspace = true }

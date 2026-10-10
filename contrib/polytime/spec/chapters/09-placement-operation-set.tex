@@ -1,0 +1,1235 @@
+\chapter{Placement Operation Set}\label{ch:placement-operation-set}
+
+A Placement operation names an operation the Backend issues to the Placement of a composition.
+Figure~\ref{fig:plo-operations} lists the Placement operations every Placement defines.
+The following subsections provide definitions for each operation.
+Section~\ref{sec:arch-support} lists the required and the optional operations of each role.
+The following subsections describe the definition for each of these operations.
+
+The machine order and the device availability depend on the Runtime.
+Each section from Section~\ref{sec:plo-identity} to Section~\ref{sec:plo-rent} defines a placement policy.
+The extended capabilities every placement policy reads follow in Section~\ref{sec:plo-extended}.
+
+The Backend issues each Placement operation after the caller composes the Runtime.
+For the Machine For operation, the caller lends the Machine set first.
+Section~\ref{sec:arch-initialization} describes the composition of a Runtime.
+
+The record entry, with the request of each record, follows in Section~\ref{sec:ds-rec}.
+Section~\ref{sec:arch-capabilities} describes the capabilities of each Machine.
+This section defines the operation specific parameters and the answer of each operation.
+
+Figure~\ref{fig:plo-operations} defines all Placement operations.
+
+\newenvironment{plobullets}{\itemize}{\enditemize}%
+\newenvironment{ploletters}{\enumerate}{\endenumerate}%
+\def\plonoteone{\textsuperscript{1}}%
+\def\plonotetwo{\textsuperscript{2}}%
+\def\plonotethree{\textsuperscript{3}}%
+{\setlength{\LTleft}{-13.92bp}%
+\begin{spectable}{Placement Operations}{|C{44.78bp}|C{45.60bp}|C{44.07bp}|C{51.24bp}|C{201.41bp}|C{42.48bp}|}{\spechd{Scope\plonotethree} & \spechd{Issued By} & \spechd{Data Transfer\plonoteone} & \spechd{Parameter Used\plonotetwo} & \spechd{Operation} & \spechd{Reference}}\label{fig:plo-operations}
+
+Policy & Runtime & 10b & Reserved & Name: reports the name of the placement policy. &\ref{sec:plo-name}\tabularnewline\cline{1-6}
+
+Record & Backend & 11b & Asked & Machine For: answers the Machine for a record. &\ref{sec:plo-machine-for}\tabularnewline\cline{1-6}
+
+\specnotes{6}{\item The Data Transfer column names the direction of the data each operation moves.
+00b marks zero transfers.
+01b marks a transfer from the issuer to the Placement.
+10b marks a transfer from the Placement to the issuer.
+11b marks a transfer in both directions.
+\item Each operation uses the parameter this column names.
+Every other operation specific field stays reserved.
+Reserved marks an operation with every operation specific field reserved.
+\item Scope names the unit each answer covers.
+Every operation outside this figure stays reserved.}
+\end{spectable}}
+
+A Placement chooses the Machine for each record.
+The Runtime binds the Placement beside the Frontend, the Plugin, and the Backend as types.
+The Placement role has the following key attributes:
+
+\begin{plobullets}
+\item The record serves as the unit of placement, and the program follows the records.
+\item The Backend asks the Placement for each record of a program once.
+\item Every answer names an offered Machine or the stepping form.
+\item The attributes a Plugin establishes decide the Machine of a record.
+\item The offload request of an image orders the search over the Machines.
+\item PolyASM IR names zero Machines, and the Placement holds the whole choice of the Machine.
+\item Polylogy reports the availability every device choice comes from.
+\item A Placement serves every device count and every topology with zero edits.
+\item Offload of a record to a fitting Machine runs with zero manual steps.
+\end{plobullets}
+
+Each Placement presents a single entity to callers: the implementation of the Placement role.
+The fields of that implementation hold the settings of the Placement.
+The caller builds the implementation from the default value or from the command line structure.
+Each Placement performs the work of the Placement role alone.
+The work of every other role resides in the component of that role.
+The role interface holds the identity policy.
+Every other placement policy resides in the Polylogy Placement alone.
+A Plugin establishes the attributes of a record, and the Placement places the record.
+A runner hands availability and settings to the Runtime, and the Placement chooses the Machine.
+Every caller reaches a Placement through the implementation, the Placement role, and the Runtime.
+
+Figure~\ref{fig:plo-flow} shows a ladder diagram of the Placement operations for a single program.
+The Runtime issues the Name operation to print the policy in force.
+The Backend then issues the Machine For operation for the entry record.
+The Machine For operations of the called records follow in record order.
+Section~\ref{sec:arch-arbitration} defines the arbitration of the Placement across the records.
+
+\def\plodrawflow{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0,0) rectangle (468,278.81);
+  \draw[speclife] (129.13,0.76) -- (129.13,277.67);
+  \draw[speclife] (315.80,0.76) -- (315.80,277.67);
+  \filldraw[fill=specfamilygray, draw=specbrace, line width=1bp] (129.13,103.66) rectangle (315.79,126.49);
+  \node[anchor=base, inner sep=0pt, font=\speccalibrifont\fontsize{8.98bp}{10.8bp}\selectfont] at (222.47,118.10) {ENTRY RECORD PLACED};
+  \draw[specmsg] (129.13,20.74) -- (315.80,26.45);
+  \draw[specmsg] (315.80,39.92) -- (129.59,45.00);
+  \draw[specmsg] (129.13,68.47) -- (315.80,74.18);
+  \draw[specmsg] (315.58,89.18) -- (129.38,94.25);
+  \draw[specmsg] (129.13,149.62) -- (315.80,155.32);
+  \draw[specmsg] (315.58,169.52) -- (129.38,174.60);
+  \draw[specmsg] (129.13,217.42) -- (315.80,223.13);
+  \draw[specmsg] (315.58,238.03) -- (129.38,243.11);
+  \begin{scope}[nodes={speclabel, anchor=base}]
+    \node at (222.47,16.98) {Name Operation};
+    \node at (222.47,35.85) {Policy Name};
+    \node at (222.47,64.72) {Machine For Operation, Entry Record};
+    \node at (222.47,85.10) {Machine Index};
+    \node at (222.47,145.86) {Machine For Operation, Called Record};
+    \node at (222.47,165.44) {Machine Index or Stepping Form};
+    \node at (222.47,213.66) {Machine For Operation, Last Record};
+    \node at (222.47,233.96) {Machine Index or Stepping Form};
+  \end{scope}
+  \foreach \y in {186.80, 192.50, 198.30} \fill (223.70,\y) circle[radius=1.2bp];
+  \begin{scope}[nodes={anchor=base west, inner sep=0pt, font=\speccalibrifont\fontsize{9.73bp}{11.7bp}\selectfont}]
+    \node at (40.42,90.96) {Default Machine as};
+    \node at (45.89,102.97) {calling Machine};
+    \node[font=\speccalibrifont\bfseries\fontsize{9.73bp}{11.7bp}\selectfont] at (72.00,270.61) {BACKEND};
+    \node[font=\speccalibrifont\bfseries\fontsize{9.73bp}{11.7bp}\selectfont] at (323.04,270.61) {PLACEMENT};
+    \node[font=\speccalibrifont\fontsize{8.98bp}{10.8bp}\selectfont] at (356.04,202.64) {For each record};
+  \end{scope}
+  \draw[draw=specbrace, line width=0.75bp] (319.49,146.40).. controls (342,146.40) and (348.01,150).. (348.01,165)
+    -- (348.01,236).. controls (348.01,250) and (342,254.36).. (319.49,254.36);
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Placement Operation Flow\label{fig:plo-flow}}
+\plodrawflow%
+\end{specdrawing}
+
+The Machine For operation of the entry record names the default Machine as the calling Machine.
+A program begins on the default Machine, and the first crossing leaves from that Machine.
+Each Machine For operation of a called record names the Machine of the calling record.
+Upon each answer, the Backend directs the record into the Machine of the answer.
+
+\section{Name operation}\label{sec:plo-name}
+
+The Name operation requests the name of the placement policy the Placement holds.
+A report of the policy in force prints the answer of this operation.
+A log line naming the bound Placement carries the same answer.
+The Runtime issues the Name operation at each point after the Runtime binds the Placement.
+Two Name operations on a single Placement return two equal names.
+
+All operation specific fields stay reserved.
+
+\subsection{Policy Name requirements}\label{sec:plo-name-requirements}
+
+The Placement answers the same name for every Name operation.
+A read of the name leaves the Placement in the same condition.
+The name of a Placement follows these rules:
+
+\begin{ploletters}
+\item The name names the placement policy and carries zero Machine indices.
+\item A policy with two horizons answers a separate name for each horizon.
+\item A policy logging the answers of a held policy answers the name of the held policy.
+\end{ploletters}
+
+A policy with a configured Machine index answers a single name across every index.
+Such a name stays stable as the caller configures the target.
+The identity policy answers the name of the identity component.
+A report printing that name shows the baseline of every comparison of placements.
+A borrowed Placement answers the name of the lending Placement.
+A stored Placement answers the name of the held Placement.
+
+\subsection{Operation Completion}\label{sec:plo-name-completion}
+
+Upon completion of the Name operation, the Placement posts an answer to the Runtime.
+The answer holds the name of the placement policy as a string of characters.
+Figure~\ref{fig:plo-name-values} defines the name each placement policy answers.
+
+\begin{spectable}{Name \textendash{} Name of Each Policy}{|L{120bp}|D{315.68bp}|}{\spechd{Placement Policy} & \spechd{Name Content}}\label{fig:plo-name-values}
+
+Identity & The name of the identity component, the component of the role interface.
+\tabularnewline\cline{1-2}
+
+First Fit & The two words of the policy, joined by a hyphen, in lowercase letters.
+\tabularnewline\cline{1-2}
+
+Single Machine & A single lowercase word for the policy, with zero Machine indices.
+\tabularnewline\cline{1-2}
+
+Requested & The lowercase name of the field the policy reads.
+\tabularnewline\cline{1-2}
+
+Decision Log & The name of the held policy, the policy deciding each record.
+\tabularnewline\cline{1-2}
+
+Stepping & The lowercase name of the lane the policy places for.
+\tabularnewline\cline{1-2}
+
+Per Call & The two words of the policy, joined by a hyphen, in lowercase letters.
+\tabularnewline\cline{1-2}
+
+Device Set & A single lowercase word for the set of cards.
+\tabularnewline\cline{1-2}
+
+Myopic Rent & The word of the policy and the word of the horizon, joined by a hyphen.
+\tabularnewline\cline{1-2}
+
+Credit Rent & The word of the policy and the word of the horizon, joined by a hyphen.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The Name operation carries zero operation specific stop values.
+
+\section{Machine For operation}\label{sec:plo-machine-for}
+
+The Machine For operation requests the Machine for a specified record of a program.
+The Backend issues the Machine For operation for each record of the program once.
+The operation applies to a single record and reads the capabilities of every offered Machine.
+The placement policy of the Placement decides the answer.
+
+A record forms the unit of placement, and the program follows the records of the program.
+A single PolyASM image reaches every Machine present.
+That reach covers a kernel program, a synthesized design, a WebAssembly module, and a processor body.
+The record serves as the smallest body a caller enters from elsewhere, and the choice follows the record.
+The Backend takes the Machines present together with a Placement.
+The Backend then asks the Placement for each record.
+
+The choice of the Machine resides with the Placement, outside PolyASM IR\@.
+A Plugin names zero Machines and thus chooses across zero Machines.
+A step of PolyASM IR carries an opcode, registers, immediate values, and a transfer target.
+A Machine name within a step puts a target into the representation neutral to every target.
+Each Plugin establishes the attributes of a record from the steps of the record.
+Those attributes reach the Placement within the demands, and the Placement places the record.
+
+The Machine For operation uses the Asked parameter.
+Every other operation specific field stays reserved.
+
+\begin{spectable}{Machine For \textendash{} Asked Parameter}{|C{35.4bp}|D{411.08bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:plo-asked}
+
+1 & \textbf{Program:} this field specifies the program holding the record.
+A cost model reads the length, the calls, and the request of the body.
+Section~\ref{sec:ds-pg} defines the program.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Record:} this field specifies the ordinal of the record to place, in the numbering of the program.
+Figure~\ref{fig:ds-st} defines the ordinal.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Demands:} this field specifies the demands a walk over the steps of the record establishes.
+The demands carry the attributes the Plugin establishes, the sole attribute set every policy relies on.
+A policy reads the demands with zero second walks.
+Section~\ref{sec:plo-demands} defines the demands.
+\tabularnewline\cline{1-2}
+
+4 & \textbf{Offers:} this field specifies the capabilities of each offered Machine, in caller order.
+A Machine index in the answer names an entry of this field.
+Section~\ref{ch:machine-operation-set} defines the capabilities.
+\tabularnewline\cline{1-2}
+
+5 & \textbf{Calling Machine:} this field specifies the index of the Machine running the caller of the record.
+The entry record holds zero callers and names the default Machine in this field.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The five fields travel together as a single parameter.
+A field added to the parameter reaches every placement policy and every caller.
+Each field carries a name, and a value handed to the field of another name stops the build.
+The Calling Machine field names the boundary a move of the record crosses.
+A cost model reads that boundary to weigh the crossing beside the gain of the target.
+A policy weighing the gain alone moves work the boundary keeps at home.
+
+\subsection{Total Placement requirements}\label{sec:plo-total}
+
+The Placement answers every record the Backend names.
+For each record, the Placement answers either:
+
+\begin{ploletters}
+\item The index of an offered Machine with capabilities meeting the demands of the record.
+\item The stepping form.
+\end{ploletters}
+
+If the Placement answers a Machine index, then the index names an entry of the Offers field.
+The Machine at that index then takes the record at the lowering of the record.
+A placement holds total when the Machine of the answer receives the record.
+The Placement thus reads every demand of the record.
+Section~\ref{sec:plo-stepping-form} defines the stepping form, an ordinary answer.
+
+The requested conditions of the record order the Machines the Placement asks.
+The established conditions of the record decide the Machine taking the record.
+Each Machine takes a record on the established conditions alone.
+Any holder of the image file rewrites the request bytes.
+The steps of the record give the established conditions.
+
+For example, a record carries a floating step and requests an accelerator.
+The first offered accelerator spells zero floating steps.
+The Placement then asks the following offered Machine.
+The requested conditions thus move the record across the Machines the walk admits.
+
+\subsection{Operation Completion}\label{sec:plo-machine-for-completion}
+
+Upon completion of the Machine For operation, the Placement posts an answer to the Backend.
+The answer indicates the Machine for the named record.
+Figure~\ref{fig:plo-answer} defines the answer of the Machine For operation.
+
+\begin{specvalues}{Machine For \textendash{} Answer}[Definition][70bp]\label{fig:plo-answer}
+
+Stepping Form & The record runs stepped, on zero Machines.
+The stepping form serves as the default answer.
+\tabularnewline\cline{1-2}
+
+Machine Index & The record runs on the Machine at this index of the Offers field.
+\tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+The Backend directs each record into the Machine the answer names.
+For that Machine, the Backend defines the form of the target.
+The Frontend carries the PolyASM IR of the record all the way to that target, in that form.
+That Machine stands as the target and runs the record.
+The Runtime steps each record holding the stepping form.
+Every combination of a Frontend, a Backend form, and a Machine target serves the answer alike.
+A borrowed Placement answers as the lending Placement.
+A stored Placement answers as the held Placement.
+The Machine For operation carries zero operation specific stop values.
+
+\section{Placement Extended Capabilities}\label{sec:plo-extended}
+
+This section describes the extended capabilities every placement policy reads.
+The demands of a record follow in Section~\ref{sec:plo-demands}.
+Section~\ref{sec:plo-requests} describes the offload request a compiler hint writes into an image.
+The availability Polylogy reports follows in Section~\ref{sec:plo-availability}.
+Section~\ref{sec:plo-stepping-form} describes the stepping form, the answer keeping each placement total.
+
+Each policy reads the demands to learn the needs of a record.
+The offload request names the Machines a policy asks first.
+A policy leasing devices reads the availability Polylogy reports.
+For a record outside every offer, every policy answers the stepping form.
+Each capability in this section holds for every placement policy of Section~\ref{sec:plo-policies}.
+The demands and the offload request reach the Placement through the Asked parameter.
+The availability reaches the caller before the composition of the Runtime.
+The caller offers the Machines of the availability to the Runtime, in caller order.
+Figure~\ref{fig:plo-capabilities} lists each capability with the policies reading the capability.
+
+\begin{spectable}{Placement Extended Capabilities \textendash{} Readers}{|L{110bp}|D{271.44bp}|C{44.08bp}|}{\spechd{Capability} & \spechd{Policies Reading the Capability} & \spechd{Reference}}\label{fig:plo-capabilities}
+
+Demands & The First Fit, Requested, Per Call, Device Set, and Rent policies. &\ref{sec:plo-demands}\tabularnewline\cline{1-3}
+
+Offload Request & The Requested, Stepping, Per Call, Device Set, and Rent policies. &\ref{sec:plo-requests}\tabularnewline\cline{1-3}
+
+Availability & The Per Call and Device Set policies, together with every caller offering Machines. &\ref{sec:plo-availability}\tabularnewline\cline{1-3}
+
+Stepping Form & Every policy answering for a record outside every offer. &\ref{sec:plo-stepping-form}\tabularnewline\cline{1-3}
+
+\end{spectable}
+
+\subsection{Demands}\label{sec:plo-demands}
+
+The demands of a record describe the needs of the record on the Machine running the record.
+A walk over the steps of the record establishes the demands.
+Every field of the demands thus names a property of the body.
+Figure~\ref{fig:plo-demands} defines the fields of the demands.
+
+\begin{spectable}{Demands}{|C{35.4bp}|D{411.08bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:plo-demands}
+
+1 & \textbf{Record:} this field specifies the ordinal of the record the demands describe.
+Demands read from zero records hold zero ordinals in this field.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Needs:} this field specifies the needs the steps of the record raise.
+Figure~\ref{fig:plo-needs} defines the needs.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Widest Access:} this field specifies the widest single access of the record, in bytes.
+\tabularnewline\cline{1-2}
+
+4 & \textbf{Steps:} this field specifies the count of steps the record carries upon completion of the rewrites.
+\tabularnewline\cline{1-2}
+
+5 & \textbf{Requested Conditions:} this field specifies the conditions the image requests for the record.
+A policy reads this field to order the Machines the policy weighs.
+The decision of the Machine leaves this field outside.
+Figure~\ref{fig:ds-rp} defines the bits.
+\tabularnewline\cline{1-2}
+
+6 & \textbf{Established Conditions:} this field specifies the conditions a walk over the record establishes.
+A Machine takes the record on this field alone.
+A composition with zero Plugins establishes zero conditions.
+Each Machine demanding a condition then takes zero records.
+Figure~\ref{fig:ds-rp} defines the bits.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsubsection{Needs}\label{sec:plo-needs}
+
+The needs form a set of bits.
+A record asks for every need of the set together.
+A body dividing and calling out raises both bits.
+Figure~\ref{fig:plo-needs} defines the bits of the needs.
+
+\begin{specbits}{Demands \textendash{} Needs}\label{fig:plo-needs}
+
+07:06 & Reserved
+\tabularnewline\cline{1-2}
+
+05 & \textbf{Register Call:} if this bit holds `1', then a step of the record enters a record a register names.
+\tabularnewline\cline{1-2}
+
+04 & \textbf{Outgoing Call:} if this bit holds `1', then a step of the record calls out to the environment.
+\tabularnewline\cline{1-2}
+
+03 & \textbf{Divide:} if this bit holds `1', then a step of the record divides.
+\tabularnewline\cline{1-2}
+
+02 & \textbf{Atomic:} if this bit holds `1', then a step of the record runs an atomic operation or a fence.
+The walk reads the memory column of the opcode registry.
+Each opcode naming an atomic operation raises this bit.
+A fence addresses zero cells and raises this bit as well.
+A Machine with zero atomic instructions holds zero atomic steps for a fence to order.
+\tabularnewline\cline{1-2}
+
+01 & \textbf{Vector:} if this bit holds `1', then a step of the record runs a vector operation.
+\tabularnewline\cline{1-2}
+
+00 & \textbf{Floating:} if this bit holds `1', then a step of the record runs a floating point operation.
+\tabularnewline\cline{1-2}
+
+\end{specbits}
+
+Each bit holding `0' adds zero needs for the record.
+The walk raises each bit from the steps of the body.
+
+\subsubsection{Demands Met by a Machine}\label{sec:plo-met}
+
+Figure~\ref{fig:plo-met} defines the Machine capability meeting each demand.
+A Machine meets the demands of a record when the Machine spells every demand of the record.
+Such a Machine meets every row of Figure~\ref{fig:plo-met}.
+
+\begin{spectable}{Demands Met by a Machine}{|L{110bp}|D{325.68bp}|}{\spechd{Demand} & \spechd{Machine Capability}}\label{fig:plo-met}
+
+Floating & The instruction families of the Machine include the floating family.
+\tabularnewline\cline{1-2}
+
+Vector & The Machine holds the 128-bit vector family of instructions.
+\tabularnewline\cline{1-2}
+
+Divide & Integer division forms an instruction family of the Machine.
+\tabularnewline\cline{1-2}
+
+Atomic & The Machine spells atomic steps through the atomic family.
+\tabularnewline\cline{1-2}
+
+Outgoing Call & The Machine runs on a hosted ground or on a virtual ground.
+\tabularnewline\cline{1-2}
+
+Register Call & The Machine runs code, and a synthesized design takes zero register calls.
+\tabularnewline\cline{1-2}
+
+Widest Access & The widest access of the record stays within the widest access the windows of the Machine take.
+A Machine holding 0 in that capability takes every access width.
+\tabularnewline\cline{1-2}
+
+Established Conditions & The established conditions of the record cover every condition the Machine demands.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The conditions a Machine demands cover the conditions the Machine names for itself.
+Each Plugin role the Machine stands on adds the condition that role establishes.
+A Machine standing on the Loops Plugin role thus demands the Bounded Loops condition.
+Section~\ref{sec:pos-loops} defines that condition.
+The Machine names the role, and the role names the condition.
+A single statement thus holds each condition.
+
+A placement holds total when the Machine of the answer receives the record.
+The Placement thus reads every demand with the offered capabilities.
+Every reading leaves the Requested Conditions field outside the decision.
+A Machine chosen on the request bytes follows the last editor of the image file.
+
+\subsection{Offload Requests}\label{sec:plo-requests}
+
+An offload request names the target of a record, together with the conditions the record asks for.
+Section~\ref{sec:plo-hints} describes the compiler hint writing each request.
+The trust a Placement gives each request follows in Section~\ref{sec:plo-requests-trust}.
+Every placement policy reads the request through the demands and through the program.
+
+\subsubsection{Compiler Hints}\label{sec:plo-hints}
+
+The developer of a guest places a compiler hint on a function or on a closure.
+The compiler hint marks the whole function or the whole closure.
+The hint binds to that function or closure directly.
+The settings of the function for code expansion play zero part in that binding.
+The hint names a property and a target architecture for the marked body.
+A compiler hint selects zero instructions.
+PolyASM instructions and the math functions of PolyASM carry the acceleration of an operation.
+The compiler writes the hint into the image as the offload request of the record.
+For a call, the compiler writes the request into the call step.
+Section~\ref{sec:ds-rq} defines the Request field.
+
+The bytecode carries zero hardware detail beyond the offload request at the call step.
+The marked function carries the hint alone.
+A change of the target architecture in the hint forms the complete change for a move to another device.
+Swapping the neural processor of a hint for a graphics processor moves the function there.
+A call step with zero offload metadata keeps the call on the Machine of the caller.
+Such a call step also hands the choice to the automatic placement.
+The same function takes the placement of each call step from the metadata of that call step.
+The guest stays plain code, and the guest names zero devices.
+The Runtime performs every offload.
+
+\subsubsection{Offload Request Trust}\label{sec:plo-requests-trust}
+
+An offload request carries zero trust.
+The producer of the image writes the request.
+Any holder of the image file rewrites the request.
+The Placement weighs the request to pick the Machines worth asking.
+The established conditions of the record decide the Machine taking the record.
+A record spells the request in two bytes.
+The first byte holds the requested conditions, and the second byte holds the requested architecture.
+Figure~\ref{fig:plo-request-parts} defines how a Placement reads each part.
+
+\begin{spectable}{Offload Request \textendash{} Parts Read by a Placement}{|L{110bp}|D{271.44bp}|C{44.08bp}|}{\spechd{Part} & \spechd{Reading by the Placement} & \spechd{Reference}}\label{fig:plo-request-parts}
+
+Requested Conditions & The Requested Conditions field of the demands carries this part.
+A policy weighs this part with the conditions each Machine demands.
+That weighing orders the Machines the policy asks.
+&\ref{sec:ds-rp}\tabularnewline\cline{1-3}
+
+Requested Architecture & The caller assembling the Machine set reads this part.
+The Stepping policy reads this part to keep a record on the lane.
+The same part gives a record to the lane holding the target.
+&\ref{sec:ds-ra}\tabularnewline\cline{1-3}
+
+\end{spectable}
+
+A neural processor target requests the Accelerator condition.
+A graphics processor target requests the same condition.
+The Requested Conditions field thus names a class of target and leaves the device open.
+The established conditions and the offered Machines choose the device.
+The Requested policy reads the request to pick the Machine asked first.
+The walk over the record gives the answer.
+A forged request buys a Machine a question, and the walk gives the answer.
+The request reorders the search and keeps the length of the search.
+A forged request thus costs speed, and every answer stays the answer of the walk.
+
+\subsection{Polylogy Availability}\label{sec:plo-availability}
+
+Polylogy supplies the availability of each device, together with the device properties every Placement reads.
+Polylogy builds a topology graph of the network, the PCIe fabric, and the memory nodes of each machine.
+Guest components build the graph.
+Parts of those components also build for the central processor to weigh the offload efficiency of each device.
+The graph acts as a single global directory of the topology.
+A demand for a device under named conditions yields the device.
+Dropping the value holding the device returns the device to the graph.
+This exchange follows the dynamic resource allocation of a container cluster.
+Every control of hardware goes through Polylogy.
+
+Every device on a node serves the work.
+The Placement takes every device from the availability.
+Device counts, card positions, processing elements, and links come from the graph.
+A Placement holds zero fixed device addresses, zero slot lists, and zero preset device counts.
+A Placement serves every device count and every topology with zero edits.
+A placement takes every card of the node the work asks for.
+The work takes a loaded free card first.
+If the node holds zero loaded free cards, then the placement prepares a card.
+The preparation runs the PCIe initialization of the card and loads the driver of Polytime.
+
+Figure~\ref{fig:plo-topology} shows the topology of a single machine as a nested hierarchy.
+The network reaches the processor of the machine through the port at the top.
+The memory node holds the PCIe switch, and the switch holds the card.
+
+\def\plodrawtopology{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0,0) rectangle (468,288.05);
+  \filldraw[specnest, fill=specouter] (143.10,0.62) rectangle (328.35,294.88);
+  \filldraw[specnest, fill=specdomain] (161.56,37.40) rectangle (309.76,271.89);
+  \draw[specnest] (235.70,28.21) -- (235.70,54.87);
+  \filldraw[specnest, fill=specrose] (180.15,46.60) rectangle (291.30,74.18);
+  \filldraw[specnest, fill=specgroup] (180.15,96.25) rectangle (291.30,248.90);
+  \filldraw[specnest, fill=specset] (190.68,103.15) rectangle (280.77,230.51);
+  \filldraw[specnest, fill=white] (198.74,121.25) rectangle (272.71,212.12);
+  \draw[specnest] (235.73,74.18) -- (235.73,121.26);
+  \filldraw[specnest, fill=specset] (216.93,0.62) rectangle (254.52,28.21);
+  \begin{scope}[nodes={anchor=base, inner sep=0pt}]
+    \node[font=\speccalibrifont\fontsize{10.46bp}{12.6bp}\selectfont] at (235.72,17.50) {Port};
+    \node[font=\speccalibrifont\fontsize{10.46bp}{12.6bp}\selectfont] at (235.72,63.53) {Processor};
+    \node[font=\speccalibrifont\fontsize{9.25bp}{11.1bp}\selectfont] at (235.72,169.61) {Card 1};
+    \node[font=\speccalibrifont\fontsize{9.25bp}{11.1bp}\selectfont] at (235.72,223.89) {PCIe Switch 1};
+    \node[font=\speccalibrifont\fontsize{9.23bp}{11.1bp}\selectfont] at (235.72,242.31) {Memory Node 1};
+    \node[font=\speccalibrifont\fontsize{9.23bp}{11.1bp}\selectfont] at (235.72,265.32) {Machine 0};
+    \node[font=\speccalibrifont\fontsize{12.31bp}{14.8bp}\selectfont] at (235.72,287.42) {Polylogy Graph};
+  \end{scope}
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Single-Card Machine in the Polylogy Graph\label{fig:plo-topology}}
+\plodrawtopology%
+\end{specdrawing}
+
+The graph draws a link solid when Polylogy observes the physical connection of the link.
+Every other link takes a dashed line.
+A node in a free-running domain takes a dashed line as well, a node across the internet included.
+A resource of a container cluster enters the graph as a machine node.
+The graph names the physical network path of every cluster node.
+
+\subsubsection{Availability Values}\label{sec:plo-availability-states}
+
+The availability value indicates the relation of a device to the leases of Polylogy.
+Polylogy defines the following availability values:
+
+\begin{plobullets}
+\item The Free value.
+\item The Held value.
+\item The Faulted value.
+\item The Reduced value.
+\end{plobullets}
+
+Figure~\ref{fig:plo-states} defines each availability value.
+
+\begin{specvalues}{Availability Values}[Definition][52bp]\label{fig:plo-states}
+
+Free & Zero holders keep the device, and the device answers healthy.
+The device stands open to a lease.
+\tabularnewline\cline{1-2}
+
+Held & A holder keeps the device.
+Figure~\ref{fig:plo-holders} defines the holders.
+\tabularnewline\cline{1-2}
+
+Faulted & The device answers with a fault, and the value carries the reason.
+A link down, a configuration space reading all ones, and a fault of the management device each name a reason.
+\tabularnewline\cline{1-2}
+
+Reduced & The device works below the level the device reports for itself, and the value carries the reason.
+A link trained at a lower rate names a reason.
+The device stands open to a lease.
+\tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+A lease takes each device holding the Free value.
+Each device holding the Reduced value joins a lease as well.
+The Held value keeps a device outside every lease.
+The Faulted value keeps a device outside every lease as well.
+
+\subsubsection{Holders}\label{sec:plo-holders}
+
+A device holding the Held value carries the list of the holders keeping the device.
+Figure~\ref{fig:plo-holders} defines each holder.
+
+\begin{specvalues}{Availability \textendash{} Holders}[Definition][80bp]\label{fig:plo-holders}
+
+Lease & A lease of Polylogy keeps the device, and the holder carries the identifier of the lease.
+\tabularnewline\cline{1-2}
+
+Pass-Through Group & A process holds the pass-through group of the device function open.
+The holder carries the process identifier and the command name.
+\tabularnewline\cline{1-2}
+
+Device File & A process holds a device file of the function open.
+The holder carries the process identifier, the command name, and the path.
+\tabularnewline\cline{1-2}
+
+File Lock & A process holds a lock on a file of the device.
+The holder carries the process identifier and the path.
+\tabularnewline\cline{1-2}
+
+Class Lock & The lock of the accelerator class stands taken.
+The holder carries the path, together with the owner the lock names.
+\tabularnewline\cline{1-2}
+
+Driver & A driver outside the class module and outside the pass-through driver serves the device.
+The holder carries the name of the driver.
+\tabularnewline\cline{1-2}
+
+Engines & Processing elements of the function run work.
+The holder carries the count of busy processing elements.
+\tabularnewline\cline{1-2}
+
+Cluster Unit & A container of a cluster requests the device as a unit of an extended resource.
+The holder carries the cluster domain and the name of the container.
+\tabularnewline\cline{1-2}
+
+Cluster Allocation & An allocated resource request of a cluster holds the device.
+The holder carries the cluster domain and the name of the allocation.
+\tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+\subsubsection{Lease Forms}\label{sec:plo-forms}
+
+A lease hands a group of devices to the work in a single form.
+Figure~\ref{fig:plo-forms} defines each form, the form of the lowest set-up cost first.
+A compiled PolyASM model offloads across the devices of every node in all three forms.
+Those devices cover processors, graphics processors, and neural processors.
+Memory devices, data processors, and storage devices join that set.
+The offload picks the fitting device and the fitting form with zero manual steps.
+
+\begin{specvalues}{Availability \textendash{} Lease Forms}[Definition][60bp]\label{fig:plo-forms}
+
+Physical & The class module serves the devices to a process on the machine itself.
+The physical form serves as the default form.
+The lease hands the devices over through the class module.
+\tabularnewline\cline{1-2}
+
+Virtual & A virtual machine holds the devices through the pass-through driver.
+The lease hands the devices over through the pass-through driver.
+\tabularnewline\cline{1-2}
+
+Container & A container holds the devices, through a launch with the devices or through a cluster.
+The lease hands the devices over through the class module.
+\tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+\subsection{Stepping Form}\label{sec:plo-stepping-form}
+
+The stepping form serves as an ordinary answer of the Machine For operation.
+A record outside every offer stays a record the program runs.
+An interpreter runs the record on zero Machines and issues zero directives.
+A target thus holds zero directives to stop.
+The stepping form makes every placement total, and every record holds a place to run.
+Every program the policy answers for runs.
+
+The same image places a body on an accelerator where the offers hold an accelerator.
+Where the offers hold zero such accelerators, the same image steps the body.
+The image keeps every byte across the two placements.
+The default Machine stands offered as a Machine equal to every other Machine.
+A policy weighs the default Machine with the same demands as every other offer.
+If zero offers meet the demands of a record, then the policy answers the stepping form.
+The record keeps the offload request for a lane holding the requested target.
+Section~\ref{sec:bos-interpret} defines the Interpret Backend, the Backend stepping such a record.
+
+\section{Placement Policies}\label{sec:plo-policies}
+
+This section describes the placement policies of Polytime.
+Each section from Section~\ref{sec:plo-identity} to Section~\ref{sec:plo-rent} describes a single policy.
+Every policy answers the Name operation and the Machine For operation.
+The role interface holds the identity policy.
+The Polylogy Placement holds every other policy.
+A Runtime composes the Placement from a policy and binds the policy in the Placement role.
+A policy chosen at run time rests in a box and serves the Backend as the Placement.
+
+Figure~\ref{fig:plo-taxonomy} shows a taxonomy of the placement policies, along with examples.
+A record policy answers the Machine For operation for each record.
+A call policy places each record as the Requested policy places the record.
+Each call of a placed record then runs on the lane body, the processor kernel, or the device.
+A query policy places each record as the Requested policy places the record.
+Each query over a replicated relation then runs at the data or at a replica.
+
+\def\plodrawtaxonomy{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0,0) rectangle (468,179.47);
+  \node[anchor=base, font=\bfseries\fontsize{10.44bp}{12.5bp}\selectfont] at (220.41,11.84) {Polytime Placement Policies};
+  \draw[spectree] (220.41,21.44) -- (220.41,55.29);
+  \draw[spectree] (206.91,22.59) -- (62.54,57.41);
+  \draw[spectree] (233.90,22.59) -- (383.05,52.91);
+  \begin{scope}[nodes={anchor=base, inner sep=0pt}]
+    \node[font=\bfseries\fontsize{10.44bp}{12.5bp}\selectfont] at (59.31,70.06) {Record};
+    \node[font=\fontsize{9.1bp}{11bp}\selectfont] at (59.31,81.36) {Machine For answers};
+    \node[font=\fontsize{9.08bp}{11bp}\selectfont] at (59.31,92.23) {each record};
+    \node[font=\bfseries\fontsize{10.44bp}{12.5bp}\selectfont] at (220.41,67.96) {Call};
+    \node[font=\fontsize{9.08bp}{11bp}\selectfont] at (220.41,79.26) {Records placed as Requested};
+    \node[font=\fontsize{9.1bp}{11bp}\selectfont] at (220.41,90.11) {Calls placed by efficiency};
+    \node[font=\bfseries\fontsize{10.44bp}{12.5bp}\selectfont] at (384.17,67.96) {Query};
+    \node[font=\fontsize{9.08bp}{11bp}\selectfont] at (384.17,79.26) {Records placed as Requested};
+    \node[font=\fontsize{9.1bp}{11bp}\selectfont] at (384.17,90.11) {Queries placed by};
+    \node[font=\fontsize{9.08bp}{11bp}\selectfont] at (384.17,100.98) {the bytes of each query};
+    \node[font=\bfseries\itshape\fontsize{10.44bp}{12.5bp}\selectfont] at (59.31,149.40) {Example Policies};
+    \node[font=\fontsize{9.1bp}{11bp}\selectfont, text=specsteel] at (59.31,162.06) {First Fit, Requested};
+    \node[font=\fontsize{9.1bp}{11bp}\selectfont, text=specsteel] at (59.31,173.93) {Stepping, Single Machine};
+    \node[font=\bfseries\itshape\fontsize{10.44bp}{12.5bp}\selectfont] at (220.41,149.40) {Example Policies};
+    \node[font=\fontsize{9.08bp}{11bp}\selectfont, text=specsteel] at (220.41,160.70) {Per Call};
+    \node[font=\fontsize{9.08bp}{11bp}\selectfont, text=specsteel] at (220.41,172.93) {Device Set};
+    \node[font=\bfseries\itshape\fontsize{10.44bp}{12.5bp}\selectfont] at (384.17,149.40) {Example Policy};
+    \node[font=\fontsize{9.08bp}{11bp}\selectfont, text=specsteel] at (384.17,160.70) {Rent};
+    \node[font=\fontsize{10.44bp}{12.5bp}\selectfont, text=specsteel] at (384.17,172.93) {(Myopic, Credit)};
+  \end{scope}
+  \draw[spectree] (59.31,98.17) -- (59.31,136.55);
+  \draw[spectree] (220.41,98.17) -- (220.41,136.55);
+  \draw[spectree] (384.17,104.97) -- (384.17,136.55);
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Taxonomy of Placement Policies\label{fig:plo-taxonomy}}
+\plodrawtaxonomy%
+\end{specdrawing}
+
+Figure~\ref{fig:plo-policy-list} lists the placement policies, with the answer of each policy.
+
+\begin{spectable}{Placement Policies}{|L{110bp}|D{271.44bp}|C{44.08bp}|}{\spechd{Policy} & \spechd{Answer for a Record} & \spechd{Reference}}\label{fig:plo-policy-list}
+
+Identity & The default Machine for every record. &\ref{sec:plo-identity}\tabularnewline\cline{1-3}
+
+First Fit & The first offered Machine meeting the demands. &\ref{sec:plo-first-fit}\tabularnewline\cline{1-3}
+
+Single Machine & The configured Machine for every record. &\ref{sec:plo-single}\tabularnewline\cline{1-3}
+
+Requested & The Machine of the requested scan, then of the full scan. &\ref{sec:plo-requested}\tabularnewline\cline{1-3}
+
+Decision Log & The answer of the held policy. &\ref{sec:plo-log}\tabularnewline\cline{1-3}
+
+Stepping & The default Machine, or the stepping form for a target outside the lane. &\ref{sec:plo-stepping}\tabularnewline\cline{1-3}
+
+Per Call & The answer of the Requested policy. &\ref{sec:plo-per-call}\tabularnewline\cline{1-3}
+
+Device Set & The answer of the Requested policy. &\ref{sec:plo-set}\tabularnewline\cline{1-3}
+
+Rent & The answer of the Requested policy. &\ref{sec:plo-rent}\tabularnewline\cline{1-3}
+
+\end{spectable}
+
+\subsection{Identity Policy}\label{sec:plo-identity}
+
+Under the identity policy, the Placement answers the default Machine for every record.
+The identity policy moves zero records.
+That policy reads zero demands and zero offers.
+The answer matches a compilation offering a single target.
+The identity policy sets the baseline every other policy exceeds.
+The identity component of the role interface stands for this policy.
+The same component also stands for the program of zero records and for the identity of Plugin chaining.
+If the caller names zero Placements, then the Runtime binds the identity policy.
+
+The identity policy answers the default Machine and leaves the stepping form outside the baseline.
+A stepping baseline trails every compilation.
+Each comparison thus sets a policy beside the lowest-cost answer of moving zero records.
+The caller offers the default Machine at index 0 in every Machine For operation.
+The answer of the identity policy thus names an offered Machine in every composition.
+
+\subsection{First Fit Policy}\label{sec:plo-first-fit}
+
+Under the First Fit policy, the Placement scans every offer, the default Machine included.
+The scan follows caller order.
+The Placement takes the first Machine with capabilities meeting the demands of the record.
+In this policy, the machine order holds the whole preference.
+The caller sets that order.
+A caller asking for a kernel program ahead of a module offers the two Machines in that order.
+Figure~\ref{fig:plo-first-fit} shows the scan of the First Fit policy.
+
+\def\plodrawfirstfit{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0,0) rectangle (468,118.25);
+  \foreach \y in {2.04, 33.72, 65.40, 97.07} {%
+    \filldraw[fill=specslot, draw=black, line width=0.57bp] (137.85,\y) rectangle (222.96,\y+21.12);
+    \foreach \x in {192.01, 195.88, 199.75, 203.62, 207.48, 211.35, 215.22, 219.09}
+      \draw[line width=0.57bp] (\x,\y) -- (\x,\y+21.12);
+  }
+  \begin{scope}[nodes={anchor=base west, inner sep=0pt, font=\specnarrowfont\fontsize{14.13bp}{17bp}\selectfont}]
+    \node at (104.29,16.83) {M0};
+    \node at (104.29,48.50) {M1};
+    \node at (104.29,80.18) {M2};
+    \node at (104.29,111.85) {M3};
+  \end{scope}
+  \node[specnode] (ff) at (334.66,61.00) {FF};
+  \draw[specarb] (222.96,13.60) -- (312.00,45.80);
+  \draw[specarb] (222.96,44.28) -- (307.80,55.40);
+  \draw[specarb] (222.96,75.96) -- (307.80,66.00);
+  \draw[specarb] (222.96,107.63) -- (311.60,75.00);
+  \draw[line width=1.7bp, line cap=round, -{Triangle[length=15.1bp, width=10bp]}]
+    (277.20,12.80).. controls (262.50,14.00) and (252.00,72.00).. (281.40,107.60);
+\end{tikzpicture}%
+}
+\begin{specdrawing}{First Fit Placement\label{fig:plo-first-fit}}
+\plodrawfirstfit%
+\end{specdrawing}
+
+The First Fit policy weighs zero costs and stays outside every cost model.
+This policy thus serves as the default policy, and a cost model serves as advice.
+For another answer, the caller supplies another order to the same policy.
+If zero offers meet the demands of the record, then the policy answers the stepping form.
+The default Machine stands offered beside the other Machines.
+The policy weighs the default Machine with the same demands.
+
+\subsection{Single Machine Policy}\label{sec:plo-single}
+
+The Single Machine policy puts every record on a single configured Machine.
+A caller with a single Machine names that Machine through this policy.
+This policy spares the caller a search over a set of a single Machine.
+The Machine setting of the policy specifies the index of the configured Machine.
+The default value of the setting names the default Machine, the index every caller offers.
+That default value thus names an offered Machine in every composition.
+
+If the configured index names an offer, then the policy answers that index.
+If the configured index reaches beyond the last offer, then the policy answers the stepping form.
+The policy weighs the index with the offers at each Machine For operation.
+The offers arrive with each operation.
+The same policy value fits the Machine set of a first caller and exceeds the set of a second caller.
+The operation alone carries the set of the caller.
+The Single Machine policy reads zero demands of the record.
+The name of this policy carries zero Machine indices and stays stable across configured targets.
+
+\subsection{Requested Policy}\label{sec:plo-requested}
+
+The Requested policy lets the offload request of an image order the search.
+The walk over the record decides the search.
+A guest marking a body for an offload writes the conditions the guest requests for that body.
+The image carries those conditions to the Requested Conditions field of the demands.
+The Requested policy reads every requested bit as a forgery.
+The policy reads the bits to pick the Machines asked first, and for that single use alone.
+
+Each Machine names the conditions a body holds established before the Machine takes the body.
+The Machines a request concerns hold demanded conditions the request covers.
+In this policy, the Placement asks the Machines in two scans of fixed priority.
+The Requested policy places a record through the following procedure:
+
+\begin{steps}
+\item The policy asks each Machine with demanded conditions the request covers, in caller order.
+\begin{steps}
+\item A Machine demanding zero conditions stays outside this scan.
+\item A Machine demanding a condition outside the request stays outside this scan.
+\end{steps}
+\item The policy asks every offered Machine, in caller order.
+This scan gives the First Fit answer.
+\item If both scans find zero Machines meeting the demands, then the policy answers the stepping form.
+\end{steps}
+
+A record requesting zero conditions concerns zero Machines.
+For such a record, the first scan asks zero Machines, and the second scan gives the answer.
+Each scan asks a single question, the meeting of the demands by the Machine.
+The requested conditions thus move a record across the Machines the walk admits.
+The image keeps every byte across the placements of the two scans.
+
+The second scan runs for every record the first scan leaves.
+A record requesting a stopping Machine takes the following Machine meeting the demands.
+A forged request thus costs the accelerator the request names.
+The answer of the walk stands for every other part of the placement.
+The guest holds zero levers over the placement through the request bytes.
+
+Both halves of the policy hold a part of the answer.
+Removing the order gives the First Fit policy, a policy reading zero requests.
+Removing the reading of the demands gives a Machine the last editor of the image file chose.
+The order runs first, and the answer of the walk runs second.
+The answer of the walk alone admits the record.
+
+\subsection{Decision Log Policy}\label{sec:plo-log}
+
+The Decision Log policy answers what a held policy answers and writes each decision into a log.
+The held policy decides each record.
+The Decision Log policy forwards the operation and the answer and writes the decision.
+A caller gets every decision by holding the policy of the compilation in this policy.
+The Backend, the walk, and the reading of the demands stay the same.
+
+A placement decides each record from three values.
+Those values hold the request, the established conditions, and the answer.
+A list of answers keeps the answer alone.
+A body requesting zero conditions lands on the processor.
+A body requesting an accelerator with zero established conditions lands there as well.
+Those two bodies hold opposite outcomes of the placement.
+The decision keeps the three values together.
+A reader thus learns the reason for each place with zero second walks.
+Figure~\ref{fig:plo-decision} defines the fields of a decision.
+
+\begin{spectable}{Decision Log \textendash{} Decision}{|C{35.4bp}|D{411.08bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:plo-decision}
+
+1 & \textbf{Record:} this field specifies the ordinal of the record the held policy places.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Requested Conditions:} this field specifies the conditions the image requests for the record.
+The field copies the Requested Conditions field of the demands.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Established Conditions:} this field specifies the conditions the walk establishes for the record.
+The field copies the Established Conditions field of the demands.
+\tabularnewline\cline{1-2}
+
+4 & \textbf{Answer:} this field specifies the answer of the held policy, as Figure~\ref{fig:plo-answer} defines.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+A decision stands as an output.
+Each placement reads the demands alone, and zero placements read a decision.
+A report prints each decision on a single line.
+The line holds the record, the two condition sets, and the answer, in that order.
+Each condition prints by the name the image format gives the bit.
+The words of the line thus match the guest source and the demands of the Machine.
+
+The decision log belongs to the caller.
+The Placement role answers through a shared borrow.
+A policy writing decisions thus writes them into a log outside the policy.
+A caller asking for zero decisions offers zero logs.
+A caller reading decisions holds a log across the compilation.
+That caller reads the log upon completion of the compilation.
+
+The Decision Log policy writes each decision in the order the held policy answers.
+A write meeting a log under a read adds 1 to the held write count of the log.
+That write then returns to the policy.
+The count reports each such write, and every lost decision reaches the reader.
+Every caller reading the log outside each write keeps the held write count at zero.
+A read during a write answers zero decisions.
+The log answers the decision of a single record from the last decision written for that record.
+A caller placing a program a second time into the same log reads the answer of the second placement.
+
+\subsection{Stepping Policy}\label{sec:plo-stepping}
+
+The Stepping policy places the records of a lane stepping every record on the default Machine.
+A stepping lane runs where a program begins and reaches the Machines the lane offers.
+The Stepping policy places a record by the requested architecture of the record:
+
+\begin{ploletters}
+\item For a request naming zero targets, the policy answers the default Machine.
+\item A target an offered Machine serves also gets the default Machine.
+\item The stepping form answers a request naming a target outside every offer.
+\end{ploletters}
+
+The producer of such a record names that target for the record.
+The lane thus gives the record to the lane holding the target and keeps the request intact.
+Figure~\ref{fig:plo-served} defines the offered Machines serving each requested target.
+
+\begin{spectable}{Stepping \textendash{} Offered Machines Serving a Target}{|L{160bp}|D{275.68bp}|}{\spechd{Requested Architecture} & \spechd{Instruction Set of the Serving Machine}}\label{fig:plo-served}
+
+Arm Architecture & The 64-bit Arm instruction set.
+\tabularnewline\cline{1-2}
+
+Express Data Path, eBPF Machine & The eBPF instruction set.
+\tabularnewline\cline{1-2}
+
+Gate Array, Gate Array Board 1, Gate Array Board 2, Gate Array Board 3 & A Verilog design.
+\tabularnewline\cline{1-2}
+
+Graphics Processing Unit & A graphics instruction set, or the portable Shader form.
+\tabularnewline\cline{1-2}
+
+PolyASM Machine & PolyASM at every pointer width.
+\tabularnewline\cline{1-2}
+
+Open Reduced Instruction Set & The 64-bit open reduced instruction set.
+\tabularnewline\cline{1-2}
+
+WebAssembly & The WebAssembly machine with 32-bit addresses.
+\tabularnewline\cline{1-2}
+
+Intel 64 Architecture & The Intel 64 instruction set.
+\tabularnewline\cline{1-2}
+
+Compute Express Link, Data Processing Unit & The lane holding the device class serves the target.
+Every offer of the stepping lane gives the target to that lane.
+\tabularnewline\cline{1-2}
+
+Runtime Machine, Neural Processing Unit & The lane holding the device class serves the target.
+Every offer of the stepping lane gives the target to that lane.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+A device class target reaches the Machine of that class through the lane holding the class.
+A caller binding a module to the stepping lane asks the policy for the whole image.
+The answer holds `1' when the lane keeps every record of the image on the default Machine.
+Each record answers by the request of that record.
+
+The policy also answers the set of records the lane gives to another target.
+For that set, the policy reads the request of each record first.
+If the request of a record names zero targets, then the policy reads the call steps of the record.
+The first call step request naming a target then stands for the record.
+The Admission Plugin stops at entry each record of that set, as Section~\ref{sec:pos-admission} describes.
+The setup code of an image thus steps on the lane.
+A marked call stays on the path of the named target.
+
+\subsection{Per Call Policy}\label{sec:plo-per-call}
+
+The Per Call policy places a record as the Requested policy places the record.
+The policy then places each call of a placed called record by the offload efficiency of the call.
+Figure~\ref{fig:plo-choice} defines the places of a call.
+
+\begin{specvalues}{Per Call \textendash{} Places of a Call}[Definition][70bp]\label{fig:plo-choice}
+
+Lane & The lane body of the called record serves the call.
+\tabularnewline\cline{1-2}
+
+Processor Kernel & The processor kernel agreeing with the called record serves the call.
+\tabularnewline\cline{1-2}
+
+Device & The leased device serves the call.
+\tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+Each call computes the offload efficiency over the Polylogy graph of the machine.
+The efficiency divides the processor term by the sum of the device term, the transfer term, and the launch term.
+The processor term holds the processor seconds of the operand bytes of the call.
+The device term holds the device seconds of the same bytes.
+The rates of each side come from the calls of the called record served on that side.
+The transfer term holds the transfer seconds of the bytes the call uploads to the card.
+That transfer runs over the route from the processor to the leased card.
+The launch term holds the launch seconds of a single device call.
+Polylogy admits the offload when the efficiency exceeds 1, and the device then serves the call.
+The agreeing processor kernel serves every other call.
+The lane body serves each call of a called record with zero device bodies and zero agreeing kernels.
+
+\subsubsection{Per Call Rules}\label{sec:plo-per-call-rules}
+
+The policy places each call through these rules:
+
+\begin{ploletters}
+\item A record with zero device bodies runs the call on the agreeing kernel.
+\item A record with zero device bodies and zero agreeing kernels runs the call on the lane body.
+\item Zero device rates send the call to the device.
+\item With zero processor rates and an agreeing kernel, the processor kernel serves the call.
+\item Both rates, the operand bytes, and an agreeing kernel let the efficiency decide the call.
+\item Every other call runs on the agreeing kernel, or on the device for a record with zero kernels.
+\end{ploletters}
+
+A called record with a side holding zero rates thus runs on that side first.
+Outside the graph, a deployment weighs the device seconds plus the launch seconds alone.
+For such a deployment, the efficiency divides the processor seconds by those two terms.
+The device serves that call when the efficiency exceeds 1 for that deployment.
+
+The upload of a call forms a single charge with the page faults of writes to the uploaded pages.
+The processor pays those faults when the processor refills the pages.
+The policy divides that charge over the calls reading the uploaded objects.
+Data a single call reads carries the whole charge on that call.
+Figure~\ref{fig:plo-upload} defines the fields of the upload charge.
+
+\begin{spectable}{Per Call \textendash{} Upload Charge}{|C{35.4bp}|D{411.08bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:plo-upload}
+
+1 & \textbf{Bytes:} this field specifies the bytes the following device call uploads to the card.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Reuse:} this field specifies the count of calls sharing the upload.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Refill Seconds:} this field specifies the processor seconds of the page faults of writes to the uploaded pages.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The reuse comes from the reads of each object a leaf called record reads.
+A generation of an object runs from a change of the object bytes to the following change.
+Each completed generation weighs the pages of the object.
+Each completed generation also decays the weights of the generations before the generation.
+The reuse equals the mean remaining length of the completed generations reaching beyond the reads seen.
+With zero such generations, the reuse equals the reads seen, with a single read at the least.
+
+\subsubsection{Per Call Route}\label{sec:plo-per-call-route}
+
+The route runs from the processor vertex beside the memory node of the caller to the leased card.
+The route carries the calibration class of the links on the route.
+Figure~\ref{fig:plo-route} defines the parts of the route.
+
+\begin{spectable}{Per Call \textendash{} Route}{|C{35.4bp}|D{411.08bp}|}{\spechd{Part} & \spechd{Description}}\label{fig:plo-route}
+
+1 & \textbf{Graph:} this part specifies the Polylogy graph the route runs over.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Card Vertex:} this part specifies the vertex of the leased card.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Processor Vertex:} this part specifies the processor vertex beside the memory node of the caller.
+\tabularnewline\cline{1-2}
+
+4 & \textbf{Memory Node:} this part specifies the memory node the caller runs on, where the caller names the node.
+\tabularnewline\cline{1-2}
+
+5 & \textbf{Calibration Class:} this part specifies the class of the links the route turns through.
+\tabularnewline\cline{1-2}
+
+6 & \textbf{Calibration:} this part specifies the rates each class of the graph holds from the timed transfers.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The transfer term moves the bytes of the call over the route at the rate the links offer.
+The calibration class of the route caps that rate.
+Each timed transfer of the route folds into the calibration class.
+The policy smooths each rate across the calls of the called record.
+A call serving the reference interpreter of an admission stays outside the rates.
+The policy attaches the route upon the lease of a card for the deployment.
+
+\subsection{Device Set Policy}\label{sec:plo-set}
+
+The Device Set policy places a record as the Requested policy places the record.
+The set then names the cards of the placed Machine a deployment leases.
+The caller names the set over a view of the Polylogy graph.
+Polylogy claims the cards of the set upon that naming.
+Figure~\ref{fig:plo-set} defines the fields of the set.
+
+\begin{spectable}{Device Set \textendash{} Set}{|C{35.4bp}|D{411.08bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:plo-set}
+
+1 & \textbf{Devices:} this field specifies the PCIe addresses of the cards the set holds, in graph order.
+The view of the graph supplies each address.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Cards Left to Others:} this field specifies the vertex identifiers of every card of the class outside the set.
+Every deployment of the caller leaves these cards to other deployments.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The Device Set policy reads the cards from the availability Polylogy reports.
+The set carries zero fixed card positions and serves every card count.
+The card count of the set follows the demand of the work and the free cards of the class.
+Two deployments with disjoint sets lease disjoint cards of a single machine.
+Every card of a node joins a set, and every set serves the work of a deployment.
+
+\subsection{Rent Policy}\label{sec:plo-rent}
+
+The Rent policy places a record as the Requested policy places the record.
+The policy then places each query over a replicated relation.
+A query runs at the data and returns the result bytes.
+A query also runs at a replica upon the arrival of the committed contents at the replica.
+The policy decides from the byte prices of answered queries and from committed metadata alone.
+
+\subsubsection{Places of a Query}\label{sec:plo-rent-places}
+
+Figure~\ref{fig:plo-site} defines the places of a query.
+
+\begin{specvalues}{Rent \textendash{} Places of a Query}[Definition][60bp]\label{fig:plo-site}
+
+Remote & The source runs the query next to the data and returns the result.
+Remote serves as the default place.
+\tabularnewline\cline{1-2}
+
+Replica & The query runs at the replica, upon the arrival of the committed contents at the replica.
+\tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+The policy rents remote answers and buys a refresh of the replica once the refresh pays.
+The policy follows the break-even rule of renting and buying.
+If the source log retains the deltas after the cursor of the replica, then the refresh holds those deltas.
+If the source log holds zero such deltas, then the refresh holds the snapshot of the relation.
+The policy keeps the saved rent in a cell.
+The policy thus answers and learns through a shared borrow, as the Runtime hands the Placement out.
+
+\subsubsection{Rent Rules}\label{sec:plo-rent-rules}
+
+For each query, the caller names three values:
+
+\begin{ploletters}
+\item The predicted result bytes of the remote answer.
+\item The refresh bytes bringing the replica to the committed contents.
+\item The presence of contents at the replica.
+\end{ploletters}
+
+The policy answers Replica once the result bytes reach the refresh bytes.
+Figure~\ref{fig:plo-horizon} defines the remote answers the policy weighs.
+
+\begin{specvalues}{Rent \textendash{} Horizons}[Definition][60bp]\label{fig:plo-horizon}
+
+Myopic & The policy weighs the query at hand alone.
+The replica serves once the result of the query costs as much as the refresh.
+\tabularnewline\cline{1-2}
+
+Credit & The policy weighs every remote answer from the last refresh on.
+A replica holding zero contents also takes the refresh once the rent of those answers covers the refresh.
+Credit serves as the default horizon.
+\tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+Under the Credit horizon, each remote answer adds the result bytes beyond the delta bytes.
+The delta bytes hold the bytes of a single delta for a replica in sync.
+A replica holding zero contents takes the refresh once that saved rent reaches the refresh bytes.
+An answer at the replica sets the saved rent to zero.

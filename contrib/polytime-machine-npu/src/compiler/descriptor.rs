@@ -39,15 +39,14 @@ use crate::consts::compiler::descriptor::{
     CLUSTER_PES, LEAF_PHASE_SLOT, PROFILE_BASE, PROFILE_END, PROFILE_PHASES,
     PROFILE_STRIDE,
 };
-pub use crate::consts::compiler::descriptor::{
-    LEAF_PHASES, PLACEMENT_BYTES, PLACEMENT_CHIP, PLACEMENT_OUTBOX,
-    PLACEMENT_SEQUENCE, PLACEMENT_SHARED,
+pub(crate) use crate::consts::compiler::descriptor::{
+    PLACEMENT_BYTES, PLACEMENT_CHIP, PLACEMENT_SHARED,
 };
 
 /// Model-independent deployment ABI. Marker call sites select entries and
 /// argument placement enters through this description, while executable
 /// semantics come from PolyASM.
-pub struct DescriptorLowering {
+pub(crate) struct DescriptorLowering {
     deployment: Value,
     leaf_lowerings: Vec<Box<dyn LeafLowering>>,
 }
@@ -61,26 +60,14 @@ struct StageVariant {
 
 /// Inputs of one leaf lowering for one native stage. Offsets address the
 /// stage's linear memory (stage constant block, X0 slot 0).
-pub struct LeafContext<'a> {
-    pub image: &'a polytime::RuntimeImage,
-    pub polyasm_bytes: &'a [u8],
-    /// Marked callee record entered by this stage.
-    pub root_record: u32,
+pub(crate) struct LeafContext<'a> {
+    pub(crate) image: &'a polytime_core::ir::Image,
     /// Every record the marked callee reaches through direct calls.
-    pub closure: &'a [u32],
+    pub(crate) closure: &'a [u32],
     /// Expanded stage: role, bucket, ports, argument words, scratch bytes.
-    pub stage: &'a Value,
-    /// Descriptor word array address; word `i` sits at `invocation_offset + 8
-    /// * i`.
-    pub invocation_offset: u64,
-    pub scratch_offset: u64,
+    pub(crate) stage: &'a Value,
     /// First linear-memory byte this lowering owns, 256-byte aligned.
-    pub workspace_offset: u64,
-    /// Chip placement of a stage that spans several chips.
-    pub placement: Option<ChipPlacement>,
-    /// Profiled stages: address of [`LEAF_PHASES`] `{count, ticks}` pairs the
-    /// lowering's bodies may add their phase times to.
-    pub phases: Option<u64>,
+    pub(crate) workspace_offset: u64,
 }
 
 /// One stage spread over several chips. Every chip runs the same text;
@@ -88,36 +75,36 @@ pub struct LeafContext<'a> {
 /// runs on the card at ring position `c` of the polylogy lease the runtime
 /// opens its sessions over, so the graph's ring order is the chip order.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub struct ChipPlacement {
+pub(crate) struct ChipPlacement {
     /// Chips the stage spans.
-    pub chips: u32,
+    pub(crate) chips: u32,
     /// Guest offset of the placement words: +0 the chip index, +8 the PE
     /// address of the shared exchange block (written at task entry), +16 the
     /// exchange sequence, +64 a 64-byte outbox.
-    pub words: u64,
+    pub(crate) words: u64,
     /// Byte offset of this stage's exchange area in the shared block.
-    pub area: u64,
+    pub(crate) area: u64,
     /// Nonzero tag of this stage's exchange tokens.
-    pub tag: u32,
+    pub(crate) tag: u32,
 }
 
 /// Device body that replaces one source record of the closure.
-pub struct LeafBody {
-    pub record: u32,
-    pub task: NativeDeviceTask,
+pub(crate) struct LeafBody {
+    pub(crate) record: u32,
+    pub(crate) task: NativeDeviceTask,
     /// Native stack of the body and all of its callees.
-    pub native_stack_bytes: usize,
+    pub(crate) native_stack_bytes: usize,
 }
 
-pub struct LeafLowered {
-    pub bodies: Vec<LeafBody>,
+pub(crate) struct LeafLowered {
+    pub(crate) bodies: Vec<LeafBody>,
     /// Linear-memory bytes used from `workspace_offset`.
-    pub workspace_bytes: u64,
+    pub(crate) workspace_bytes: u64,
 }
 
 /// Device lowering for source records of a marked closure. Each lowering
 /// selects the records it implements from the typed PolyASM bodies.
-pub trait LeafLowering: Send + Sync {
+pub(crate) trait LeafLowering: Send + Sync {
     fn name(&self) -> &str;
     fn lower(&self, context: &LeafContext<'_>) -> Result<LeafLowered, String>;
     /// Stage key that enables this lowering; `None` runs it on every stage.
@@ -146,30 +133,19 @@ pub trait LeafLowering: Send + Sync {
 
 /// Integration point for device bodies supplied outside the idiom matchers.
 /// Attention bodies from `device/source_attention.rs` join this list; each
-/// entry runs for every native stage after the built-in leaf idioms. The
-/// expert-mixture, sink-attention, GPT row and MXFP4 lowerings run on the
-/// stages whose role carries their `moe`, `attention`, `rows` and `mxfp4` keys.
+/// entry runs for every native stage after the built-in leaf idioms. Every
+/// entry selects its records by operation kind, shape and dtype; a stage's
+/// role keys select none.
 fn source_leaf_lowerings() -> Vec<Box<dyn LeafLowering>> {
     vec![crate::compiler::device::NativeSplitBf16OnlineAttention::source_leaf_lowering(),
         Box::new(crate::compiler::native_core::NormLeaves), Box::new(crate::compiler::native_softmax::SoftmaxLeaves),
-        Box::new(crate::compiler::native_softmax::TransposeLeaves), Box::new(crate::compiler::native_rows::RowLeaves), Box::new(crate::compiler::native_core::PairRowLeaves),
-        Box::new(crate::compiler::native_moe::MixtureLeaves), Box::new(crate::compiler::native_sink_attention::SinkAttentionLeaves),
-        Box::new(crate::compiler::native_gpt_rows::GptRowLeaves), Box::new(crate::compiler::native_mxfp4::Mxfp4Leaves)]
+        Box::new(crate::compiler::native_softmax::TransposeLeaves), Box::new(crate::compiler::native_rows::RowLeaves), Box::new(crate::compiler::native_core::PairRowLeaves)]
 }
 
 impl DescriptorLowering {
-    /// Add one leaf lowering after [`source_leaf_lowerings`].
-    pub(crate) fn with_leaf_lowering(
-        mut self,
-        lowering: impl LeafLowering + 'static,
-    ) -> Self {
-        self.leaf_lowerings.push(Box::new(lowering));
-        self
-    }
-
     /// Stage descriptions: the stages of the schedule's plan or the explicit
     /// `stages` list.
-    pub fn stages(&self) -> Result<Vec<Value>, String> {
+    pub(crate) fn stages(&self) -> Result<Vec<Value>, String> {
         if let Some(plan) = self.deployment.get("plan") {
             return plan_stages(plan);
         }
@@ -276,7 +252,7 @@ pub(crate) fn plan_stages(plan: &Value) -> Result<Vec<Value>, String> {
 impl DescriptorLowering {
     /// Reads the deployment description in the fs file `name`; the files it
     /// names stand beside it.
-    pub fn read(store: &dyn Store, name: &str) -> Result<Self, String> {
+    pub(crate) fn read(store: &dyn Store, name: &str) -> Result<Self, String> {
         let bytes = store.read(name)?;
         let deployment: Value = serde_json::from_slice(&bytes)
             .map_err(|e| format!("{name}: {e}"))?;
@@ -637,12 +613,50 @@ impl DeviceLowering for DescriptorLowering {
             .collect::<BTreeSet<_>>()
             .into_iter()
             .map(|record| {
+                // Every record outside the root's source closure holds a trap
+                // as well (the allocator entries among them): the stage's
+                // control reaches none of them, so none of their bodies links
+                // into the callable or asks for a target service.
+                let reachable = input
+                    .source
+                    .roots()
+                    .iter()
+                    .find(|root| root.root_record == record)
+                    .map(|root| {
+                        root.reachable_records
+                            .iter()
+                            .copied()
+                            .collect::<BTreeSet<_>>()
+                    })
+                    .unwrap_or_default();
+                let trapped = operator_traps
+                    .iter()
+                    .map(|replacement| replacement.record)
+                    .collect::<BTreeSet<_>>();
+                let mut traps = operator_traps.clone();
+                traps.extend(
+                    input
+                        .image
+                        .program()
+                        .records()
+                        .filter(|other| {
+                            *other != record
+                                && !reachable.contains(other)
+                                && !trapped.contains(other)
+                        })
+                        .map(|other| Aarch64Replacement {
+                            record: other,
+                            text: &trap,
+                            alignment: 4,
+                            native_stack_bytes: Some(0),
+                        }),
+                );
                 Ok(NativeCallable {
                     root_record: record,
                     image: raw::aarch64_with_replacements(
                         input.polyasm_bytes,
                         record,
-                        &operator_traps,
+                        &traps,
                         raw::Aarch64GuestStack::Caller,
                     )
                     .map_err(|error| {
@@ -652,8 +666,7 @@ impl DeviceLowering for DescriptorLowering {
             })
             .collect::<Result<Vec<_>, String>>()?;
         // Matrix-vector sums keep the source's sequential FP32 order on the
-        // core's vector unit; Qwen's only one is the single-row RMS dot
-        // product.
+        // core's vector unit (a single-row RMS dot product, for one).
         let matrix_functions = find_matrix_vectors(input.image);
         let device_matrix = self
             .deployment
@@ -747,9 +760,13 @@ impl DeviceLowering for DescriptorLowering {
             .and_then(Value::as_u64)
             .unwrap_or(1024 * 1024);
         // Layout `profile`: true times the stage, its bodies, bulk copies,
-        // matrix phases and memory probes; "stages" times the stage alone.
-        let profile_stages =
+        // matrix phases and memory probes; "stages" times the stage alone;
+        // "kinds" times the stage and, on cluster 0, each program's steps.
+        let profile_kinds =
             self.deployment.get("profile").and_then(Value::as_str)
+                == Some("kinds");
+        let profile_stages = profile_kinds
+            || self.deployment.get("profile").and_then(Value::as_str)
                 == Some("stages");
         let profile = self
             .deployment
@@ -762,10 +779,18 @@ impl DeviceLowering for DescriptorLowering {
             .get("subdivided_widths")
             .and_then(Value::as_bool)
             .unwrap_or(true);
+        // Every stage spans the PE clusters of its chip: the deployment's
+        // count, else the clusters the installed target names.
         let deployment_clusters = self
             .deployment
             .get("clusters_per_chip")
             .and_then(Value::as_u64)
+            .or_else(|| {
+                crate::compiler::target::current()
+                    .groups
+                    .first()
+                    .map(|group| u64::from(group.count.max(1)))
+            })
             .unwrap_or(2);
         // PEs per chip cluster; the loader's tensor-parallel size counts the
         // PEs of every chip the deployment spans.
@@ -820,25 +845,21 @@ impl DeviceLowering for DescriptorLowering {
                 .iter()
                 .find(|callable| callable.root_record == record)
                 .ok_or("native stage callable")?;
-            let entry = input
-                .image
-                .record_name(record)
-                .filter(|name| !name.is_empty())
-                .map(str::to_owned)
-                .unwrap_or_else(|| format!("record {record}"));
+            let entry = Some(::polyasm_format::ir::Program::record_name(
+                input.image,
+                record,
+            ))
+            .filter(|name| !name.is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(|| format!("record {record}"));
             let entry = entry.as_str();
-            // `POLYTIME_SCHEDULE_CLUSTERS` (layout `schedule_clusters`): every
-            // stage of the deployment spans that many PE clusters of its chip,
-            // and a command schedule deals its steps over them
-            // (`lower::rngd::clusters`).
-            let schedule_clusters = std::env::var("POLYTIME_SCHEDULE_CLUSTERS")
-                .ok()
-                .and_then(|value| value.parse::<u64>().ok())
-                .or_else(|| {
-                    self.deployment
-                        .get("schedule_clusters")
-                        .and_then(Value::as_u64)
-                });
+            // Layout `schedule_clusters`: every stage of the deployment spans
+            // that many PE clusters of its chip, and a command schedule deals
+            // its steps over them (`lower::rngd::clusters`).
+            let schedule_clusters = self
+                .deployment
+                .get("schedule_clusters")
+                .and_then(Value::as_u64);
             let clusters = schedule_clusters
                 .or_else(|| {
                     stage.get("clusters_per_chip").and_then(Value::as_u64)
@@ -1473,7 +1494,7 @@ impl DeviceLowering for DescriptorLowering {
             let mut leaf_offset = (array_comparison_offset
                 + array_comparison_bytes)
                 .next_multiple_of(256);
-            let enabled = |lowering: &&Box<dyn LeafLowering>| {
+            let enabled = |lowering: &dyn LeafLowering| {
                 lowering
                     .stage_key()
                     .is_none_or(|key| stage.get(key).is_some())
@@ -1484,7 +1505,11 @@ impl DeviceLowering for DescriptorLowering {
                 let words = leaf_offset;
                 leaf_offset += PLACEMENT_BYTES;
                 let mut area_bytes = 0;
-                for lowering in self.leaf_lowerings.iter().filter(enabled) {
+                for lowering in self
+                    .leaf_lowerings
+                    .iter()
+                    .filter(|lowering| enabled(lowering.as_ref()))
+                {
                     area_bytes += lowering
                         .exchange_bytes(stage, chips as u32)
                         .map_err(|error| {
@@ -1518,25 +1543,22 @@ impl DeviceLowering for DescriptorLowering {
             };
             let mut leaf_bodies = Vec::new();
             let mut worker = None;
-            for lowering in self.leaf_lowerings.iter().filter(enabled) {
+            for lowering in self
+                .leaf_lowerings
+                .iter()
+                .filter(|lowering| enabled(lowering.as_ref()))
+            {
                 let context = LeafContext {
                     image: input.image,
-                    polyasm_bytes: input.polyasm_bytes,
-                    root_record: record,
                     closure: &closure.reachable_records,
                     stage,
-                    invocation_offset,
-                    scratch_offset,
                     workspace_offset: leaf_offset,
-                    placement: placement.map(|(placement, _)| placement),
-                    phases: profile_base
-                        .map(|base| base + 16 * LEAF_PHASE_SLOT),
                 };
                 let lowered = lowering.lower(&context).map_err(|error| {
                     format!("{} {}: {error}", variant.name, lowering.name())
                 })?;
-                if clusters > 1 {
-                    if let Some(body) =
+                if clusters > 1
+                    && let Some(body) =
                         lowering.worker(&context).map_err(|error| {
                             format!(
                                 "{} {}: {error}",
@@ -1544,21 +1566,20 @@ impl DeviceLowering for DescriptorLowering {
                                 lowering.name()
                             )
                         })?
-                    {
-                        if worker.is_some() {
-                            return Err(format!(
-                                "{}: two cluster worker bodies",
-                                variant.name
-                            ));
-                        }
-                        ::wasm_direct_core::tracing::info!(
-                            "{}: cluster worker {} bytes, native stack {}",
-                            variant.name,
-                            body.task.bytes.len(),
-                            body.native_stack_bytes
-                        );
-                        worker = Some(body);
+                {
+                    if worker.is_some() {
+                        return Err(format!(
+                            "{}: two cluster worker bodies",
+                            variant.name
+                        ));
                     }
+                    ::wasm_direct_core::tracing::info!(
+                        "{}: cluster worker {} bytes, native stack {}",
+                        variant.name,
+                        body.task.bytes.len(),
+                        body.native_stack_bytes
+                    );
+                    worker = Some(body);
                 }
                 if !lowered.bodies.is_empty() {
                     ::wasm_direct_core::tracing::info!(
@@ -1606,8 +1627,10 @@ impl DeviceLowering for DescriptorLowering {
             // one static TUC command schedule (`rows::compile`, layout
             // `replay_schedule`, on by default): the PE core resolves the
             // run-time fields, submits the batches and waits.
-            // The traced matrix rows first, then the matrix-body rewrites:
-            // the first plan whose every row compiles serves.
+            // The plans in `replay::plans` order (attention chains as
+            // `Attend` rows first, then the traced matrix rows and the
+            // matrix-body rewrites): the first plan whose every row compiles
+            // serves.
             let fused = u8::try_from(cluster_pes.clamp(1, 4)).unwrap_or(1);
             let mut schedule_plan = None;
             if planned.is_some()
@@ -1622,14 +1645,12 @@ impl DeviceLowering for DescriptorLowering {
                     .get("replay_folds")
                     .and_then(Value::as_bool)
                     .unwrap_or(true);
-                for matrix in [false, true] {
-                    let candidate =
-                        crate::compiler::lower::rngd::replay::plan_rows(
-                            stage, folds, matrix,
-                        )
+                let candidates =
+                    crate::compiler::lower::rngd::replay::plans(stage, folds)
                         .map_err(|error| {
-                            format!("{} replay: {error}", variant.name)
-                        })?;
+                        format!("{} replay: {error}", variant.name)
+                    })?;
+                for (label, candidate) in candidates {
                     let mut probe = candidate.clone();
                     match probe.schedule(0).map_err(|error| (usize::MAX, error))
                         .and_then(|scheduled| crate::compiler::lower::rngd::rows::compile(&scheduled.steps, fused)
@@ -1640,8 +1661,8 @@ impl DeviceLowering for DescriptorLowering {
                             .any(|step| matches!(step, crate::compiler::lower::rngd::rows::Step::Row(_))) => break,
                         Ok(_) => { schedule_plan = Some(candidate); break; }
                         Err((step, reason)) => {
-                            ::wasm_direct_core::tracing::info!("{}: the {} plan compiles up to step {step}: {reason}",
-                                variant.name, if matrix { "rewritten" } else { "traced" });
+                            ::wasm_direct_core::tracing::info!("{}: the {label} plan compiles up to step {step}: {reason}",
+                                variant.name);
                         }
                     }
                 }
@@ -1710,18 +1731,37 @@ impl DeviceLowering for DescriptorLowering {
                     scheduled.end
                 };
                 let mut texts = Vec::with_capacity(lists.len());
+                // The bytes each cluster's steps read: the other clusters
+                // keep them written.
+                let reads = lists
+                    .iter()
+                    .map(|steps| {
+                        steps
+                            .iter()
+                            .flat_map(crate::compiler::lower::rngd::rows::read)
+                            .collect::<Vec<_>>()
+                    })
+                    .collect::<Vec<_>>();
                 for (cluster, steps) in lists.iter().enumerate() {
-                    let compiled = crate::compiler::lower::rngd::rows::compile(
-                        steps, fused,
-                    )
-                    .map_err(|(step, error)| {
-                        format!(
-                            "{} schedule step {step}: {error}",
-                            variant.name
+                    let kept = reads
+                        .iter()
+                        .enumerate()
+                        .filter(|&(other, _)| other != cluster)
+                        .flat_map(|(_, spans)| spans.iter().copied())
+                        .collect::<Vec<_>>();
+                    let compiled =
+                        crate::compiler::lower::rngd::rows::compile_kept(
+                            steps, fused, &kept,
                         )
-                    })?;
+                        .map_err(|(step, error)| {
+                            format!(
+                                "{} schedule step {step}: {error}",
+                                variant.name
+                            )
+                        })?;
                     let pairs = (PROFILE_STRIDE / 16 - 2) as usize;
                     let profile = profile_base
+                        .or(stage_base.filter(|_| profile_kinds))
                         .filter(|_| cluster == 0)
                         .map(|base| (base, pairs));
                     let sync = (clusters > 1).then_some(
@@ -1737,21 +1777,41 @@ impl DeviceLowering for DescriptorLowering {
                                 words: argument_values.len(),
                                 offset,
                                 profile,
+                                by_kind: profile_kinds,
                             },
                             sync,
                         )
                         .map_err(|error| {
                             format!("{} schedule: {error}", variant.name)
                         })?;
+                    let kinds = compiled.kinds();
+                    if let Some((base, pairs)) =
+                        profile.filter(|_| profile_kinds)
+                    {
+                        for (pair, kind) in kinds.iter().enumerate() {
+                            ::wasm_direct_core::tracing::info!(
+                                "{}: profile slot {:#x} kind {kind}",
+                                variant.name,
+                                base + 16 * (1 + pair.min(pairs - 1) as u64)
+                                    - PROFILE_BASE
+                            );
+                        }
+                    }
                     for (step, (program, form, _)) in
                         compiled.steps.iter().enumerate()
                     {
                         let pair = profile.map(|(base, pairs)| {
-                            base + 16
-                                * (1 + (step * pairs
-                                    / compiled.steps.len().max(1))
-                                    as u64)
-                                - PROFILE_BASE
+                            let pair = if profile_kinds {
+                                let kind = compiled.kind(step);
+                                kinds
+                                    .iter()
+                                    .position(|held| *held == kind)
+                                    .unwrap_or(0)
+                                    .min(pairs - 1)
+                            } else {
+                                step * pairs / compiled.steps.len().max(1)
+                            };
+                            base + 16 * (1 + pair as u64) - PROFILE_BASE
                         });
                         ::wasm_direct_core::tracing::info!(
                             "{}: schedule cluster {cluster} step {step} {program}{} {form}",
@@ -1879,7 +1939,7 @@ impl DeviceLowering for DescriptorLowering {
                 Some((_, texts, _)) => texts
                     .iter()
                     .skip(1)
-                    .map(|text| schedule_callable(text))
+                    .map(&schedule_callable)
                     .collect::<Result<Vec<_>, String>>()?,
                 None => Vec::new(),
             };
@@ -2041,10 +2101,10 @@ impl DeviceLowering for DescriptorLowering {
                 let mut replaced = replacements
                     .iter()
                     .map(|replacement| {
-                        let name = input
-                            .image
-                            .record_name(replacement.record)
-                            .unwrap_or("");
+                        let name = ::polyasm_format::ir::Program::record_name(
+                            input.image,
+                            replacement.record,
+                        );
                         // A mangled path ends in `<length><identifier>`.
                         let leaf = (1..name.len())
                             .rev()
@@ -2327,11 +2387,18 @@ impl DeviceLowering for DescriptorLowering {
                     let within = value.get("offset").map(integer).transpose()?.unwrap_or(0);
                     return Ok(InvocationValue::Immediate(*offset + within));
                 }
+                // A word points up to a block's length before or past its
+                // port (a reversed walk's start, an end pointer): the port holds
+                // every byte the call reads through it, and the address
+                // adds the offset with 64-bit wrap.
+                let reaches = |offset: u64, bytes: u64| {
+                    (offset as i64).unsigned_abs() <= bytes
+                };
                 if let Some(v) = value.get("input") {
                     let mut slice = slices.get(integer(v)? as usize).copied()
                         .ok_or("argument input index")?;
                     slice.offset = value.get("offset").map(integer).transpose()?.unwrap_or(0);
-                    if slice.offset >= slice.block_bytes {
+                    if !reaches(slice.offset, slice.block_bytes) {
                         return Err(format!("{}: argument word {word} offset {:#x} exceeds its input allocation of {} bytes",
                             variant.name, slice.offset, slice.block_bytes));
                     }
@@ -2341,7 +2408,7 @@ impl DeviceLowering for DescriptorLowering {
                     let mut slice = slices.get(input_values.len() + integer(v)? as usize).copied()
                         .ok_or("argument output index")?;
                     slice.offset = value.get("offset").map(integer).transpose()?.unwrap_or(0);
-                    if slice.offset >= slice.block_bytes {
+                    if !reaches(slice.offset, slice.block_bytes) {
                         return Err(format!("{}: argument word {word} offset {:#x} exceeds its output allocation of {} bytes",
                             variant.name, slice.offset, slice.block_bytes));
                     }
@@ -2368,13 +2435,10 @@ impl DeviceLowering for DescriptorLowering {
                 Err(format!("deployment argument {value}"))
             }).collect::<Result<Vec<_>, String>>()?;
             let task_layout = NativeTaskLayout {
-                registers,
                 linear_memory,
                 native_stack,
                 invocation_offset,
                 arguments,
-                dirty,
-                invalidate,
                 profile: stage_base,
                 probes: profile_base.is_some(),
                 // The device matrix-vector body finds read-only weights, and

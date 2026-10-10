@@ -7,7 +7,10 @@ use ::polytime_core::{
     Result,
     machine::{Called, Emitter, Finishing, Labeled, Selecting, Trapped},
 };
-use ::wasm_direct_core::error::{Error, ErrorKind};
+use ::wasm_direct_core::{
+    error::{Error, ErrorKind},
+    primitive::SplitPrimitive,
+};
 
 impl Emitter for ShaderMachine {
     type Emit = Selected;
@@ -675,8 +678,7 @@ impl Emitter for ShaderMachine {
             self.body,
             "x{into} = {immediate}u;\nx{into}_upper = {upper}u;",
             into = operands.into.register.number(),
-            upper =
-                (i64::from(operands.immediate).cast_unsigned() >> 32) as u32,
+            upper = i64::from(operands.immediate).cast_unsigned().high_half(),
             immediate = i32::from(operands.immediate).cast_unsigned()
         )
         .map_err(|_| Error::from_kind(ErrorKind::OutOfMemory))
@@ -692,8 +694,7 @@ impl Emitter for ShaderMachine {
             self.body,
             "x{into} = {immediate}u;\nx{into}_upper = {upper}u;",
             into = operands.into.register.number(),
-            upper =
-                (i64::from(operands.immediate).cast_unsigned() >> 32) as u32,
+            upper = i64::from(operands.immediate).cast_unsigned().high_half(),
             immediate = i32::from(operands.immediate).cast_unsigned()
         )
         .map_err(|_| Error::from_kind(ErrorKind::OutOfMemory))
@@ -709,8 +710,7 @@ impl Emitter for ShaderMachine {
             self.body,
             "x{into} = {immediate}u;\nx{into}_upper = {upper}u;",
             into = operands.into.register.number(),
-            upper =
-                (i64::from(operands.immediate).cast_unsigned() >> 32) as u32,
+            upper = i64::from(operands.immediate).cast_unsigned().high_half(),
             immediate = operands.immediate.cast_unsigned()
         )
         .map_err(|_| Error::from_kind(ErrorKind::OutOfMemory))
@@ -726,8 +726,8 @@ impl Emitter for ShaderMachine {
             self.body,
             "x{into} = {lower}u;\nx{into}_upper = {upper}u;",
             into = operands.into.register.number(),
-            lower = operands.immediate.cast_unsigned() as u32,
-            upper = (operands.immediate.cast_unsigned() >> 32) as u32
+            lower = operands.immediate.cast_unsigned().low_half(),
+            upper = operands.immediate.cast_unsigned().high_half()
         )
         .map_err(|_| Error::from_kind(ErrorKind::OutOfMemory))
     }

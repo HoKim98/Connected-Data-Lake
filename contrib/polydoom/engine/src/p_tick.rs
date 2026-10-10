@@ -15,30 +15,20 @@ use crate::p_spec::update_specials;
 use crate::p_user::player_think;
 use alloc::vec::Vec;
 
-// A handle into PTickState's own node table -- never constructed outside
-// this module, only handed out by head()/next() and walked by callers.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+// A handle into PTickState's own node table -- constructed inside this
+// module alone, handed out by head()/next() and walked by callers.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct ThinkerId(u32);
 
 // Mirrors ThinkerFn's payload-carrying variants. Every add_thinker caller
-// already knows its own concrete type and passes it explicitly -- this
-// can't be inferred from the thinker's `.function` value instead, because
-// every spawn site except spawn_mobj calls add_thinker *before* setting
-// `.function` to the concrete variant (confirmed by reading every call
-// site: p_ceilng.rs/p_doors.rs/p_floor.rs/p_spec.rs/p_lights.rs all add
-// first, assign `.function` a line or two later; only p_mobj.rs's
-// spawn_mobj assigns first). Since Z_Malloc doesn't zero memory, `.function`
-// is genuinely uninitialized garbage at add-time for those 8 types --
-// reading it to infer a discriminant would be undefined behavior, not just
-// a wrong answer (confirmed the hard way: an earlier version of this patch
-// tried exactly that and crashed on the very first Xvfb boot run with
-// "entered unreachable code", because the uninitialized bytes happened to
-// decode as ThinkerFn::Paused). This is the only place that can still tell
-// the reaper which per-type owning arena a Removed node's payload needs to
-// be released from (by the time a node reaches ThinkerFn::Removed,
-// `.function` no longer reveals which concrete type it was either --
-// remove_thinker overwrites it).
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+// knows its own concrete type and passes it explicitly: every spawn site
+// except spawn_mobj calls add_thinker *before* setting `.function` to the
+// concrete variant (p_ceilng.rs/p_doors.rs/p_floor.rs/p_spec.rs/p_lights.rs
+// add first and assign `.function` a line or two later), so `.function`
+// holds uninitialized bytes at add-time for those 8 types. This kind is
+// what tells the reaper which per-type owning arena a Removed node's payload
+// goes back to, since remove_thinker overwrites `.function`.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum ThinkerKind {
     Mobj,
     Ceiling,
@@ -56,7 +46,7 @@ pub enum ThinkerKind {
 // DoorId/MobjId) instead of a type-erased raw pointer -- this replaces
 // what used to be a single `*mut Thinker` shared by every kind
 // (Mobj, VlDoor, Ceiling, ...).
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 pub enum ThinkerPayload {
     Mobj(MobjId),
     Ceiling(CeilingId),
@@ -69,7 +59,7 @@ pub enum ThinkerPayload {
     Glow(GlowId),
 }
 
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 struct ThinkerNode {
     prev: Option<ThinkerId>,
     next: Option<ThinkerId>,
@@ -106,35 +96,35 @@ impl PTickState {
     pub fn ceiling_payload(&self, id: ThinkerId) -> CeilingId {
         match self.payload(id) {
             ThinkerPayload::Ceiling(ceiling_id) => ceiling_id,
-            _ => panic!("thinker node is not a ceiling"),
+            _ => panic!("thinker node: a ceiling payload expected"),
         }
     }
 
     pub fn door_payload(&self, id: ThinkerId) -> DoorId {
         match self.payload(id) {
             ThinkerPayload::Door(door_id) => door_id,
-            _ => panic!("thinker node is not a door"),
+            _ => panic!("thinker node: a door payload expected"),
         }
     }
 
     pub fn floor_payload(&self, id: ThinkerId) -> FloorId {
         match self.payload(id) {
             ThinkerPayload::Floor(floor_id) => floor_id,
-            _ => panic!("thinker node is not a floor"),
+            _ => panic!("thinker node: a floor payload expected"),
         }
     }
 
     pub fn plat_payload(&self, id: ThinkerId) -> PlatId {
         match self.payload(id) {
             ThinkerPayload::Plat(plat_id) => plat_id,
-            _ => panic!("thinker node is not a plat"),
+            _ => panic!("thinker node: a plat payload expected"),
         }
     }
 }
 
 // The thinker header embedded in a ThinkerNode's payload, resolved through
 // its owning arena. Takes the whole GameState because the arena is a sibling
-// field PTickState has no access to. (A retired-but-not-yet-freed mobj still
+// field outside PTickState. (A retired mobj awaiting its free still
 // resolves: the reaper has to see ThinkerFn::Removed.)
 pub fn thinker_mut(world: &mut World, id: ThinkerId) -> &mut Thinker {
     match world.p_tick.payload(id) {
@@ -208,7 +198,7 @@ pub fn thinker_function(world: &mut World, id: ThinkerId) -> ThinkerFn {
     thinker_mut(world, id).function
 }
 
-// Every mobj that is still an active Mobj thinker (not yet Removed), in
+// Every mobj that is still an active Mobj thinker (before Removed), in
 // thinker-list order.
 pub fn mobj_thinker_ids(
     p_mobj: &PMobjState,
@@ -272,9 +262,8 @@ pub fn remove_thinker(thinker: &mut Thinker) {
 }
 
 // Unlinks a node from the externalized list (used only when run_thinkers
-// finds a ThinkerFn::Removed node to reap). Does not touch the payload
-// memory itself -- callers deallocate that separately (each payload type's
-// own arena now, no longer Z_Free).
+// finds a ThinkerFn::Removed node to reap). Leaves the payload memory to
+// the callers, which deallocate it in each payload type's own arena.
 fn unlink_thinker_node(p_tick: &mut PTickState, id: ThinkerId) {
     let prev = p_tick.nodes[id.0 as usize].prev;
     let next = p_tick.nodes[id.0 as usize].next;
@@ -367,22 +356,18 @@ pub fn run_thinkers(state: &mut GameState) {
     while let Some(id) = cursor {
         let next = match thinker_function(&mut state.world, id) {
             ThinkerFn::Removed => {
-                // Capture next before unlinking/freeing -- unlike the
-                // pointer-chasing version this replaces, `next` lives in our
-                // own node table, not inside the freed payload, so there's
-                // no use-after-free hazard either way, but this ordering
-                // matches the original semantics most directly.
+                // Capture next before unlinking/freeing: `next` lives in
+                // the node table, apart from the freed payload, and this
+                // ordering matches the original semantics most directly.
                 let next = state.world.p_tick.next(id);
                 let kind = state.world.p_tick.kind(id);
                 unlink_thinker_node(&mut state.world.p_tick, id);
-                // Every kind's memory is now owned by its own arena (Mobj
-                // by PMobjState, VlDoor by PDoorsState, Ceiling by
+                // Every kind's memory is owned by its own arena (Mobj by
+                // PMobjState, VlDoor by PDoorsState, Ceiling by
                 // PCeilngState, Plat by PPlatsState, FloorMove by
-                // PSpecState, and the 4 light-effect types by PLightsState),
-                // not the zone allocator -- dealloc/deallocate drops the
-                // owning Box instead of Z_Free. Each arm reads its id out of
-                // the node's payload (not out of currentthinker) since Raw
-                // no longer exists -- every kind is id-based now.
+                // PSpecState, and the 4 light-effect types by PLightsState);
+                // dealloc/deallocate drops the owning Box. Each arm reads its
+                // id out of the node's payload, since every kind is id-based.
                 free_thinker_payload(state, id, kind);
                 next
             }
@@ -395,7 +380,7 @@ pub fn run_thinkers(state: &mut GameState) {
                 {
                     f(state, mobj_id);
                 }
-                // Read after the call, not before: a think function can spawn
+                // Read after the call: a think function sometimes spawns
                 // a new mobj (add_thinker appends at the tail), and if this
                 // node was previously the tail, that newly spawned thinker
                 // becomes reachable via .next immediately -- preserving

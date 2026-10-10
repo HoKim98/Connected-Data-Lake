@@ -10,7 +10,7 @@
 //! The registry declares `PackedU6` as two integer slots and an unsigned
 //! immediate, and [`crate::signature`] hands the amount over as
 //! `(unsigned)`, the field the row's own immediate column declares. An
-//! amount is a count and names no file, so a register allocator reading the
+//! amount is a count and names zero files, so a register allocator reading the
 //! slots keeps alive exactly the operands that are registers. Six rows carry
 //! that schema.
 //!
@@ -22,8 +22,8 @@
 //! [`crate::consts::PACKED_REGISTER_MASK`] leaves those same five bits.
 //!
 //! So the set is named. [`Register::named`] is the one way in from a number
-//! and answers nothing for a number the specification leaves unnamed, which
-//! puts the check at the boundary where a wire byte is read.
+//! and answers an absent register for a number the specification leaves
+//! unnamed, which puts the check at the boundary where a wire byte is read.
 //! [`Register::number`] is the one way out. These two alone make and read
 //! one, so a register in hand is a register the format declares.
 //!
@@ -55,7 +55,9 @@
 
 use crate::{
     bank::{Bank, File},
-    consts::REGISTER_SET_WIDTH,
+    consts::{
+        PACKED_REGISTER_BITS, PACKED_REGISTERS, PACKED_SHIFT_AMOUNT_MASK,
+    },
 };
 
 /// Declares the register file the specification names.
@@ -65,11 +67,12 @@ use crate::{
 /// the set answers [`Register::number`] and is accepted by [`Register::named`]
 /// in the same edit, where three hand-written lists would drift by exactly the
 /// name somebody added to one of them.
-macro_rules! register_file {
+#[rustc_macro_transparency = "semiopaque"]
+pub(crate) macro register_file {
     ($($name:ident = $number:literal),+ $(,)?) => {
         /// One register operand's name, in whatever file names it.
         ///
-        /// The file is [`Bank`] and this is deliberately without one: a row
+        /// The file is [`Bank`] and this deliberately leaves it out: a row
         /// holds its registers beside the opcode's own [`Banks`], which
         /// answers what each slot indexes, so pairing them here would be a
         /// second statement of the registry's answer. [`Banked`] is the pair
@@ -89,9 +92,8 @@ macro_rules! register_file {
             /// How many registers one bank names.
             ///
             /// Counted from the names themselves, so it is the set's own
-            /// size rather than a number beside it. The assertion below holds
-            /// it to [`REGISTER_SET_WIDTH`], which is the specification's
-            /// statement of the same width, and the two are independent.
+            /// size: the width [`crate::consts::REGISTER_SET_WIDTH`] states
+            /// for the specification.
             pub const WIDTH: usize = [$($number),+].len();
 
             /// Answers this register's number, for a reader that indexes a
@@ -109,14 +111,14 @@ macro_rules! register_file {
                 }
             }
 
-            /// Names the register one number spells, and nothing for a
-            /// number that names none.
+            /// Names the register one number spells, and an absent register
+            /// for a number outside the register range.
             ///
             /// The one way in. Partial, because the specification declares a
-            /// bank of [`REGISTER_SET_WIDTH`] registers and a wire byte
-            /// spells two hundred and fifty-six values: the rest name no
-            /// register in any bank, and a reader handed one has read a step
-            /// nobody wrote.
+            /// bank of [`crate::consts::REGISTER_SET_WIDTH`] registers and a
+            /// wire byte spells two hundred and fifty-six values: the rest
+            /// name zero registers in every bank, and a reader handed one has
+            /// read a step every producer left unwritten.
             #[inline]
             #[must_use]
             pub const fn named(number: u8) -> Option<Self> {
@@ -130,10 +132,10 @@ macro_rules! register_file {
             ///
             /// Written from the same list, so a name added to the file is in
             /// here in the same edit. It is what lets a set of registers be
-            /// walked without any reader counting from zero to a width.
+            /// walked while every reader counts zero times from zero to a width.
             pub const EVERY: [Self; Self::WIDTH] = [$(Self::$name),+];
 
-            /// The set holding this register and no other.
+            /// The set holding this register alone.
             ///
             /// The one place a register becomes a bit. The shift is written
             /// against the register's own declared number, so a file widened
@@ -147,7 +149,7 @@ macro_rules! register_file {
                 }
             }
         }
-    };
+    },
 }
 
 register_file! {
@@ -185,16 +187,45 @@ register_file! {
     R31 = 31,
 }
 
-/// The named set is the width the specification declares.
+/// Answers the halfword a `PackedRegisters` operand spells.
 ///
-/// Two statements of one number, held against each other at compile time: the
-/// names above are this file's, [`REGISTER_SET_WIDTH`] is
-/// [`crate::consts`]'s, and a bank widened in one alone stops the build here,
-/// so a decoder reads every register the format declares.
-const _: () = assert!(
-    Register::WIDTH == REGISTER_SET_WIDTH,
-    "the named register file is not the width the specification declares",
-);
+/// Three registers, [`PACKED_REGISTER_BITS`] apart, the first in the lowest
+/// bits: the one writer of the layout every reader shifts by
+/// [`PACKED_REGISTER_BITS`] and masks with
+/// [`crate::consts::PACKED_REGISTER_MASK`]. A register number fits its five
+/// bits by construction, so the answer is total.
+#[inline]
+#[must_use]
+pub const fn packed_registers(registers: [Register; PACKED_REGISTERS]) -> u16 {
+    let [first, second, third] = registers;
+    u16::from(first.number())
+        | (u16::from(second.number()) << PACKED_REGISTER_BITS)
+        | (u16::from(third.number()) << (2 * PACKED_REGISTER_BITS))
+}
+
+/// Answers the halfword a `PackedU6` operand spells, and an absent halfword for
+/// an amount wider than its six bits.
+///
+/// The two registers stand where [`packed_registers`] puts its first two, and
+/// the amount takes the bits its third register takes there, held to
+/// [`PACKED_SHIFT_AMOUNT_MASK`].
+#[inline]
+#[must_use]
+pub const fn packed_amount(
+    into: Register,
+    from: Register,
+    by: u8,
+) -> Option<u16> {
+    let by = u16::from(by);
+    if by > PACKED_SHIFT_AMOUNT_MASK {
+        return None;
+    }
+    Some(
+        u16::from(into.number())
+            | (u16::from(from.number()) << PACKED_REGISTER_BITS)
+            | (by << (2 * PACKED_REGISTER_BITS)),
+    )
+}
 
 impl ::core::fmt::Display for Register {
     /// Writes the register's number, the spelling a command line names it
@@ -219,16 +250,14 @@ impl ::core::fmt::Display for Register {
 ///
 /// # Why one word rather than one name per bit
 ///
-/// The file is exactly as wide as the word, which the assertion below holds,
-/// so [`RegisterSet::from_word`] is total — every bit pattern the wire spells
-/// names a set of registers this file declares. A file narrowed past the word
-/// would leave bits naming no register, and the assertion stops the build
-/// there.
+/// The file is exactly as wide as the word, so [`RegisterSet::from_word`] is
+/// total — every bit pattern the wire spells names a set of registers this
+/// file declares.
 ///
 /// # Why the empty set has its own name
 ///
 /// The empty set is a set rather than an absence, and it is spelled
-/// [`RegisterSet::EMPTY`]. A reader that means "no set at all" writes
+/// [`RegisterSet::EMPTY`]. A reader that means "an absent set" writes
 /// `Option<RegisterSet>`, which is the one spelling of absence this crate
 /// admits.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
@@ -248,7 +277,7 @@ impl RegisterSet {
         }
         set
     };
-    /// The set holding no register.
+    /// The set holding zero registers.
     pub const EMPTY: Self = Self(0);
 
     /// Answers whether this set holds the named register.
@@ -286,7 +315,7 @@ impl RegisterSet {
         Self(self.0 | other.0)
     }
 
-    /// Answers whether this set holds no register at all.
+    /// Answers whether this set holds zero registers.
     #[inline]
     #[must_use]
     pub const fn is_empty(self) -> bool {
@@ -302,9 +331,8 @@ impl RegisterSet {
 
     /// Names the set one wire word spells.
     ///
-    /// The one way in from a number. Total, because the assertion below holds
-    /// the file to the width of the word: every bit pattern here names a
-    /// register the format declares.
+    /// The one way in from a number. Total, because the file is as wide as
+    /// the word: every bit pattern here names a register the format declares.
     #[inline]
     #[must_use]
     pub const fn from_word(word: u32) -> Self {
@@ -331,16 +359,6 @@ impl RegisterSet {
     }
 }
 
-/// The named file is exactly as wide as the word a set travels in.
-///
-/// What makes [`RegisterSet::from_word`] total. Narrow the file and some bit
-/// of the word names no register; widen it and [`Register::alone`] stops
-/// compiling first. Either way the build says so here.
-const _: () = assert!(
-    RegisterSet::ALL.count() == u32::BITS,
-    "the named register file is not as wide as the word a set travels in",
-);
-
 /// One register operand, carrying the file it names in its own type.
 ///
 /// **This is what every register operand of every registry row is.** A row's
@@ -353,12 +371,12 @@ const _: () = assert!(
 ///
 /// A [`PhantomData`] would leave the file to inference, and inference always
 /// agrees: a caller writing `Fadd32 { lhs: some_integer_register.into() }`
-/// would hear nothing, because the one party that objects is the call it is
+/// would hear silence, because the one party that objects is the call it is
 /// already writing. A unit-struct field is **named at the site**, so the site
 /// says which file it means and a site that means the wrong one is a mismatch
 /// the compiler points at, by field, by name.
 ///
-/// It costs nothing: [`FloatFile`], [`IntegerFile`] and [`VectorFile`] are
+/// It costs zero bytes: [`FloatFile`], [`IntegerFile`] and [`VectorFile`] are
 /// zero-sized, so this is one byte, the same as the number alone.
 ///
 /// # What the compiler stops

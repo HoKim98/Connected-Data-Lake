@@ -1,7 +1,7 @@
 //! Every `static` this crate defines.
 //!
 //! Process-wide mutable state is the thing hardest to reason about, so it is
-//! gathered where it can be counted. A crate with none keeps this module
+//! gathered where it is counted. A crate with none keeps this module
 //! anyway: an empty file states that the crate has no process-wide state, and
 //! that is worth saying explicitly rather than leaving a reader to search.
 
@@ -12,8 +12,8 @@ thread_local! {
     /// How much guest memory this thread reserved for an emitted image.
     ///
     /// The dispatcher an emitted body reaches the host through is handed the
-    /// base of that memory and no length, and a bound it cannot see is a bound
-    /// it cannot check. The reservation is the one place the length is known,
+    /// base of that memory and no length, and a bound it sees is the only bound
+    /// it checks. The reservation is the one place the length is known,
     /// so it is left here where it is made and read back where it is needed.
     ///
     /// Thread local, because a guest runs on each thread with its own mapping.

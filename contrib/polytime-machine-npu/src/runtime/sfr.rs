@@ -6,17 +6,17 @@ use super::{driver::RngdSession, pe_bootstrap::PeControls};
 use crate::consts::runtime::sfr::{FIELDS_2026_2, FIELDS_2026_3, IMAGE_BASE};
 
 #[derive(Copy, Clone)]
-struct FirmwareFields {
-    mailbox: u64,
-    silicon: u64,
-    pe_config: u64,
-    nec: u64,
-    state: u64,
-    spm: u64,
+pub(crate) struct FirmwareFields {
+    pub(crate) mailbox: u64,
+    pub(crate) silicon: u64,
+    pub(crate) pe_config: u64,
+    pub(crate) nec: u64,
+    pub(crate) state: u64,
+    pub(crate) spm: u64,
     /// Per-PE PEC base pointers.
-    pec: u64,
+    pub(crate) pec: u64,
     /// Per-PE tensor-DMA register mappings.
-    tdma: u64,
+    pub(crate) tdma: u64,
 }
 
 fn input(message: &'static str) -> io::Error {
@@ -25,10 +25,10 @@ fn input(message: &'static str) -> io::Error {
 
 /// A management CPU address. PCI BAR offsets use a separate address space.
 #[derive(Copy, Clone, Debug)]
-pub struct ManagementAddress(u64);
+pub(crate) struct ManagementAddress(u64);
 
 impl ManagementAddress {
-    pub fn new(address: u64) -> io::Result<Self> {
+    pub(crate) fn new(address: u64) -> io::Result<Self> {
         if address & 3 != 0
             || !(0xffff_ff80_0000_0000..0xffff_ffff_ffff_f000)
                 .contains(&address)
@@ -38,11 +38,7 @@ impl ManagementAddress {
         Ok(Self(address))
     }
 
-    pub fn value(self) -> u64 {
-        self.0
-    }
-
-    pub fn offset(self, bytes: u64) -> io::Result<Self> {
+    pub(crate) fn offset(self, bytes: u64) -> io::Result<Self> {
         Self::new(
             self.0
                 .checked_add(bytes)
@@ -52,12 +48,12 @@ impl ManagementAddress {
 }
 
 /// Commands 100 and 101 operate on management CPU mappings.
-pub struct ManagementBus<'a> {
+pub(crate) struct ManagementBus<'a> {
     session: &'a RngdSession,
 }
 
 impl<'a> ManagementBus<'a> {
-    pub fn new(session: &'a RngdSession) -> Self {
+    pub(crate) fn new(session: &'a RngdSession) -> Self {
         Self { session }
     }
 
@@ -81,7 +77,7 @@ impl<'a> ManagementBus<'a> {
         Ok(reply.data)
     }
 
-    pub fn read32(&self, address: ManagementAddress) -> io::Result<u32> {
+    pub(crate) fn read32(&self, address: ManagementAddress) -> io::Result<u32> {
         Ok(self
             .command(100, &[address.0 as u32, (address.0 >> 32) as u32], 1)
             .map_err(|error| {
@@ -93,7 +89,7 @@ impl<'a> ManagementBus<'a> {
     }
 
     /// Read a stable data pointer stored by the management CPU.
-    pub fn pointer(
+    pub(crate) fn pointer(
         &self,
         address: ManagementAddress,
     ) -> io::Result<ManagementAddress> {
@@ -103,7 +99,7 @@ impl<'a> ManagementBus<'a> {
     }
 
     /// The caller owns the addressed control register throughout the operation.
-    pub fn write32(
+    pub(crate) fn write32(
         &mut self,
         address: ManagementAddress,
         value: u32,
@@ -116,7 +112,7 @@ impl<'a> ManagementBus<'a> {
         Ok(())
     }
 
-    pub fn update32(
+    pub(crate) fn update32(
         &mut self,
         address: ManagementAddress,
         clear: u32,
@@ -154,7 +150,7 @@ impl<'a> ManagementBus<'a> {
 
     /// The firmware release, silicon bank, and per selected PE the endpoint
     /// mode word and the state entry `{local, cluster}`, as one line.
-    pub fn describe(&self, mask: u8) -> io::Result<String> {
+    pub(crate) fn describe(&self, mask: u8) -> io::Result<String> {
         let reply = self.session.admin(113, &[])?;
         let release = reply
             .data
@@ -221,7 +217,7 @@ impl<'a> ManagementBus<'a> {
 
     /// The nonzero words of each selected PE's tensor-DMA register block
     /// (0x400 B), read through the management mapping.
-    pub fn engines(&self, mask: u8) -> io::Result<String> {
+    pub(crate) fn engines(&self, mask: u8) -> io::Result<String> {
         let fields = self.firmware_fields()?;
         let mut line = String::new();
         for pe in (0..8u64).filter(|pe| mask >> pe & 1 == 1) {
@@ -242,14 +238,16 @@ impl<'a> ManagementBus<'a> {
     }
 
     /// The management shared-region base is a pointer in the loaded Image.
-    pub fn management_mailbox_base(&self) -> io::Result<ManagementAddress> {
+    pub(crate) fn management_mailbox_base(
+        &self,
+    ) -> io::Result<ManagementAddress> {
         self.pointer(ManagementAddress::new(
             IMAGE_BASE + self.firmware_fields()?.mailbox,
         )?)
     }
 
     /// The secure ATU uses the board's fusion-mask bank encoding.
-    pub fn atu_fusion_mask(&self, mask: u8) -> io::Result<u32> {
+    pub(crate) fn atu_fusion_mask(&self, mask: u8) -> io::Result<u32> {
         let fields = self.firmware_fields()?;
         match self
             .read32(ManagementAddress::new(IMAGE_BASE + fields.silicon)?)?
@@ -265,7 +263,7 @@ impl<'a> ManagementBus<'a> {
     pub(crate) fn tensor_dma_setup(
         &self,
         mask: u8,
-    ) -> io::Result<(u32, [Option<(u32, u32)>; 8])> {
+    ) -> io::Result<(u32, Endpoints)> {
         let fields = self.firmware_fields()?;
         let bank =
             self.read32(ManagementAddress::new(IMAGE_BASE + fields.silicon)?)?;
@@ -320,7 +318,7 @@ impl<'a> ManagementBus<'a> {
 
     /// Management mapping of PE `pe`'s SPM from the Image's
     /// `{physical,mapped_va,length}` record.
-    pub fn spm(&self, pe: u8) -> io::Result<ManagementAddress> {
+    pub(crate) fn spm(&self, pe: u8) -> io::Result<ManagementAddress> {
         let (base, length) = (0x1_0000_0000u64, 0x38_0000u64);
         let record = ManagementAddress::new(
             IMAGE_BASE + self.firmware_fields()?.spm + u64::from(pe) * 24,
@@ -342,7 +340,7 @@ impl<'a> ManagementBus<'a> {
     }
 
     /// The NEC control block pointer the management Image maps at boot.
-    pub fn nec(&self) -> io::Result<ManagementAddress> {
+    pub(crate) fn nec(&self) -> io::Result<ManagementAddress> {
         let fields = self.firmware_fields()?;
         self.pointer(ManagementAddress::new(IMAGE_BASE + fields.nec)?)
     }
@@ -350,7 +348,7 @@ impl<'a> ManagementBus<'a> {
 
 /// Group words for every PE of `mask`; NEC mode-one bits go out here through
 /// command 101.
-pub fn group_controls(
+pub(crate) fn group_controls(
     session: &RngdSession,
     mask: u8,
     reserved: &[u32; 8],
@@ -396,35 +394,21 @@ pub fn group_controls(
 #[derive(Copy, Clone, Debug)]
 pub(crate) struct PeGeometry {
     /// Position of the PE among the group's physical PEs in ascending order.
-    pub ordinal: u32,
-    pub count: u32,
+    pub(crate) ordinal: u32,
+    pub(crate) count: u32,
     /// Physical slice the board reserves as the spare.
-    pub reserved_slice: u32,
+    pub(crate) reserved_slice: u32,
 }
 
 impl PeGeometry {
     /// Slice-control `+8`: group ordinal and the fused flag.
-    pub fn control_word(self) -> u64 {
+    pub(crate) fn control_word(self) -> u64 {
         u64::from(self.ordinal) | (u64::from(self.count > 1) << 32)
-    }
-
-    /// Physical SRAM slice 0..64 maps to logical slice 0..63 and spare 64.
-    pub(crate) fn logical_slice(self, physical: u32) -> io::Result<u32> {
-        if physical > 64 || self.reserved_slice > 64 {
-            return Err(input("RNGD physical slice index"));
-        }
-        Ok(if physical == self.reserved_slice {
-            64
-        } else if physical > self.reserved_slice {
-            physical - 1
-        } else {
-            physical
-        })
     }
 
     /// TUC and tensor-DMA `+8`: ordinal plus the previous and next neighbour
     /// bits.
-    pub fn fusion_word(self) -> io::Result<u64> {
+    pub(crate) fn fusion_word(self) -> io::Result<u64> {
         if self.count == 0 || self.count > 8 || self.ordinal >= self.count {
             return Err(input("RNGD fused PE geometry"));
         }
@@ -433,3 +417,7 @@ impl PeGeometry {
             | (u64::from(self.ordinal + 1 < self.count) << 33))
     }
 }
+
+/// Per PE of the mask, its tensor-DMA geometry: the register window and the
+/// local engine bit.
+type Endpoints = [Option<(u32, u32)>; 8];

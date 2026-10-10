@@ -17,7 +17,9 @@ fn lent(base: usize, address: u64, bytes: u64) -> Option<*mut u8> {
     if end > length {
         return None;
     }
-    Some(base.checked_add(start)? as *mut u8)
+    Some(::core::ptr::with_exposed_provenance_mut(
+        base.checked_add(start)?,
+    ))
 }
 
 /// Answers one operator row over the descriptor at guest address
@@ -35,6 +37,8 @@ pub(crate) fn binary(
     };
     let mut lend =
         |address: u64, bytes: u64, _writes: bool| lent(base, address, bytes);
+    #[cfg(all(feature = "npu", target_os = "linux"))]
+    crate::offload::observe_row();
     #[cfg(feature = "std")]
     if let Some(began) = profile::began() {
         let word = ::polytime_core::operator::answer_with(
@@ -53,7 +57,7 @@ pub(crate) fn binary(
 }
 
 /// The operator rows a run answers, counted per row with the wall time
-/// their host kernels take, where `POLYTIME_ROW_PROFILE` names a file: the
+/// their host kernels take, where `--polytime-row-profile` names a file: the
 /// process writes one JSON object of `row: [count, nanoseconds]` there when
 /// it ends.
 #[cfg(feature = "std")]
@@ -77,12 +81,12 @@ mod profile {
     fn table() -> Option<&'static Table> {
         TABLE
             .get_or_init(|| {
-                let path = ::std::env::var_os("POLYTIME_ROW_PROFILE")?;
+                let path = crate::settings::settings().row_profile.clone()?;
                 // SAFETY: `write` reads only the table, which lives for the
                 // process.
                 unsafe { ::libc::atexit(write) };
                 Some(Table {
-                    path: path.into(),
+                    path,
                     rows: ::core::array::from_fn(|_| {
                         (AtomicU64::new(0), AtomicU64::new(0))
                     }),
@@ -100,7 +104,7 @@ mod profile {
         if let Some(at) = ROWS.iter().position(|known| *known == row) {
             table.rows[at].0.fetch_add(1, Ordering::Relaxed);
             table.rows[at].1.fetch_add(
-                began.elapsed().as_nanos() as u64,
+                u64::try_from(began.elapsed().as_nanos()).unwrap_or(u64::MAX),
                 Ordering::Relaxed,
             );
         }

@@ -1,6 +1,6 @@
 //! What the game is started with.
 //!
-//! The engine does not read a command line: the frontend (the `x11` program,
+//! The engine reads zero command lines: the frontend (the `x11` program,
 //! the ESP firmware, the polyasm guest) fills in an [`Options`] and passes it
 //! to `doomgeneric_create`. `Options::default()` is "no options"; each field
 //! says which vanilla switch it stands for, so a frontend that does have
@@ -8,10 +8,10 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
-/// `-warp`, read both ways the game mode may need. In Doom II the first
+/// `-warp`, read both ways the game modes need. In Doom II the first
 /// argument is a map number; in the other games it is an episode digit and the
 /// second argument a map digit.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub struct Warp {
     /// The first argument as a number (the map in Doom II).
     pub map_number: i32,
@@ -22,8 +22,8 @@ pub struct Warp {
     pub episode_map: i32,
 }
 
-/// Everything the engine can be told at start-up.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+/// Everything the engine takes at start-up.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Options {
     // ---- switches ----
     /// `-altdeath`: deathmatch 2.0.

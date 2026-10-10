@@ -3,40 +3,37 @@
 use crate::compiler::{
     device::NativeDeviceTask,
     device_vector,
-    isa::{
-        Condition, Label, RngdAssembler, TUC_YIELD_STACK_BYTES, TucCommand,
-        TucOperand, Width,
-    },
+    isa::{Condition, Label, RngdAssembler, TucCommand, TucOperand, Width},
 };
 
 use crate::consts::compiler::native_vector::{
     FRAME_BYTES, VECTOR_BATCH_ELEMENTS, VECTOR_FRAME_BYTES,
     VECTOR_OUTPUT_OFFSET,
 };
-pub use crate::consts::compiler::native_vector::{
+pub(crate) use crate::consts::compiler::native_vector::{
     STACK_BYTES, VECTOR_STACK_BYTES, VECTOR_WORKSPACE_BYTES, WORKSPACE_BYTES,
 };
-pub use device_vector::UnaryOperation;
+pub(crate) use device_vector::UnaryOperation;
 
 /// FP32 byte offsets within the guest register file at X19.
 #[derive(Copy, Clone, Debug)]
-pub struct UnaryArguments {
-    pub input_float: u32,
-    pub output_float: u32,
+pub(crate) struct UnaryArguments {
+    pub(crate) input_float: u32,
+    pub(crate) output_float: u32,
 }
 
 /// Pointer and element-count slots in the guest integer register file.
 #[derive(Copy, Clone, Debug)]
-pub struct VectorArguments {
-    pub input: u32,
-    pub output: u32,
-    pub length: u32,
+pub(crate) struct VectorArguments {
+    pub(crate) input: u32,
+    pub(crate) output: u32,
+    pub(crate) length: u32,
 }
 
 /// Apply a vector unary operation to contiguous FP32 arrays. Each batch
 /// distributes four source values per packet across the physical slices.
 /// Tail packets carry the remaining source values followed by zero words.
-pub fn emit_vector_callable(
+pub(crate) fn emit_vector_callable(
     operation: UnaryOperation,
     arguments: VectorArguments,
     workspace: u64,
@@ -160,7 +157,7 @@ pub fn emit_vector_callable(
 
 /// X19 supplies the guest register file; X20 supplies the guest memory base.
 /// The vector engine computes the primitive and control instructions move bits.
-pub fn emit_callable(
+pub(crate) fn emit_callable(
     operation: UnaryOperation,
     arguments: UnaryArguments,
     workspace: u64,

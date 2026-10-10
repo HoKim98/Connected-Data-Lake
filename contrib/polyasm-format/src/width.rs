@@ -17,7 +17,7 @@
 //! `ALU32` against `ALU64`, the interpreter as `wide(low(a) op low(b))`
 //! against the plain operation, and the Verilog design as the width of each
 //! arithmetic line. A machine that reaches for it gets the registry's answer
-//! or none.
+//! or an absent answer.
 //!
 //! # What answers
 //!
@@ -40,12 +40,12 @@
 //! A shift count past the width and a divisor of zero are both questions the
 //! width settles. [`Width::shift_count`] and [`Width::divisor`] are those two
 //! answers. They are calls, so a machine reads the meaning itself and holds
-//! no number of its own to combine.
+//! zero numbers of its own to combine.
 //!
 //! A row answers `None` where the question stays open, and there are three
 //! kinds. A conversion states its width in its *result*, so `Zext32` and
-//! `Sext16` name no operand width here. A move, a constant, a transfer and a
-//! memory access read no arithmetic operand at all. A float or vector row
+//! `Sext16` name zero operand widths here. A move, a constant, a transfer and a
+//! memory access read zero arithmetic operands. A float or vector row
 //! reads another bank, and the lane geometry those carry is
 //! [`crate::packed`]'s to answer.
 //!
@@ -75,7 +75,7 @@
 //! extension reads eight bits or sixteen as readily as thirty-two, and it
 //! carries whether the highest bit it read fills the register above itself.
 //! [`Extension::extended`] is [`Width::answered`] for the one family whose
-//! fill may be a sign.
+//! fill is a sign at times.
 //!
 //! # The four fills
 //!
@@ -83,8 +83,8 @@
 //! extension rows, a narrow load through [`crate::access::Value::Integer`],
 //! the low half of the scalar table through [`Width`], and a constant through
 //! [`crate::immediate::Immediate`]. [`seated`] answers all four in one type,
-//! so the two sides of a narrow comparison are compared with `==` and no
-//! caller writes a rule. [`zero_filled`] is derived from it. A hundred and
+//! so the two sides of a narrow comparison are compared with `==` and every
+//! caller writes zero rules. [`zero_filled`] is derived from it. A hundred and
 //! forty-four rows seat, thirty-two with a sign and a hundred and twelve with
 //! zeroes.
 
@@ -145,21 +145,21 @@ impl Width {
     /// **A row defines every bit of the register it writes.** An answer
     /// narrower than the register is filled with zeroes above itself, and the
     /// bits above it are the row's answer just as much as the bits inside it
-    /// are. Nothing of what the register held before survives a write to it,
+    /// are. A write to the register replaces every bit it held before,
     /// in any bank, at any precision.
     ///
     /// # Why this is a sentence about the whole register file
     ///
     /// The format states the sign of a narrow answer in three places and the
-    /// fill in none of them.
+    /// fill in zero of them.
     /// [`crate::access::Value::Integer::signed`] says whether a narrow load
     /// extends the sign it read; [`crate::packed::Lane::signed`] says the
     /// same of a lane crossing into a wider register, and answers `None` for
-    /// a lane that widens nothing; [`crate::access::Value::Float`] carries no
-    /// sign at all, on the ground that "a float is not extended". Every one
-    /// of those says what happens when a sign *is* named and leaves the case
-    /// with no sign to whoever reads it. **Absence of a sign is not absence of
-    /// an answer**, and this is the answer: zeroes.
+    /// a lane that keeps its width; [`crate::access::Value::Float`] carries
+    /// zero sign, on the ground that "a float keeps its own width". Every
+    /// one of those says what happens when a sign *is* named and leaves the
+    /// case with zero sign to whoever reads it. **Absence of a sign still
+    /// has an answer**, and this is the answer: zeroes.
     ///
     /// So a `FSelect32` leaves zeroes above the arm it took on every machine.
     ///
@@ -169,15 +169,15 @@ impl Width {
     /// once here is what keeps `XSelect32` and `FSelect32` answering by one
     /// rule instead of two.
     ///
-    /// # Why it is not [`Width::narrowed`] under a second name
+    /// # Why it stands apart from [`Width::narrowed`]
     ///
     /// They agree on every value and they are two statements.
     /// [`Width::narrowed`] says which bits of an *operand* a row reads;
     /// this says which bits of the *register it writes* the row defines.
     /// A format that left the half above a narrow answer alone, or carried
-    /// what the source held there, would change this one and not that one.
-    /// The body is derived from [`Width::narrowed`] so no mask is written
-    /// twice, exactly the way [`Width::signed`] derives from it.
+    /// what the source held there, would change this one and leave that one.
+    /// The body is derived from [`Width::narrowed`] so each mask is written
+    /// once, exactly the way [`Width::signed`] derives from it.
     #[inline]
     pub const fn answered(self, computed: u64) -> u64 {
         self.narrowed(computed)
@@ -186,15 +186,15 @@ impl Width {
     /// Answers how far a shift of this width moves, for the count named.
     ///
     /// **A shift count is read modulo the width**, so a row told to move its
-    /// operand by thirty-two moves a low row by nothing and a whole row by
+    /// operand by thirty-two moves a low row by zero places and a whole row by
     /// thirty-two, the way Rust's `wrapping_shl` and `wrapping_shr` mask. A
     /// machine lowering to a target that shifts a value to zero at a count
     /// past its width reads this and masks.
     /// The count is taken from the whole register the operand names, because
     /// the mask leaves at most six bits and every bit above them is dropped
     /// whichever half of the register it sat in. Those six live in the lowest
-    /// byte, which is why the answer is read out of that byte and no
-    /// narrowing conversion is performed that could fail.
+    /// byte, which is why the answer is read out of that byte and every
+    /// conversion on the way is total.
     #[inline]
     pub const fn shift_count(self, count: u64) -> u32 {
         let [taken, ..] = (count & (u64::from(self.bits()) - 1)).to_le_bytes();
@@ -205,7 +205,7 @@ impl Width {
     ///
     /// The sibling of [`Width::narrowed`]: that one says which bits a row
     /// reads and this one says what those bits are worth where the row reads
-    /// them as signed. A low row's top bit is bit thirty-one and not bit
+    /// them as signed. A low row's top bit is bit thirty-one rather than bit
     /// sixty-three, and a machine that reached for the register's own sign
     /// answered a positive number for every negative thirty-two-bit operand.
     #[inline]
@@ -216,14 +216,14 @@ impl Width {
 
     /// Answers the divisor one division of this width names, absent at zero.
     ///
-    /// **A division by zero has no value**: the answer is absent, and a
+    /// **A division by zero has an absent value**: the answer is absent, and a
     /// machine that reads absence here stops on the step instead of choosing
     /// a number. eBPF's own answer (zero from a divide, the dividend from a
     /// remainder) is eBPF's and belongs to the machine that emulates eBPF.
     ///
-    /// The divisor is [`Width::narrowed`] first, because zero at one width is
-    /// not zero at the other: a divisor of `0x1_0000_0000` divides a whole
-    /// row and is zero to a low one.
+    /// The divisor is [`Width::narrowed`] first, because zero at one width
+    /// differs from zero at the other: a divisor of `0x1_0000_0000` divides a
+    /// whole row and is zero to a low one.
     #[inline]
     pub const fn divisor(self, named: u64) -> Option<u64> {
         match self.narrowed(named) {
@@ -239,7 +239,7 @@ impl Width {
     /// divisor of a division. `XSelect32` is a thirty-two-bit row and asks
     /// its low word; `XSelect64` is a whole one and asks the whole register.
     ///
-    /// eBPF tests a thirty-two-bit condition with `JMP32` and a whole one
+    /// eBPF reads a thirty-two-bit condition with `JMP32` and a whole one
     /// with `JMP`, which is this sentence, and every machine reads it from
     /// here, so a condition empty in its low word and set above it takes one
     /// arm everywhere.
@@ -252,11 +252,11 @@ impl Width {
 /// How many low bits one extension reads, and whether it reads them signed.
 ///
 /// An extension additionally carries whether the source sign fills the
-/// result. Its source may be eight bits, which no arithmetic row reads,
-/// so an extension carries a bit count of its own,
+/// result. Its source is eight bits at times, which every arithmetic row leaves
+/// unread, so an extension carries a bit count of its own,
 /// and the sign beside it, because the two together are one sentence — the
 /// same operand read as a signed number or an unsigned one is two different
-/// registers afterwards, and neither number means anything without the other.
+/// registers afterwards, and each number means something only beside the other.
 ///
 /// # Why the answer is what a row *reads*
 ///
@@ -278,21 +278,21 @@ impl Extension {
     /// Answers the extension one width and sign name, where the pair names
     /// one.
     ///
-    /// **The constructor this type did not have.** Every [`Extension`] in
+    /// **The constructor this type lacked.** Every [`Extension`] in
     /// this crate came out of the registry — [`extension`] reads one off an
-    /// opcode — so a consumer holding a width from anywhere else could not
-    /// ask for the matching cut at all. That is the root of the fault
+    /// opcode — so a consumer holding a width from anywhere else had zero ways
+    /// to ask for the matching cut. That is the root of the fault
     /// [`crate::executable::ScalarType::bits`] documents: the only place a
-    /// consumer could have derived a narrow ABI argument's mask from was
+    /// consumer had to derive a narrow ABI argument's mask from was
     /// unreachable, so `polytime-core` wrote `0xff`, `0xffff` and
     /// `0xffff_ffff` beside its own copy of the match instead. Four machines
     /// had already done the same, which [`Extension::mask`] records.
     ///
     /// Absent at the register's own width and beyond. An extension is what a
     /// row leaves *above* the bits it read, and a value filling the register
-    /// leaves nothing above itself; a caller holding a whole-width value is
-    /// not asking a question with a wrong answer, it is asking one with no
-    /// answer. Derived from [`Width::Whole`], because how wide a whole
+    /// leaves zero bits above itself; a caller holding a whole-width value asks
+    /// a question whose answer is absent, rather than one with a wrong answer.
+    /// Derived from [`Width::Whole`], because how wide a whole
     /// register is has one statement in this format.
     #[inline]
     #[must_use]
@@ -314,8 +314,8 @@ impl Extension {
     /// Every extension this format carries reads a whole number of bytes, and
     /// three machines ask the question that way: an assembler names `sxtb`
     /// against `sxth` by the byte and a host encoder takes a byte count
-    /// directly. The division is performed here so that no machine writes the
-    /// bits-to-bytes conversion itself.
+    /// directly. The division is performed here so that every machine reads
+    /// the bits-to-bytes conversion from this one place.
     #[inline]
     pub const fn bytes(self) -> u32 {
         self.bits / u8::BITS
@@ -324,7 +324,7 @@ impl Extension {
     /// Answers whether the top bit read fills the register above itself.
     ///
     /// Read as a question rather than as a sign so a machine picks between
-    /// two spellings without holding a name, the way [`Width::is_narrowed`]
+    /// two spellings while holding zero names, the way [`Width::is_narrowed`]
     /// is asked.
     #[inline]
     pub const fn is_signed(self) -> bool {
@@ -336,7 +336,7 @@ impl Extension {
     /// Four machines wrote this constant out — `0xff`, `0xffff`,
     /// `0xffff_ffff`, and twice as `u8::MAX` widened — each read off the
     /// opcode's spelling. It is derived from [`Extension::bits`] here so the
-    /// mask and the bit count cannot say different things.
+    /// mask and the bit count always say the same thing.
     #[inline]
     pub const fn mask(self) -> u64 {
         u64::MAX >> (u64::BITS - self.bits)
@@ -354,11 +354,11 @@ impl Extension {
     ///
     /// **A row defines every bit of the register it writes**, which is
     /// [`Width::answered`]'s sentence, and this is that sentence for the one
-    /// family whose fill is not always zero: an unsigned extension leaves
+    /// family whose fill is a sign at times: an unsigned extension leaves
     /// zeroes above the bits it read and a signed one leaves copies of the
     /// highest bit it read. Both halves are derived from
-    /// [`Extension::narrowed`] and [`Extension::bits`], so no mask and no
-    /// shift distance is written twice.
+    /// [`Extension::narrowed`] and [`Extension::bits`], so each mask and each
+    /// shift distance is written once.
     #[inline]
     pub const fn extended(self, value: u64) -> u64 {
         let slack = u64::BITS - self.bits;
@@ -372,10 +372,10 @@ impl Extension {
 
 /// Answers at what width one scalar integer row reads its operands.
 ///
-/// `None` where the row states no such width, which is every conversion,
+/// `None` where the row states zero such widths, which is every conversion,
 /// every move, every constant, every transfer, every access and every row of
 /// the float and vector banks. See this module's own documentation for why
-/// each of those says nothing here rather than saying sixty-four.
+/// each of those stays silent here rather than saying sixty-four.
 #[inline]
 pub const fn width(opcode: Opcode) -> Option<Width> {
     Some(match opcode {
@@ -562,40 +562,39 @@ pub const fn width(opcode: Opcode) -> Option<Width> {
     })
 }
 
-/// Answers at what width one row reads the condition it tests, absent where
-/// the row tests no condition.
+/// Answers at what width one row reads the condition it branches or selects
+/// on, absent where the row reads zero conditions.
 ///
 /// [`Width::truth`] says what an answer of that width *means*; this says at
 /// which width to ask. They are two statements because a row's condition is
-/// not always read at the row's own width, and one of the two families here
+/// read at times beside the row's own width, and one of the two families here
 /// is exactly that case.
 ///
 /// # The rule
 ///
 /// **A condition is an operand, so a row reads it at the width the row
-/// carries; a row that carries no width reads a whole register.** Both halves
-/// of that sentence are load-bearing:
+/// carries; a row that carries zero widths reads a whole register.** Both
+/// halves of that sentence are load-bearing:
 ///
 /// * `XSelect32` and `XSelect64` carry a width — [`width`] answers for them —
 ///   and their condition is read there. That is the first half, and it is the
 ///   one [`Width::truth`] was written for.
-/// * `FSelect32`, `FSelect64` and `Vselect` carry none. The number in
+/// * `FSelect32`, `FSelect64` and `Vselect` carry zero widths. The number in
 ///   `FSelect32`'s name is the *precision of the three float slots around the
-///   condition* and says nothing about the integer slot between them, which
+///   condition* and stays silent about the integer slot between them, which
 ///   [`crate::bank`] declares and this module's own [`width`] answers absent
-///   for. A row that narrows nothing narrows the condition either, so the whole
-///   register is read. `BrIf` and `BrIfNot` carry no width for the same reason
-///   and are read the same way.
+///   for. A row that keeps every width keeps the condition's too, so the whole
+///   register is read. `BrIf` and `BrIfNot` carry zero widths for the same
+///   reason and are read the same way.
 ///
 /// Coupling `FSelect32`'s condition to single precision would mean an integer
 /// left by `Xshl64` above bit thirty-one decides one way when the values
 /// chosen between are doubles and the other way when they are floats, which
-/// is a rule no row states and no reason supports.
+/// is a rule every row leaves unstated and every reason leaves unsupported.
 ///
 /// The width is derived from [`width`] rather than listed again, so the only
-/// thing stated here is *which rows test a condition at all*. A row whose
-/// width changes there changes here with it, and no second table can drift
-/// away from the first.
+/// thing stated here is *which rows read a condition at all*. A row whose
+/// width changes there changes here with it, and the two stay one table.
 #[inline]
 pub const fn condition(opcode: Opcode) -> Option<Width> {
     match opcode {
@@ -613,15 +612,15 @@ pub const fn condition(opcode: Opcode) -> Option<Width> {
 }
 
 /// Answers how much of its operand one extension reads, absent where the row
-/// extends nothing.
+/// extends zero bits.
 ///
 /// Six rows answer: `Zext8`, `Zext16`, `Zext32`, `Sext8`, `Sext16` and
-/// `Sext32`. Every other row in the registry says nothing here, including
+/// `Sext32`. Every other row in the registry stays silent here, including
 /// every narrow load — a load's extension is
 /// [`crate::access::Value::Integer`]'s `signed` beside
 /// [`crate::access::Access::width`], stated there because the bits come from
-/// memory and not from a register, and a second spelling of it here would be
-/// a table beside a table.
+/// memory rather than from a register, and a second spelling of it here would
+/// be a table beside a table.
 ///
 /// # Beside the registry
 ///
@@ -646,7 +645,8 @@ pub const fn extension(opcode: Opcode) -> Option<Extension> {
 }
 
 /// Answers how one row seats the value it leaves in an integer register, and
-/// nothing for a row that leaves no value narrower than that register.
+/// an absent answer for a row that leaves zero values narrower than that
+/// register.
 ///
 /// **This is the one statement of a narrow seating.** A narrow constant sits
 /// sign filled, because `Xconst8` reads its field as
@@ -670,7 +670,7 @@ pub const fn extension(opcode: Opcode) -> Option<Extension> {
 ///
 /// This call answers all four as one [`Extension`], which derives
 /// `PartialEq`, so the two sides of a narrow comparison are compared with
-/// `==` and a caller writes no rule of its own. That is
+/// `==` and a caller writes zero rules of its own. That is
 /// [`crate::transfer::Reach`]'s shape: one value in place of two `bool`s.
 ///
 /// # What answers
@@ -680,7 +680,7 @@ pub const fn extension(opcode: Opcode) -> Option<Extension> {
 /// an immediate field, read in that order because a row belongs to at most one
 /// of them. A row that defines the whole register answers `None`, which is
 /// every whole-width operation, `Xconst64`, `Xzero`, `Xone` and `Xmov`; so does
-/// every row that writes no integer register at all.
+/// every row that writes zero integer registers.
 #[must_use]
 pub fn seated(opcode: Opcode) -> Option<Extension> {
     if opcode == Opcode::PacketDataRange {
@@ -724,14 +724,14 @@ pub fn seated(opcode: Opcode) -> Option<Extension> {
 }
 
 /// Answers the row that seats a register value the way `opcode` seats its own,
-/// and nothing where the row seats nothing narrow.
+/// and an absent answer where the row seats every value at full width.
 ///
 /// A lowering that has placed a narrow constant asks this of the
 /// constant's row and gets the extension that seats the other operand to
 /// match; a lowering that has loaded a narrow value asks this of the load's
 /// row and gets the extension a constant of the same bits must be widened
 /// through. Both directions are the same call over the same [`seated`], so the
-/// two operands of a narrow comparison cannot be seated by two statements.
+/// two operands of a narrow comparison are always seated by one statement.
 ///
 /// `seating_row(Xconst8)` is `Sext8` and `seating_row(XLoad8U32O32)` is
 /// `Zext8`, and those two rows differ, which is exactly what a narrow
@@ -747,21 +747,21 @@ pub fn seating_row(opcode: Opcode) -> Option<Opcode> {
         .find(|row| self::extension(*row) == Some(carried))
 }
 
-/// Answers a seating narrower than the register, and nothing at the register's
-/// own width or beyond it.
+/// Answers a seating narrower than the register, and an absent answer at the
+/// register's own width or beyond it.
 ///
 /// The one place the word *narrow* is settled, so a load of eight bytes and a
-/// vector load of sixty-four say nothing here rather than claiming a fill over
-/// bits they do not have. Derived from [`Width::Whole`], because how wide a
+/// vector load of sixty-four stay silent here rather than claiming a fill over
+/// bits they lack. Derived from [`Width::Whole`], because how wide a
 /// whole register is has one statement in this format.
 const fn narrower(bits: u32, signed: bool) -> Option<Extension> {
     Extension::narrower(bits, signed)
 }
 
-/// Answers how many bits of immediate one integer constant places, and nothing
-/// for every other row.
+/// Answers how many bits of immediate one integer constant places, and an
+/// absent answer for every other row.
 ///
-/// Three statements are read and none is written again: [`crate::place`] says
+/// Three statements are read and each is written once: [`crate::place`] says
 /// which rows place a constant in an immediate field, [`crate::bank`] says
 /// which register file the placed value lands in, and [`crate::wire`] says how
 /// wide that field is. A width written here instead would be a fourth spelling
@@ -797,7 +797,8 @@ fn placed_bits(opcode: Opcode) -> Option<u32> {
 ///
 /// **This is the question a narrowing row is emitted to make true**: a
 /// lowering that wants a value narrow reads here whether the row that wrote
-/// it already left it narrow, and emits the narrowing only where it did not.
+/// it already left it narrow, and emits the narrowing only where it left it
+/// wide.
 ///
 /// # Where the answer comes from
 ///
@@ -806,7 +807,7 @@ fn placed_bits(opcode: Opcode) -> Option<u32> {
 /// * [`Width::answered`] says a [`Width::Low`] row fills the register with
 ///   zeroes above its answer, which is every low row of the scalar table;
 /// * [`Extension::extended`] says an unsigned extension does, and that a signed
-///   one does not;
+///   one fills with its sign;
 /// * [`crate::access::Value::Integer`]'s `signed` says whether a narrow load
 ///   does, and [`crate::access::Access::width`] says how far up the load
 ///   defines at all.
@@ -816,10 +817,10 @@ fn placed_bits(opcode: Opcode) -> Option<u32> {
 ///
 /// # What `false` says
 ///
-/// That the row states no zero fill. A caller reads `false` and emits the
-/// narrowing; a caller reads `true` and may leave it out. Absence of a promise
-/// and a promise of nothing are one answer here, so this is a `bool`. A caller
-/// that needs the difference between "fills with a sign" and "states nothing"
+/// That the row leaves the zero fill unstated. A caller reads `false` and emits
+/// the narrowing; a caller reads `true` and leaves it out. Absence of a promise
+/// and an empty promise are one answer here, so this is a `bool`. A caller
+/// that needs the difference between "fills with a sign" and "stays silent"
 /// reaches [`seated`].
 #[must_use]
 pub fn zero_filled(opcode: Opcode) -> bool {
@@ -827,7 +828,7 @@ pub fn zero_filled(opcode: Opcode) -> bool {
 }
 
 /// Answers how wide the value one row writes into the floating bank is,
-/// absent where the row writes no floating register.
+/// absent where the row writes zero floating registers.
 ///
 /// [`width`] is the *scalar integer* table and answers absent for a float
 /// row, so the floating bank takes its width from this call, and every
@@ -837,23 +838,23 @@ pub fn zero_filled(opcode: Opcode) -> bool {
 ///
 /// It is the width [`Width::answered`] is asked at. A machine writing a
 /// floating register reads how wide its answer is here and what the rest of
-/// the register holds there, and holds neither number itself.
+/// the register holds there, and holds both numbers elsewhere.
 ///
-/// # What answers and what does not
+/// # What answers
 ///
-/// Every row whose first slot names [`crate::bank::Bank::Float`] and that is
-/// not a store, which is fifty-five of them: twenty-seven at single
+/// Every row whose first slot names [`crate::bank::Bank::Float`], stores
+/// aside, which is fifty-five of them: twenty-seven at single
 /// precision, twenty-eight at double. The extra one is `Fmov`, which
-/// [`crate::place::moves`] holds to carrying bits and not a value, so the
-/// whole slot arrives as it left and there is no narrow spelling of it to
-/// pair against. A store writes memory and no register, so its first slot is
-/// the value it reads out and not an answer, and it says nothing here.
+/// [`crate::place::moves`] holds to carrying bits rather than a value, so the
+/// whole slot arrives as it left and holds zero narrow spellings to pair
+/// against. A store writes memory and zero registers, so its first slot is
+/// the value it reads out rather than an answer, and it stays silent here.
 ///
-/// The two families that are already stated elsewhere are read from there and
-/// not written again. A floating load's width is [`crate::access::Access`]'s,
-/// and a conversion into the floating file states its destination in
-/// [`crate::convert::Conversion::ToFloat`]; a second spelling of either here
-/// would be a table beside a table.
+/// The two families that are already stated elsewhere are read from there
+/// rather than written again. A floating load's width is
+/// [`crate::access::Access`]'s, and a conversion into the floating file states
+/// its destination in [`crate::convert::Conversion::ToFloat`]; a second
+/// spelling of either here would be a table beside a table.
 pub fn precision(opcode: Opcode) -> Option<Width> {
     if let Some(crate::convert::Conversion::ToFloat { destination, .. }) =
         crate::convert::converted(opcode)
@@ -936,7 +937,7 @@ pub fn precision(opcode: Opcode) -> Option<Width> {
 }
 
 /// Answers how wide the floating value one row reads is, absent where the row
-/// reads no floating register.
+/// reads zero floating registers.
 ///
 /// The mirror of [`precision`]: that call is about the register a row
 /// *writes*, this one about the floating operand it *reads*, and the two are
@@ -944,17 +945,17 @@ pub fn precision(opcode: Opcode) -> Option<Width> {
 /// over the integer file and answers absent for the floating one, so between
 /// the three of them a row's operands and its answer are each stated once.
 ///
-/// It is not [`condition`]. That call is about the integer slot a select or a
-/// branch tests, which is a third question again, and a floating comparison
-/// tests nothing: it *produces* a truth from two floats.
+/// It differs from [`condition`]. That call is about the integer slot a select
+/// or a branch reads, which is a third question again, and a floating
+/// comparison reads zero conditions: it *produces* a truth from two floats.
 ///
-/// # What answers and what does not
+/// # What answers
 ///
 /// Seventy-one rows read a floating register, thirty-five at single precision
 /// and thirty-six at double. A row that names the floating file only in the
-/// slot it answers reads none, which is a constant, a load, a bitcast or a
-/// conversion *into* the file, and both extracts, whose operand is a vector
-/// and whose lane geometry is [`crate::packed`]'s.
+/// slot it answers reads zero floating slots, which is a constant, a load, a
+/// bitcast or a conversion *into* the file, and both extracts, whose operand is
+/// a vector and whose lane geometry is [`crate::packed`]'s.
 ///
 /// Four of the five families that answer are stated elsewhere and are read
 /// from there rather than written again:
@@ -969,19 +970,19 @@ pub fn precision(opcode: Opcode) -> Option<Width> {
 ///   [`precision`] already, for thirty-one — every floating operation, the two
 ///   selects, and the move, which carries a slot's bits whole.
 ///
-/// The fourteen rows left are the table, because nothing else in the registry
-/// names their operand at all. Eight are the comparisons and two are the
+/// The fourteen rows left are the table, because the table alone in the
+/// registry names their operand. Eight are the comparisons and two are the
 /// bitcasts out of the file: all ten write the integer file, so [`precision`]
 /// is silent for them, and [`width`] is silent too because what they read is
-/// no whole number. Two are `F32FromF64` and `F64FromF32`, which exist to
-/// change precision and so read the file at the width that is not the one
+/// a fraction of a number. Two are `F32FromF64` and `F64FromF32`, which exist
+/// to change precision and so read the file at the other width from the one
 /// they answer — the one pair for which reading [`precision`] would be
 /// exactly wrong.
 ///
 /// The last two are `VSplatF32` and `VSplatF64`: they write the vector file, so
-/// [`precision`] is silent, and unlike every insert they declare no lane at
-/// all, so [`crate::packed`] is silent too. A splat reads one scalar and
-/// repeats it, so what it reads is a precision and not a lane, and it is
+/// [`precision`] is silent, and unlike every insert they declare zero lanes,
+/// so [`crate::packed`] is silent too. A splat reads one scalar and
+/// repeats it, so what it reads is a precision rather than a lane, and it is
 /// stated here beside the rest.
 pub fn operand_precision(opcode: Opcode) -> Option<Width> {
     if let Some(crate::convert::Conversion::ToInteger { source, .. }) =
@@ -1030,15 +1031,15 @@ pub fn operand_precision(opcode: Opcode) -> Option<Width> {
     })
 }
 
-/// Answers whether one row reads a floating register through a slot it does
-/// not answer in.
+/// Answers whether one row reads a floating register through a slot other
+/// than the one it answers in.
 ///
 /// The first slot is what a row answers and the slots after it are what it
 /// reads, which is [`crate::bank::Banks`]'s own indexing, so the question is
 /// asked by splitting the declaration rather than by comparing an index
 /// against a number written here. The one shape where the first slot is read
-/// and not written is an access, and [`operand_precision`] answers that from
-/// [`crate::access::Access`] before it reaches this.
+/// rather than written is an access, and [`operand_precision`] answers that
+/// from [`crate::access::Access`] before it reaches this.
 fn reads_the_floating_bank(opcode: Opcode) -> bool {
     let named = crate::bank::banks(opcode);
     let Some((_answered, read)) = named.slots().split_first() else {
@@ -1049,13 +1050,14 @@ fn reads_the_floating_bank(opcode: Opcode) -> bool {
         .any(|bank| matches!(bank, crate::bank::Bank::Float))
 }
 
-/// Answers which width covers one count of bytes, absent where none does.
+/// Answers which width covers one count of bytes, absent where both widths miss
+/// it.
 ///
-/// The comparison is against [`Width::bits`] and not against a pair of byte
+/// The comparison is against [`Width::bits`] rather than against a pair of byte
 /// counts written here, so the two widths keep one spelling of how large each
-/// is. A count neither width covers answers absent rather than the nearer of
-/// the two: a floating access two bytes wide is a row this format does not
-/// carry, and answering [`Width::Low`] for one would be inventing a precision
+/// is. A count both widths miss answers absent rather than the nearer of
+/// the two: a floating access two bytes wide is a row outside this format,
+/// and answering [`Width::Low`] for one would be inventing a precision
 /// for it.
 fn at_bytes(bytes: u8) -> Option<Width> {
     let named = u32::from(bytes) * u8::BITS;
@@ -1064,18 +1066,18 @@ fn at_bytes(bytes: u8) -> Option<Width> {
         .find(|width| width.bits() == named)
 }
 
-/// Answers the register width one access span lands in, absent where no
-/// register is that wide.
+/// Answers the register width one access span lands in, absent where every
+/// register is of another width.
 ///
 /// A closed walk over [`crate::access::Span`], which is the closed name the
 /// access column carries. The overflow the byte-count form has to guard
-/// against cannot arise here: a span names seven values and the widest is
+/// against stays out of this walk: a span names seven values and the widest is
 /// sixty-four bytes.
 ///
 /// This answers the narrower question of the two: a span that *is* a register
-/// width. `One` and `Two` fit inside a register and are neither of the two
+/// width. `One` and `Two` fit inside a register and lie outside the two
 /// widths this format names, so they answer absent here and `true` to
-/// [`fits_register`]. A caller asking "may a scalar carry this" wants that
+/// [`fits_register`]. A caller asking "does a scalar carry this" wants that
 /// one; a caller asking "which width does this land at" wants this.
 #[must_use]
 pub fn register_width(span: crate::access::Span) -> Option<Width> {
@@ -1084,7 +1086,7 @@ pub fn register_width(span: crate::access::Span) -> Option<Width> {
         .find(|width| width.bits() == span.bits())
 }
 
-/// Answers whether one access span is one a scalar register can carry.
+/// Answers whether one access span is one a scalar register carries.
 ///
 /// **This is the narrowing a scalar call wants.** A span names seven widths
 /// and four of them fit a register, so a call written for scalar accesses
@@ -1092,9 +1094,9 @@ pub fn register_width(span: crate::access::Span) -> Option<Width> {
 ///
 /// [`crate::access::Span`] stays one name because fifty scalar rows and six
 /// vector rows carry `Eight` between them, so the two sets overlap and this
-/// call is the narrowing without a second name.
+/// call is the narrowing under its one name.
 ///
-/// Derived from [`Width::Whole`] and not from a byte count written here,
+/// Derived from [`Width::Whole`] rather than from a byte count written here,
 /// because how wide a whole register is has one statement in this format and
 /// a second one here would be the table beside a table this crate exists to
 /// remove.

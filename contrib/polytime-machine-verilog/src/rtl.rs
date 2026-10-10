@@ -49,7 +49,8 @@ pub(crate) fn constant(
     Ok(())
 }
 
-macro_rules! right {
+#[rustc_macro_transparency = "semiopaque"]
+pub(crate) macro right {
     (register, $machine:ident, $sink:ident, $operands:ident, $field:ident, $bits:ident, $signed:literal) => {
         $crate::rtl::register(
             &mut $sink,
@@ -58,7 +59,7 @@ macro_rules! right {
             $machine.options.register_bits,
             $signed,
         )
-    };
+    },
     (constant, $machine:ident, $sink:ident, $operands:ident, $field:ident, $bits:ident, $signed:literal) => {
         $crate::rtl::constant(
             &mut $sink,
@@ -66,7 +67,7 @@ macro_rules! right {
             $bits,
             $signed,
         )
-    };
+    },
     (signed_constant, $machine:ident, $sink:ident, $operands:ident, $field:ident, $bits:ident, $signed:literal) => {
         $crate::rtl::constant(
             &mut $sink,
@@ -74,13 +75,14 @@ macro_rules! right {
             $bits,
             $signed,
         )
-    };
+    },
     (zero, $machine:ident, $sink:ident, $operands:ident, $field:ident, $bits:ident, $signed:literal) => {
         $crate::rtl::constant(&mut $sink, 0, $bits, $signed)
-    };
+    },
 }
 
-macro_rules! admits_right {
+#[rustc_macro_transparency = "semiopaque"]
+pub(crate) macro admits_right {
     (register, $machine:ident, $operands:ident, $field:ident) => {
         $machine
             .registers
@@ -91,85 +93,82 @@ macro_rules! admits_right {
                     "the operand is outside the register file"
                 )
             })?;
-    };
-    (constant, $machine:ident, $operands:ident, $field:ident) => {};
-    (signed_constant, $machine:ident, $operands:ident, $field:ident) => {};
-    (zero, $machine:ident, $operands:ident, $field:ident) => {};
+    },
+    (constant, $machine:ident, $operands:ident, $field:ident) => {},
+    (signed_constant, $machine:ident, $operands:ident, $field:ident) => {},
+    (zero, $machine:ident, $operands:ident, $field:ident) => {},
 }
 
 /// Expands one typed branch method, including its explicit comparator.
-macro_rules! branch {
-    ($method:ident, $opcode:ident, $left:ident, $right:ident($field:ident), $width:literal, $signed:literal, $operator:literal) => {
-        #[inline]
-        fn $method(
-            &mut self,
-            operands: &::polyasm_format::operands::carried::$opcode<'_>,
-        ) -> ::polytime_core::Result<()> {
-            self.registers
-                .get(usize::from(operands.$left.register.number()))
-                .ok_or_else(|| {
-                    ::wasm_direct_core::error::error!(
-                        InvalidInput,
-                        "the operand is outside the register file"
-                    )
-                })?;
-            $crate::rtl::admits_right!($right, self, operands, $field);
-            self.opened.ok_or_else(|| {
+#[rustc_macro_transparency = "semiopaque"]
+pub(crate) macro branch($method:ident, $opcode:ident, $left:ident, $right:ident($field:ident), $width:literal, $signed:literal, $operator:literal) {
+    #[inline]
+    fn $method(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::$opcode<'_>,
+    ) -> ::polytime_core::Result<()> {
+        self.registers
+            .get(usize::from(operands.$left.register.number()))
+            .ok_or_else(|| {
                 ::wasm_direct_core::error::error!(
                     InvalidInput,
-                    "no record is open for emission"
+                    "the operand is outside the register file"
                 )
             })?;
-            let width: u32 = $width;
-            let bits = width.min(self.options.register_bits);
-            let room =
-                self.object.get_mut(self.emitted..).ok_or_else(|| {
-                    ::wasm_direct_core::error::error!(
-                        StorageFull,
-                        "the object buffer is too small"
-                    )
-                })?;
-            let mut sink = $crate::sink::Sink::new(room);
-            sink.indent($crate::consts::ARM)?;
-            sink.sized_decimal(
-                self.options.address_bits,
-                u64::from(self.position),
-            )?;
-            sink.text(": begin\n")?;
-            sink.indent($crate::consts::ARM + 1)?;
-            sink.text("pc <= (")?;
-            $crate::rtl::register(
-                &mut sink,
-                operands.$left.register,
-                bits,
-                self.options.register_bits,
-                $signed,
-            )?;
-            sink.text($operator)?;
-            $crate::rtl::right!(
-                $right, self, sink, operands, $field, bits, $signed
-            )?;
-            sink.text(") ? ")?;
-            sink.sized_decimal(
-                self.options.address_bits,
-                u64::from(operands.target),
-            )?;
-            sink.text(" : ")?;
-            sink.sized_decimal(
-                self.options.address_bits,
-                u64::from(self.position) + 1,
-            )?;
-            sink.text(";\n")?;
-            sink.indent($crate::consts::ARM)?;
-            sink.text("end\n")?;
-            self.emitted += sink.written();
-            self.position += 1;
-            Ok(())
-        }
-    };
+        $crate::rtl::admits_right!($right, self, operands, $field);
+        self.opened.ok_or_else(|| {
+            ::wasm_direct_core::error::error!(
+                InvalidInput,
+                "no record is open for emission"
+            )
+        })?;
+        let width: u32 = $width;
+        let bits = width.min(self.options.register_bits);
+        let room = self.object.get_mut(self.emitted..).ok_or_else(|| {
+            ::wasm_direct_core::error::error!(
+                StorageFull,
+                "the object buffer is too small"
+            )
+        })?;
+        let mut sink = $crate::sink::Sink::new(room);
+        sink.indent($crate::consts::ARM)?;
+        sink.sized_decimal(
+            self.options.address_bits,
+            u64::from(self.position),
+        )?;
+        sink.text(": begin\n")?;
+        sink.indent($crate::consts::ARM + 1)?;
+        sink.text("pc <= (")?;
+        $crate::rtl::register(
+            &mut sink,
+            operands.$left.register,
+            bits,
+            self.options.register_bits,
+            $signed,
+        )?;
+        sink.text($operator)?;
+        $crate::rtl::right!(
+            $right, self, sink, operands, $field, bits, $signed
+        )?;
+        sink.text(") ? ")?;
+        sink.sized_decimal(
+            self.options.address_bits,
+            u64::from(operands.target),
+        )?;
+        sink.text(" : ")?;
+        sink.sized_decimal(
+            self.options.address_bits,
+            u64::from(self.position) + 1,
+        )?;
+        sink.text(";\n")?;
+        sink.indent($crate::consts::ARM)?;
+        sink.text("end\n")?;
+        self.emitted += sink.written();
+        self.position += 1;
+        Ok(())
+    }
 }
 
-pub(crate) use {admits_right, branch, right};
 /// Opens a zero-filled result of an explicitly narrowed instruction.
 pub(crate) fn fill(sink: &mut Sink<'_>, bits: u32) -> Result<()> {
     if bits < 64 {
@@ -189,37 +188,35 @@ pub(crate) fn fill_end(sink: &mut Sink<'_>, bits: u32) -> Result<()> {
 }
 
 /// Expands the common case-arm framing without selecting an operation.
-macro_rules! assignment {
-    ($method:ident, $opcode:ident, [$($field:ident),*], |$operands:ident, $sink:ident, $options:ident| $expression:block) => {
-        #[inline]
-        fn $method(
-            &mut self,
-            $operands: &::polyasm_format::operands::carried::$opcode<'_>,
-        ) -> ::polytime_core::Result<()> {
-            $(self.registers.get(usize::from($operands.$field.register.number()))
-                .ok_or_else(|| ::wasm_direct_core::error::error!(InvalidInput,
-                    "the operand is outside the register file"))?;)*
-            self.arm(|$sink, $options, position| {
-                let _ = &$options;
-                $sink.indent($crate::consts::ARM)?;
-                $sink.sized_decimal($options.address_bits, u64::from(position))?;
-                $sink.text(": begin\n")?;
-                $sink.indent($crate::consts::ARM + 1)?;
-                $sink.register($operands.into.register)?;
-                $sink.text(" <= ")?;
-                $expression
-                $sink.text(";\n")?;
-                $sink.indent($crate::consts::ARM + 1)?;
-                $sink.text("pc <= ")?;
-                $sink.sized_decimal($options.address_bits, u64::from(position) + 1)?;
-                $sink.text(";\n")?;
-                $sink.indent($crate::consts::ARM)?;
-                $sink.text("end\n")
-            })
-        }
-    };
+#[rustc_macro_transparency = "semiopaque"]
+pub(crate) macro assignment($method:ident, $opcode:ident, [$($field:ident),*], |$operands:ident, $sink:ident, $options:ident| $expression:block) {
+    #[inline]
+    fn $method(
+        &mut self,
+        $operands: &::polyasm_format::operands::carried::$opcode<'_>,
+    ) -> ::polytime_core::Result<()> {
+        $(self.registers.get(usize::from($operands.$field.register.number()))
+            .ok_or_else(|| ::wasm_direct_core::error::error!(InvalidInput,
+                "the operand is outside the register file"))?;)*
+        self.arm(|$sink, $options, position| {
+            let _ = &$options;
+            $sink.indent($crate::consts::ARM)?;
+            $sink.sized_decimal($options.address_bits, u64::from(position))?;
+            $sink.text(": begin\n")?;
+            $sink.indent($crate::consts::ARM + 1)?;
+            $sink.register($operands.into.register)?;
+            $sink.text(" <= ")?;
+            $expression
+            $sink.text(";\n")?;
+            $sink.indent($crate::consts::ARM + 1)?;
+            $sink.text("pc <= ")?;
+            $sink.sized_decimal($options.address_bits, u64::from(position) + 1)?;
+            $sink.text(";\n")?;
+            $sink.indent($crate::consts::ARM)?;
+            $sink.text("end\n")
+        })
+    }
 }
-pub(crate) use assignment;
 
 /// Structural circuit formatting shared by typed emit methods.
 pub(crate) fn arm(
@@ -330,176 +327,162 @@ pub(crate) fn widened(
 }
 
 /// Expands a load with the width and extension fixed by its typed instruction.
-macro_rules! load {
-    ($method:ident, $opcode:ident, $bits:literal, $signed:literal, $null_checked:literal) => {
-        #[inline]
-        fn $method(
-            &mut self,
-            operands: &::polyasm_format::operands::carried::$opcode<'_>,
-        ) -> ::polytime_core::Result<()> {
-            for register in [operands.value.register, operands.base.register] {
-                self.registers
-                    .get(usize::from(register.number()))
-                    .ok_or_else(|| {
-                        ::wasm_direct_core::error::error!(
-                            InvalidInput,
-                            "the operand is outside the register file"
-                        )
-                    })?;
-            }
-            if $bits > self.options.register_bits {
-                ::wasm_direct_core::error::bail!(
-                    Unsupported,
-                    "the memory value is wider than the register file"
-                )
-            }
-            self.arm(|sink, options, position| {
-                let into = operands.value.register;
-                let base = operands.base.register;
-                let offset = i64::from(operands.displacement);
-                let enables = (1u64 << ($bits / 8)) - 1;
-                $crate::rtl::arm(sink, options, position)?;
-                $crate::rtl::memory_phase(sink, base, $null_checked)?;
-                $crate::rtl::address(sink, options, base, offset)?;
-                sink.indent($crate::consts::ARM + 2)?;
-                sink.text("mem_read <= 1'b1;")?;
-                sink.newline()?;
-                sink.indent($crate::consts::ARM + 2)?;
-                sink.text("mem_strobe <= ")?;
-                sink.sized_hexadecimal(8, enables)?;
-                sink.text(";")?;
-                sink.newline()?;
-                sink.indent($crate::consts::ARM + 2)?;
-                sink.text("phase <= 32'd1;")?;
-                sink.newline()?;
-                sink.indent($crate::consts::ARM + 1)?;
-                sink.text(
-                    "end else if (phase + 32'd1 >= MEMORY_CYCLES) begin",
-                )?;
-                sink.newline()?;
-                sink.indent($crate::consts::ARM + 2)?;
-                sink.register(into)?;
-                sink.text(" <= ")?;
-                $crate::rtl::widened(
-                    sink,
-                    options,
-                    "mem_rdata",
-                    $bits,
-                    $signed,
-                )?;
-                sink.text(";")?;
-                sink.newline()?;
-                sink.indent($crate::consts::ARM + 2)?;
-                sink.text("mem_read <= 1'b0;")?;
-                sink.newline()?;
-                sink.indent($crate::consts::ARM + 2)?;
-                sink.text("phase <= 32'd0;")?;
-                sink.newline()?;
-                $crate::rtl::transfer(
-                    sink,
-                    options,
-                    $crate::consts::ARM + 2,
-                    position + 1,
-                )?;
-                sink.indent($crate::consts::ARM + 1)?;
-                sink.text("end else begin")?;
-                sink.newline()?;
-                sink.indent($crate::consts::ARM + 2)?;
-                sink.text("phase <= phase + 32'd1;")?;
-                sink.newline()?;
-                sink.indent($crate::consts::ARM + 1)?;
-                sink.text("end")?;
-                sink.newline()?;
-                $crate::rtl::arm_end(sink)
-            })
+#[rustc_macro_transparency = "semiopaque"]
+pub(crate) macro load($method:ident, $opcode:ident, $bits:literal, $signed:literal, $null_checked:literal) {
+    #[inline]
+    fn $method(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::$opcode<'_>,
+    ) -> ::polytime_core::Result<()> {
+        for register in [operands.value.register, operands.base.register] {
+            self.registers
+                .get(usize::from(register.number()))
+                .ok_or_else(|| {
+                    ::wasm_direct_core::error::error!(
+                        InvalidInput,
+                        "the operand is outside the register file"
+                    )
+                })?;
         }
-    };
+        if $bits > self.options.register_bits {
+            ::wasm_direct_core::error::bail!(
+                Unsupported,
+                "the memory value is wider than the register file"
+            )
+        }
+        self.arm(|sink, options, position| {
+            let into = operands.value.register;
+            let base = operands.base.register;
+            let offset = i64::from(operands.displacement);
+            let enables = (1u64 << ($bits / 8)) - 1;
+            $crate::rtl::arm(sink, options, position)?;
+            $crate::rtl::memory_phase(sink, base, $null_checked)?;
+            $crate::rtl::address(sink, options, base, offset)?;
+            sink.indent($crate::consts::ARM + 2)?;
+            sink.text("mem_read <= 1'b1;")?;
+            sink.newline()?;
+            sink.indent($crate::consts::ARM + 2)?;
+            sink.text("mem_strobe <= ")?;
+            sink.sized_hexadecimal(8, enables)?;
+            sink.text(";")?;
+            sink.newline()?;
+            sink.indent($crate::consts::ARM + 2)?;
+            sink.text("phase <= 32'd1;")?;
+            sink.newline()?;
+            sink.indent($crate::consts::ARM + 1)?;
+            sink.text("end else if (phase + 32'd1 >= MEMORY_CYCLES) begin")?;
+            sink.newline()?;
+            sink.indent($crate::consts::ARM + 2)?;
+            sink.register(into)?;
+            sink.text(" <= ")?;
+            $crate::rtl::widened(sink, options, "mem_rdata", $bits, $signed)?;
+            sink.text(";")?;
+            sink.newline()?;
+            sink.indent($crate::consts::ARM + 2)?;
+            sink.text("mem_read <= 1'b0;")?;
+            sink.newline()?;
+            sink.indent($crate::consts::ARM + 2)?;
+            sink.text("phase <= 32'd0;")?;
+            sink.newline()?;
+            $crate::rtl::transfer(
+                sink,
+                options,
+                $crate::consts::ARM + 2,
+                position + 1,
+            )?;
+            sink.indent($crate::consts::ARM + 1)?;
+            sink.text("end else begin")?;
+            sink.newline()?;
+            sink.indent($crate::consts::ARM + 2)?;
+            sink.text("phase <= phase + 32'd1;")?;
+            sink.newline()?;
+            sink.indent($crate::consts::ARM + 1)?;
+            sink.text("end")?;
+            sink.newline()?;
+            $crate::rtl::arm_end(sink)
+        })
+    }
 }
-pub(crate) use load;
 
 /// Expands a store with the width and extension fixed by its typed instruction.
-macro_rules! store {
-    ($method:ident, $opcode:ident, $bits:literal, $signed:literal, $null_checked:literal) => {
-        #[inline]
-        fn $method(
-            &mut self,
-            operands: &::polyasm_format::operands::carried::$opcode<'_>,
-        ) -> ::polytime_core::Result<()> {
-            for register in [operands.value.register, operands.base.register] {
-                self.registers
-                    .get(usize::from(register.number()))
-                    .ok_or_else(|| {
-                        ::wasm_direct_core::error::error!(
-                            InvalidInput,
-                            "the operand is outside the register file"
-                        )
-                    })?;
-            }
-            if $bits > self.options.register_bits {
-                ::wasm_direct_core::error::bail!(
-                    Unsupported,
-                    "the memory value is wider than the register file"
-                )
-            }
-            self.arm(|sink, options, position| {
-                let from = operands.value.register;
-                let base = operands.base.register;
-                let offset = i64::from(operands.displacement);
-                let enables = (1u64 << ($bits / 8)) - 1;
-                $crate::rtl::arm(sink, options, position)?;
-                $crate::rtl::memory_phase(sink, base, $null_checked)?;
-                $crate::rtl::address(sink, options, base, offset)?;
-                sink.indent($crate::consts::ARM + 2)?;
-                sink.text("mem_wdata <= ")?;
-                sink.register(from)?;
-                sink.text(";")?;
-                sink.newline()?;
-                sink.indent($crate::consts::ARM + 2)?;
-                sink.text("mem_write <= 1'b1;")?;
-                sink.newline()?;
-                sink.indent($crate::consts::ARM + 2)?;
-                sink.text("mem_strobe <= ")?;
-                sink.sized_hexadecimal(8, enables)?;
-                sink.text(";")?;
-                sink.newline()?;
-                sink.indent($crate::consts::ARM + 2)?;
-                sink.text("phase <= 32'd1;")?;
-                sink.newline()?;
-                sink.indent($crate::consts::ARM + 1)?;
-                sink.text(
-                    "end else if (phase + 32'd1 >= MEMORY_CYCLES) begin",
-                )?;
-                sink.newline()?;
-                sink.indent($crate::consts::ARM + 2)?;
-                sink.text("mem_write <= 1'b0;")?;
-                sink.newline()?;
-                sink.indent($crate::consts::ARM + 2)?;
-                sink.text("phase <= 32'd0;")?;
-                sink.newline()?;
-                $crate::rtl::transfer(
-                    sink,
-                    options,
-                    $crate::consts::ARM + 2,
-                    position + 1,
-                )?;
-                sink.indent($crate::consts::ARM + 1)?;
-                sink.text("end else begin")?;
-                sink.newline()?;
-                sink.indent($crate::consts::ARM + 2)?;
-                sink.text("mem_write <= 1'b0;")?;
-                sink.newline()?;
-                sink.indent($crate::consts::ARM + 2)?;
-                sink.text("phase <= phase + 32'd1;")?;
-                sink.newline()?;
-                sink.indent($crate::consts::ARM + 1)?;
-                sink.text("end")?;
-                sink.newline()?;
-                $crate::rtl::arm_end(sink)
-            })
+#[rustc_macro_transparency = "semiopaque"]
+pub(crate) macro store($method:ident, $opcode:ident, $bits:literal, $signed:literal, $null_checked:literal) {
+    #[inline]
+    fn $method(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::$opcode<'_>,
+    ) -> ::polytime_core::Result<()> {
+        for register in [operands.value.register, operands.base.register] {
+            self.registers
+                .get(usize::from(register.number()))
+                .ok_or_else(|| {
+                    ::wasm_direct_core::error::error!(
+                        InvalidInput,
+                        "the operand is outside the register file"
+                    )
+                })?;
         }
-    };
+        if $bits > self.options.register_bits {
+            ::wasm_direct_core::error::bail!(
+                Unsupported,
+                "the memory value is wider than the register file"
+            )
+        }
+        self.arm(|sink, options, position| {
+            let from = operands.value.register;
+            let base = operands.base.register;
+            let offset = i64::from(operands.displacement);
+            let enables = (1u64 << ($bits / 8)) - 1;
+            $crate::rtl::arm(sink, options, position)?;
+            $crate::rtl::memory_phase(sink, base, $null_checked)?;
+            $crate::rtl::address(sink, options, base, offset)?;
+            sink.indent($crate::consts::ARM + 2)?;
+            sink.text("mem_wdata <= ")?;
+            sink.register(from)?;
+            sink.text(";")?;
+            sink.newline()?;
+            sink.indent($crate::consts::ARM + 2)?;
+            sink.text("mem_write <= 1'b1;")?;
+            sink.newline()?;
+            sink.indent($crate::consts::ARM + 2)?;
+            sink.text("mem_strobe <= ")?;
+            sink.sized_hexadecimal(8, enables)?;
+            sink.text(";")?;
+            sink.newline()?;
+            sink.indent($crate::consts::ARM + 2)?;
+            sink.text("phase <= 32'd1;")?;
+            sink.newline()?;
+            sink.indent($crate::consts::ARM + 1)?;
+            sink.text("end else if (phase + 32'd1 >= MEMORY_CYCLES) begin")?;
+            sink.newline()?;
+            sink.indent($crate::consts::ARM + 2)?;
+            sink.text("mem_write <= 1'b0;")?;
+            sink.newline()?;
+            sink.indent($crate::consts::ARM + 2)?;
+            sink.text("phase <= 32'd0;")?;
+            sink.newline()?;
+            $crate::rtl::transfer(
+                sink,
+                options,
+                $crate::consts::ARM + 2,
+                position + 1,
+            )?;
+            sink.indent($crate::consts::ARM + 1)?;
+            sink.text("end else begin")?;
+            sink.newline()?;
+            sink.indent($crate::consts::ARM + 2)?;
+            sink.text("mem_write <= 1'b0;")?;
+            sink.newline()?;
+            sink.indent($crate::consts::ARM + 2)?;
+            sink.text("phase <= phase + 32'd1;")?;
+            sink.newline()?;
+            sink.indent($crate::consts::ARM + 1)?;
+            sink.text("end")?;
+            sink.newline()?;
+            $crate::rtl::arm_end(sink)
+        })
+    }
 }
-pub(crate) use store;
 
 // Byte permutation is structural; each typed atomic fixes its byte order.
 fn ordered(
@@ -552,7 +535,8 @@ pub(crate) fn ordered_wide(
 }
 
 // Each arm expands its operation expression without decoding an opcode tag.
-macro_rules! atomic_expression {
+#[rustc_macro_transparency = "semiopaque"]
+pub(crate) macro atomic_expression {
     (CompareAndSwap, $sink:ident, $bits:ident, $into:ident, $operand:ident) => {{
         $sink.text("(atomic_write[")?;
         $sink.decimal(u64::from($bits - 1))?;
@@ -567,7 +551,7 @@ macro_rules! atomic_expression {
         $sink.text(":0] : atomic_write[")?;
         $sink.decimal(u64::from($bits - 1))?;
         $sink.text(":0]")?;
-    }};
+    }},
     (Add, $sink:ident, $bits:ident, $into:ident, $operand:ident) => {{
         $sink.text("atomic_write[")?;
         $sink.decimal(u64::from($bits - 1))?;
@@ -576,7 +560,7 @@ macro_rules! atomic_expression {
         $sink.text("[")?;
         $sink.decimal(u64::from($bits - 1))?;
         $sink.text(":0]")?;
-    }};
+    }},
     (Sub, $sink:ident, $bits:ident, $into:ident, $operand:ident) => {{
         $sink.text("atomic_write[")?;
         $sink.decimal(u64::from($bits - 1))?;
@@ -585,7 +569,7 @@ macro_rules! atomic_expression {
         $sink.text("[")?;
         $sink.decimal(u64::from($bits - 1))?;
         $sink.text(":0]")?;
-    }};
+    }},
     (And, $sink:ident, $bits:ident, $into:ident, $operand:ident) => {{
         $sink.text("atomic_write[")?;
         $sink.decimal(u64::from($bits - 1))?;
@@ -594,7 +578,7 @@ macro_rules! atomic_expression {
         $sink.text("[")?;
         $sink.decimal(u64::from($bits - 1))?;
         $sink.text(":0]")?;
-    }};
+    }},
     (Or, $sink:ident, $bits:ident, $into:ident, $operand:ident) => {{
         $sink.text("atomic_write[")?;
         $sink.decimal(u64::from($bits - 1))?;
@@ -603,7 +587,7 @@ macro_rules! atomic_expression {
         $sink.text("[")?;
         $sink.decimal(u64::from($bits - 1))?;
         $sink.text(":0]")?;
-    }};
+    }},
     (Xor, $sink:ident, $bits:ident, $into:ident, $operand:ident) => {{
         $sink.text("atomic_write[")?;
         $sink.decimal(u64::from($bits - 1))?;
@@ -612,7 +596,7 @@ macro_rules! atomic_expression {
         $sink.text("[")?;
         $sink.decimal(u64::from($bits - 1))?;
         $sink.text(":0]")?;
-    }};
+    }},
     (Nand, $sink:ident, $bits:ident, $into:ident, $operand:ident) => {{
         $sink.text("~(atomic_write[")?;
         $sink.decimal(u64::from($bits - 1))?;
@@ -621,13 +605,13 @@ macro_rules! atomic_expression {
         $sink.text("[")?;
         $sink.decimal(u64::from($bits - 1))?;
         $sink.text(":0])")?;
-    }};
+    }},
     (Exchange, $sink:ident, $bits:ident, $into:ident, $operand:ident) => {{
         $sink.register($operand)?;
         $sink.text("[")?;
         $sink.decimal(u64::from($bits - 1))?;
         $sink.text(":0]")?;
-    }};
+    }},
     (SignedMin, $sink:ident, $bits:ident, $into:ident, $operand:ident) => {{
         let signed = true;
         let minimum = true;
@@ -659,7 +643,7 @@ macro_rules! atomic_expression {
         $sink.text("[")?;
         $sink.decimal(u64::from($bits - 1))?;
         $sink.text(":0]")?;
-    }};
+    }},
     (SignedMax, $sink:ident, $bits:ident, $into:ident, $operand:ident) => {{
         let signed = true;
         let minimum = false;
@@ -691,7 +675,7 @@ macro_rules! atomic_expression {
         $sink.text("[")?;
         $sink.decimal(u64::from($bits - 1))?;
         $sink.text(":0]")?;
-    }};
+    }},
     (UnsignedMin, $sink:ident, $bits:ident, $into:ident, $operand:ident) => {{
         let signed = false;
         let minimum = true;
@@ -723,7 +707,7 @@ macro_rules! atomic_expression {
         $sink.text("[")?;
         $sink.decimal(u64::from($bits - 1))?;
         $sink.text(":0]")?;
-    }};
+    }},
     (UnsignedMax, $sink:ident, $bits:ident, $into:ident, $operand:ident) => {{
         let signed = false;
         let minimum = false;
@@ -755,363 +739,349 @@ macro_rules! atomic_expression {
         $sink.text("[")?;
         $sink.decimal(u64::from($bits - 1))?;
         $sink.text(":0]")?;
-    }};
+    }},
 }
-pub(crate) use atomic_expression;
 
 /// Expands the atomic load circuit with literal width and byte order.
-macro_rules! atomic_load {
-    ($method:ident, $opcode:ident, $bits:literal, $big_endian:literal) => {
-        #[inline]
-        fn $method(
-            &mut self,
-            operands: &::polyasm_format::operands::carried::$opcode<'_>,
-        ) -> ::polytime_core::Result<()> {
-            for register in [operands.into.register, operands.base.register] {
-                self.registers
-                    .get(usize::from(register.number()))
-                    .ok_or_else(|| {
-                        ::wasm_direct_core::error::error!(
-                            InvalidInput,
-                            "the operand is outside the register file"
-                        )
-                    })?;
-            }
-            if $bits > self.options.register_bits {
-                ::wasm_direct_core::error::bail!(
-                    Unsupported,
-                    "the atomic value is wider than the register file"
-                )
-            }
-            self.arm(|sink, options, position| {
-                let bits: u32 = $bits;
-                let enables = (1u64 << ($bits / 8)) - 1;
-                let into = operands.into.register;
-                let base = operands.base.register;
-                let offset = i64::from(operands.displacement);
-                $crate::rtl::arm(sink, options, position)?;
-                sink.indent($crate::consts::ARM + 1)?;
-                sink.text("if (phase == 32'd0) begin")?;
-                sink.newline()?;
-                $crate::rtl::address(sink, options, base, offset)?;
-                sink.indent($crate::consts::ARM + 2)?;
-                sink.text("mem_lock <= 1'b1;")?;
-                sink.newline()?;
-                sink.indent($crate::consts::ARM + 2)?;
-                sink.text("mem_read <= 1'b1;")?;
-                sink.newline()?;
-                sink.indent($crate::consts::ARM + 2)?;
-                sink.text("mem_strobe <= ")?;
-                sink.sized_hexadecimal(8, enables)?;
-                sink.text(";")?;
-                sink.newline()?;
-                sink.indent($crate::consts::ARM + 2)?;
-                sink.text("phase <= 32'd1;")?;
-                sink.newline()?;
-                sink.indent($crate::consts::ARM + 1)?;
-                sink.text("end else if (phase == 32'd1) begin")?;
-                sink.newline()?;
-                sink.indent($crate::consts::ARM + 2)?;
-                sink.text("atomic_result <= ")?;
-                $crate::rtl::ordered_wide(
-                    sink,
-                    options,
-                    "mem_rdata",
-                    bits,
-                    $big_endian,
-                )?;
-                sink.text(";")?;
-                sink.newline()?;
-                sink.indent($crate::consts::ARM + 2)?;
-                sink.text("mem_read <= 1'b0;")?;
-                sink.newline()?;
-                sink.indent($crate::consts::ARM + 2)?;
-                sink.text("phase <= 32'd2;")?;
-                sink.newline()?;
-                sink.indent($crate::consts::ARM + 1)?;
-                sink.text(
-                    "end else if (phase + 32'd1 >= ATOMIC_CYCLES) begin",
-                )?;
-                sink.newline()?;
-                sink.indent($crate::consts::ARM + 2)?;
-                sink.register(into)?;
-                sink.text(" <= atomic_result;")?;
-                sink.newline()?;
-                sink.indent($crate::consts::ARM + 2)?;
-                sink.text("mem_lock <= 1'b0;")?;
-                sink.newline()?;
-                sink.indent($crate::consts::ARM + 2)?;
-                sink.text("phase <= 32'd0;")?;
-                sink.newline()?;
-                $crate::rtl::transfer(
-                    sink,
-                    options,
-                    $crate::consts::ARM + 2,
-                    position + 1,
-                )?;
-                sink.indent($crate::consts::ARM + 1)?;
-                sink.text("end else begin")?;
-                sink.newline()?;
-                sink.indent($crate::consts::ARM + 2)?;
-                sink.text("phase <= phase + 32'd1;")?;
-                sink.newline()?;
-                sink.indent($crate::consts::ARM + 1)?;
-                sink.text("end")?;
-                sink.newline()?;
-                $crate::rtl::arm_end(sink)
-            })
+#[rustc_macro_transparency = "semiopaque"]
+pub(crate) macro atomic_load($method:ident, $opcode:ident, $bits:literal, $big_endian:literal) {
+    #[inline]
+    fn $method(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::$opcode<'_>,
+    ) -> ::polytime_core::Result<()> {
+        for register in [operands.into.register, operands.base.register] {
+            self.registers
+                .get(usize::from(register.number()))
+                .ok_or_else(|| {
+                    ::wasm_direct_core::error::error!(
+                        InvalidInput,
+                        "the operand is outside the register file"
+                    )
+                })?;
         }
-    };
+        if $bits > self.options.register_bits {
+            ::wasm_direct_core::error::bail!(
+                Unsupported,
+                "the atomic value is wider than the register file"
+            )
+        }
+        self.arm(|sink, options, position| {
+            let bits: u32 = $bits;
+            let enables = (1u64 << ($bits / 8)) - 1;
+            let into = operands.into.register;
+            let base = operands.base.register;
+            let offset = i64::from(operands.displacement);
+            $crate::rtl::arm(sink, options, position)?;
+            sink.indent($crate::consts::ARM + 1)?;
+            sink.text("if (phase == 32'd0) begin")?;
+            sink.newline()?;
+            $crate::rtl::address(sink, options, base, offset)?;
+            sink.indent($crate::consts::ARM + 2)?;
+            sink.text("mem_lock <= 1'b1;")?;
+            sink.newline()?;
+            sink.indent($crate::consts::ARM + 2)?;
+            sink.text("mem_read <= 1'b1;")?;
+            sink.newline()?;
+            sink.indent($crate::consts::ARM + 2)?;
+            sink.text("mem_strobe <= ")?;
+            sink.sized_hexadecimal(8, enables)?;
+            sink.text(";")?;
+            sink.newline()?;
+            sink.indent($crate::consts::ARM + 2)?;
+            sink.text("phase <= 32'd1;")?;
+            sink.newline()?;
+            sink.indent($crate::consts::ARM + 1)?;
+            sink.text("end else if (phase == 32'd1) begin")?;
+            sink.newline()?;
+            sink.indent($crate::consts::ARM + 2)?;
+            sink.text("atomic_result <= ")?;
+            $crate::rtl::ordered_wide(
+                sink,
+                options,
+                "mem_rdata",
+                bits,
+                $big_endian,
+            )?;
+            sink.text(";")?;
+            sink.newline()?;
+            sink.indent($crate::consts::ARM + 2)?;
+            sink.text("mem_read <= 1'b0;")?;
+            sink.newline()?;
+            sink.indent($crate::consts::ARM + 2)?;
+            sink.text("phase <= 32'd2;")?;
+            sink.newline()?;
+            sink.indent($crate::consts::ARM + 1)?;
+            sink.text("end else if (phase + 32'd1 >= ATOMIC_CYCLES) begin")?;
+            sink.newline()?;
+            sink.indent($crate::consts::ARM + 2)?;
+            sink.register(into)?;
+            sink.text(" <= atomic_result;")?;
+            sink.newline()?;
+            sink.indent($crate::consts::ARM + 2)?;
+            sink.text("mem_lock <= 1'b0;")?;
+            sink.newline()?;
+            sink.indent($crate::consts::ARM + 2)?;
+            sink.text("phase <= 32'd0;")?;
+            sink.newline()?;
+            $crate::rtl::transfer(
+                sink,
+                options,
+                $crate::consts::ARM + 2,
+                position + 1,
+            )?;
+            sink.indent($crate::consts::ARM + 1)?;
+            sink.text("end else begin")?;
+            sink.newline()?;
+            sink.indent($crate::consts::ARM + 2)?;
+            sink.text("phase <= phase + 32'd1;")?;
+            sink.newline()?;
+            sink.indent($crate::consts::ARM + 1)?;
+            sink.text("end")?;
+            sink.newline()?;
+            $crate::rtl::arm_end(sink)
+        })
+    }
 }
-pub(crate) use atomic_load;
 
 /// Expands the atomic store circuit with literal width and byte order.
-macro_rules! atomic_store {
-    ($method:ident, $opcode:ident, $bits:literal, $big_endian:literal) => {
-        #[inline]
-        fn $method(
-            &mut self,
-            operands: &::polyasm_format::operands::carried::$opcode<'_>,
-        ) -> ::polytime_core::Result<()> {
-            for register in [operands.base.register, operands.operand.register]
-            {
-                self.registers
-                    .get(usize::from(register.number()))
-                    .ok_or_else(|| {
-                        ::wasm_direct_core::error::error!(
-                            InvalidInput,
-                            "the operand is outside the register file"
-                        )
-                    })?;
-            }
-            if $bits > self.options.register_bits {
-                ::wasm_direct_core::error::bail!(
-                    Unsupported,
-                    "the atomic value is wider than the register file"
-                )
-            }
-            self.arm(|sink, options, position| {
-                let bits: u32 = $bits;
-                let enables = (1u64 << ($bits / 8)) - 1;
-                let base = operands.base.register;
-                let operand = operands.operand.register;
-                let offset = i64::from(operands.displacement);
-                $crate::rtl::arm(sink, options, position)?;
-                sink.indent($crate::consts::ARM + 1)?;
-                sink.text("if (phase == 32'd0) begin")?;
-                sink.newline()?;
-                $crate::rtl::address(sink, options, base, offset)?;
-                sink.indent($crate::consts::ARM + 2)?;
-                sink.text("atomic_write = ")?;
-                sink.register(operand)?;
-                sink.text(";")?;
-                sink.newline()?;
-                sink.indent($crate::consts::ARM + 2)?;
-                sink.text("mem_wdata <= ")?;
-                $crate::rtl::ordered_wide(
-                    sink,
-                    options,
-                    "atomic_write",
-                    bits,
-                    $big_endian,
-                )?;
-                sink.text(";")?;
-                sink.newline()?;
-                sink.indent($crate::consts::ARM + 2)?;
-                sink.text("mem_lock <= 1'b1;")?;
-                sink.newline()?;
-                sink.indent($crate::consts::ARM + 2)?;
-                sink.text("mem_write <= 1'b1;")?;
-                sink.newline()?;
-                sink.indent($crate::consts::ARM + 2)?;
-                sink.text("mem_strobe <= ")?;
-                sink.sized_hexadecimal(8, enables)?;
-                sink.text(";")?;
-                sink.newline()?;
-                sink.indent($crate::consts::ARM + 2)?;
-                sink.text("phase <= 32'd1;")?;
-                sink.newline()?;
-                sink.indent($crate::consts::ARM + 1)?;
-                sink.text("end else if (phase == 32'd1) begin")?;
-                sink.newline()?;
-                sink.indent($crate::consts::ARM + 2)?;
-                sink.text("mem_write <= 1'b0;")?;
-                sink.newline()?;
-                sink.indent($crate::consts::ARM + 2)?;
-                sink.text("phase <= 32'd2;")?;
-                sink.newline()?;
-                sink.indent($crate::consts::ARM + 1)?;
-                sink.text(
-                    "end else if (phase + 32'd1 >= ATOMIC_CYCLES) begin",
-                )?;
-                sink.newline()?;
-                sink.indent($crate::consts::ARM + 2)?;
-                sink.text("mem_lock <= 1'b0;")?;
-                sink.newline()?;
-                sink.indent($crate::consts::ARM + 2)?;
-                sink.text("phase <= 32'd0;")?;
-                sink.newline()?;
-                $crate::rtl::transfer(
-                    sink,
-                    options,
-                    $crate::consts::ARM + 2,
-                    position + 1,
-                )?;
-                sink.indent($crate::consts::ARM + 1)?;
-                sink.text("end else begin")?;
-                sink.newline()?;
-                sink.indent($crate::consts::ARM + 2)?;
-                sink.text("phase <= phase + 32'd1;")?;
-                sink.newline()?;
-                sink.indent($crate::consts::ARM + 1)?;
-                sink.text("end")?;
-                sink.newline()?;
-                $crate::rtl::arm_end(sink)
-            })
+#[rustc_macro_transparency = "semiopaque"]
+pub(crate) macro atomic_store($method:ident, $opcode:ident, $bits:literal, $big_endian:literal) {
+    #[inline]
+    fn $method(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::$opcode<'_>,
+    ) -> ::polytime_core::Result<()> {
+        for register in [operands.base.register, operands.operand.register] {
+            self.registers
+                .get(usize::from(register.number()))
+                .ok_or_else(|| {
+                    ::wasm_direct_core::error::error!(
+                        InvalidInput,
+                        "the operand is outside the register file"
+                    )
+                })?;
         }
-    };
+        if $bits > self.options.register_bits {
+            ::wasm_direct_core::error::bail!(
+                Unsupported,
+                "the atomic value is wider than the register file"
+            )
+        }
+        self.arm(|sink, options, position| {
+            let bits: u32 = $bits;
+            let enables = (1u64 << ($bits / 8)) - 1;
+            let base = operands.base.register;
+            let operand = operands.operand.register;
+            let offset = i64::from(operands.displacement);
+            $crate::rtl::arm(sink, options, position)?;
+            sink.indent($crate::consts::ARM + 1)?;
+            sink.text("if (phase == 32'd0) begin")?;
+            sink.newline()?;
+            $crate::rtl::address(sink, options, base, offset)?;
+            sink.indent($crate::consts::ARM + 2)?;
+            sink.text("atomic_write = ")?;
+            sink.register(operand)?;
+            sink.text(";")?;
+            sink.newline()?;
+            sink.indent($crate::consts::ARM + 2)?;
+            sink.text("mem_wdata <= ")?;
+            $crate::rtl::ordered_wide(
+                sink,
+                options,
+                "atomic_write",
+                bits,
+                $big_endian,
+            )?;
+            sink.text(";")?;
+            sink.newline()?;
+            sink.indent($crate::consts::ARM + 2)?;
+            sink.text("mem_lock <= 1'b1;")?;
+            sink.newline()?;
+            sink.indent($crate::consts::ARM + 2)?;
+            sink.text("mem_write <= 1'b1;")?;
+            sink.newline()?;
+            sink.indent($crate::consts::ARM + 2)?;
+            sink.text("mem_strobe <= ")?;
+            sink.sized_hexadecimal(8, enables)?;
+            sink.text(";")?;
+            sink.newline()?;
+            sink.indent($crate::consts::ARM + 2)?;
+            sink.text("phase <= 32'd1;")?;
+            sink.newline()?;
+            sink.indent($crate::consts::ARM + 1)?;
+            sink.text("end else if (phase == 32'd1) begin")?;
+            sink.newline()?;
+            sink.indent($crate::consts::ARM + 2)?;
+            sink.text("mem_write <= 1'b0;")?;
+            sink.newline()?;
+            sink.indent($crate::consts::ARM + 2)?;
+            sink.text("phase <= 32'd2;")?;
+            sink.newline()?;
+            sink.indent($crate::consts::ARM + 1)?;
+            sink.text("end else if (phase + 32'd1 >= ATOMIC_CYCLES) begin")?;
+            sink.newline()?;
+            sink.indent($crate::consts::ARM + 2)?;
+            sink.text("mem_lock <= 1'b0;")?;
+            sink.newline()?;
+            sink.indent($crate::consts::ARM + 2)?;
+            sink.text("phase <= 32'd0;")?;
+            sink.newline()?;
+            $crate::rtl::transfer(
+                sink,
+                options,
+                $crate::consts::ARM + 2,
+                position + 1,
+            )?;
+            sink.indent($crate::consts::ARM + 1)?;
+            sink.text("end else begin")?;
+            sink.newline()?;
+            sink.indent($crate::consts::ARM + 2)?;
+            sink.text("phase <= phase + 32'd1;")?;
+            sink.newline()?;
+            sink.indent($crate::consts::ARM + 1)?;
+            sink.text("end")?;
+            sink.newline()?;
+            $crate::rtl::arm_end(sink)
+        })
+    }
 }
-pub(crate) use atomic_store;
 
 /// Expands the atomic circuit with literal width and byte order.
-macro_rules! atomic {
-    ($method:ident, $opcode:ident, $bits:literal, $big_endian:literal, $operation:ident) => {
-        #[inline]
-        fn $method(
-            &mut self,
-            operands: &::polyasm_format::operands::carried::$opcode<'_>,
-        ) -> ::polytime_core::Result<()> {
-            for register in [
-                operands.into.register,
-                operands.base.register,
-                operands.operand.register,
-            ] {
-                self.registers
-                    .get(usize::from(register.number()))
-                    .ok_or_else(|| {
-                        ::wasm_direct_core::error::error!(
-                            InvalidInput,
-                            "the operand is outside the register file"
-                        )
-                    })?;
-            }
-            if $bits > self.options.register_bits {
-                ::wasm_direct_core::error::bail!(
-                    Unsupported,
-                    "the atomic value is wider than the register file"
-                )
-            }
-            self.arm(|sink, options, position| {
-                let bits: u32 = $bits;
-                let enables = (1u64 << ($bits / 8)) - 1;
-                let into = operands.into.register;
-                let base = operands.base.register;
-                let operand = operands.operand.register;
-                let offset = i64::from(operands.displacement);
-                $crate::rtl::arm(sink, options, position)?;
-                sink.indent($crate::consts::ARM + 1)?;
-                sink.text("if (phase == 32'd0) begin")?;
-                sink.newline()?;
-                $crate::rtl::address(sink, options, base, offset)?;
-                sink.indent($crate::consts::ARM + 2)?;
-                sink.text("mem_lock <= 1'b1;")?;
-                sink.newline()?;
-                sink.indent($crate::consts::ARM + 2)?;
-                sink.text("mem_read <= 1'b1;")?;
-                sink.newline()?;
-                sink.indent($crate::consts::ARM + 2)?;
-                sink.text("mem_strobe <= ")?;
-                sink.sized_hexadecimal(8, enables)?;
-                sink.text(";")?;
-                sink.newline()?;
-                sink.indent($crate::consts::ARM + 2)?;
-                sink.text("phase <= 32'd1;")?;
-                sink.newline()?;
-                sink.indent($crate::consts::ARM + 1)?;
-                sink.text("end else if (phase == 32'd1) begin")?;
-                sink.newline()?;
-                sink.indent($crate::consts::ARM + 2)?;
-                sink.text("atomic_write = ")?;
-                $crate::rtl::ordered_wide(
-                    sink,
-                    options,
-                    "mem_rdata",
-                    bits,
-                    $big_endian,
-                )?;
-                sink.text(";")?;
-                sink.newline()?;
-                sink.indent($crate::consts::ARM + 2)?;
-                sink.text("atomic_result <= atomic_write;")?;
-                sink.newline()?;
-                sink.indent($crate::consts::ARM + 2)?;
-                sink.text("atomic_write[")?;
-                sink.decimal(u64::from(bits - 1))?;
-                sink.text(":0] = ")?;
-                $crate::rtl::atomic_expression!(
-                    $operation, sink, bits, into, operand
-                );
-                sink.text(";")?;
-                sink.newline()?;
-                sink.indent($crate::consts::ARM + 2)?;
-                sink.text("mem_wdata <= ")?;
-                $crate::rtl::ordered_wide(
-                    sink,
-                    options,
-                    "atomic_write",
-                    bits,
-                    $big_endian,
-                )?;
-                sink.text(";")?;
-                sink.newline()?;
-                sink.indent($crate::consts::ARM + 2)?;
-                sink.text("mem_read <= 1'b0;")?;
-                sink.newline()?;
-                sink.indent($crate::consts::ARM + 2)?;
-                sink.text("mem_write <= 1'b1;")?;
-                sink.newline()?;
-                sink.indent($crate::consts::ARM + 2)?;
-                sink.text("phase <= 32'd2;")?;
-                sink.newline()?;
-                sink.indent($crate::consts::ARM + 1)?;
-                sink.text(
-                    "end else if (phase + 32'd1 >= ATOMIC_CYCLES) begin",
-                )?;
-                sink.newline()?;
-                sink.indent($crate::consts::ARM + 2)?;
-                sink.register(into)?;
-                sink.text(" <= atomic_result;")?;
-                sink.newline()?;
-                sink.indent($crate::consts::ARM + 2)?;
-                sink.text("mem_write <= 1'b0;")?;
-                sink.newline()?;
-                sink.indent($crate::consts::ARM + 2)?;
-                sink.text("mem_lock <= 1'b0;")?;
-                sink.newline()?;
-                sink.indent($crate::consts::ARM + 2)?;
-                sink.text("phase <= 32'd0;")?;
-                sink.newline()?;
-                $crate::rtl::transfer(
-                    sink,
-                    options,
-                    $crate::consts::ARM + 2,
-                    position + 1,
-                )?;
-                sink.indent($crate::consts::ARM + 1)?;
-                sink.text("end else begin")?;
-                sink.newline()?;
-                sink.indent($crate::consts::ARM + 2)?;
-                sink.text("mem_write <= 1'b0;")?;
-                sink.newline()?;
-                sink.indent($crate::consts::ARM + 2)?;
-                sink.text("phase <= phase + 32'd1;")?;
-                sink.newline()?;
-                sink.indent($crate::consts::ARM + 1)?;
-                sink.text("end")?;
-                sink.newline()?;
-                $crate::rtl::arm_end(sink)
-            })
+#[rustc_macro_transparency = "semiopaque"]
+pub(crate) macro atomic($method:ident, $opcode:ident, $bits:literal, $big_endian:literal, $operation:ident) {
+    #[inline]
+    fn $method(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::$opcode<'_>,
+    ) -> ::polytime_core::Result<()> {
+        for register in [
+            operands.into.register,
+            operands.base.register,
+            operands.operand.register,
+        ] {
+            self.registers
+                .get(usize::from(register.number()))
+                .ok_or_else(|| {
+                    ::wasm_direct_core::error::error!(
+                        InvalidInput,
+                        "the operand is outside the register file"
+                    )
+                })?;
         }
-    };
+        if $bits > self.options.register_bits {
+            ::wasm_direct_core::error::bail!(
+                Unsupported,
+                "the atomic value is wider than the register file"
+            )
+        }
+        self.arm(|sink, options, position| {
+            let bits: u32 = $bits;
+            let enables = (1u64 << ($bits / 8)) - 1;
+            let into = operands.into.register;
+            let base = operands.base.register;
+            let operand = operands.operand.register;
+            let offset = i64::from(operands.displacement);
+            $crate::rtl::arm(sink, options, position)?;
+            sink.indent($crate::consts::ARM + 1)?;
+            sink.text("if (phase == 32'd0) begin")?;
+            sink.newline()?;
+            $crate::rtl::address(sink, options, base, offset)?;
+            sink.indent($crate::consts::ARM + 2)?;
+            sink.text("mem_lock <= 1'b1;")?;
+            sink.newline()?;
+            sink.indent($crate::consts::ARM + 2)?;
+            sink.text("mem_read <= 1'b1;")?;
+            sink.newline()?;
+            sink.indent($crate::consts::ARM + 2)?;
+            sink.text("mem_strobe <= ")?;
+            sink.sized_hexadecimal(8, enables)?;
+            sink.text(";")?;
+            sink.newline()?;
+            sink.indent($crate::consts::ARM + 2)?;
+            sink.text("phase <= 32'd1;")?;
+            sink.newline()?;
+            sink.indent($crate::consts::ARM + 1)?;
+            sink.text("end else if (phase == 32'd1) begin")?;
+            sink.newline()?;
+            sink.indent($crate::consts::ARM + 2)?;
+            sink.text("atomic_write = ")?;
+            $crate::rtl::ordered_wide(
+                sink,
+                options,
+                "mem_rdata",
+                bits,
+                $big_endian,
+            )?;
+            sink.text(";")?;
+            sink.newline()?;
+            sink.indent($crate::consts::ARM + 2)?;
+            sink.text("atomic_result <= atomic_write;")?;
+            sink.newline()?;
+            sink.indent($crate::consts::ARM + 2)?;
+            sink.text("atomic_write[")?;
+            sink.decimal(u64::from(bits - 1))?;
+            sink.text(":0] = ")?;
+            $crate::rtl::atomic_expression!(
+                $operation, sink, bits, into, operand
+            );
+            sink.text(";")?;
+            sink.newline()?;
+            sink.indent($crate::consts::ARM + 2)?;
+            sink.text("mem_wdata <= ")?;
+            $crate::rtl::ordered_wide(
+                sink,
+                options,
+                "atomic_write",
+                bits,
+                $big_endian,
+            )?;
+            sink.text(";")?;
+            sink.newline()?;
+            sink.indent($crate::consts::ARM + 2)?;
+            sink.text("mem_read <= 1'b0;")?;
+            sink.newline()?;
+            sink.indent($crate::consts::ARM + 2)?;
+            sink.text("mem_write <= 1'b1;")?;
+            sink.newline()?;
+            sink.indent($crate::consts::ARM + 2)?;
+            sink.text("phase <= 32'd2;")?;
+            sink.newline()?;
+            sink.indent($crate::consts::ARM + 1)?;
+            sink.text("end else if (phase + 32'd1 >= ATOMIC_CYCLES) begin")?;
+            sink.newline()?;
+            sink.indent($crate::consts::ARM + 2)?;
+            sink.register(into)?;
+            sink.text(" <= atomic_result;")?;
+            sink.newline()?;
+            sink.indent($crate::consts::ARM + 2)?;
+            sink.text("mem_write <= 1'b0;")?;
+            sink.newline()?;
+            sink.indent($crate::consts::ARM + 2)?;
+            sink.text("mem_lock <= 1'b0;")?;
+            sink.newline()?;
+            sink.indent($crate::consts::ARM + 2)?;
+            sink.text("phase <= 32'd0;")?;
+            sink.newline()?;
+            $crate::rtl::transfer(
+                sink,
+                options,
+                $crate::consts::ARM + 2,
+                position + 1,
+            )?;
+            sink.indent($crate::consts::ARM + 1)?;
+            sink.text("end else begin")?;
+            sink.newline()?;
+            sink.indent($crate::consts::ARM + 2)?;
+            sink.text("mem_write <= 1'b0;")?;
+            sink.newline()?;
+            sink.indent($crate::consts::ARM + 2)?;
+            sink.text("phase <= phase + 32'd1;")?;
+            sink.newline()?;
+            sink.indent($crate::consts::ARM + 1)?;
+            sink.text("end")?;
+            sink.newline()?;
+            $crate::rtl::arm_end(sink)
+        })
+    }
 }
-pub(crate) use atomic;

@@ -29,6 +29,8 @@ use ::wasm_direct_core::{
     primitive::{BigPrimitive, Primitive, ShortPrimitive},
 };
 
+use crate::options::PulleyOptions;
+
 /// How one run ended.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Status {
@@ -43,12 +45,12 @@ pub enum Status {
 
 /// Everything [`Interpreter::new`] is handed.
 pub struct InterpreterConfiguration<'a, 'o> {
-    /// The shaped program every run steps.
-    pub bodies: &'a Bodies,
+    /// The shaped program every run steps, handed over whole.
+    pub bodies: Bodies,
     /// The linear memory the guest addresses.
     pub linear: &'a mut [u8],
     /// The policy the runs step with.
-    pub options: &'o crate::options::PulleyOptions,
+    pub options: &'o PulleyOptions,
 }
 
 /// The environment that reaches a body by stepping it.
@@ -86,10 +88,7 @@ impl<'a, const REGISTERS: usize, const DEPTH: usize>
             .stack_top
             .unwrap_or_else(|| u64::from_usize(linear.len()));
         Self {
-            prepared: Prepared::shaped(
-                bodies.clone(),
-                InterpretOptions::default(),
-            ),
+            prepared: Prepared::shaped(bodies, InterpretOptions::default()),
             linear,
             registers: [0; REGISTERS],
             top,

@@ -21,7 +21,7 @@ cfg_select! {
     ) => {
         mod linux;
         pub use self::linux::LinuxAllocator;
-    },
+    }
     _ => {}
 }
 
@@ -33,7 +33,7 @@ cfg_select! {
             not(target_os = "none"),
         ))]
         const GLOBAL_ALLOC: std::alloc::System = std::alloc::System;
-    },
+    }
     target_arch = "nvptx64" => {
         use core::{alloc::Layout, ffi::c_void};
 
@@ -160,7 +160,7 @@ cfg_select! {
                 })
             }
         }
-    },
+    }
     _ => {
         use core::alloc::Layout;
 

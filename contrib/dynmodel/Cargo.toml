@@ -13,8 +13,6 @@ workspace = true
 
 [features]
 default = []
-tracing = ["wasm-direct-core/tracing"]
-tracing-debug = ["tracing", "wasm-direct-core/tracing-debug"]
 
 [dependencies]
 wasm-direct-core = { workspace = true }

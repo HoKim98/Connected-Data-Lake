@@ -21,7 +21,7 @@ use crate::consts::runtime::linear::{
 };
 
 /// A claimed PE with one HBM region and the resident launcher.
-pub struct LinearResident {
+pub(crate) struct LinearResident {
     session: RngdSession,
     /// The polylogy graph vertex of the leased card.
     vertex: Option<String>,
@@ -33,12 +33,12 @@ pub struct LinearResident {
 
 impl LinearResident {
     /// Resident task id of the launcher.
-    pub const TASK: u32 = 1;
+    pub(crate) const TASK: u32 = 1;
 
     /// Takes one RNGD card with one free PE cluster through a plan and its
     /// deployment, starts the cluster's lowest PE with the own bootstrap and
     /// reserves `region_bytes` of HBM.
-    pub fn open(region_bytes: u64, timeout_ms: u64) -> io::Result<Self> {
+    pub(crate) fn open(region_bytes: u64, timeout_ms: u64) -> io::Result<Self> {
         let (sessions, group, _) =
             backend::sessions(1, 1, region_bytes, &DriverConfig::default(), 1)?;
         let mut session = sessions.into_iter().next().ok_or_else(|| {
@@ -68,17 +68,13 @@ impl LinearResident {
     }
 
     /// The polylogy graph vertex of the leased card.
-    pub fn vertex(&self) -> Option<&str> {
+    pub(crate) fn vertex(&self) -> Option<&str> {
         self.vertex.as_deref()
     }
 
     /// PE physical address of region byte 0.
-    pub fn region_base(&self) -> u64 {
+    pub(crate) fn region_base(&self) -> u64 {
         self.region_base
-    }
-
-    pub fn region_bytes(&self) -> u64 {
-        self.region_bytes
     }
 
     fn span(&self, offset: u64, len: u64) -> io::Result<u64> {
@@ -95,7 +91,7 @@ impl LinearResident {
     }
 
     /// Writes zeros over `[offset, offset + len)`.
-    pub fn zero(&mut self, offset: u64, len: u64) -> io::Result<()> {
+    pub(crate) fn zero(&mut self, offset: u64, len: u64) -> io::Result<()> {
         let zeros = vec![0_u8; ZERO_CHUNK.min(len as usize)];
         let mut done = 0_u64;
         while done < len {
@@ -106,7 +102,11 @@ impl LinearResident {
         Ok(())
     }
 
-    pub fn upload(&mut self, offset: u64, bytes: &[u8]) -> io::Result<()> {
+    pub(crate) fn upload(
+        &mut self,
+        offset: u64,
+        bytes: &[u8],
+    ) -> io::Result<()> {
         if bytes.is_empty() {
             return Ok(());
         }
@@ -114,7 +114,11 @@ impl LinearResident {
         self.session.upload(address, bytes)
     }
 
-    pub fn download(&mut self, offset: u64, out: &mut [u8]) -> io::Result<()> {
+    pub(crate) fn download(
+        &mut self,
+        offset: u64,
+        out: &mut [u8],
+    ) -> io::Result<()> {
         if out.is_empty() {
             return Ok(());
         }
@@ -126,7 +130,7 @@ impl LinearResident {
     ///
     /// # Safety
     /// Each `(host, offset, len)` source stays readable through the call.
-    pub unsafe fn upload_runs(
+    pub(crate) unsafe fn upload_runs(
         &mut self,
         runs: &[(*const u8, u64, u64)],
     ) -> io::Result<()> {
@@ -145,7 +149,7 @@ impl LinearResident {
     /// # Safety
     /// Each `(host, offset, len)` destination stays writable and unaliased
     /// through the call.
-    pub unsafe fn download_runs(
+    pub(crate) unsafe fn download_runs(
         &mut self,
         runs: &[(*mut u8, u64, u64)],
     ) -> io::Result<()> {
@@ -195,7 +199,7 @@ impl LinearResident {
 
     /// Loads the launcher (at most 1 MiB) once as resident task
     /// [`Self::TASK`], entered at byte 0.
-    pub fn load_launcher(&mut self, program: &[u8]) -> io::Result<()> {
+    pub(crate) fn load_launcher(&mut self, program: &[u8]) -> io::Result<()> {
         let buffer = self
             .session
             .allocate(program.len() as u64, LOAD_ALIGNMENT)?;
@@ -213,7 +217,7 @@ impl LinearResident {
 
     /// Runs the launcher with `words` and waits for the bootstrap's reply.
     /// Reply status -5 names a PE exception or a device fault.
-    pub fn call(&mut self, words: &[u64]) -> io::Result<()> {
+    pub(crate) fn call(&mut self, words: &[u64]) -> io::Result<()> {
         if self.launcher.is_none() {
             return Err(io::Error::other("a call needs the loaded launcher"));
         }

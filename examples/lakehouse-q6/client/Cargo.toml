@@ -7,9 +7,8 @@ version = { workspace = true }
 
 [features]
 default = []
-# `std` gates no item: this host client pins `clap` and `futures` to their
-# own `std` features outright, and no `wasm-direct-core` feature is
-# involved.  It is never enabled by default and never forwards a suite.
+# `std` gates zero items: this host client pins `clap` and `futures` to their
+# own `std` features outright. Default builds leave it off.
 std = []
 
 [dependencies]
@@ -32,11 +31,9 @@ datafusion = { workspace = true, features = [
 futures = { workspace = true, features = ["async-await", "std"] }
 iceberg = { workspace = true }
 iceberg-storage-opendal = { workspace = true, features = ["opendal-s3"] }
+lakehouse-q6-dossier = { workspace = true }
 libc = { workspace = true, features = ["std"] }
 reqwest = { workspace = true }
 serde = { workspace = true, features = ["derive", "std"] }
 serde_json = { workspace = true, features = ["std"] }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
-
-[dev-dependencies]
-tempfile = { workspace = true, features = ["getrandom"] }

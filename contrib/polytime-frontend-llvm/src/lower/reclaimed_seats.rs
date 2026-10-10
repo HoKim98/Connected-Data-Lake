@@ -5,9 +5,10 @@ use super::*;
 impl Lowering<'_, '_> {
     /// Keep the sharing decision that paid for these additional values.
     ///
-    /// Recomputing it after promotion could choose a different edge for a
-    /// phi. The retained map contains only edges that `blocks` can actually
-    /// share in allocation order, so each credit is one allocation omitted.
+    /// Recomputing it after promotion would choose a different edge for a
+    /// phi in some bodies. The retained map contains only edges that `blocks`
+    /// actually shares in allocation order, so each credit is one allocation
+    /// omitted.
     pub(super) fn reclaim_coalesced_seats(
         &mut self,
         candidates: &[Candidate],
@@ -53,8 +54,8 @@ impl Lowering<'_, '_> {
             {
                 continue;
             }
-            // A register below the saved bank cannot hold a value across a
-            // call. Credits retain the original allocation's kind of seat.
+            // A register below the saved bank loses its value across a call.
+            // Credits retain the original allocation's kind of seat.
             let spared =
                 volatile != 0 && self.unreached_by_a_call(candidate.key);
             if spared {

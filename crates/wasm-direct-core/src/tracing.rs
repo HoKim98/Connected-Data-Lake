@@ -448,7 +448,7 @@ cfg_select! {
                 $crate::tracing::__name!($($rest)*)
             },
         }
-    },
+    }
     _ => {
         use core::marker::PhantomData;
 
@@ -795,5 +795,5 @@ cfg_select! {
                 $($crate::tracing::__quiet!($($rest)*);)?
             },
         }
-    },
+    }
 }

@@ -14,7 +14,7 @@ use ::polytime_machine_polyasm::RegisterRow;
 use super::*;
 
 /// Answers the register row one callee spells: an instruction symbol that
-/// names no record, or an LLVM intrinsic of an elementary function, read as
+/// names zero records, or an LLVM intrinsic of an elementary function, read as
 /// the instruction of its width.
 fn register_row(name: &str) -> Option<Opcode> {
     let Some(head) = name.strip_prefix("llvm.") else {
@@ -40,6 +40,8 @@ fn register_row(name: &str) -> Option<Opcode> {
             | "ceil"
             | "trunc"
             | "roundeven"
+            | "rint"
+            | "nearbyint"
     ) {
         return None;
     }
@@ -48,7 +50,13 @@ fn register_row(name: &str) -> Option<Opcode> {
         "f64" => "64",
         _ => return None,
     };
-    let stem = if stem == "roundeven" { "nearest" } else { stem };
+    // The default floating environment rounds to the nearest value with
+    // ties to even, and that is the one environment a guest runs under, so
+    // `rint` and `nearbyint` read the row `roundeven` reads.
+    let stem = match stem {
+        "roundeven" | "rint" | "nearbyint" => "nearest",
+        other => other,
+    };
     ::polyasm_format::library::row(&format!("f{stem}{width}"))
 }
 
@@ -82,6 +90,34 @@ fn holds(
     }
 }
 
+/// Whether one row's slots hold one answer type and one operand list.
+///
+/// The question a call of the row asks of its own types and a body standing
+/// for the row asks of its signature, answered once for both.
+fn spells<'ctx>(
+    row: Opcode,
+    answer: BasicTypeEnum<'ctx>,
+    mut operands: impl ExactSizeIterator<Item = BasicTypeEnum<'ctx>>,
+) -> bool {
+    let banks = row.banks();
+    let mut slots = banks.slots().iter().map_while(|bank| *bank);
+    let Some(answered) = slots.next() else {
+        return false;
+    };
+    if !holds(answer, answered, ::polyasm_format::width::precision(row)) {
+        return false;
+    }
+    let read: Vec<Bank> = slots.collect();
+    if read.len() != operands.len() {
+        return false;
+    }
+    read.into_iter().all(|bank| {
+        operands.next().is_some_and(|ty| {
+            holds(ty, bank, ::polyasm_format::width::operand_precision(row))
+        })
+    })
+}
+
 /// Answers the registry row one call is, where it names a register
 /// instruction directly or through the LLVM intrinsic of the same function
 /// and its operand and answer types are the row's own.
@@ -107,33 +143,108 @@ pub(super) fn library_row(instruction: InstructionValue<'_>) -> Option<Opcode> {
         return None;
     }
     let row = register_row(&callee.get_name().to_string_lossy())?;
-    let banks = row.banks();
-    let mut slots = banks.slots().iter().map_while(|bank| *bank);
-    let answer = slots.next()?;
-    if !holds(
-        BasicTypeEnum::try_from(instruction.get_type()).ok()?,
-        answer,
-        ::polyasm_format::width::precision(row),
-    ) {
-        return None;
-    }
-    let read: Vec<Bank> = slots.collect();
-    if read.len() != usize::try_from(count).ok()? {
-        return None;
-    }
-    for (index, bank) in read.into_iter().enumerate() {
+    let mut operands = Vec::new();
+    for index in 0..count {
         let value = instruction
-            .basic_operand(u32::try_from(index).ok()?)
+            .basic_operand(index)
             .and_then(|operand| operand.value())?;
-        if !holds(
-            value.get_type(),
-            bank,
-            ::polyasm_format::width::operand_precision(row),
-        ) {
-            return None;
+        operands.push(value.get_type());
+    }
+    spells(
+        row,
+        BasicTypeEnum::try_from(instruction.get_type()).ok()?,
+        operands.into_iter(),
+    )
+    .then_some(row)
+}
+
+/// Gives a body to every register instruction a module reads as a value.
+///
+/// A call of an instruction symbol lowers to the instruction's row inline,
+/// so the symbol names zero records. A module that reads the symbol as a value
+/// (an `fn` pointer of `fexp32` handed to a higher-order function) needs an
+/// address to enter, and an address belongs to a record. So each such
+/// declaration takes the one body that stands for the row: it calls the
+/// symbol over its own parameters, which [`library_row`] reads as the row,
+/// and returns the answer. Every direct call still lowers to the row
+/// inline, and the address the module reads enters the record.
+///
+/// An LLVM intrinsic stays as it is, because LLVM gives every intrinsic zero
+/// addresses, and a declaration whose signature the row's slots leave
+/// unheld keeps its declaration and the stop that comes with it.
+pub(crate) fn outline_taken(
+    module: &::inkwell::module::Module<'_>,
+) -> Result<()> {
+    let context = module.get_context();
+    let builder = context.create_builder();
+    for function in module.get_functions() {
+        if function.count_basic_blocks() != 0 {
+            continue;
+        }
+        let name = function.get_name().to_string_lossy().into_owned();
+        if name.starts_with(crate::consts::INTRINSIC_PREFIX) {
+            continue;
+        }
+        let Some(row) = register_row(&name) else {
+            continue;
+        };
+        let ty = function.get_type();
+        let Some(answer) = ty.get_return_type() else {
+            continue;
+        };
+        let parameters: Vec<BasicTypeEnum<'_>> = function
+            .get_param_iter()
+            .map(|parameter| parameter.get_type())
+            .collect();
+        if !spells(row, answer, parameters.into_iter())
+            || !read_as_value(function)
+        {
+            continue;
+        }
+        let entry = context.append_basic_block(function, "row");
+        builder.position_at_end(entry);
+        let arguments: Vec<BasicMetadataValueEnum<'_>> =
+            function.get_param_iter().map(Into::into).collect();
+        let built = builder
+            .build_call(function, &arguments, "answer")
+            .ok()
+            .and_then(|call| call.try_as_basic_value().basic())
+            .map(|answer| builder.build_return(Some(&answer)));
+        if !matches!(built, Some(Ok(_))) {
+            bail!(
+                InvalidData,
+                "LLVM builds zero body standing for the {row:?} row of {name}"
+            );
+        }
+        function.set_linkage(::inkwell::module::Linkage::Internal);
+    }
+    Ok(())
+}
+
+/// Whether one function is read anywhere other than as the callee of a call.
+fn read_as_value(function: FunctionValue<'_>) -> bool {
+    let named = function.as_value_ref();
+    // SAFETY: every reference is a live value of the function's module, and
+    // the walk reads the use list and the operands of each user alone.
+    unsafe {
+        let mut used = ::llvm_sys::core::LLVMGetFirstUse(named);
+        while !used.is_null() {
+            let user = ::llvm_sys::core::LLVMGetUser(used);
+            let called = !::llvm_sys::core::LLVMIsACallInst(user).is_null()
+                && ::llvm_sys::core::LLVMGetCalledValue(user) == named;
+            if !called {
+                return true;
+            }
+            let arguments = ::llvm_sys::core::LLVMGetNumArgOperands(user);
+            for index in 0..arguments {
+                if ::llvm_sys::core::LLVMGetOperand(user, index) == named {
+                    return true;
+                }
+            }
+            used = ::llvm_sys::core::LLVMGetNextUse(used);
         }
     }
-    Some(row)
+    false
 }
 
 impl<'a, 'ctx> Lowering<'a, 'ctx> {

@@ -2,7 +2,7 @@
 //!
 //! Typed methods in `crate::machine` and structural macros in `crate::rtl`
 //! emit instruction RTL. The opcode classification here is used only by
-//! software evaluation, never to lower an emitted instruction.
+//! software evaluation, apart from the lowering of emitted instructions.
 
 use ::polyasm_format::{
     board::{AtomicImplementation, InstructionClass},
@@ -22,8 +22,8 @@ use crate::{
 /// The rows a plain infix expression at the row's width answers.
 ///
 /// Each shape below carries only the operators that shape admits, so a
-/// combination this design has no arithmetic for is one the type cannot hold
-/// and not one a wildcard answers for.
+/// combination this design has no arithmetic for lies outside the type rather
+/// than under a wildcard.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 enum Infix {
     Add,
@@ -107,12 +107,12 @@ enum Unary {
 
 /// What shape of Verilog expression one arithmetic row is written as.
 ///
-/// Signedness is not part of a Verilog operator: it belongs to the operands,
+/// Signedness lies outside a Verilog operator: it belongs to the operands,
 /// so a signed row differs from its unsigned twin in how the operands are
-/// written and not in the character between them. Three shapes beyond a plain
-/// infix are needed because Verilog answers them directly and nothing else
-/// does: a shift whose count PolyASM reads modulo the width, a choice between
-/// the two operands, and a rotation, which is two shifts and an or.
+/// written rather than in the character between them. Three shapes beyond a
+/// plain infix are needed because Verilog answers them directly and nothing
+/// else does: a shift whose count PolyASM reads modulo the width, a choice
+/// between the two operands, and a rotation, which is two shifts and an or.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 enum Spelling {
     /// `left op right`, at the row's width, filled above.
@@ -146,7 +146,7 @@ enum Spelling {
     /// `($signed(left) op $signed(right)) ? left : right`.
     ///
     /// The arms stay unsigned: it is which operand is chosen that the sign
-    /// decides, and not what the chosen bits are.
+    /// decides, rather than what the chosen bits are.
     SignedChoice(Extreme),
 
     /// `(left way count) | (left back (bits - count))`.
@@ -175,7 +175,7 @@ enum Spelling {
     /// zeroes; `false` walks from the bottom up, which is a count of trailing
     /// ones' absence. Verilog has no operator for either, and the chain is
     /// what synthesis turns into a priority encoder, so the design states it
-    /// rather than reaching for a system function a synthesiser need not have.
+    /// rather than reaching for a system function some synthesisers lack.
     Scan(bool),
 
     /// `(condition != 0) ? when_true : when_false`, every operand read at the
@@ -192,10 +192,10 @@ enum Spelling {
     /// The sum of the operand's bits, which is a population count.
     ///
     /// Written as an addition of one-bit selects rather than `$countones`,
-    /// which is a SystemVerilog system function and not something every
-    /// simulator or synthesiser answers. The sum sits in an assignment whose
+    /// which is a SystemVerilog system function some simulators and
+    /// synthesisers lack. The sum sits in an assignment whose
     /// left side is the register file's own width, so every term is widened
-    /// to that width before it is added and the total cannot wrap.
+    /// to that width before it is added and the total stays unwrapped.
     Population,
 
     /// The operand's bytes in reverse order.
@@ -211,7 +211,7 @@ impl Spelling {
     /// Which spellings read a single operand is the whole of what separates a
     /// one-operand directive from a two-operand one here, and it is stated
     /// only in this call. A caller that asks gets the shape itself rather
-    /// than a yes, so what it matches next is a closed set of six and not
+    /// than a yes, so what it matches next is a closed set of six rather than
     /// the whole spelling table with a wildcard under it.
     const fn unary(self) -> Option<Unary> {
         match self {
@@ -240,7 +240,7 @@ impl Spelling {
 /// Answers the Verilog expression one PolyASM step is spelled with.
 ///
 /// The tag is read through the format that published it, so this names a
-/// spelling for an opcode and never an opcode of its own.
+/// spelling for an opcode rather than an opcode of its own.
 fn spelling(opcode: Opcode) -> Result<Spelling> {
     Ok(match opcode {
         Opcode::Xadd32 | Opcode::Xadd64 => Spelling::Plain(Infix::Add),
@@ -337,12 +337,15 @@ fn spelling(opcode: Opcode) -> Result<Spelling> {
         | Opcode::Xbxor32S32
         | Opcode::Xbxor64S8
         | Opcode::Xbxor64S32 => Spelling::Plain(Infix::Xor),
-        opcode => bail!(Unsupported, "this design cannot spell {opcode:?}"),
+        opcode => bail!(
+            Unsupported,
+            "{opcode:?} lies outside this design's spellings"
+        ),
     })
 }
 
 /// Evaluate one arithmetic row for the software machine.
-/// Independent Icarus tests compare emitted RTL with PolyASM semantics.
+/// Independent Icarus runs compare emitted RTL with PolyASM semantics.
 pub fn performed(
     opcode: Opcode,
     left: u64,
@@ -554,8 +557,8 @@ pub fn performed(
 ///
 /// [`Width::divisor`] is the format's statement that a division by zero has
 /// no answer in PolyASM. The error is spelled here once so the four
-/// division rows cannot disagree about it, and it names the divisor rather
-/// than the row, because the row is not the thing that is wrong.
+/// division rows agree about it, and it names the divisor rather than the
+/// row, because the divisor is the thing that is wrong.
 fn divisor(at: Width, named: u64) -> Result<u64> {
     at.divisor(named).ok_or_else(|| {
         error!(
@@ -773,7 +776,10 @@ fn parameters(
         (
             "CALL_DEPTH",
             u64::try_from(crate::consts::CALL_DEPTH).map_err(|_| {
-                error!(InvalidInput, "the call depth does not fit Verilog")
+                error!(
+                    InvalidInput,
+                    "the call depth exceeds what Verilog holds"
+                )
             })?,
         ),
         ("STACK_FLOOR", stack_top.saturating_sub(options.stack_bytes)),

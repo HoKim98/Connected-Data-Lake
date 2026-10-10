@@ -1,10 +1,132 @@
-//! Token probability reporting over the selected model logit row.
+//! Token probability reporting over the selected model logit row, and the
+//! draw of a sampled token.
 
 use alloc::{vec, vec::Vec};
 
-use wasm_direct_core::math::elementary::{exp, ln};
+use wasm_direct_core::{
+    math::elementary::{exp, ln},
+    primitive::Primitive,
+};
 
-use crate::consts::sampling::{BLOCK, LANES, PATTERNS};
+use crate::{
+    consts::sampling::{
+        BLOCK, GREEDY_BELOW, LANES, PATTERNS, SPLITMIX_FIRST, SPLITMIX_GAMMA,
+        SPLITMIX_SECOND, UNIT_BITS,
+    },
+    request::Sampling,
+};
+
+/// The SplitMix64 sequence of one generation's draws.
+#[derive(Clone, Debug)]
+pub struct Draws(u64);
+
+impl Draws {
+    /// The sequence `seed` starts.
+    pub const fn new(seed: u64) -> Self {
+        Self(seed)
+    }
+
+    /// The next 64 bits.
+    fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(SPLITMIX_GAMMA);
+        let mut value = self.0;
+        value = (value ^ (value >> 30)).wrapping_mul(SPLITMIX_FIRST);
+        value = (value ^ (value >> 27)).wrapping_mul(SPLITMIX_SECOND);
+        value ^ (value >> 31)
+    }
+
+    /// One uniform draw in `[0, 1)`.
+    fn unit(&mut self) -> f32 {
+        let bits = self.next() >> (u64::BITS - UNIT_BITS);
+        bits.to_f32_rounded() / (1_u64 << UNIT_BITS).to_f32_rounded()
+    }
+}
+
+/// The BF16 pattern `bits` as `f32`.
+pub fn widened(bits: u16) -> f32 {
+    f32::from_bits(u32::from(bits) << 16)
+}
+
+/// Whether `sampling` takes the likeliest token.
+pub fn greedy(sampling: &Sampling) -> bool {
+    sampling.temperature < GREEDY_BELOW
+}
+
+/// The token `sampling` takes from `scores`, one score per token, where
+/// negative infinity leaves a token out: the first likeliest at zero
+/// temperature (`torch.argmax`); else one draw from the softmax of the
+/// scores over the temperature, kept to the `top_k` likeliest tokens, then
+/// to the likeliest of them that hold `top_p` of their mass, then to those
+/// at `min_p` of the likeliest probability or above.
+pub fn draw(
+    scores: &[f32],
+    sampling: &Sampling,
+    draws: &mut Draws,
+) -> Option<usize> {
+    if greedy(sampling) {
+        let mut best: Option<(usize, f32)> = None;
+        for (index, &score) in scores.iter().enumerate() {
+            if score.is_nan() {
+                return None;
+            }
+            if best.is_none_or(|(_, held)| score > held) {
+                best = Some((index, score));
+            }
+        }
+        return best.map(|(index, _)| index);
+    }
+    let mut kept = scores
+        .iter()
+        .enumerate()
+        .filter(|(_, score)| **score > f32::NEG_INFINITY)
+        .map(|(index, &score)| (index, score / sampling.temperature))
+        .collect::<Vec<_>>();
+    if kept.iter().any(|(_, score)| score.is_nan()) {
+        return None;
+    }
+    let descending = |left: &(usize, f32), right: &(usize, f32)| {
+        right.1.total_cmp(&left.1).then(left.0.cmp(&right.0))
+    };
+    if sampling.top_k > 0 && sampling.top_k < kept.len() {
+        kept.select_nth_unstable_by(sampling.top_k - 1, descending);
+        kept.truncate(sampling.top_k);
+    }
+    if sampling.top_p < 1.0 {
+        kept.sort_unstable_by(descending);
+    }
+    let maximum = kept
+        .iter()
+        .map(|&(_, score)| score)
+        .fold(f32::NEG_INFINITY, f32::max);
+    for entry in &mut kept {
+        entry.1 = exp(entry.1 - maximum);
+    }
+    if sampling.top_p < 1.0 {
+        let bound = sampling.top_p * kept.iter().map(|&(_, p)| p).sum::<f32>();
+        let mut mass = 0.0_f32;
+        let end = kept
+            .iter()
+            .position(|&(_, weight)| {
+                mass += weight;
+                mass >= bound
+            })
+            .map_or(kept.len(), |at| at + 1);
+        kept.truncate(end);
+    }
+    // The likeliest token weighs one after the shift by the maximum.
+    if sampling.min_p > 0.0 {
+        kept.retain(|&(_, weight)| weight >= sampling.min_p);
+    }
+    let total = kept.iter().map(|&(_, weight)| weight).sum::<f32>();
+    let mut target = draws.unit() * total;
+    for &(index, weight) in &kept {
+        if target < weight {
+            return Some(index);
+        }
+        target -= weight;
+    }
+    kept.last().map(|&(index, _)| index)
+}
 
 /// The report of one selected token.
 #[derive(Clone)]

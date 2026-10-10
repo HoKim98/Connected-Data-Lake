@@ -1,3 +1,4 @@
+use crate::console::{doom_print, doom_println};
 pub use crate::consts::i_system::DOS_MEM_DUMP_SIZE;
 use crate::game_state::GameState;
 use crate::index::ToIndex;
@@ -6,7 +7,7 @@ use crate::options::Options;
 use crate::platform::DoomPlatform;
 use alloc::vec::Vec;
 
-#[derive(Clone, Copy, Eq, PartialEq)]
+#[derive(Copy, Clone, PartialEq, Eq)]
 pub enum DosMemDump {
     Dos622,
     Win98,
@@ -48,7 +49,7 @@ impl ISystemState {
 }
 
 pub type AtexitFunc = Option<fn(&mut GameState) -> ()>;
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 pub struct AtexitListentry {
     pub func: AtexitFunc,
     pub run_on_error: bool,

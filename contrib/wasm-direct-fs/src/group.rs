@@ -116,16 +116,7 @@ where
         }
     };
     let (objects, early, locked) = join3(objects, early, locked).await;
-    let mut failure = None;
-    let mut staged = Vec::with_capacity(early.len());
-    for outcome in early {
-        match outcome {
-            Ok(file) => staged.push(file),
-            Err(error) => {
-                failure.get_or_insert(error);
-            }
-        }
-    }
+    let (staged, mut failure) = stage::split(early);
     let objects = objects.unwrap_or_else(|error| {
         failure.get_or_insert(error);
         Vec::new()
@@ -234,7 +225,7 @@ enum Settle {
     Ready(Staged),
     /// Its early row takes the `created` of the standing row.
     Rewrite(Staged, i64),
-    /// Its row gets staged now, durable right after its write.
+    /// Its row gets staged at this point, durable right after its write.
     Late(i64),
     /// `keep` left the standing row: the early row goes away.
     Drop(Staged),
@@ -300,22 +291,13 @@ async fn settle(
         object::WIDTH,
     )
     .await;
-    let mut staged = Vec::with_capacity(outcomes.len());
-    let mut failure = None;
-    for outcome in outcomes {
-        match outcome {
-            Ok(Some(file)) => staged.push(file),
-            Ok(None) => {}
-            Err(error) => {
-                failure.get_or_insert(error);
-            }
-        }
-    }
+    let (outcomes, failure) = stage::split(outcomes);
+    let staged = outcomes.into_iter().flatten();
     if let Some(error) = failure {
         for (file, _) in staged {
             file.discard().await;
         }
         return Err(error);
     }
-    Ok(staged)
+    Ok(staged.collect())
 }

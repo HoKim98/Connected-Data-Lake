@@ -19,16 +19,22 @@ use wasm_direct_core::primitive::{Primitive, UnsignedPrimitive};
 /// - `u`: an unsigned 32-bit scalar, such as an open-file option set
 /// - `w`: a 64-bit scalar, such as a byte count or an offset
 /// - `b`: a boolean flag
-macro_rules! linked_calls {
-    ($($variant:ident, $symbol:literal, $($kind:ident)*;)+) => {
+///
+/// The call site names the two functions the expansion defines, so they
+/// stand in the module under those names.
+macro linked_calls {
+    (
+        $linked_call:ident, $is_linked:ident;
+        $($variant:ident, $symbol:literal, $($kind:ident)*;)+
+    ) => {
         /// Executes one link-stage call, or reports an unserved identity.
         ///
         /// Each arm declares its own symbol. The host process exports one
         /// only while an eDMA module is linked, and stops the call
-        /// otherwise, so a guest never reaches an absent operating-system
-        /// provider through a symbol that resolved to nothing.
+        /// otherwise, so a guest reaches an operating-system provider only
+        /// through a symbol that resolved to one.
         #[inline(always)]
-        fn linked_call(
+        fn $linked_call(
             id: Id,
             args: &[u64],
             mut window: Window<'_>,
@@ -43,7 +49,7 @@ macro_rules! linked_calls {
                     }
 
                     // SAFETY: the arity and the scalar domain of every
-                    // argument are validated against the closed numeric
+                    // argument are held against the closed numeric
                     // descriptor before this dispatch, so a slot declared
                     // thirty-two bits wide holds a value the guest
                     // zero-extended and its upper half is clear, which is
@@ -59,29 +65,30 @@ macro_rules! linked_calls {
 
         /// Returns whether one numeric identity reaches the link stage.
         #[inline]
-        const fn is_linked(id: Id) -> bool {
+        const fn $is_linked(id: Id) -> bool {
             matches!(id, $(Id::$variant)|+)
         }
-    };
-    (@ty p) => { *mut c_void };
-    (@ty i) => { i32 };
-    (@ty u) => { u32 };
-    (@ty w) => { u64 };
-    (@ty b) => { bool };
+    },
+    (@ty p) => { *mut c_void },
+    (@ty i) => { i32 },
+    (@ty u) => { u32 },
+    (@ty w) => { u64 },
+    (@ty b) => { bool },
     (@arg p, $window:expr, $args:expr) => {
         $window.pointer($args.next()?)?
-    };
+    },
     (@arg i, $window:expr, $args:expr) => {
         $args.next()?.try_to_u32()?.to_signed()
-    };
+    },
     (@arg u, $window:expr, $args:expr) => {
         $args.next()?.try_to_u32()?
-    };
-    (@arg w, $window:expr, $args:expr) => { $args.next()? };
-    (@arg b, $window:expr, $args:expr) => { $args.next()? != 0 };
+    },
+    (@arg w, $window:expr, $args:expr) => { $args.next()? },
+    (@arg b, $window:expr, $args:expr) => { $args.next()? != 0 },
 }
 
 linked_calls! {
+    linked_call, is_linked;
     PipePreadRaw, "wasm-direct::interface::pipe::pread-raw", p i w p w b;
     PipePwriteRaw, "wasm-direct::interface::pipe::pwrite-raw", p p i w w b;
     PipeCopyPiped, "wasm-direct::interface::pipe::copy-piped", p i w i w w;
@@ -103,6 +110,9 @@ linked_calls! {
     SocketBindUdpRaw, "wasm-direct::interface::socket::bind-udp-raw", p w;
     SocketConnectUdpRaw,
         "wasm-direct::interface::socket::connect-udp-raw", p w;
+    SocketAcceptRaw, "wasm-direct::interface::socket::accept-raw", p i;
+    SocketBindUnixRaw,
+        "wasm-direct::interface::socket::bind-unix-raw", p p w;
     FilesystemOpenFileRaw,
         "wasm-direct::interface::filesystem::open-file-raw", p p w u;
     FilesystemOpenFileWithStatxRaw,
@@ -129,6 +139,8 @@ linked_calls! {
     TimeSleepRaw, "wasm-direct::interface::time::sleep-raw", p w u;
     ClockFillRandomRaw, "wasm-direct::interface::clock::fill-random-raw",
         p p w;
+    EpipeSpawnRaw, "wasm-direct::interface::e-pipe::spawn-raw",
+        p p w p w p p p;
     ProcessSpawnRaw, "wasm-direct::interface::process::spawn-raw",
         p p w p w p w p w p w;
     ProcessStatus, "wasm-direct::interface::process::status", p w;
@@ -178,7 +190,7 @@ impl LinkedCoreAbi {
 impl CoreAbi for LinkedCoreAbi {
     /// Answers one core call against the symbols this process links.
     ///
-    /// Dedicated ePipe and runtime-work instructions do not reach this
+    /// Dedicated ePipe and runtime-work instructions stay outside this
     /// numeric provider. Their native call sites bind straight to their
     /// role-specific C symbols, leaving this boundary solely for the closed
     /// set of unrelated `CallIndirectHost` operations.

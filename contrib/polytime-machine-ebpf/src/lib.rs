@@ -1,3 +1,6 @@
+//! eBPF machine: is the target `ebpf`, under the Machine impl of
+//! [`BpfMachine`].
+//!
 //! The machine eBPF is.
 //!
 //! A [`Machine`] is where a step stops being a decision and becomes an
@@ -27,11 +30,11 @@
 //! * There is no signed divide below the newer instruction set.
 //! * There is no indirect call that returns.
 //! * There is no trap; an error is a status and an exit.
-//! * There is no stack pointer a program may move: the frame is a fixed five
-//!   hundred and twelve bytes.
+//! * There is no movable stack pointer: the frame is a fixed five hundred and
+//!   twelve bytes.
 //! * There is no linear window at all. Everything outside the frame needs a
-//!   pointer the kernel verifier proved, and that proof is not something the
-//!   trait can carry or this machine can make.
+//!   pointer the kernel checker accepted, and that acceptance stays with the
+//!   kernel, outside both the trait and this machine.
 //!
 //! One error is this crate's and is a property of a road rather than of the
 //! target. eBPF spells a call into another body of the same program as a
@@ -42,25 +45,25 @@
 //! and `finish` answers a byte count, so it has neither the fact nor anywhere
 //! to defer it, and it stops with an error. [`select::unresolved`] answers
 //! the ordinal the error names, because an error here is a category and carries
-//! no text a caller could read the record out of.
+//! no text a caller reads the record out of.
 //!
-//! One more is a demand and not an absence, and it is stated in
-//! [`Capabilities`]: the loader takes a body only where every loop is shown
-//! to end. It cannot be decided at this boundary, because a machine is
-//! directed one step at a time and never sees the shape of the body it is
-//! writing, which is exactly why it is declared rather than discovered. It is
+//! One more is a demand rather than an absence, and it is stated in
+//! [`::polytime_core::capability::Capabilities`]: the loader takes a body only where every loop is shown
+//! to end. That question stays open at this boundary, because a machine is
+//! directed one step at a time and sees one step of the body it is writing,
+//! which is exactly why it is declared rather than discovered. It is
 //! declared as [`consts::REQUIRES`], the plugin roles this emission stands
 //! on, and naming `loops` there *is* the demand: a placement assembles the
 //! chain, reads the verdict that plugin reached over the record's own steps,
-//! and never sends a body the loader would reject. A second field beside the
-//! name would be a second answer to one question. What the verifier will hold
-//! a program *to* (how many instructions it may carry, how deep it may call)
+//! and sends the loader only bodies it accepts. A second field beside the
+//! name would be a second answer to one question. What the kernel checker
+//! holds a program *to* (how many instructions it carries, how deep it calls)
 //! is a ceiling, so it is a check's and a plugin's and no field of this
 //! machine's.
 //!
 //! # It allocates nothing
 //!
-//! A machine can be hardware, and hardware has no heap. Every buffer is a
+//! A machine is often hardware, and hardware has no heap. Every buffer is a
 //! const-generic array the caller sized and every answer is written into one.
 //! There is no `extern crate alloc` here and nothing in the [`Machine`]
 //! implementation reaches for a heap, a `Vec` or a `String`.
@@ -71,10 +74,9 @@
 //!
 //! Errors are `wasm_direct_core`'s, raised through its `error!` and `bail!`.
 //! Every span and event goes through [`::wasm_direct_core::tracing`], which
-//! the `tracing` feature switches on.
+//! the `tracing` feature of `wasm-direct-core` switches on.
 
 #![feature(const_trait_impl)]
-#![feature(macro_attr)]
 #![no_std]
 
 extern crate std;
@@ -83,22 +85,18 @@ pub mod consts;
 mod packet;
 mod spill;
 
-pub mod emit;
-pub mod options;
+mod emit;
+mod options;
 pub mod select;
 
-pub use ::polytime_core::{
-    Result,
-    capability::Capabilities,
-    environment::Environment,
-    machine::{Emitter, Machine},
-};
-
+// `polytime-machine-ubpf` and `polytime-machine-linux` spell, link and load
+// eBPF words through these, and `wasm-direct`'s machine route lays a program
+// into this machine over the data it binds: each reads them here.
 pub use self::{
     emit::{
-        BpfMachine, DataBinding, DataRelocation, Fixup, INSTRUCTION_BYTES,
-        Insn, MAX_STACK_BYTES, Opened, Relocation, SymbolRelocation,
+        BpfMachine, DataBinding, Fixup, INSTRUCTION_BYTES, Insn, Linking,
+        MAX_STACK_BYTES, Opened, Relocation, link,
     },
     options::BpfMachineOptions,
-    select::{Assembler, Bytes, Counted, Selected, Sink, Slots},
+    select::Selected,
 };

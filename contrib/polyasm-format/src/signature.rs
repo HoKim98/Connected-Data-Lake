@@ -30,8 +30,8 @@
 //! ```
 //!
 //! `carried` is whatever the consumer handed in, passed through untouched, so
-//! a call site with a machine and a step to name can reach both from inside
-//! the expansion. There is no second shape: every row of the registry carries
+//! a call site with a machine and a step to name reaches both from inside
+//! the expansion. This is the one shape: every row of the registry carries
 //! an operand list, so a consumer writes one rule and the compiler holds it to
 //! every row.
 //!
@@ -47,10 +47,10 @@
 //! — the shape this whole module exists to stop.
 //!
 //! With the tokens in hand a consumer decides per row at expansion time, and
-//! the row it writes for `Fadd32` never mentions the integer file.
+//! the row it writes for `Fadd32` names the float file alone.
 //!
-//! A consumer that wants nothing from them writes `[$($banks:tt)*]` and never
-//! names the binding; it costs one metavariable.
+//! A consumer that wants zero facts from them writes `[$($banks:tt)*]` and
+//! leaves the binding unnamed; it costs one metavariable.
 //!
 //! # Why the attributes come through
 //!
@@ -68,17 +68,17 @@
 //! $($attributes)* fn $name(&mut self, $($parameter: $kind),*) -> Result<()>
 //! ```
 //!
-//! `$shape` is a `path` and not an `ident`, so a consumer may hand in a macro
-//! that lives somewhere other than the calling scope.
+//! `$shape` is a run of tokens rather than one `ident`, so a consumer hands in
+//! a macro that lives in any scope it names.
 //!
-//! Every expansion is one braced macro call and carries no semicolon of its
+//! Every expansion is one braced macro call and carries zero semicolons of its
 //! own, so the same statement stands where a method is declared and where a
 //! match arm calls one.
 //!
 //! # The sources
 //!
 //! A source names the field of the decoded step the operand was read into, and
-//! nothing else. It is the half of this table a schema cannot supply, because
+//! that field alone. It is the half of this table a schema leaves open, because
 //! two rows sharing a schema and a parameter type read different fields:
 //! `BrIfXeq32I8` takes its byte out of the unsigned immediate and `Xband32S8`
 //! takes its byte out of the signed one.
@@ -96,26 +96,25 @@
 //! | `(arms)` | the landings a jump table holds |
 //! | `(pc)` | the counter the step itself sits at |
 //!
-//! `(address)` is spelled in the same four wire bytes a landing is and is not
-//! a landing. [`crate::place::Placement::Relocation`] is the reading that
-//! separates them: what a linker wrote there is an address of the image, and
-//! `RegisterDisplacement` is the one schema that carries one. Written as
+//! `(address)` is spelled in the same four wire bytes a landing is and stands
+//! apart from a landing. [`crate::place::Placement::Relocation`] is the reading
+//! that separates them: what a linker wrote there is an address of the image,
+//! and `RegisterDisplacement` is the one schema that carries one. Written as
 //! `(target)` the row said two things — a consumer resolving landings rebased
 //! the address against the record and handed `Xpcadd` a step of its own body,
 //! which is a well-formed number and the wrong one. One source per number is
-//! what stops a consumer from having to know which rows are relocated before
-//! it can fill either.
+//! what spares a consumer from having to know which rows are relocated before
+//! it fills either.
 //!
 //! `(pc)` is carried by the `Site` schema and stays off the wire. `Trap`
 //! spells a stop at the place it is written. The decoder knows the site (it
 //! is where the row was read), the step carries it, and this is the row
 //! asking for it, so every machine emits the stop at the row's own site.
 //!
-//! `(target)` and `(record)` are two sources and not one because they are two
-//! numbers. A transfer within a body reaches a step and a call reaches a
-//! record, nothing converts one into the other, and a consumer handed one
-//! `target` for both has to know which rows are calls before it can fill it.
-//! It does not have to know: the schema says so, and
+//! `(target)` and `(record)` are two sources because they are two numbers. A
+//! transfer within a body reaches a step and a call reaches a record, the two
+//! stay apart, and a consumer handed one `target` for both would have to know
+//! which rows are calls before it filled it. The schema says so instead, and
 //! [`crate::transfer::calls_direct`] is the same answer read off the opcode.
 //!
 //! # Every rule here reads a schema
@@ -123,8 +122,8 @@
 //! Each rule matches a schema, the way a machine reads a schema instead of a
 //! `match opcode`. The registry states four schemas for the rows whose roles
 //! part: `Site` is a row that stops at
-//! the counter it sits at, against `None`, which is a row with no operands at
-//! all. `Record` is a landing in the record table, against `Target`, which is
+//! the counter it sits at, against `None`, which is a row with zero operands.
+//! `Record` is a landing in the record table, against `Target`, which is
 //! a landing among the steps of this body. `TwoU16` is a word read as two
 //! sixteen-bit halves, against `U32`, which is one whole number.
 //!
@@ -147,8 +146,8 @@
 /// consumer writing one method per row wants. This one is for a consumer that
 /// walks the rows itself because it is building something a row at a time,
 /// such as one match arm per row.
-#[macro_export]
-macro_rules! operand_signature {
+#[rustc_macro_transparency = "semiopaque"]
+pub macro operand_signature {
     (@carry [$($shape:tt)*] [$($carried:tt)*] [$($banks:tt)*]
         $name:ident
         [$($parameter:ident: $kind:ty = $source:tt),* $(,)?]) => {
@@ -156,27 +155,27 @@ macro_rules! operand_signature {
             [$($carried)*] $name [$($banks)*] [#[inline]]
             [$($parameter: $kind = $source),*]
         }
-    };
+    },
 
     ([$($shape:tt)*] [$($carried:tt)*] [$($banks:tt)*]
         $name:ident Site $($rest:tt)*) => {
         $crate::operand_signature! {
             @carry [$($shape)*] [$($carried)*] [$($banks)*] $name
             [site: u32 = (pc)] }
-    };
+    },
     ([$($shape:tt)*] [$($carried:tt)*] [$($banks:tt)*]
         $name:ident Record $($rest:tt)*) => {
         $crate::operand_signature! {
             @carry [$($shape)*] [$($carried)*] [$($banks)*] $name
             [record: u32 = (record)] }
-    };
+    },
     ([$($shape:tt)*] [$($carried:tt)*] [$($banks:tt)*]
         $name:ident TwoU16 $($rest:tt)*) => {
         $crate::operand_signature! {
             @carry [$($shape)*] [$($carried)*] [$($banks)*] $name
             [extent: ::core::option::Option<::core::num::NonZeroU32> = (extent),
              preserved: u32 = (unsigned)] }
-    };
+    },
 
     ([$($shape:tt)*] [$($carried:tt)*] [$($banks:tt)*]
         $name:ident SteppedTarget $($rest:tt)*) => {
@@ -188,7 +187,7 @@ macro_rules! operand_signature {
             rhs: u32 = (unsigned),
             landing: u32 = (target)
         ] }
-    };
+    },
 
     ([$($shape:tt)*] [$($carried:tt)*] [$($banks:tt)*]
         $name:ident AtomicLoad
@@ -199,7 +198,7 @@ macro_rules! operand_signature {
             base: $crate::register::Banked<$crate::bank_file!($($banks)* 1)> = (register 1),
             displacement: i32 = (signed)
         ] }
-    };
+    },
     ([$($shape:tt)*] [$($carried:tt)*] [$($banks:tt)*]
         $name:ident AtomicStore
         $($rest:tt)*) => {
@@ -209,7 +208,7 @@ macro_rules! operand_signature {
             displacement: i32 = (signed),
             operand: $crate::register::Banked<$crate::bank_file!($($banks)* 2)> = (register 2)
         ] }
-    };
+    },
     ([$($shape:tt)*] [$($carried:tt)*] [$($banks:tt)*]
         $name:ident Atomic $($rest:tt)*) => {
         $crate::operand_signature! {
@@ -219,7 +218,7 @@ macro_rules! operand_signature {
             displacement: i32 = (signed),
             operand: $crate::register::Banked<$crate::bank_file!($($banks)* 2)> = (register 2)
         ] }
-    };
+    },
 
     ([$($shape:tt)*] [$($carried:tt)*] [$($banks:tt)*]
         $name:ident AccumulateU32
@@ -227,14 +226,14 @@ macro_rules! operand_signature {
         $crate::operand_signature! {
             @carry [$($shape)*] [$($carried)*] [$($banks)*] $name
             [lhs: $crate::register::Banked<$crate::bank_file!($($banks)* 0)> = (register 0), rhs: u32 = (unsigned)] }
-    };
+    },
     ([$($shape:tt)*] [$($carried:tt)*] [$($banks:tt)*]
         $name:ident RegisterU32
         $($rest:tt)*) => {
         $crate::operand_signature! {
             @carry [$($shape)*] [$($carried)*] [$($banks)*] $name
             [into: $crate::register::Banked<$crate::bank_file!($($banks)* 0)> = (register 0), value: u32 = (unsigned)] }
-    };
+    },
     ([$($shape:tt)*] [$($carried:tt)*] [$($banks:tt)*]
         $name:ident AddressGuardedLoad
         $($rest:tt)*) => {
@@ -246,7 +245,7 @@ macro_rules! operand_signature {
             address: $crate::register::Banked<$crate::bank_file!($($banks)* 3)> = (register 3),
             displacement: u32 = (unsigned)
         ] }
-    };
+    },
     ([$($shape:tt)*] [$($carried:tt)*] [$($banks:tt)*]
         $name:ident AddressGuardedStore
         $($rest:tt)*) => {
@@ -258,7 +257,7 @@ macro_rules! operand_signature {
             address: $crate::register::Banked<$crate::bank_file!($($banks)* 3)> = (register 3),
             displacement: u32 = (unsigned)
         ] }
-    };
+    },
     ([$($shape:tt)*] [$($carried:tt)*] [$($banks:tt)*]
         $name:ident AddressOffsetLoad
         $($rest:tt)*) => {
@@ -268,7 +267,7 @@ macro_rules! operand_signature {
             base: $crate::register::Banked<$crate::bank_file!($($banks)* 1)> = (register 1),
             displacement: i32 = (signed)
         ] }
-    };
+    },
     ([$($shape:tt)*] [$($carried:tt)*] [$($banks:tt)*]
         $name:ident AddressOffsetStore
         $($rest:tt)*) => {
@@ -278,7 +277,7 @@ macro_rules! operand_signature {
             base: $crate::register::Banked<$crate::bank_file!($($banks)* 1)> = (register 1),
             displacement: i32 = (signed)
         ] }
-    };
+    },
 
     ([$($shape:tt)*] [$($carried:tt)*] [$($banks:tt)*]
         $name:ident AddressIndexedLoad
@@ -291,7 +290,7 @@ macro_rules! operand_signature {
             scale: u8 = (unsigned),
             displacement: i32 = (signed)
         ] }
-    };
+    },
     ([$($shape:tt)*] [$($carried:tt)*] [$($banks:tt)*]
         $name:ident AddressIndexedStore
         $($rest:tt)*) => {
@@ -303,26 +302,26 @@ macro_rules! operand_signature {
             scale: u8 = (unsigned),
             displacement: i32 = (signed)
         ] }
-    };
+    },
 
     ([$($shape:tt)*] [$($carried:tt)*] [$($banks:tt)*]
         $name:ident None $($rest:tt)*) => {
         $crate::operand_signature! {
             @carry [$($shape)*] [$($carried)*] [$($banks)*] $name [] }
-    };
+    },
     ([$($shape:tt)*] [$($carried:tt)*] [$($banks:tt)*]
         $name:ident Target $($rest:tt)*) => {
         $crate::operand_signature! {
             @carry [$($shape)*] [$($carried)*] [$($banks)*] $name
             [target: u32 = (target)] }
-    };
+    },
     ([$($shape:tt)*] [$($carried:tt)*] [$($banks:tt)*]
         $name:ident OneRegisterRecord
         $($rest:tt)*) => {
         $crate::operand_signature! {
             @carry [$($shape)*] [$($carried)*] [$($banks)*] $name
             [argument0: $crate::register::Banked<$crate::bank_file!($($banks)* 0)> = (register 0), record: u32 = (record)] }
-    };
+    },
     ([$($shape:tt)*] [$($carried:tt)*] [$($banks:tt)*]
         $name:ident TwoRegistersRecord
         $($rest:tt)*) => {
@@ -332,7 +331,7 @@ macro_rules! operand_signature {
             argument1: $crate::register::Banked<$crate::bank_file!($($banks)* 1)> = (register 1),
             record: u32 = (record)
         ] }
-    };
+    },
     ([$($shape:tt)*] [$($carried:tt)*] [$($banks:tt)*]
         $name:ident ThreeRegistersRecord
         $($rest:tt)*) => {
@@ -343,7 +342,7 @@ macro_rules! operand_signature {
             argument2: $crate::register::Banked<$crate::bank_file!($($banks)* 2)> = (register 2),
             record: u32 = (record)
         ] }
-    };
+    },
     ([$($shape:tt)*] [$($carried:tt)*] [$($banks:tt)*]
         $name:ident FourRegistersRecord
         $($rest:tt)*) => {
@@ -355,33 +354,33 @@ macro_rules! operand_signature {
             argument3: $crate::register::Banked<$crate::bank_file!($($banks)* 3)> = (register 3),
             record: u32 = (record)
         ] }
-    };
+    },
     ([$($shape:tt)*] [$($carried:tt)*] [$($banks:tt)*]
         $name:ident Register $($rest:tt)*) => {
         $crate::operand_signature! {
             @carry [$($shape)*] [$($carried)*] [$($banks)*] $name
             [into: $crate::register::Banked<$crate::bank_file!($($banks)* 0)> = (register 0)] }
-    };
+    },
     ([$($shape:tt)*] [$($carried:tt)*] [$($banks:tt)*]
         $name:ident RegisterIndirect $($rest:tt)*) => {
         $crate::operand_signature! {
             @carry [$($shape)*] [$($carried)*] [$($banks)*] $name
             [target: $crate::register::Banked<$crate::bank_file!($($banks)* 0)> = (register 0)] }
-    };
+    },
     ([$($shape:tt)*] [$($carried:tt)*] [$($banks:tt)*]
         $name:ident RegisterTarget
         $($rest:tt)*) => {
         $crate::operand_signature! {
             @carry [$($shape)*] [$($carried)*] [$($banks)*] $name
             [condition: $crate::register::Banked<$crate::bank_file!($($banks)* 0)> = (register 0), target: u32 = (target)] }
-    };
+    },
     ([$($shape:tt)*] [$($carried:tt)*] [$($banks:tt)*]
         $name:ident RegisterDisplacement
         $($rest:tt)*) => {
         $crate::operand_signature! {
             @carry [$($shape)*] [$($carried)*] [$($banks)*] $name
             [into: $crate::register::Banked<$crate::bank_file!($($banks)* 0)> = (register 0), address: u32 = (address)] }
-    };
+    },
     ([$($shape:tt)*] [$($carried:tt)*] [$($banks:tt)*]
         $name:ident RegisterRelocation
         $($rest:tt)*) => {
@@ -391,7 +390,7 @@ macro_rules! operand_signature {
             target_index: u32 = (target_index),
             target_offset: u32 = (target_offset)
         ] }
-    };
+    },
     ([$($shape:tt)*] [$($carried:tt)*] [$($banks:tt)*]
         $name:ident TwoRegistersTarget
         $($rest:tt)*) => {
@@ -401,7 +400,7 @@ macro_rules! operand_signature {
             rhs: $crate::register::Banked<$crate::bank_file!($($banks)* 1)> = (register 1),
             target: u32 = (target)
         ] }
-    };
+    },
     ([$($shape:tt)*] [$($carried:tt)*] [$($banks:tt)*]
         $name:ident RegisterImmediate8Target
         $($rest:tt)*) => {
@@ -411,7 +410,7 @@ macro_rules! operand_signature {
             rhs: u8 = (unsigned),
             target: u32 = (target)
         ] }
-    };
+    },
     ([$($shape:tt)*] [$($carried:tt)*] [$($banks:tt)*]
         $name:ident RegisterImmediate32Target
         $($rest:tt)*) => {
@@ -421,64 +420,64 @@ macro_rules! operand_signature {
             rhs: u32 = (unsigned),
             target: u32 = (target)
         ] }
-    };
+    },
     ([$($shape:tt)*] [$($carried:tt)*] [$($banks:tt)*]
         $name:ident JumpTable $($rest:tt)*) => {
         $crate::operand_signature! {
             @carry [$($shape)*] [$($carried)*] [$($banks)*] $name
             [index: $crate::register::Banked<$crate::bank_file!($($banks)* 0)> = (register 0), arms: &[Option<u32>] = (arms)] }
-    };
+    },
     ([$($shape:tt)*] [$($carried:tt)*] [$($banks:tt)*]
         MemoryCopy8 TwoRegisters
         $($rest:tt)*) => {
         $crate::operand_signature! {
             @carry [$($shape)*] [$($carried)*] [$($banks)*] MemoryCopy8
             [destination: $crate::register::Banked<$crate::bank_file!($($banks)* 0)> = (register 0), source: $crate::register::Banked<$crate::bank_file!($($banks)* 1)> = (register 1)] }
-    };
+    },
     ([$($shape:tt)*] [$($carried:tt)*] [$($banks:tt)*]
         MemoryCopy64 TwoRegisters
         $($rest:tt)*) => {
         $crate::operand_signature! {
             @carry [$($shape)*] [$($carried)*] [$($banks)*] MemoryCopy64
             [destination: $crate::register::Banked<$crate::bank_file!($($banks)* 0)> = (register 0), source: $crate::register::Banked<$crate::bank_file!($($banks)* 1)> = (register 1)] }
-    };
+    },
     ([$($shape:tt)*] [$($carried:tt)*] [$($banks:tt)*]
         $name:ident TwoRegisters
         $($rest:tt)*) => {
         $crate::operand_signature! {
             @carry [$($shape)*] [$($carried)*] [$($banks)*] $name
             [into: $crate::register::Banked<$crate::bank_file!($($banks)* 0)> = (register 0), from: $crate::register::Banked<$crate::bank_file!($($banks)* 1)> = (register 1)] }
-    };
+    },
     ([$($shape:tt)*] [$($carried:tt)*] [$($banks:tt)*]
         $name:ident RegisterI8 $($rest:tt)*) => {
         $crate::operand_signature! {
             @carry [$($shape)*] [$($carried)*] [$($banks)*] $name
             [into: $crate::register::Banked<$crate::bank_file!($($banks)* 0)> = (register 0), immediate: i8 = (signed)] }
-    };
+    },
     ([$($shape:tt)*] [$($carried:tt)*] [$($banks:tt)*]
         $name:ident RegisterI16 $($rest:tt)*) => {
         $crate::operand_signature! {
             @carry [$($shape)*] [$($carried)*] [$($banks)*] $name
             [into: $crate::register::Banked<$crate::bank_file!($($banks)* 0)> = (register 0), immediate: i16 = (signed)] }
-    };
+    },
     ([$($shape:tt)*] [$($carried:tt)*] [$($banks:tt)*]
         $name:ident RegisterI32 $($rest:tt)*) => {
         $crate::operand_signature! {
             @carry [$($shape)*] [$($carried)*] [$($banks)*] $name
             [into: $crate::register::Banked<$crate::bank_file!($($banks)* 0)> = (register 0), immediate: i32 = (signed)] }
-    };
+    },
     ([$($shape:tt)*] [$($carried:tt)*] [$($banks:tt)*]
         $name:ident RegisterI64 $($rest:tt)*) => {
         $crate::operand_signature! {
             @carry [$($shape)*] [$($carried)*] [$($banks)*] $name
             [into: $crate::register::Banked<$crate::bank_file!($($banks)* 0)> = (register 0), immediate: i64 = (signed)] }
-    };
+    },
     ([$($shape:tt)*] [$($carried:tt)*] [$($banks:tt)*]
         $name:ident RegisterF64 $($rest:tt)*) => {
         $crate::operand_signature! {
             @carry [$($shape)*] [$($carried)*] [$($banks)*] $name
             [into: $crate::register::Banked<$crate::bank_file!($($banks)* 0)> = (register 0), immediate: i64 = (signed)] }
-    };
+    },
     ([$($shape:tt)*] [$($carried:tt)*] [$($banks:tt)*]
         $name:ident PackedRegisters
         $($rest:tt)*) => {
@@ -488,7 +487,7 @@ macro_rules! operand_signature {
             lhs: $crate::register::Banked<$crate::bank_file!($($banks)* 1)> = (register 1),
             rhs: $crate::register::Banked<$crate::bank_file!($($banks)* 2)> = (register 2)
         ] }
-    };
+    },
     ([$($shape:tt)*] [$($carried:tt)*] [$($banks:tt)*]
         $name:ident PackedU6 $($rest:tt)*) => {
         $crate::operand_signature! {
@@ -497,7 +496,7 @@ macro_rules! operand_signature {
             from: $crate::register::Banked<$crate::bank_file!($($banks)* 1)> = (register 1),
             by: u8 = (unsigned)
         ] }
-    };
+    },
     ([$($shape:tt)*] [$($carried:tt)*] [$($banks:tt)*]
         $name:ident TwoRegistersU8
         $($rest:tt)*) => {
@@ -507,7 +506,7 @@ macro_rules! operand_signature {
             from: $crate::register::Banked<$crate::bank_file!($($banks)* 1)> = (register 1),
             immediate:u8 = (signed)
         ] }
-    };
+    },
     ([$($shape:tt)*] [$($carried:tt)*] [$($banks:tt)*]
         $name:ident TwoRegistersI8
         $($rest:tt)*) => {
@@ -517,7 +516,7 @@ macro_rules! operand_signature {
             from: $crate::register::Banked<$crate::bank_file!($($banks)* 1)> = (register 1),
             immediate:i8 = (signed)
         ] }
-    };
+    },
     ([$($shape:tt)*] [$($carried:tt)*] [$($banks:tt)*]
         $name:ident TwoRegistersU32
         $($rest:tt)*) => {
@@ -527,7 +526,7 @@ macro_rules! operand_signature {
             from: $crate::register::Banked<$crate::bank_file!($($banks)* 1)> = (register 1),
             immediate:u32 = (unsigned)
         ] }
-    };
+    },
     ([$($shape:tt)*] [$($carried:tt)*] [$($banks:tt)*]
         $name:ident ThreeRegisters
         $($rest:tt)*) => {
@@ -537,7 +536,7 @@ macro_rules! operand_signature {
             lhs: $crate::register::Banked<$crate::bank_file!($($banks)* 1)> = (register 1),
             rhs: $crate::register::Banked<$crate::bank_file!($($banks)* 2)> = (register 2)
         ] }
-    };
+    },
     ([$($shape:tt)*] [$($carried:tt)*] [$($banks:tt)*]
         $name:ident ThreeRegistersU8
         $($rest:tt)*) => {
@@ -548,7 +547,7 @@ macro_rules! operand_signature {
             lane_source: $crate::register::Banked<$crate::bank_file!($($banks)* 2)> = (register 2),
             lane: u8 = (unsigned)
         ] }
-    };
+    },
     ([$($shape:tt)*] [$($carried:tt)*] [$($banks:tt)*]
         $name:ident ThreeRegistersU128
         $($rest:tt)*) => {
@@ -559,7 +558,7 @@ macro_rules! operand_signature {
             rhs: $crate::register::Banked<$crate::bank_file!($($banks)* 2)> = (register 2),
             mask: u128 = (wide)
         ] }
-    };
+    },
     ([$($shape:tt)*] [$($carried:tt)*] [$($banks:tt)*]
         $name:ident AccumulateRegisters
         $($rest:tt)*) => {
@@ -570,7 +569,7 @@ macro_rules! operand_signature {
             rhs: $crate::register::Banked<$crate::bank_file!($($banks)* 2)> = (register 2),
             addend: $crate::register::Banked<$crate::bank_file!($($banks)* 3)> = (register 3)
         ] }
-    };
+    },
     ([$($shape:tt)*] [$($carried:tt)*] [$($banks:tt)*]
         $name:ident SelectRegisters
         $($rest:tt)*) => {
@@ -581,7 +580,7 @@ macro_rules! operand_signature {
             if_true: $crate::register::Banked<$crate::bank_file!($($banks)* 2)> = (register 2),
             if_false: $crate::register::Banked<$crate::bank_file!($($banks)* 3)> = (register 3)
         ] }
-    };
+    },
     ([$($shape:tt)*] [$($carried:tt)*] [$($banks:tt)*]
         $name:ident WideMultiply
         $($rest:tt)*) => {
@@ -592,7 +591,7 @@ macro_rules! operand_signature {
             lhs: $crate::register::Banked<$crate::bank_file!($($banks)* 2)> = (register 2),
             rhs: $crate::register::Banked<$crate::bank_file!($($banks)* 3)> = (register 3)
         ] }
-    };
+    },
     ([$($shape:tt)*] [$($carried:tt)*] [$($banks:tt)*]
         $name:ident CountedCopy
         $($rest:tt)*) => {
@@ -602,7 +601,7 @@ macro_rules! operand_signature {
             source: $crate::register::Banked<$crate::bank_file!($($banks)* 1)> = (register 1),
             count: $crate::register::Banked<$crate::bank_file!($($banks)* 2)> = (register 2)
         ] }
-    };
+    },
     ([$($shape:tt)*] [$($carried:tt)*] [$($banks:tt)*]
         $name:ident CountedFill
         $($rest:tt)*) => {
@@ -612,7 +611,7 @@ macro_rules! operand_signature {
             fill: $crate::register::Banked<$crate::bank_file!($($banks)* 1)> = (register 1),
             count: $crate::register::Banked<$crate::bank_file!($($banks)* 2)> = (register 2)
         ] }
-    };
+    },
     ([$($shape:tt)*] [$($carried:tt)*] [$($banks:tt)*]
         $name:ident CountedCompare
         $($rest:tt)*) => {
@@ -623,7 +622,7 @@ macro_rules! operand_signature {
             rhs: $crate::register::Banked<$crate::bank_file!($($banks)* 2)> = (register 2),
             count: $crate::register::Banked<$crate::bank_file!($($banks)* 3)> = (register 3)
         ] }
-    };
+    },
     ([$($shape:tt)*] [$($carried:tt)*] [$($banks:tt)*]
         $name:ident SixRegisters
         $($rest:tt)*) => {
@@ -636,26 +635,26 @@ macro_rules! operand_signature {
             rhs_low: $crate::register::Banked<$crate::bank_file!($($banks)* 4)> = (register 4),
             rhs_high: $crate::register::Banked<$crate::bank_file!($($banks)* 5)> = (register 5)
         ] }
-    };
+    },
     ([$($shape:tt)*] [$($carried:tt)*] [$($banks:tt)*]
         $name:ident RegisterU128
         $($rest:tt)*) => {
         $crate::operand_signature! {
             @carry [$($shape)*] [$($carried)*] [$($banks)*] $name
             [into: $crate::register::Banked<$crate::bank_file!($($banks)* 0)> = (register 0), value: u128 = (wide)] }
-    };
+    },
     ([$($shape:tt)*] [$($carried:tt)*] [$($banks:tt)*]
         $name:ident U32 $($rest:tt)*) => {
         $crate::operand_signature! {
             @carry [$($shape)*] [$($carried)*] [$($banks)*] $name
             [word: u32 = (unsigned)] }
-    };
+    },
     ([$($shape:tt)*] [$($carried:tt)*] [$($banks:tt)*]
         $name:ident SyscallId $($rest:tt)*) => {
         $crate::operand_signature! {
             @carry [$($shape)*] [$($carried)*] [$($banks)*] $name
             [syscall: u8 = (unsigned)] }
-    };
+    },
     ([$($shape:tt)*] [$($carried:tt)*] [$($banks:tt)*]
         $name:ident EpipeRunHost $($rest:tt)*) => {
         $crate::operand_signature! {
@@ -665,7 +664,7 @@ macro_rules! operand_signature {
             command_pointer: $crate::register::Banked<$crate::bank_file!($($banks)* 2)> = (register 2),
             command_length: $crate::register::Banked<$crate::bank_file!($($banks)* 3)> = (register 3)
         ] }
-    };
+    },
     ([$($shape:tt)*] [$($carried:tt)*] [$($banks:tt)*]
         $name:ident PacketAbsolute $($rest:tt)*) => {
         $crate::operand_signature! {
@@ -674,7 +673,7 @@ macro_rules! operand_signature {
             context: $crate::register::Banked<$crate::bank_file!($($banks)* 1)> = (register 1),
             displacement: i32 = (signed)
         ] }
-    };
+    },
     ([$($shape:tt)*] [$($carried:tt)*] [$($banks:tt)*]
         $name:ident PacketIndirect $($rest:tt)*) => {
         $crate::operand_signature! {
@@ -683,7 +682,7 @@ macro_rules! operand_signature {
             context: $crate::register::Banked<$crate::bank_file!($($banks)* 1)> = (register 1),
             offset: $crate::register::Banked<$crate::bank_file!($($banks)* 2)> = (register 2)
         ] }
-    };
+    },
     ([$($shape:tt)*] [$($carried:tt)*] [$($banks:tt)*]
         $name:ident IntegerSpill $($rest:tt)*) => {
         $crate::operand_signature! {
@@ -691,7 +690,7 @@ macro_rules! operand_signature {
             slot: $crate::spill::Slot = (spill_slot),
             value: $crate::register::Banked<$crate::bank_file!($($banks)* 0)> = (register 0)
         ] }
-    };
+    },
     ([$($shape:tt)*] [$($carried:tt)*] [$($banks:tt)*]
         $name:ident IntegerRestore $($rest:tt)*) => {
         $crate::operand_signature! {
@@ -699,7 +698,7 @@ macro_rules! operand_signature {
             answer: $crate::register::Banked<$crate::bank_file!($($banks)* 0)> = (register 0),
             slot: $crate::spill::Slot = (spill_slot)
         ] }
-    };
+    },
     ([$($shape:tt)*] [$($carried:tt)*] [$($banks:tt)*]
         $name:ident PacketRange $($rest:tt)*) => {
         $crate::operand_signature! {
@@ -709,7 +708,7 @@ macro_rules! operand_signature {
             end: $crate::register::Banked<$crate::bank_file!($($banks)* 2)> = (register 2),
             length: u32 = (unsigned)
         ] }
-    };
+    },
     ([$($shape:tt)*] [$($carried:tt)*] [$($banks:tt)*]
         $name:ident PacketBoundary $($rest:tt)*) => {
         $crate::operand_signature! {
@@ -717,30 +716,30 @@ macro_rules! operand_signature {
             answer: $crate::register::Banked<$crate::bank_file!($($banks)* 0)> = (register 0),
             context: $crate::register::Banked<$crate::bank_file!($($banks)* 1)> = (register 1)
         ] }
-    };
+    },
     ([$($shape:tt)*] [$($carried:tt)*] [$($banks:tt)*]
         $name:ident RuntimeWorkRead $($rest:tt)*) => {
         $crate::operand_signature! {
             @carry [$($shape)*] [$($carried)*] [$($banks)*] $name
             [answer: $crate::register::Banked<$crate::bank_file!($($banks)* 0)> = (register 0)] }
-    };
+    },
     ([$($shape:tt)*] [$($carried:tt)*] [$($banks:tt)*]
         $name:ident RuntimeWorkAbort $($rest:tt)*) => {
         $crate::operand_signature! {
             @carry [$($shape)*] [$($carried)*] [$($banks)*] $name
             [target: $crate::register::Banked<$crate::bank_file!($($banks)* 0)> = (register 0)] }
-    };
+    },
     ([$($shape:tt)*] [$($carried:tt)*] [$($banks:tt)*]
         $name:ident RuntimeWorkWake $($rest:tt)*) => {
         $crate::operand_signature! {
             @carry [$($shape)*] [$($carried)*] [$($banks)*] $name
             [target: $crate::register::Banked<$crate::bank_file!($($banks)* 0)> = (register 0)] }
-    };
+    },
     ([$($shape:tt)*] [$($carried:tt)*] [$($banks:tt)*]
         $name:ident RuntimeWorkWakeCurrent $($rest:tt)*) => {
         $crate::operand_signature! {
             @carry [$($shape)*] [$($carried)*] [$($banks)*] $name [] }
-    };
+    },
 }
 
 /// Hands every registry row's operand signature to a macro of the caller's
@@ -749,23 +748,21 @@ macro_rules! operand_signature {
 /// [`crate::operand_signature`] once per row, with the reduction of a row to
 /// the three columns that decide its operands stated here rather than in each
 /// consumer. The rows arrive from [`crate::opcode_registry`], which names the
-/// macro it hands them to and hands it nothing else, so a consumer writes one
+/// macro it hands them to and hands it those alone, so a consumer writes one
 /// line to carry its own shape in:
 ///
 /// ```ignore
-/// macro_rules! rows {
-///     ($($row:tt)*) => {
-///         ::polyasm_format::operand_signatures!([mine] $($row)*);
-///     };
+/// macro rows($($row:tt)*) {
+///     ::polyasm_format::operand_signatures!([mine] $($row)*);
 /// }
 /// ::polyasm_format::opcode_registry!(rows);
 /// ```
 ///
 /// The shape macro is handed as a bracketed run of tokens rather than as one
-/// name, so a consumer may point at a macro that lives somewhere other than
-/// the calling scope — `[$crate::mine]` is as good as `[mine]`. It cannot be
-/// a `path` fragment: a `path` is an assembled node and the transcriber has
-/// to write `!` after it, which no fragment but `tt` may be followed by.
+/// name, so a consumer points at a macro in any scope it names —
+/// `[$crate::mine]` is as good as `[mine]`. A `path` fragment falls short
+/// here: a `path` is an assembled node and the transcriber has to write `!`
+/// after it, which `tt` alone of the fragments takes.
 ///
 /// Item position, because the whole registry expands at once; a consumer
 /// wanting one row inside an expression names [`crate::operand_signature`] from
@@ -773,21 +770,21 @@ macro_rules! operand_signature {
 ///
 /// # The shape is caught as one token tree
 ///
-/// `$shape:tt` and not `[$($shape:tt)*]`, and the difference is the whole
+/// `$shape:tt` over `[$($shape:tt)*]`, and the difference is the whole
 /// macro. The rows are matched under a `$(...)+`, and a transcriber that
-/// writes `[$($shape)*]` inside that repetition asks `macro_rules` to pair a
+/// writes `[$($shape)*]` inside that repetition asks the macro to pair a
 /// metavariable that repeated once with one that repeated five hundred and
 /// twenty-nine times. It stops, at the consumer, with
 /// `meta-variable 'shape' repeats 1 time, but 'banks' repeats 529 times`.
 ///
 /// Catching the bracketed group as one token keeps the shape at depth zero,
-/// so it may stand inside the repetition and be written out once per row. A
-/// consumer still writes `[mine]` or `[$crate::rows::mine]` and sees no
-/// difference.
+/// so it stands inside the repetition and is written out once per row. A
+/// consumer still writes `[mine]` or `[$crate::rows::mine]` and sees the same
+/// result.
 ///
 /// [`crate::decode`] expands it for the row reader.
-#[macro_export]
-macro_rules! operand_signatures {
+#[rustc_macro_transparency = "semiopaque"]
+pub macro operand_signatures {
     (
         $shape:tt
         $($name:ident = $tag:literal => $layout:ident $(($named:tt))?
@@ -798,5 +795,5 @@ macro_rules! operand_signatures {
             $shape [] [$banks] $name $layout $(($named))?
             $([$family $($declared)*])?
         })+
-    };
+    },
 }

@@ -15,11 +15,11 @@ use ::wasm_direct_core::{atomic::AccessMode, primitive::Primitive};
 /// The host alignment one indivisible access of the widest PolyASM atomic width
 /// needs, and therefore the alignment both memory bases carry.
 ///
-/// Eight bytes, written as the size of the widest atomic type, and never as
-/// a literal so that widening that type carries the alignment with it. Both
-/// guest memory bases are multiples of it, which is what lets the guest
-/// address alone decide whether an atomic is aligned, with no run-time test
-/// of the host base.
+/// Eight bytes, written as the size of the widest atomic type in place of a
+/// literal, so that widening that type carries the alignment with it. Both
+/// guest memory bases are multiples of it, which lets the guest address alone
+/// decide whether an atomic is aligned, with zero run-time checks of the host
+/// base.
 pub const ATOMIC_ALIGNMENT: usize = mem::size_of::<u64>();
 
 /// The widest argument or answer list any registered host call names.
@@ -46,9 +46,9 @@ pub const HOST_CALL_WIDTH: usize = {
 /// The width a guest register name is spelled in.
 ///
 /// The register-set width `polyasm-format` publishes, narrowed to the byte a
-/// directive names a register by. It is read off the specification and never
-/// written beside it, so a bank the format widens is a bank this file follows
-/// rather than a second number that has to be changed to match.
+/// directive names a register by. It is read off the specification and stated
+/// once, so a bank the format widens is a bank this file follows, with one
+/// number to change.
 ///
 /// A width past a byte names registers no directive reaches, so the
 /// unreachable arm answers [`u8::MAX`]: a file that wide stops where it is
@@ -63,11 +63,10 @@ pub const REGISTER_NAME_WIDTH: u8 =
 /// consistent total order over the whole fixed guest memory.
 ///
 /// PolyASM's atomics carry no per-access ordering, so there is one ordering
-/// and it is the strongest one. That is what makes a guest's observed
-/// interleaving the same on every host: a weaker default would let two hosts
-/// disagree about an order the guest never specified, and no guest could then
-/// be reasoned about portably. Naming it once means no access site can pick a
-/// different one.
+/// and it is the strongest one. That makes a guest's observed interleaving the
+/// same on every host: a weaker default lets two hosts disagree about an order
+/// the guest leaves open, and a guest stays portable under one order alone.
+/// Naming it once keeps every access site on that one.
 pub const SEQ_CST: AccessMode = AccessMode::AtomicSeqCst;
 
 /// Bits a thirty-two-bit runtime value carries.
@@ -77,9 +76,9 @@ pub const SEQ_CST: AccessMode = AccessMode::AtomicSeqCst;
 /// thirty-two-bit value is the low half with the upper half zero, which is
 /// what lets two values of the same type be compared as their bits.
 ///
-/// It is written as a mask and not taken by narrowing to `u32` and widening
-/// back, because a mask says that the upper half is being dropped on purpose
-/// where a narrowing says only that it did not fit.
+/// It is written as a mask in place of a narrowing to `u32` and a widening
+/// back, because a mask says that the upper half is dropped on purpose where a
+/// narrowing says only that it overflowed.
 pub const SINGLE_WIDTH_VALUE_MASK: u64 = 0xffff_ffff;
 
 /// The bytes at the top of the private stack that a reset always scrubs.
@@ -96,13 +95,13 @@ pub(crate) const STACK_RESET_WINDOW: usize = 4 * 1024;
 ///
 /// Written as the size of the unit the code buffer is indexed in, so a
 /// machine whose code is counted in something wider carries that width here
-/// with it, and never as a bare one.
+/// with it, in place of a bare one.
 ///
-/// It is a width and not an off switch. A landing sought at this width is
-/// already where it is asked to be and no gap is written, which is the
-/// emission this machine made before a window was named; so the handle that
-/// carries it has one kind of answer, a number of bytes, and a reader of it
-/// never has to hold two.
+/// It is a width, and the absence of gaps follows from its value. A landing
+/// sought at this width is already where it is asked to be and no gap is
+/// written, which is the emission this machine makes with no window named; so
+/// the handle that carries it has one kind of answer, a number of bytes, and
+/// a reader of it holds one.
 pub const UNSEATED_WINDOW: usize = mem::size_of::<u8>();
 
 /// Bytes one register of the vector bank occupies.
@@ -116,9 +115,8 @@ pub const VECTOR_BYTES: u8 = 16;
 /// Bytes one guest register occupies in the file and in a frame.
 ///
 /// The specification's own stack slot, narrowed to the width an access is
-/// spelled in. It is read off `polyasm-format` and never written beside it,
-/// so the stride a frame steps by and the stride the file is laid out in are
-/// one statement.
+/// spelled in. It is read off `polyasm-format` and stated once, so the stride
+/// a frame steps by and the stride the file is laid out in are one statement.
 ///
 /// A slot too wide to name in a byte is an access no width here spells, so
 /// the unreachable arm answers [`u8::MAX`]: the layout stops where it is
@@ -242,7 +240,7 @@ pub(crate) mod library {
     /// What every elementary host entry is named under: the prefix, then the
     /// registry name of the row it answers.
     pub const ELEMENTARY_SYMBOL_PREFIX: &str =
-        crate::elementary_symbol_prefix!();
+        crate::library::elementary_symbol_prefix!();
 
     /// The host entry a dedicated `EpipeRunHost` instruction calls.
     ///
@@ -256,14 +254,15 @@ pub(crate) mod library {
     /// What every host operation an emitted body enters is named under.
     ///
     /// The registered numeric identity of the operation follows the prefix.
-    pub const HOST_CALL_SYMBOL_PREFIX: &str = crate::host_call_symbol_prefix!();
+    pub const HOST_CALL_SYMBOL_PREFIX: &str =
+        crate::library::host_call_symbol_prefix!();
 
     /// The thread-local word an emitted body reads its linear memory base from.
     ///
     /// The host defines it and the library imports it strongly, so a library
     /// opens only in a process that publishes the base.
     pub const LINEAR_MEMORY_BASE_SYMBOL: &str =
-        crate::linear_memory_base_symbol!();
+        crate::library::linear_memory_base_symbol!();
 
     /// What the objects of a guest library are linked with.
     ///
@@ -328,7 +327,8 @@ pub(crate) mod library {
     /// memory: it reads the descriptor at that guest address, answers the
     /// operator over the guest memory the calling thread maps, and returns the
     /// status word the call the row is answers in guest register zero.
-    pub const OPERATOR_SYMBOL_PREFIX: &str = crate::operator_symbol_prefix!();
+    pub const OPERATOR_SYMBOL_PREFIX: &str =
+        crate::library::operator_symbol_prefix!();
 
     /// The host entry a dedicated `RuntimeWorkAbort` instruction calls, with
     /// the C ABI `fn(WorkId)`.
@@ -347,6 +347,91 @@ pub(crate) mod library {
     /// The host entry a dedicated `RuntimeWorkWake` instruction calls, with the
     /// C ABI `fn(WorkId)`.
     pub const RUNTIME_WORK_WAKE_SYMBOL: &str = "wasm-direct::runtime::wake";
+}
+
+pub(crate) mod options {
+    /// Whether a round trip that clears its cell is one write of zero into the
+    /// upper half.
+    pub(crate) const CLEAR_UPPER_HALF_ROUND_TRIPS: bool = false;
+
+    /// Whether a zero extension of a register whose upper half stands at zero
+    /// emits nothing.
+    pub(crate) const COUNTED_EXTENSION: bool = false;
+
+    /// Whether a record leaves the last seat of an odd bank empty.
+    pub(crate) const EVEN_RESIDENT_BANK: bool = false;
+
+    /// Whether a held guest register survives the branch it is written back at.
+    pub(crate) const HOLD_ACROSS_BRANCH: bool = true;
+
+    /// Whether a landing one edge reaches keeps what the cache holds.
+    pub(crate) const HOLD_ACROSS_LANDING: bool = false;
+
+    /// The number the host machine answers when a guest asks which one it is.
+    pub(crate) const IDENTITY: u32 = 0;
+
+    /// Whether an addition whose answer is neither operand is spelled as
+    /// address arithmetic.
+    pub(crate) const INDEXED_ADD: bool = true;
+
+    /// Whether a linear-memory access names the base and the guest address
+    /// together in one operand byte.
+    pub(crate) const INDEX_LINEAR_ACCESSES: bool = true;
+
+    /// The slot of the guest register file that carries the indirect
+    /// dispatcher: the slot after every bank the guest writes.
+    pub(crate) const INDIRECT_DISPATCH_SLOT: u32 =
+        crate::file::Region::IndirectDispatch.slot();
+
+    /// The window of instruction bytes a landing is seated at the head of:
+    /// every address is a window head.
+    pub(crate) const LANDING_WINDOW: usize = crate::consts::UNSEATED_WINDOW;
+
+    /// Whether a write-back is narrowed to the registers a reader exists for.
+    pub(crate) const LIVE_WRITE_BACK: bool = true;
+
+    /// Whether a call site names how far into the guest file its callee
+    /// reaches.
+    pub(crate) const NARROW_CALL_READERS: bool = false;
+
+    /// Whether the held bank reaches this host's callee-saved registers.
+    pub(crate) const PRESERVED_BANK: bool = false;
+
+    /// Whether one cell of a record's own frame stays in a host register for
+    /// the whole record.
+    pub(crate) const PROMOTE_FRAME_CELL: bool = true;
+
+    /// Whether a load of a cell is written down beside a store of one.
+    pub(crate) const RECORD_LOADED_CELLS: bool = true;
+
+    /// Whether a record keeps its hottest guest registers in host ones
+    /// throughout.
+    pub(crate) const RESIDENT_BANK: bool = true;
+
+    /// Whether a forwarding permission reaches past the first address of its
+    /// row.
+    pub(crate) const SEAT_BEYOND_FIRST_READ: bool = true;
+
+    /// Whether a call site pays what its seats owe the file once, at the
+    /// transfer.
+    pub(crate) const SETTLE_ONCE_A_CALL: bool = true;
+
+    /// The bytes at the top of linear memory the guest stack takes at most.
+    pub(crate) const STACK_BYTES: u64 = 8 * 1024 * 1024;
+
+    /// The status a body answers when it ran to its end.
+    pub(crate) const STATUS_RETURNED: u32 = 0;
+
+    /// The status a body answers when it reached a trap.
+    pub(crate) const STATUS_TRAPPED: u32 = 1;
+
+    /// Whether the machine reads back its own bytes to decide that a held
+    /// value still stands.
+    pub(crate) const VOUCH_BY_READING_BACK: bool = true;
+
+    /// Whether a cell read and written straight back unchanged stays
+    /// unspelled.
+    pub(crate) const WITHDRAW_SETTLED_ROUND_TRIPS: bool = true;
 }
 
 pub(crate) mod raw {

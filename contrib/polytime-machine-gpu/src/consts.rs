@@ -2,7 +2,7 @@
 //!
 //! All of it is the shape of the PTX this machine writes: how a register is
 //! named, how wide the file is, and the numbers a launch needs that PolyASM
-//! never states. Nothing here restates a PolyASM number; every PolyASM
+//! leaves unstated. Nothing here restates a PolyASM number; every PolyASM
 //! constant this machine reads comes from `polyasm-format`, which is where
 //! the bytecode specification lives.
 
@@ -15,7 +15,7 @@ pub(crate) const STACK_POINTER: polyasm_format::register::Register =
         None => panic!("PushFrame must name its stack cell"),
     };
 
-/// Whether a branch is written as if the lanes of a warp may disagree.
+/// Whether a branch is written as if the lanes of a warp disagree.
 ///
 /// True, and it has to be: nothing in a PolyASM step says whether the lanes
 /// agree, so the machine must assume the form that is correct either way. It
@@ -34,7 +34,7 @@ pub const FRAME_BYTES: u32 = 4 << 10;
 /// What every emitted function and the entry that reaches them begin with.
 ///
 /// The project's own name, so that an image linked beside somebody else's PTX
-/// does not collide with it.
+/// stays clear of it.
 pub const MODULE_PREFIX: &str = "polytime";
 
 /// How many predicate registers one emitted body declares.
@@ -53,12 +53,15 @@ pub const REGISTER_BYTES: u32 = 8;
 
 /// How far an atomic step's ordering reaches.
 ///
-/// `gpu`, which is every thread of one device and not the host beside it. PTX
-/// names a scope on every atomic and every fence, PolyASM carries none, and
-/// [`::polytime_core::capability::Ordering`] says only whether fences are
-/// needed, so this is an answer to a question the program never asked, and the
-/// middle of the three is the one that is neither wrong nor free.
+/// `gpu`, which is every thread of one device rather than the host beside it.
+/// PTX names a scope on every atomic and every fence, PolyASM carries none,
+/// and [`::polytime_core::capability::Ordering`] says only whether fences are
+/// needed, so this is an answer to a question the program leaves open, and the
+/// middle of the three is the one that is both right and affordable.
 pub const SCOPE: &str = "gpu";
+
+/// The PTX atomic and fence scopes [`SCOPE`] names.
+pub(crate) const SCOPES: (&str, &str) = ("gpu", "gl");
 
 /// The architecture the emitted image names.
 ///
@@ -68,12 +71,11 @@ pub const TARGET: &str = "sm_70";
 
 /// How many threads one launched block holds.
 ///
-/// Two hundred and fifty-six. It is not a property of the instruction set and
-/// PolyASM does not carry it: a record is a sequence of steps for one thread
-/// and says nothing about how many threads take it. It is stated here because
-/// a design that emits PTX has to name a launch geometry somewhere, and this
-/// is the honest place to admit that the geometry did not come from the
-/// program.
+/// Two hundred and fifty-six. It lies outside the instruction set and PolyASM
+/// carries none of it: a record is a sequence of steps for one thread and
+/// says nothing about how many threads take it. It is stated here because a
+/// design that emits PTX has to name a launch geometry somewhere, and this is
+/// the honest place to admit that the geometry comes from outside the program.
 pub const THREADS: u32 = 256;
 
 /// The register an address is computed into before every access.
@@ -109,17 +111,17 @@ pub(crate) const BASE: &str = "%base";
 /// Thirty-two bits, and it exists because two steps need exactly that width
 /// and the files this machine declares hold sixty-four or thirty-two and
 /// nothing in between. A `f32` bitcast moves bits between a `.f32` and the
-/// integer file, and `mov.b32` stops at a destination that is not thirty-two
-/// wide; and a select reads its condition at thirty-two bits, which is the
-/// format's rule rather than this machine's.
+/// integer file, and `mov.b32` stops at a destination of any width other than
+/// thirty-two; and a select reads its condition at thirty-two bits, which is
+/// the format's rule rather than this machine's.
 pub(crate) const BITS: &str = "%bits";
 
 /// The low word of the left integer operand while a narrow step is emitted.
 ///
 /// PTX registers have a declared width, so a `.s32`, `.u32` or `.b32`
-/// instruction cannot read the guest's `.b64` register directly. The low
-/// word crosses through this register and the answer is widened back into the
-/// guest file after the instruction.
+/// instruction reads the guest's `.b64` register through a narrower one. The
+/// low word crosses through this register and the answer is widened back into
+/// the guest file after the instruction.
 pub(crate) const WORD: &str = "%word";
 
 /// How deep one instruction inside a body is indented.
@@ -131,7 +133,7 @@ pub(crate) const BODY: u32 = 1;
 /// The base every number the sink spells is spelled in.
 ///
 /// Ten, because PTX writes its immediates and its register numbers in
-/// decimal, so the sink has one radix and never takes it as an argument.
+/// decimal, so the sink has one radix and takes it as no argument.
 pub(crate) const DECIMAL_RADIX: u64 = 10;
 
 /// How many characters the widest number the sink spells takes.
@@ -174,7 +176,7 @@ pub(crate) const POINTER: &str = "%sp";
 
 /// The plugins this machine's emission stands on.
 ///
-/// Two, and each is a hole in what the emitted PTX can say about itself.
+/// Two, and each is a hole in what the emitted PTX says about itself.
 ///
 /// **Bounds**, because nothing here checks an access. Every access this
 /// machine writes is `%addr = %base + guest` followed by an `ld.global` or an
@@ -182,15 +184,15 @@ pub(crate) const POINTER: &str = "%sp";
 /// launch handed in reads whatever else that context has mapped. The one
 /// bound the format carries in an instruction is the guarded family, and
 /// the corresponding typed emit stops at it, because no PTX instruction checks
-/// a limit while it addresses. So there is no place in the emission where a
-/// bound could be spelled, and the check has to be established above it.
+/// a limit while it addresses. So the emission holds no place for a bound,
+/// and the check has to be established above it.
 ///
-/// **Loops**, because a launch cannot be taken back. A kernel that is running
-/// cannot be interrupted from the host, [`crate::machine::GpuMachine`] stops at
-/// every host call for that reason, and no directive can end a launch early
-/// on somebody else's decision. A record that does not end holds the device
-/// until the driver resets it, which is the whole context and not this
-/// record. The same reasoning kernel eBPF's verifier applies, applied here,
+/// **Loops**, because a launch runs to its end once started. A running kernel
+/// keeps running whatever the host does, [`crate::machine::GpuMachine`] stops
+/// at every host call for that reason, and no directive ends a launch early on
+/// somebody else's decision. A record that runs forever holds the device
+/// until the driver resets it, which is the whole context rather than this
+/// record. The same reasoning the kernel's eBPF loader applies, applied here,
 /// which is why it names the same plugin.
 pub const REQUIRES: &[::polyasm_format::plugin::Role] = &[
     ::polyasm_format::plugin::Role::Bounds,
@@ -208,3 +210,10 @@ pub(crate) const STATE_CELL_BYTES: u64 = 24;
 /// register's [`STATE_CELL_BYTES`] cell.
 pub(crate) const STATE_VIEWS: [(&str, &str, u64); 3] =
     [("%r", "u64", 0), ("%f", "f32", 8), ("%fd", "f64", 16)];
+
+/// The integer registers of the machine [`crate::GpuMachine`] holds by
+/// default.
+pub(crate) const OFFER_REGISTERS: usize = 32;
+
+/// The records the machine [`crate::GpuMachine`] opens by default.
+pub(crate) const OFFER_RECORDS: usize = 1024;

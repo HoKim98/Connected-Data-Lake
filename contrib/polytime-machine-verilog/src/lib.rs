@@ -1,3 +1,6 @@
+//! Verilog machine: is the target `verilog`, under the Machine impl of
+//! [`VerilogMachine`].
+//!
 //! The machine a Verilog image is.
 //!
 //! This crate is both halves of one design. It emits it (a backend walks
@@ -19,29 +22,32 @@
 //! `record` and packed `arguments` inputs while reset is asserted; argument
 //! register zero occupies the lowest `XLEN` bits.
 
+#![expect(
+    internal_features,
+    reason = "`rustc_attrs` gives the declarative macros of this crate the \
+              mixed-site hygiene that keeps the names of their items at the \
+              call site"
+)]
+#![feature(decl_macro)]
+#![feature(rustc_attrs)]
 #![no_std]
 
 extern crate alloc;
 
 mod bulk;
 mod consts;
-pub mod decode;
-pub mod emit;
+mod decode;
+mod emit;
 mod frame;
-pub mod machine;
-pub mod options;
+mod machine;
+mod options;
 mod rtl;
-pub mod select;
+mod select;
 mod sink;
 
-pub use ::polytime_core::{
-    Result,
-    environment::Environment,
-    machine::{Emitter, Machine},
-};
-
+// `wasm-direct`'s machine route lays a design over a linked container's
+// record table and steps it: it reads these here.
 pub use self::{
-    machine::{Body, Creating, VerilogMachine},
+    machine::{Creating, RecordTable, VerilogMachine},
     options::VerilogMachineOptions,
-    select::Selected,
 };

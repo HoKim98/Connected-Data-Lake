@@ -4,24 +4,26 @@
 //! polylogy-claim [--config FILE] [--class-file FILE]... --class NAME
 //!     [--count N | --count A..=B] [--numa-local] [--peer-direct]
 //!     [--on SELECTOR] [--label KEY=VALUE]... [--vfio] [--hold-ms N] [--release]
-//! polylogy-claim --return RETURN
+//!     [--output FILE] [--failure FILE]
+//! polylogy-claim --return RETURN [--output FILE] [--failure FILE]
 //! ```
 //!
-//! It opens the namespace, prints what every peer gateway serves, claims the
-//! demand, prints the ring-ordered devices, holds them, and returns them by
+//! It opens the namespace, reports what every peer gateway serves, claims the
+//! demand, reports the ring-ordered devices, holds them, and returns them by
 //! dropping the claim (or by awaiting `release` with `--release`), then
-//! prints whether the lease is still on file and the timings in
-//! milliseconds.
+//! reports whether the lease stays on file and the timings in milliseconds.
+//! The report appends to `--output` (standard output by default).
 //!
 //! `--return` releases one lease: `RETURN` is the JSON
 //! [`polylogy::namespace::Return`] a claim dropped inside a module the
 //! runtime loads hands over (the lease and its owner: this machine's ledger,
-//! a peer gateway, or a holder Pod and its ledger record). It prints the
-//! release report and exits 0, or prints the failure on standard error and
-//! exits 1.
+//! a peer gateway, or a holder Pod and its ledger record). It reports the
+//! release and exits 0, or appends the failure to `--failure` (standard
+//! error by default) and exits 1.
 
 use std::{
     fmt::Display,
+    fs::{File, OpenOptions},
     io::{self, Write},
     ops::RangeInclusive,
     process::ExitCode,
@@ -90,6 +92,14 @@ struct Arguments {
     /// claim
     #[arg(long = "return", value_name = "RETURN")]
     order: Option<String>,
+
+    /// The file the report appends to
+    #[arg(long, value_name = "FILE", default_value = "/dev/stdout")]
+    output: String,
+
+    /// The file a failure appends to
+    #[arg(long, value_name = "FILE", default_value = "/dev/stderr")]
+    failure: String,
 }
 
 /// One run: a claim, or the release `--return` names.
@@ -101,10 +111,13 @@ struct Args {
     release: bool,
     /// `--return`: the one release this run performs.
     order: Option<Return>,
+    /// `--output`: the file the report appends to.
+    output: File,
 }
 
 impl Arguments {
-    /// Reads the class files and the release, and builds the demand.
+    /// Reads the class files and the release, opens the report file, and
+    /// builds the demand.
     fn build(self) -> Result<Args, String> {
         let classes = self
             .class_files
@@ -124,6 +137,8 @@ impl Arguments {
                 })
             })
             .transpose()?;
+        let output = append(&self.output)
+            .map_err(|error| format!("{}: {error}", self.output))?;
         let mut demand = Demand::default();
         if let Some(class) = self.class {
             demand = Demand { class, ..demand }.count(1);
@@ -153,6 +168,7 @@ impl Arguments {
             hold_ms: self.hold_ms,
             release: self.release,
             order,
+            output,
         })
     }
 }
@@ -176,21 +192,28 @@ fn label(text: &str) -> Result<(String, String), String> {
         .ok_or_else(|| format!("{text}: KEY=VALUE"))
 }
 
+/// Opens `path` for appending, creating it when absent.
+fn append(path: &str) -> io::Result<File> {
+    OpenOptions::new().append(true).create(true).open(path)
+}
+
+/// The milliseconds since `since`.
 fn millis(since: Instant) -> f64 {
     since.elapsed().as_secs_f64() * 1e3
 }
 
-/// Ends the run with `message` on standard error.
-fn fail(message: impl Display) -> ExitCode {
-    writeln!(io::stderr().lock(), "{message}")
-        .expect("standard error takes the failure");
+/// Ends the run with `message` appended to the `failure` file.
+fn fail(failure: &str, message: impl Display) -> ExitCode {
+    append(failure)
+        .and_then(|mut file| writeln!(file, "{message}"))
+        .expect("the failure file takes the failure");
     ExitCode::FAILURE
 }
 
 async fn run(args: Args) -> polylogy::Result<()> {
-    let say = |line: ::core::fmt::Arguments<'_>| {
-        writeln!(io::stdout().lock(), "{line}")
-            .expect("standard output takes the report");
+    let mut output = args.output;
+    let mut say = |line: ::core::fmt::Arguments<'_>| {
+        writeln!(output, "{line}").expect("the output file takes the report");
     };
     if let Some(order) = args.order {
         let report = order.run().await?;
@@ -258,20 +281,22 @@ async fn run(args: Args) -> polylogy::Result<()> {
 }
 
 fn main() -> ExitCode {
-    let args = match Arguments::parse().build() {
+    let mut arguments = Arguments::parse();
+    let failure = ::core::mem::take(&mut arguments.failure);
+    let args = match arguments.build() {
         Ok(args) => args,
-        Err(message) => return fail(message),
+        Err(message) => return fail(&failure, message),
     };
     let mut answer = None;
     if let Err(error) = wasm_direct_core::try_block_on(async {
         answer = Some(run(args).await);
         Ok(())
     }) {
-        return fail(format_args!("runtime: {error}"));
+        return fail(&failure, format_args!("runtime: {error}"));
     }
     match answer {
         Some(Ok(())) => ExitCode::SUCCESS,
-        Some(Err(failure)) => fail(failure),
+        Some(Err(fault)) => fail(&failure, fault),
         None => ExitCode::FAILURE,
     }
 }

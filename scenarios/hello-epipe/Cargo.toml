@@ -22,7 +22,7 @@ crate-type = ["cdylib", "rlib"]
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
 [features]
-default = ["std"]
+default = ["unwind"]
 std = [
     "serde/std",
     "wasm-direct-core/std",
@@ -32,18 +32,19 @@ debug-counter = [
     "wasm-direct-core/debug-counter",
     "wasm-direct-scenario-log-filter-pipe/debug-counter",
 ]
-tracing = [
-    "wasm-direct-core/tracing",
-    "wasm-direct-scenario-log-filter-pipe/tracing",
-]
-tracing-debug = ["wasm-direct-core/tracing-debug"]
 unwind = ["wasm-direct-core/unwind"]
 
 [dependencies]
 wasm-direct-core = { workspace = true, features = [
     "builtins-epipe",
-    "epipe-full",
+    "epipe-fdsink",
+    "epipe-fdsrc",
+    "epipe-filesink",
+    "epipe-filesrc",
+    "epipe-grep",
+    "epipe-interpolate",
     "epipe-parser",
+    "epipe-sha256sum",
     "macros",
 ] }
 

@@ -297,7 +297,9 @@ impl<'a, E: Encoding> Weights<'a, E> {
         if let Some(code) = self.code()
             && start % self.elements == ZERO
         {
-            return super::kernel::convert_into(self.bytes, code, start, output);
+            return super::kernel::convert_into(
+                self.bytes, code, start, output,
+            );
         }
         let mut index = start;
         let mut written = ZERO;

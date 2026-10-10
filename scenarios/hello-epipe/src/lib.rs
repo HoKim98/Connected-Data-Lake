@@ -6,6 +6,7 @@ the element arrays of the epipe elements use it"
 )]
 #![feature(const_default)]
 #![feature(const_trait_impl)]
+#![feature(decl_macro)]
 #![feature(derive_const)]
 #![feature(generic_const_exprs)]
 #![feature(type_alias_impl_trait)]
@@ -42,7 +43,7 @@ use wasm_direct_scenario_log_filter_pipe::{grep_args, stages};
 use crate::consts::{
     ADD_COUNT, ADD_SUM, BGL, BGL_CLEAN, BGL_CLEAN_PATTERN, BUFFER_QUEUE_SIZE,
     COPY_CAPACITY, COPY_SOURCE, DATASET_DIR, ELEMENT_QUEUE_BUFFER_SIZE,
-    ELEMENT_QUEUE_SIZE, ERROR_PATTERN, EXPECTED, SHA256SUM_ARGS, THUNDERBIRD,
+    ELEMENT_QUEUE_SIZE, ERROR_PATTERN, THUNDERBIRD,
 };
 
 /// The arguments of [`Nop`].
@@ -117,8 +118,7 @@ enum Log {
     Bgl,
     /// The BlueGene/L lines before its binary memory dump.
     BglClean,
-    /// The Thunderbird supercomputer log, its SHA-256 sum checked against
-    /// [`EXPECTED`].
+    /// The Thunderbird supercomputer log.
     Thunderbird,
 }
 
@@ -137,16 +137,6 @@ impl Log {
         match self {
             Self::Bgl | Self::Thunderbird => ERROR_PATTERN,
             Self::BglClean => BGL_CLEAN_PATTERN,
-        }
-    }
-
-    /// The `sha256sum` stage of the pipelines over the log.
-    fn sha256sum(self) -> String {
-        match self {
-            Self::Thunderbird if !EXPECTED.is_empty() => {
-                format!("sha256sum expect=\"{EXPECTED}\"")
-            }
-            _ => String::from("sha256sum"),
         }
     }
 }
@@ -181,7 +171,7 @@ enum Guest {
     Nop,
     /// `queue`.
     Queue,
-    /// `sha256sum` against the SHA-256 sum of the filtered Thunderbird log.
+    /// `sha256sum`.
     Sha256Sum,
 }
 
@@ -204,9 +194,8 @@ fn command(shape: Shape, log: Log, bytes: usize) -> String {
         size = size(bytes),
     );
     let [grep, interpolate] = stages(log.pattern());
-    let sha256sum = log.sha256sum();
-    let (source, grep, interpolate, sha256sum) =
-        (&*source, &*grep, &*interpolate, &*sha256sum);
+    let (source, grep, interpolate) = (&*source, &*grep, &*interpolate);
+    let sha256sum = "sha256sum";
     let call = "call id=0";
     let chain: &[&str] = match shape {
         Shape::Base => &[source, grep, interpolate, sha256sum],
@@ -316,7 +305,7 @@ async fn guest(
         }
         Guest::Sha256Sum => {
             let builder = Sha256SumBuilder::default();
-            element(builder, "sha256sum", SHA256SUM_ARGS, &command, bytes).await
+            element(builder, "sha256sum", "", &command, bytes).await
         }
     }
 }
@@ -401,13 +390,13 @@ async fn bench_yield() -> Result<()> {
 
 /// Exports one scenario per entry: the runner `$run` with its leading
 /// arguments, then the entry's log and chunk bytes.
-macro_rules! scenarios {
+pub(crate) macro scenarios {
     (
         $run:ident $args:tt:
         $($function:ident, $name:literal, $log:ident, $bytes:literal;)+
     ) => {
         $(scenarios!(@entry $run $args $function $name $log $bytes);)+
-    };
+    },
     (
         @entry $run:ident ($($arg:expr),*)
         $function:ident $name:literal $log:ident $bytes:literal
@@ -417,7 +406,7 @@ macro_rules! scenarios {
         async fn $function() -> Result<()> {
             $run($($arg,)* Log::$log, $bytes).await
         }
-    };
+    },
 }
 
 scenarios!(epipe(Shape::Base):

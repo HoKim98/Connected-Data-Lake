@@ -7,7 +7,7 @@ use ::wasm_direct_core::error::error;
 /// One selected opcode and its named register operands.
 ///
 /// Empty slots carry no register. The default value is an unwritten selection
-/// buffer cell, and cannot be lowered as an instruction.
+/// buffer cell, and lowering it as an instruction ends with an error.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub struct Selected {
     pub(crate) opcode: Option<Opcode>,

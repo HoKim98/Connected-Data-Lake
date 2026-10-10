@@ -8,18 +8,25 @@
 //!
 //! Every artifact this runner writes lands under `--work-dir`, outside the
 //! source tree, including the kbuild `Makefile` and the module sources kbuild
-//! compiles. The example carries no shell and no makefile of its own.
+//! compiles.
 //!
-//! The commands are `toolchain`, `shim`, `module`, `build`, `vm` and
-//! `experiment`. `build` runs the first three, which is what the default run
-//! does. `vm` boots a QEMU guest and loads the module there, because a
-//! module load on the build host collides with whatever else that host
-//! carries. `experiment` is every measurement on the NPU node: the arm a
-//! goal names against the official arm on leased cards, answers compared bit
-//! for bit (`--goal`, `--npus`, `--available`).
+//! The commands are `toolchain`, `shim`, `module`, `build`, `vm`,
+//! `experiment`, `discover`, `inspect` and `plan`. `build` runs the first
+//! three, which is what the default run does. `vm` boots a QEMU guest and
+//! loads the module there, so a module load leaves the build host as it
+//! stands. `experiment` is every measurement on the NPU node: the arm a goal
+//! names against the official arm on leased cards, answers compared bit for
+//! bit (`--goal`, `--npus`, `--available`). `discover` lists the functions
+//! of an accelerator class as polylogy surveys them, `inspect` prints an
+//! FXB's EDF records, and `plan` compiles a guest's stages through a gateway
+//! on this machine, or reads the gateway logs of goal-2 and goal-3 blocks,
+//! and reports each stage's command schedules.
 
+mod consts;
 mod experiment;
+mod inspect;
 mod kbuild;
+mod plan;
 mod shim;
 mod toolchain;
 mod vm;
@@ -32,17 +39,16 @@ use std::{
 
 use clap::{Parser, Subcommand};
 
-/// The repository this example sits in, as the build recorded it.
-const REPOSITORY: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../..");
+use self::consts::REPOSITORY;
 
-/// A refusal naming what was attempted and what answered.
+/// A fault naming what was attempted and what answered.
 #[derive(Clone, Debug)]
-pub struct Refusal {
+pub struct Fault {
     message: String,
 }
 
-impl Refusal {
-    /// Names a refusal.
+impl Fault {
+    /// Names a fault.
     pub fn new(message: impl Into<String>) -> Self {
         Self {
             message: message.into(),
@@ -50,16 +56,16 @@ impl Refusal {
     }
 }
 
-impl Display for Refusal {
+impl Display for Fault {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(&self.message)
     }
 }
 
 /// The answer shape every command carries.
-pub type Outcome<T> = Result<T, Refusal>;
+pub type Outcome<T> = Result<T, Fault>;
 
-/// The paths every command shares.
+/// The paths and settings every command shares.
 #[derive(Clone, Debug)]
 pub struct Layout {
     /// The repository root.
@@ -70,6 +76,8 @@ pub struct Layout {
     pub target: PathBuf,
     /// The kernel release the module is built against.
     pub release: String,
+    /// The parallel jobs every cargo build takes.
+    pub jobs: usize,
 }
 
 impl Layout {
@@ -93,7 +101,7 @@ impl Layout {
         self.work.join("toolchain")
     }
 
-    /// The private objtree mirror kbuild is invoked against.
+    /// The private objtree mirror kbuild runs against.
     pub fn mirror(&self) -> PathBuf {
         self.toolchain().join(format!("kbuild-{}", self.release))
     }
@@ -153,15 +161,18 @@ struct Arguments {
     /// The cargo target directory.
     ///
     /// The freestanding build takes a directory of its own beneath this one,
-    /// named after the work directory, because the fold removes that
-    /// directory before every build and two work directories must not remove
-    /// each other's.
+    /// named after the work directory, because the fold clears that
+    /// directory before every build and each work directory keeps its own.
     #[arg(
         long,
         global = true,
         default_value = "/mnt/build/polytime-npu-work/target"
     )]
     target_dir: PathBuf,
+
+    /// The parallel jobs every cargo build takes.
+    #[arg(long, global = true, default_value_t = 8)]
+    jobs: usize,
 
     /// The kernel release the module is built against.
     #[arg(long, global = true, default_value = "7.0.0-30-generic")]
@@ -179,50 +190,39 @@ struct Arguments {
     #[arg(long, global = true, default_value = "/usr/bin/busybox")]
     busybox: PathBuf,
 
-    /// The directories `timeout` and `qemu-system-x86_64` are looked up in,
-    /// colon separated, as `PATH` lists them.
-    #[arg(
-        long,
-        global = true,
-        env = "PATH",
-        default_value = "",
-        hide_env_values = true
-    )]
-    path: String,
-
-    /// The seconds a guest run is given before it is stopped.
+    /// The seconds a guest run takes before it stops.
     #[arg(long, global = true, default_value_t = 900)]
     timeout: u64,
 
     /// One command the guest runs, repeatable, in the order it is given.
     ///
-    /// Each command is written to its own file inside the guest and run by
-    /// its own shell, and its output is delimited in the console log by the
-    /// index this option's order gives it.
+    /// Each command lands in its own file inside the guest and runs in its
+    /// own shell, and the console log delimits its output by the index this
+    /// option's order gives it.
     #[arg(long = "guest-command", global = true, value_name = "COMMAND")]
     guest_commands: Vec<String>,
 
     /// One extra file or directory the initramfs carries, repeatable.
     ///
-    /// The value is `HOST` or `HOST:GUEST`. A directory is copied whole with
-    /// its symbolic links kept, and every library a copied binary names is
-    /// copied beside it with its loader.
+    /// The value is `HOST` or `HOST:GUEST`. A directory lands whole with its
+    /// symbolic links kept, and every library a copied binary names lands
+    /// beside it with its loader.
     #[arg(long = "guest-file", global = true, value_name = "HOST[:GUEST]")]
     guest_files: Vec<String>,
 
-    /// Pass an RNGD PCI function already owned by vfio-pci into the VM.
+    /// An RNGD PCI function vfio-pci owns, passed into the VM.
     ///
-    /// The runner reads host PCI identity and driver ownership, then boots a
-    /// KVM guest. It never changes the host function's driver binding.
+    /// The host function keeps its driver binding: the VM takes the function
+    /// through the binding vfio-pci already holds.
     #[arg(long = "vfio-pci", global = true, value_name = "DDDD:BB:SS.F")]
     vfio_pci: Vec<String>,
 
-    /// The seconds one guest command is given before it is killed.
+    /// The seconds one guest command takes before it is killed.
     #[arg(long, global = true, default_value_t = 120)]
     command_timeout: u64,
 
-    /// Guest RAM in MiB; large staged executables can require more than the
-    /// default derived from the initramfs size.
+    /// Guest RAM in MiB; large staged executables take more than the default
+    /// derived from the initramfs size.
     #[arg(long = "guest-memory-mib", global = true, value_name = "MIB")]
     guest_memory_mib: Option<usize>,
 
@@ -234,19 +234,22 @@ struct Arguments {
     ///
     /// The value is `NAME=VALUE`, and the parameters reach `insmod` as words
     /// after the module, in the order this option gives them. The module's
-    /// own `functions=N` is the one this driver reads: it creates N
-    /// management devices with no function behind them, which is what a guest
-    /// carrying no RNGD card has to read the management surface with.
+    /// own `functions=N` creates N management devices with an empty function
+    /// behind each, which serves the management surface to a guest that
+    /// carries zero RNGD cards.
     #[arg(long = "module-parameter", global = true, value_name = "NAME=VALUE")]
     module_parameters: Vec<String>,
 
-    /// Boots a guest that carries no module at all.
+    /// Boots a guest that carries zero modules.
     ///
-    /// The guest then loads nothing, unloads nothing and prints no module
-    /// marker, so a run of guest commands that needs no driver says nothing
-    /// about one.
+    /// The guest then loads and unloads nothing and prints zero module
+    /// markers, so a run of guest commands stands apart from any driver.
     #[arg(long, global = true)]
     no_module: bool,
+
+    /// Log level and export of every event the runner records.
+    #[command(flatten)]
+    runtime: ::wasm_direct_core::RuntimeBuilder,
 
     #[command(subcommand)]
     command: Option<Work>,
@@ -267,13 +270,25 @@ enum Work {
     Vm,
     /// One experiment on the NPU node: the goal's arm against the official
     /// arm on the same cards, answers compared bit for bit.
-    Experiment(experiment::Experiment),
+    Experiment(Box<experiment::Experiment>),
+    /// Lists the functions of an accelerator class as polylogy surveys
+    /// them on a machine.
+    Discover(experiment::Discover),
+    /// Prints the EDF records of an FXB as a tree of paths.
+    Inspect(inspect::Inspect),
+    /// Reports each stage's command schedules (clusters, steps, batches,
+    /// commands, cells, run-time fields and text bytes) from gateway logs,
+    /// or compiles a guest's stages through a gateway on this machine.
+    Plan(plan::Plan),
 }
 
 fn main() -> ExitCode {
     let arguments = Arguments::parse();
-    // The repository is canonical here, so every path a refusal names is one
-    // a reader can open rather than one that walks back out of this crate.
+    ::wasm_direct_core::edma::EDMABuilder::observe(
+        arguments.runtime.edma.openark.clone(),
+    );
+    // The repository is canonical here, so every path a fault names is one
+    // a reader opens directly.
     let repository = arguments
         .repository
         .canonicalize()
@@ -283,6 +298,7 @@ fn main() -> ExitCode {
         work: arguments.work_dir.clone(),
         target: arguments.target_dir.clone(),
         release: arguments.kernel_release.clone(),
+        jobs: arguments.jobs,
     };
     let answer = match arguments.command.clone().unwrap_or(Work::Build) {
         Work::Toolchain => toolchain::prepare(&layout).map(|_| ()),
@@ -293,11 +309,14 @@ fn main() -> ExitCode {
         Work::Experiment(experiment) => {
             experiment::experiment(&layout, &experiment)
         }
+        Work::Discover(arguments) => experiment::discover(&arguments),
+        Work::Inspect(arguments) => inspect::inspect(&arguments),
+        Work::Plan(arguments) => plan::plan(&layout, &arguments),
     };
     match answer {
         Ok(()) => ExitCode::SUCCESS,
-        Err(refusal) => {
-            eprintln!("refused: {refusal}");
+        Err(fault) => {
+            ::wasm_direct_core::tracing::error!("{fault}");
             ExitCode::FAILURE
         }
     }
@@ -311,7 +330,6 @@ fn guest(layout: &Layout, arguments: &Arguments) -> Outcome<()> {
     let request = vm::Request {
         kernel: arguments.kernel_image.clone(),
         busybox: arguments.busybox.clone(),
-        path: arguments.path.clone(),
         timeout: arguments.timeout,
         command_timeout: arguments.command_timeout,
         guest_memory_mib: arguments.guest_memory_mib,
@@ -329,14 +347,17 @@ fn build(layout: &Layout) -> Outcome<()> {
     toolchain::prepare(layout)?;
     shim::fold(layout)?;
     let object = kbuild::build(layout)?;
-    println!("module: {}", object.display());
+    ::wasm_direct_core::tracing::info!(
+        module = %object.display(),
+        "the module stands",
+    );
     Ok(())
 }
 
-/// Runs one command, printing it and its output, and answers that output.
+/// Runs one command, logging it and its output, and answers that output.
 ///
-/// A non-zero status is a refusal carrying the whole output, so no caller
-/// reads a failed step as a finished one.
+/// A non-zero status is a fault carrying the whole output, so every caller
+/// reads a failed step as a failed one.
 pub fn run(
     program: &Path,
     arguments: &[String],
@@ -348,15 +369,14 @@ pub fn run(
     if finished {
         Ok(output)
     } else {
-        Err(Refusal::new(format!("{line}\n{output}")))
+        Err(Fault::new(format!("{line}\n{output}")))
     }
 }
 
 /// Runs one command and answers whether it succeeded and what it printed.
 ///
-/// A non-zero status is data here rather than a refusal, so a caller that
-/// must keep the output of a command it expected to fail, such as a guest
-/// stopped by its own bound, still has that output to write down.
+/// A non-zero status is data here, so a caller keeps the output of a command
+/// it expects to fail, such as a guest its own bound stops.
 pub fn tolerate(
     program: &Path,
     arguments: &[String],
@@ -368,10 +388,10 @@ pub fn tolerate(
     Ok((finished, output))
 }
 
-/// Runs one command, printing it but not its output.
+/// Runs one command, logging the command line alone.
 ///
-/// A listing of many thousands of lines is read rather than shown, and a
-/// refusal still carries the whole output so a failure is never silent.
+/// A listing of many thousands of lines is read here, and a fault still
+/// carries the whole output.
 pub fn capture(
     program: &Path,
     arguments: &[String],
@@ -383,7 +403,7 @@ pub fn capture(
     if finished {
         Ok(output)
     } else {
-        Err(Refusal::new(format!("{line}\n{output}")))
+        Err(Fault::new(format!("{line}\n{output}")))
     }
 }
 
@@ -404,7 +424,7 @@ fn execute(
         line.push(' ');
         line.push_str(argument);
     }
-    println!("{line}");
+    ::wasm_direct_core::tracing::info!("{line}");
 
     let mut command = Command::new(program);
     command.args(arguments);
@@ -418,13 +438,13 @@ fn execute(
     let finished = match command.output() {
         Ok(finished) => finished,
         Err(source) => {
-            return Err(Refusal::new(format!("{line}\n{source}")));
+            return Err(Fault::new(format!("{line}\n{source}")));
         }
     };
     let mut output = String::from_utf8_lossy(&finished.stdout).into_owned();
     output.push_str(&String::from_utf8_lossy(&finished.stderr));
-    if show {
-        print!("{output}");
+    if show && !output.is_empty() {
+        ::wasm_direct_core::tracing::info!("{output}");
     }
     let line = format!("{line}\nexit {:?}", finished.status.code());
     Ok((finished.status.success(), output, line))
@@ -433,7 +453,7 @@ fn execute(
 /// Makes a directory and every parent it needs.
 pub fn make_directory(path: &Path) -> Outcome<()> {
     std::fs::create_dir_all(path)
-        .map_err(|source| Refusal::new(format!("{}: {source}", path.display())))
+        .map_err(|source| Fault::new(format!("{}: {source}", path.display())))
 }
 
 /// Writes a file, making every directory it needs.
@@ -442,7 +462,7 @@ pub fn write_file(path: &Path, contents: &str) -> Outcome<()> {
         make_directory(parent)?;
     }
     std::fs::write(path, contents)
-        .map_err(|source| Refusal::new(format!("{}: {source}", path.display())))
+        .map_err(|source| Fault::new(format!("{}: {source}", path.display())))
 }
 
 /// Copies a file, making every directory it needs.
@@ -451,10 +471,6 @@ pub fn copy_file(from: &Path, to: &Path) -> Outcome<()> {
         make_directory(parent)?;
     }
     std::fs::copy(from, to).map(|_| ()).map_err(|source| {
-        Refusal::new(format!(
-            "{} -> {}: {source}",
-            from.display(),
-            to.display()
-        ))
+        Fault::new(format!("{} -> {}: {source}", from.display(), to.display()))
     })
 }

@@ -11,7 +11,7 @@ set -x
 
 root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 
-device="0000:ca:00.0"
+device="${1:?usage: $0 <NVMe PCI address>}"
 duration="30"
 warmup="10"
 epochs="100"
@@ -133,12 +133,17 @@ function run_benchmark_nvmet() {
     local basedir="$3"
     local namespace_id='1'
 
-    ## Load `nvmet_${transport}` kernel module
+    ## Load `nvmet_${transport}` kernel module through polylogy
+    local modules=()
     if [ "${transport}" == 'rdma' ]; then
-        sudo modprobe nvme_rdma
+        modules+=('nvme_rdma')
     fi
-    sudo modprobe nvmet
-    sudo modprobe "nvmet_${transport}"
+    modules+=('nvmet' "nvmet_${transport}")
+    local module loads=()
+    for module in "${modules[@]}"; do
+        loads+=("{\"op\":\"modprobe\",\"module\":\"${module}\",\"params\":[]}")
+    done
+    "${root}/hack/nvme/control.sh" "${loads[@]}"
 
     ## Create a new NQN subsystem
     local subsys_dir="${cfs}/subsystems/${nqn}"
@@ -205,8 +210,9 @@ function run_benchmark_nvmet() {
     sudo rmdir "${port_dir}"
     sudo rmdir "${namespace_dir}"
     sudo rmdir "${subsys_dir}"
-    sudo rmmod "nvmet_${transport}"
-    sudo rmmod nvmet
+    "${root}/hack/nvme/control.sh" \
+        "{\"op\":\"rmmod\",\"module\":\"nvmet_${transport}\"}" \
+        '{"op":"rmmod","module":"nvmet"}'
 }
 
 # Runs every epoch of one benchmark, each into an output directory of its own

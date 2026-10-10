@@ -48,7 +48,7 @@ use crate::compiler::{
     isa::{MainSfrImage, TucCommand},
 };
 
-use super::rows::{Address, Cell, Dma, EMPTY_DMA, Form, Program, Unit, View};
+use super::rows::{Address, Cell, Dma, EMPTY_DMA, Form, Unit, View};
 use crate::consts::compiler::lower::rngd::reduce::{
     ADD, AND, AT_AND, AT_DIV, AT_EXP, AT_FMA, AT_FPU, AT_FXP_ADD, AT_FXP_MUL,
     AT_MUL0, AT_MUL1, AT_OR, BRANCH_COUNT16, BRANCH_GREATER, BROADCAST, CHUNK,
@@ -59,7 +59,7 @@ use crate::consts::compiler::lower::rngd::reduce::{
     READ_MUL1, READ_OR, SIGMOID, SLICE_STRIDE, SLICE_WINDOW, SQRT, SUB, SUB_OP,
     VECTOR, VECTOR_FILE,
 };
-pub use crate::consts::compiler::lower::rngd::reduce::{
+pub(crate) use crate::consts::compiler::lower::rngd::reduce::{
     PROGRAMS, SLICES, SRAM_BYTES,
 };
 
@@ -75,7 +75,7 @@ const fn file(op: u64) -> u64 {
 
 /// How a Main fetches a run.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub enum Load {
+pub(crate) enum Load {
     /// 32-byte flits of eight FP32.
     F32,
     /// 16-byte flits of eight BF16 widened to FP32.
@@ -112,7 +112,7 @@ impl Load {
 
 /// How a Main commits a flit: FP32, or rounded to BF16.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub enum Store {
+pub(crate) enum Store {
     F32,
     Bf16,
 }
@@ -136,7 +136,7 @@ impl Store {
 
 /// One Main image under construction.
 #[derive(Clone)]
-pub struct Main(MainSfrImage);
+pub(crate) struct Main(MainSfrImage);
 
 impl Main {
     /// A vector Main of `route` (10 commits to SRAM, 2 writes the
@@ -426,7 +426,7 @@ impl Main {
         self.reader(index, module, CONTIGUOUS, base, &[2, flits], &[16, 32])
     }
 
-    pub fn bytes(&self) -> Vec<u8> {
+    pub(crate) fn bytes(&self) -> Vec<u8> {
         self.0.bytes().to_vec()
     }
 }
@@ -439,14 +439,14 @@ fn split(count: u64, step: i64) -> Result<Vec<(u64, i64)>, String> {
     }
     let inner = (2..=LIMIT)
         .rev()
-        .find(|f| count % f == 0 && count / f <= LIMIT)
+        .find(|f| count.is_multiple_of(*f) && count / f <= LIMIT)
         .ok_or_else(|| format!("{count} steps exceed every two-axis split"))?;
     Ok(vec![(inner, step), (count / inner, step * inner as i64)])
 }
 
 /// What an alternating-run Main computes of its two runs.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub enum Pair {
+pub(crate) enum Pair {
     /// Clip AddF.
     Add,
     /// FMA MulF.
@@ -541,8 +541,8 @@ fn pair_piece(
     if op == Pair::Or {
         // Logic OR with the register-file chunk, one 32-byte access a flit.
         m.set_u32(0x250, 0x0020_0060)?;
-        m.set_u32(AT_OR as usize, 0x0002_0021)?;
-        m.set_u32(AT_OR as usize + 4, 0x0088_0000)?;
+        m.set_u32(AT_OR, 0x0002_0021)?;
+        m.set_u32(AT_OR + 4, 0x0088_0000)?;
         m.set_u8(0x44c, READ_OR)?;
         m.set_u8(0x44d, READ_OR)?;
         for indexer in [0x4e8_usize, 0x508] {
@@ -585,7 +585,7 @@ fn pair_piece(
 
 /// One end of a transfer.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub enum At {
+pub(crate) enum At {
     /// An operand byte or any address the entry resolves.
     Address(Address),
     /// Byte `offset` of the schedule's constant `index`.
@@ -614,19 +614,14 @@ impl At {
 /// contiguous, then loop axes (limit, source stride, destination stride)
 /// innermost first.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Transfer {
-    pub source: At,
-    pub destination: At,
-    pub fragment: u64,
-    pub axes: Vec<(u64, u64, u64)>,
+pub(crate) struct Transfer {
+    pub(crate) source: At,
+    pub(crate) destination: At,
+    pub(crate) fragment: u64,
+    pub(crate) axes: Vec<(u64, u64, u64)>,
 }
 
 impl Transfer {
-    /// Bytes the transfer moves.
-    pub fn bytes(&self) -> u64 {
-        self.fragment * self.axes.iter().map(|axis| axis.0).product::<u64>()
-    }
-
     fn dma(
         &self,
         source: Address,
@@ -663,7 +658,7 @@ impl Transfer {
 
 /// One command of a schedule.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Command {
+pub(crate) enum Command {
     /// LOADSFR of block `block` into the SFR at `target`.
     Load {
         block: usize,
@@ -694,16 +689,16 @@ pub enum Command {
 /// Sub pieces, the page table), transfers, constants of linear memory, and
 /// the commands in order.
 #[derive(Clone, Debug, Default)]
-pub struct Plan {
-    pub name: &'static str,
-    pub blocks: Vec<Vec<u8>>,
-    pub transfers: Vec<Transfer>,
-    pub constants: Vec<Vec<u8>>,
+pub(crate) struct Plan {
+    pub(crate) name: &'static str,
+    pub(crate) blocks: Vec<Vec<u8>>,
+    pub(crate) transfers: Vec<Transfer>,
+    pub(crate) constants: Vec<Vec<u8>>,
     /// Bytes of each scratch span.
-    pub scratch: Vec<u64>,
-    pub commands: Vec<Command>,
+    pub(crate) scratch: Vec<u64>,
+    pub(crate) commands: Vec<Command>,
     /// Main images the schedule runs.
-    pub mains: usize,
+    pub(crate) mains: usize,
 }
 
 impl Plan {
@@ -919,7 +914,7 @@ impl Plan {
     }
 
     /// The schedule into a stage's unit.
-    pub fn place(&self, unit: &mut Unit) -> Result<(), String> {
+    pub(crate) fn place(&self, unit: &mut Unit) -> Result<(), String> {
         let blocks: Vec<_> = self
             .blocks
             .iter()
@@ -1076,13 +1071,15 @@ enum Rowed {
     Local(u64, u64),
 }
 
-/// The slice-group sizes a row of `width` columns may take: powers of two
+/// The slice-group sizes a row of `width` columns takes: powers of two
 /// whose segments hold whole flits.
 fn groups(width: u64, pes: u8) -> impl Iterator<Item = u64> {
     let most = (SLICES * u64::from(pes.clamp(1, 4))).min(SLICES);
     (0..=most.ilog2())
         .map(|log| 1_u64 << log)
-        .filter(move |&group| width % group == 0 && (width / group) % 8 == 0)
+        .filter(move |&group| {
+            width.is_multiple_of(group) && (width / group).is_multiple_of(8)
+        })
 }
 
 /// The plan over the row blocks of `rows`: the most rows a slice `build`
@@ -1124,7 +1121,7 @@ impl Rows {
         }
         let width = x.extents[x.rank - 1];
         let count = x.extents[..x.rank - 1].iter().product::<u64>();
-        if width == 0 || count == 0 || width % group != 0 {
+        if width == 0 || count == 0 || !width.is_multiple_of(group) {
             return None;
         }
         // Outer axes of extent past one, merged where every operand continues
@@ -1193,7 +1190,7 @@ impl Rows {
     /// rows into a power of two of slices up to one PE.
     fn splits(last: u64, per: u64) -> bool {
         per > 0
-            && last % per == 0
+            && last.is_multiple_of(per)
             && (last / per).is_power_of_two()
             && last / per <= SLICES
     }
@@ -1707,12 +1704,12 @@ fn spans(
     axes: &[(u64, u64, u64)],
 ) -> Result<Vec<Transfer>, String> {
     let even = fragment_of(bytes);
-    let pieces = if bytes <= MAX_FRAGMENT || even % 8 == 0 {
+    let pieces = if bytes <= MAX_FRAGMENT || even.is_multiple_of(8) {
         vec![(0, even, bytes / even)]
     } else {
         let whole = bytes / MAX_FRAGMENT;
         let mut pieces = vec![(0, MAX_FRAGMENT, whole)];
-        if bytes % MAX_FRAGMENT != 0 {
+        if !bytes.is_multiple_of(MAX_FRAGMENT) {
             pieces.push((whole * MAX_FRAGMENT, bytes % MAX_FRAGMENT, 1));
         }
         pieces
@@ -1744,11 +1741,11 @@ fn fragment_of(bytes: u64) -> u64 {
     if bytes <= MAX_FRAGMENT {
         return bytes;
     }
-    let unit = if bytes % 4 == 0 { 4 } else { 1 };
+    let unit = if bytes.is_multiple_of(4) { 4 } else { 1 };
     (1..=MAX_FRAGMENT / unit)
         .rev()
         .map(|k| unit * k)
-        .find(|f| bytes % f == 0)
+        .find(|f| bytes.is_multiple_of(*f))
         .unwrap_or(unit)
 }
 
@@ -2427,7 +2424,7 @@ fn innermost(form: &Form, x: &View, y: &View) -> Option<(Vec<Vec<i64>>, u64)> {
         return None;
     }
     let width = x.extents[x.rank - 1];
-    if width % 8 != 0
+    if !width.is_multiple_of(8)
         || y.extents[x.rank - 1] != 1
         || x.extents[..x.rank - 1] != y.extents[..x.rank - 1]
     {
@@ -2727,13 +2724,12 @@ fn normalize(form: &Form, pes: u8) -> Result<Option<Plan>, String> {
     // A residual takes X + residual, written back into the residual first,
     // as the normalised source.
     let residual = form.operand(3);
-    if let Some(residual) = residual {
-        if residual.encoding != x.encoding
+    if let Some(residual) = residual
+        && (residual.encoding != x.encoding
             || residual.rank != x.rank
-            || residual.extents != x.extents
-        {
-            return Ok(None);
-        }
+            || residual.extents != x.extents)
+    {
+        return Ok(None);
     }
     if y.rank != x.rank || y.extents != x.extents {
         return Ok(None);
@@ -3866,7 +3862,7 @@ fn top_k(form: &Form, pes: u8) -> Result<Option<Plan>, String> {
 
 /// The schedule of one row on the vector units: `Some` for the row kinds and
 /// forms these programs' rules take.
-pub fn plan(form: &Form, pes: u8) -> Result<Option<Plan>, String> {
+pub(crate) fn plan(form: &Form, pes: u8) -> Result<Option<Plan>, String> {
     match form.row {
         Opcode::Softmax => softmax(form, pes),
         Opcode::Reduce => reduce(form, pes),
@@ -3891,21 +3887,39 @@ fn place(row: Opcode, form: &Form, unit: &mut Unit) -> Result<bool, String> {
     }
 }
 
-pub(crate) fn softmax_program(form: &Form, unit: &mut Unit) -> Result<bool, String> {
+pub(crate) fn softmax_program(
+    form: &Form,
+    unit: &mut Unit,
+) -> Result<bool, String> {
     place(Opcode::Softmax, form, unit)
 }
-pub(crate) fn reduce_program(form: &Form, unit: &mut Unit) -> Result<bool, String> {
+pub(crate) fn reduce_program(
+    form: &Form,
+    unit: &mut Unit,
+) -> Result<bool, String> {
     place(Opcode::Reduce, form, unit)
 }
-pub(crate) fn normalize_program(form: &Form, unit: &mut Unit) -> Result<bool, String> {
+pub(crate) fn normalize_program(
+    form: &Form,
+    unit: &mut Unit,
+) -> Result<bool, String> {
     place(Opcode::Normalize, form, unit)
 }
-pub(crate) fn rotate_program(form: &Form, unit: &mut Unit) -> Result<bool, String> {
+pub(crate) fn rotate_program(
+    form: &Form,
+    unit: &mut Unit,
+) -> Result<bool, String> {
     place(Opcode::Rotate, form, unit)
 }
-pub(crate) fn scan_program(form: &Form, unit: &mut Unit) -> Result<bool, String> {
+pub(crate) fn scan_program(
+    form: &Form,
+    unit: &mut Unit,
+) -> Result<bool, String> {
     place(Opcode::Scan, form, unit)
 }
-pub(crate) fn top_k_program(form: &Form, unit: &mut Unit) -> Result<bool, String> {
+pub(crate) fn top_k_program(
+    form: &Form,
+    unit: &mut Unit,
+) -> Result<bool, String> {
     place(Opcode::TopK, form, unit)
 }

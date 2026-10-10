@@ -39,7 +39,7 @@ use serde_json::{Value, json};
 /// directory.
 fn store() -> Result<Arc<dyn Store>, String> {
     FsStore::attached_or_default()
-        .map(|store| Arc::new(store) as Arc<dyn Store>)
+        .map(|store| -> Arc<dyn Store> { Arc::new(store) })
         .ok_or_else(|| {
             String::from("the compiled stages need a wasm-direct-fs root")
         })

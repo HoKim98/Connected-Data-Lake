@@ -19,12 +19,6 @@ workspace = true
 [features]
 default = []
 std = []
-tracing = ["polytime-core/tracing", "wasm-direct-core/tracing"]
-tracing-debug = [
-    "polytime-core/tracing-debug",
-    "tracing",
-    "wasm-direct-core/tracing-debug",
-]
 
 [dependencies]
 clap = { workspace = true, features = ["derive", "env", "std"] }

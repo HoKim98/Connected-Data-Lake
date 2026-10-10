@@ -21,12 +21,12 @@ workspace = true
 
 [features]
 default = []
-# `std` gates nothing of this crate's own: every module reads `core` and
+# `std` gates zero items of this crate's own: every module reads `core` and
 # `alloc` only. It is forwarded to `polyasm-format` so that a consumer turning
 # `std` on gets one `std` across the tree.
 std = ["polyasm-format/std"]
 # Brings the spans of `::wasm_direct_core::tracing` over the codec. The
-# compiler links this crate without it, since its stage0 rustc builds
+# compiler links this crate with it off, since its stage0 rustc builds
 # `polyasm-format` and this crate alone.
 tracing = ["dep:wasm-direct-core", "wasm-direct-core/tracing"]
 

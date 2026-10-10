@@ -1,5 +1,5 @@
 [package]
-name = "wasm-direct-device-test"
+name = "wasm-direct-device-bench"
 
 authors = { workspace = true }
 description = { workspace = true }
@@ -21,16 +21,15 @@ workspace = true
 [features]
 default = []
 
-# Tracing
-tracing = ["wasm-direct-core/opentelemetry-all", "wasm-direct-core/tracing"]
-
 [dependencies]
 wasm-direct-core = { workspace = true, features = [
+    "clap",
     "nvme",
+    "opentelemetry",
     "pci",
-    "standalone",
 ] }
 
+# Clap
 clap = { workspace = true, features = [
     "color",
     "derive",
@@ -42,4 +41,6 @@ clap = { workspace = true, features = [
     "unicode",
     "usage",
 ] }
+
+# Random
 rand = { workspace = true, features = ["std", "thread_rng"] }

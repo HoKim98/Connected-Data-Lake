@@ -1,25 +1,19 @@
-//! The online placement of one join over changing relations: each query runs
-//! next to its data or at a replica, and the policy decides query by query
-//! from the bytes earlier queries moved.
+//! The bytes behind every placement of one join over changing relations.
 //!
-//! [`scenario`] names the query streams: how the predicate moves and how many
-//! rows each committed delta rewrites; it builds on every lane, PolyASM
-//! included. With `std`, [`online`] serves the relations over loopback TCP
-//! through the placement-cost service and replays every stream under the
-//! fixed placements (pull, offload, sync) and the two horizons of
-//! `polylogy_graph::placement::Rent` (myopic, credit), composed as the
-//! placement of a `polytime::Runtime`. With `works`, the work this guest
-//! publishes reads its settings from standard input.
+//! Each query of a stream first commits one delta and then reads the join.
+//! [`scenario`] names the streams: how the minimum moves and how many rows
+//! each delta rewrites. [`online`] replays every stream over the engine of
+//! the placement-cost guest and answers, query by query, the bytes of the
+//! delta, of the committed snapshot and of the joined rows: the prices a
+//! placement weighs between answering at the data and refreshing a copy.
+//! With `works`, [`work`] publishes the replay as `placement/online`.
 
 #![cfg_attr(feature = "works", feature(type_alias_impl_trait))]
 #![no_std]
 
 extern crate alloc;
-#[cfg(feature = "std")]
-extern crate std;
 
 mod consts;
-#[cfg(feature = "std")]
 pub mod online;
 pub mod scenario;
 #[cfg(feature = "works")]

@@ -1,6 +1,6 @@
 /* Raw libibverbs RDMA_WRITE_WITH_IMM file transfer over RoCEv2.
- * Mirrors perftest's proven-working primitive (explicit device + GID index),
- * avoiding rdma_cm/rsocket version skew between the two nodes.
+ * Mirrors perftest's working primitive (explicit device + GID index), which
+ * keeps the two nodes clear of rdma_cm/rsocket version skew.
  * OOB QP-parameter exchange is done out of band (via files shuttled over SSH):
  * each side writes its params to <selfparams> and blocks reading <peerparams>.
  *
@@ -8,7 +8,7 @@
  *   sender:   rdma_xfer send <dev> <gididx> <bytes> <infile>   <selfparams> <peerparams>
  *
  * Params line format: "<qpn> <psn> <gid32hex> <raddr> <rkey>"
- * (sender writes raddr=0 rkey=0; only the receiver exports a writable region).
+ * (sender writes raddr=0 rkey=0; the receiver alone exports a writable region).
  *
  * gcc -O2 rdma_xfer.c -o rdma_xfer -libverbs
  */
@@ -72,7 +72,7 @@ int main(int argc, char **argv) {
     if (!devs) die("get_device_list");
     struct ibv_device *dev = NULL;
     for (int i = 0; devs[i]; i++) if (!strcmp(ibv_get_device_name(devs[i]), devname)) { dev = devs[i]; break; }
-    if (!dev) die("device not found");
+    if (!dev) die("device absent");
     struct ibv_context *ctx = ibv_open_device(dev);
     if (!ctx) die("open_device");
     struct ibv_pd *pd = ibv_alloc_pd(ctx);

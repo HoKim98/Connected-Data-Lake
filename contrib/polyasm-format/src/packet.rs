@@ -25,7 +25,7 @@
 //! source instruction. The PolyASM row itself reads its explicit context and
 //! offset and writes `answer` alone. A load whose answer stays unused still
 //! has its program-termination effect, so linear-memory purity leaves it in
-//! place and in order. A frontend preserves the source verifier's clobbers in
+//! place and in order. A frontend preserves the source checker's clobbers in
 //! its source-register state; a machine preserves PolyASM values when its
 //! native skb instruction destroys physical registers. Original `(src + imm)`
 //! arithmetic and Linux negative-offset base selection are lowered before the
@@ -46,15 +46,15 @@
 //! whole-invocation zero-termination semantics.
 //!
 //! A true answer establishes `[start, start + length)` as readable using those
-//! exact pointer values; a false answer grants no range. Both answers continue
-//! the guest. Ordinary conditional rows select the user's success or failure
-//! action afterwards. A machine retains both the exact 0/1 answer and its
-//! path-sensitive guarantee through moves, spills and calls. Reloading
-//! DataStart after the check drops a Linux verifier's knowledge, and so does
-//! replacing the predicate with an end-minus-start scalar length comparison.
-//! This effect keeps the row apart from ordinary pure integer comparisons,
-//! even when its answer stays unused. Loading bytes on the false path or
-//! speculating them across the predicate is invalid.
+//! exact pointer values; a false answer grants an empty range. Both answers
+//! continue the guest. Ordinary conditional rows select the user's success or
+//! failure action afterwards. A machine retains both the exact 0/1 answer and
+//! its path-sensitive guarantee through moves, spills and calls. Reloading
+//! DataStart after the check drops the Linux kernel's range knowledge, and so
+//! does replacing the predicate with an end-minus-start scalar length
+//! comparison. This effect keeps the row apart from ordinary pure integer
+//! comparisons, even when its answer stays unused. Loading bytes on the false
+//! path or speculating them across the predicate is invalid.
 
 pub use crate::consts::packet::{SYMBOL_PREFIX, SYMBOLS};
 use crate::{
@@ -101,7 +101,7 @@ pub enum Control {
     /// A valid packet context yields a boundary and execution continues.
     Continue,
     /// Continue with an exact boolean tied to the unchanged boundary pair.
-    ContinueWithRangeProof,
+    ContinueWithRangeFact,
     /// An invalid read range ends the current guest program with result zero.
     ExitProgramZeroOnInvalidRange,
 }
@@ -124,7 +124,7 @@ pub enum Action {
     DataStart,
     /// Return the exclusive end of the current contiguous readable window.
     DataEnd,
-    /// Test an unsigned constant prefix of the same contiguous data window.
+    /// Check an unsigned constant prefix of the same contiguous data window.
     DataRange,
 }
 
@@ -141,7 +141,7 @@ pub struct Effects {
     pub writes: Field,
 }
 
-/// Answers packet effects without classifying packet storage as linear memory.
+/// Answers packet effects and keeps packet storage apart from linear memory.
 #[inline]
 #[must_use]
 pub const fn effects(opcode: Opcode) -> Option<Effects> {
@@ -212,7 +212,7 @@ pub const fn effects(opcode: Opcode) -> Option<Effects> {
     let control = match action {
         Action::Read(_) => Control::ExitProgramZeroOnInvalidRange,
         Action::DataStart | Action::DataEnd => Control::Continue,
-        Action::DataRange => Control::ContinueWithRangeProof,
+        Action::DataRange => Control::ContinueWithRangeFact,
     };
     Some(Effects {
         action,

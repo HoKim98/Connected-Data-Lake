@@ -1,3 +1,6 @@
+//! DPU machine: is the target `dpu`, under the Machine impl of
+//! [`DpuMachine`].
+//!
 //! The machine a data-path unit is.
 //!
 //! A [`Machine`] is where a directive stops being a decision and becomes an
@@ -9,13 +12,13 @@
 //!
 //! # It is one target among several
 //!
-//! A record is placed on a machine, not a program. What this machine needs at
-//! the seam is unlike anything the others need, and it needs stating
+//! A record is placed on a machine, rather than a program. What this machine
+//! needs at the seam is unlike anything the others need, and it needs stating
 //! rather than inventing:
 //!
 //! * A body here is **triggered**. Something has to arrange that a descriptor
 //!   arriving on a queue runs this record, and that arrangement is made by
-//!   whatever loads the image, not by a directive.
+//!   whatever loads the image, rather than by a directive.
 //! * A body here reads host memory through a window the driver **registered**
 //!   for the bus. A caller crossing into this machine has to hand it the base
 //!   of that window, in the register this convention reserves, and an address
@@ -47,30 +50,36 @@
 //!
 //! Errors are `wasm_direct_core`'s, raised through its `error!` and `bail!`.
 //! Every span goes through [`::wasm_direct_core::tracing`], which the
-//! `tracing` feature switches on.
+//! `tracing` feature of `wasm-direct-core` switches on.
 
+#![expect(
+    internal_features,
+    reason = "`rustc_attrs` gives the declarative macros of this crate the \
+              mixed-site hygiene that keeps the names of their items at the \
+              call site"
+)]
 #![feature(const_trait_impl)]
+#![feature(decl_macro)]
 #![feature(macro_attr)]
+#![feature(rustc_attrs)]
 #![no_std]
 
 extern crate std;
 
-pub mod consts;
-pub mod emit;
-pub mod float;
-pub mod machine;
-pub mod options;
-pub mod select;
-pub mod sink;
-pub mod vector;
+mod consts;
+mod emit;
+mod float;
+mod machine;
+mod options;
+mod select;
+mod sink;
+mod vector;
 
-pub use ::polytime_core::{
-    Result,
-    capability::Capabilities,
-    environment::Environment,
-    machine::{Emitter, Machine},
-};
-
+// `wasm-direct`'s machine route allocates registers against the DPU's own
+// register map, and `examples/tensor` offers this machine to a placement:
+// both read these here.
 pub use self::{
-    machine::DpuMachine, options::DpuMachineOptions, select::Selected,
+    consts::{ALLOCATED_REGISTERS, ARGUMENT_REGISTERS, KERNEL_CALLS},
+    machine::DpuMachine,
+    options::DpuMachineOptions,
 };

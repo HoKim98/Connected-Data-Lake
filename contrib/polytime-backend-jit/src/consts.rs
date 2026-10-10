@@ -1,8 +1,7 @@
 //! Every constant this crate defines.
 //!
 //! Isolated here so that a value has one declaration and one place to read why
-//! it holds. Each is re-exported from the module that owns its subject, so no
-//! public path changes by living here.
+//! it holds. The module that owns a subject reads its constants from here.
 
 /// The constant a materialised immediate is written under.
 ///
@@ -214,6 +213,28 @@ pub(crate) mod schema {
         enters_a_record: false,
         constant: Constant::Immediate,
     };
+}
+
+#[cfg(all(feature = "std", target_arch = "x86_64", target_os = "linux"))]
+pub(crate) mod target {
+    /// Bytes one global offset table slot holds: one 64-bit word, an address
+    /// or an offset from the thread pointer.
+    pub(crate) const GOT_BYTES: usize = 8;
+
+    /// Bytes one page of this process holds, the unit a protection changes
+    /// over.
+    pub(crate) const PAGE_BYTES: usize = 4096;
+
+    /// Bytes one stub takes: the jump, the address it jumps through, and the
+    /// filling up to the next fetch boundary.
+    pub(crate) const STUB_BYTES: usize = 16;
+
+    /// `jmp qword ptr [rip + 0]`: the jump through the address the eight
+    /// bytes after it hold.
+    pub(crate) const STUB_JUMP: [u8; 6] = [0xff, 0x25, 0, 0, 0, 0];
+
+    /// `int3`, which fills a stub past its address.
+    pub(crate) const STUB_PADDING: u8 = 0xcc;
 }
 
 pub(crate) mod walk {

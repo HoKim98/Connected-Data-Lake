@@ -35,21 +35,21 @@ use std::{
     },
 };
 
+use polylogy_graph::{
+    model::{from_f64, to_f64},
+    placement::{Choice, DeviceCall, Pending, PerCall, Reuse},
+};
 use polytime_machine_npu::{
     compiler::{
         linear::{self as program, LinearProgram, LinearReference, word},
         native_scan::q6,
     },
-    runtime::{
-        efficiency::OffloadRoute, linear::LinearResident,
-        write_watch::WriteWatch,
-    },
+    runtime::{efficiency, linear::LinearResident, write_watch::WriteWatch},
 };
+use std::time::Duration;
+use wasm_direct_core::primitive::{Primitive, U64Primitive};
 
-use super::{
-    native::Standby,
-    placement::{Choice, DeviceCall, Pending, Placement, Reuse},
-};
+use super::native::Standby;
 use crate::consts::offload::linear::{
     ARGUMENTS, CPU_ONLY, DEPLOYING, FAULT_PROBE_PAGES, GRANULE, GUEST_BLOCK,
     GUEST_MASK, LOCAL_BYTES, LOCAL_GAP, OBJECT_LIMIT, PAGE, PAGEMAP_BATCH,
@@ -102,12 +102,13 @@ pub(crate) trait LinearDevice: Send {
     fn download(&mut self, offset: u64, out: &mut [u8]) -> Result<(), String>;
     /// Zeros over `[offset, offset + bytes)`.
     fn zero(&mut self, offset: u64, bytes: u64) -> Result<(), String> {
-        let zeros = vec![0_u8; (32 << 20).min(bytes as usize)];
+        let zeros = vec![0_u8; (32 << 20).min(bytes.to_usize_or_max())];
         let mut done = 0;
         while done < bytes {
-            let amount = (bytes - done).min(zeros.len() as u64) as usize;
+            let amount =
+                (bytes - done).min(zeros.len().to_u64()).to_usize_or_max();
             self.upload(offset + done, &zeros[..amount])?;
-            done += amount as u64;
+            done += amount.to_u64();
         }
         Ok(())
     }
@@ -121,7 +122,7 @@ pub(crate) trait LinearDevice: Send {
     ) -> Result<(), String> {
         for &(host, offset, bytes) in runs {
             self.upload(offset, unsafe {
-                core::slice::from_raw_parts(host, bytes as usize)
+                core::slice::from_raw_parts(host, bytes.to_usize_or_max())
             })?;
         }
         Ok(())
@@ -136,7 +137,7 @@ pub(crate) trait LinearDevice: Send {
     ) -> Result<(), String> {
         for &(host, offset, bytes) in runs {
             self.download(offset, unsafe {
-                core::slice::from_raw_parts_mut(host, bytes as usize)
+                core::slice::from_raw_parts_mut(host, bytes.to_usize_or_max())
             })?;
         }
         Ok(())
@@ -216,9 +217,12 @@ impl LinearDevice for LinearResident {
 /// Opens the RNGD PE for a region of `bytes`.
 fn open_device(bytes: u64) -> Result<Box<dyn LinearDevice>, String> {
     LinearResident::open(bytes, 60_000)
-        .map(|resident| Box::new(resident) as Box<dyn LinearDevice>)
+        .map(|resident| -> Box<dyn LinearDevice> { Box::new(resident) })
         .map_err(|error| format!("RNGD device: {error}"))
 }
+
+/// One launch: the status, R0 and the written granules, or the PE fault.
+type Launched = Result<(u64, u64, Vec<u32>), String>;
 
 /// The compiled program on its device.
 struct Loaded {
@@ -251,7 +255,7 @@ impl Loaded {
         };
         words[word::UPLOADS] = alias + layout.uploads;
         words[word::STACK_POINTER] = stack;
-        words[word::ARGC] = arguments.len() as u64;
+        words[word::ARGC] = arguments.len().to_u64();
         words.extend_from_slice(arguments);
         words
     }
@@ -263,12 +267,12 @@ impl Loaded {
         words: &mut [u64],
         discards: &[(u64, u64)],
         capacity: u64,
-    ) -> Result<Result<(u64, u64, Vec<u32>), String>, String> {
+    ) -> Result<Launched, String> {
         let (alias, layout) = (self.device.alias(), self.layout);
         if self.device.cached() && !discards.is_empty() {
             let mut ranges = discards.to_vec();
             ranges.sort_unstable();
-            let coarse = ranges.len() as u64 > UPLOAD_ENTRIES;
+            let coarse = ranges.len().to_u64() > UPLOAD_ENTRIES;
             let mut merged: Vec<(u64, u64)> = Vec::new();
             for (start, bytes) in ranges {
                 let (start, end) = if coarse {
@@ -284,7 +288,7 @@ impl Loaded {
                     _ => merged.push((start, end)),
                 }
             }
-            if merged.len() as u64 > UPLOAD_ENTRIES {
+            if merged.len().to_u64() > UPLOAD_ENTRIES {
                 return Err(format!(
                     "{} upload ranges exceed the list",
                     merged.len()
@@ -297,7 +301,7 @@ impl Loaded {
                 .collect::<Vec<_>>();
             self.device.upload(layout.uploads, &list)?;
             words[word::FLAGS] |= program::FLAG_DISCARD_UPLOADS;
-            words[word::UPLOAD_COUNT] = merged.len() as u64;
+            words[word::UPLOAD_COUNT] = merged.len().to_u64();
         }
         if let Err(error) = self.device.launch(words) {
             return Ok(Err(error));
@@ -310,13 +314,13 @@ impl Loaded {
             )
         };
         let (status, answer, count) = (field(0), field(1), field(3));
-        let mut list = vec![0_u8; count as usize * 4];
+        let mut list = vec![0_u8; count.to_usize_or_max() * 4];
         self.device.download(layout.list, &mut list)?;
         let granules = list
-            .chunks_exact(4)
-            .map(|bytes| {
-                u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])
-            })
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|bytes| u32::from_le_bytes(*bytes))
             .filter(|&granule| u64::from(granule) * GRANULE < capacity)
             .collect::<Vec<_>>();
         Ok(Ok((status, answer, granules)))
@@ -328,10 +332,11 @@ impl Loaded {
         granules: &[u32],
         capacity: u64,
     ) -> Result<Vec<u8>, String> {
-        let mut bytes = vec![0_u8; granules.len() * GRANULE as usize];
+        let granule = GRANULE.to_usize_or_max();
+        let mut bytes = vec![0_u8; granules.len() * granule];
         let transfers = granules
             .iter()
-            .zip(bytes.chunks_mut(GRANULE as usize))
+            .zip(bytes.chunks_mut(granule))
             .map(|(&granule, out)| {
                 let start = u64::from(granule) * GRANULE;
                 (
@@ -370,7 +375,7 @@ struct State {
     base: u64,
     bytes: u64,
     watch: Option<WriteWatch>,
-    /// Granules the device block may hold nonzero bytes of.
+    /// Granules the device block holds nonzero bytes of, at most.
     touched: BTreeSet<u32>,
     admitted: BTreeMap<u32, Admission>,
     /// The interpreter the admissions hold device runs to.
@@ -426,7 +431,7 @@ pub(crate) struct LinearExecution {
     started: AtomicU64,
     /// The host kernels that agree with the callees.
     standby: Arc<Standby>,
-    placement: Mutex<Placement>,
+    placement: Mutex<PerCall>,
 }
 
 struct LinearContext {
@@ -436,6 +441,11 @@ struct LinearContext {
 
 /// The linear callees of one image: bindings and the execution behind them.
 pub(crate) struct LinearModule {
+    #[expect(
+        clippy::vec_box,
+        reason = "each context's address reaches the emitted image, so it \
+                  stays where it is allocated"
+    )]
     _contexts: Vec<Box<LinearContext>>,
     bindings: Vec<OffloadBinding>,
     execution: Arc<LinearExecution>,
@@ -447,7 +457,7 @@ static REGISTERED: Mutex<Vec<Weak<LinearExecution>>> = Mutex::new(Vec::new());
 /// holds each call until the deployment serves.
 pub(crate) fn open(
     poly: &[u8],
-    image: &polytime::RuntimeImage,
+    image: &polytime::core::ir::Image,
     callees: &[polytime_machine_npu::compiler::trace::Candidate],
     wait: bool,
 ) -> Result<LinearModule, String> {
@@ -488,7 +498,7 @@ pub(crate) fn open(
                 .map(|callee| (callee.record, callee.entry.clone()))
                 .collect::<Vec<_>>(),
         ),
-        placement: Mutex::new(Placement::new()),
+        placement: Mutex::new(PerCall::new()),
     });
     if let Ok(mut registered) = REGISTERED.lock() {
         registered.retain(|held| held.strong_count() > 0);
@@ -506,8 +516,10 @@ pub(crate) fn open(
                 caller_record: site.caller_record,
                 call_pc: site.call_pc,
                 callee_record: site.callee_record,
-                entry: linear_call as *const () as usize as u64,
-                context: (&*context as *const LinearContext) as usize as u64,
+                entry: self::entry_word(),
+                context: core::ptr::from_ref::<LinearContext>(&context)
+                    .expose_provenance()
+                    .to_u64(),
                 host_access_entry: 0,
                 host_access_pages: 0,
                 host_access_base: 0,
@@ -546,7 +558,7 @@ pub(crate) fn note_host_call(
         return;
     };
     for execution in registered.iter().filter_map(Weak::upgrade) {
-        if execution.base.load(Ordering::Acquire) != memory as u64 {
+        if execution.base.load(Ordering::Acquire) != memory.addr().to_u64() {
             continue;
         }
         let Some(ranges) = super::host_call_ranges(id, args) else {
@@ -561,7 +573,8 @@ pub(crate) fn note_host_call(
         for (offset, bytes) in
             ranges.into_iter().filter(|&(_, bytes)| bytes != 0)
         {
-            let start = (memory as u64).wrapping_add(offset);
+            let start =
+                memory.expose_provenance().to_u64().wrapping_add(offset);
             super::merge_range(
                 &mut held,
                 (
@@ -672,7 +685,7 @@ fn end_objects(state: &mut State) {
 /// Host seconds of one write fault on a write-protected page, the mean over
 /// a scratch mapping of present anonymous pages.
 fn fault_seconds() -> Option<f64> {
-    let bytes = (FAULT_PROBE_PAGES * PAGE) as usize;
+    let bytes = (FAULT_PROBE_PAGES * PAGE).to_usize_or_max();
     let map = unsafe {
         libc::mmap(
             core::ptr::null_mut(),
@@ -686,12 +699,12 @@ fn fault_seconds() -> Option<f64> {
     if map == libc::MAP_FAILED {
         return None;
     }
-    let start = map as u64;
+    let start = map.expose_provenance().to_u64();
     let touch = |value: u8| {
         for page in 0..FAULT_PROBE_PAGES {
             unsafe {
                 core::ptr::write_volatile(
-                    (start + page * PAGE) as *mut u8,
+                    host_at_mut(start + page * PAGE),
                     value,
                 )
             };
@@ -707,7 +720,7 @@ fn fault_seconds() -> Option<f64> {
             .ok()?;
         let began = std::time::Instant::now();
         touch(2);
-        Some(began.elapsed().as_secs_f64() / FAULT_PROBE_PAGES as f64)
+        Some(began.elapsed().as_secs_f64() / to_f64(FAULT_PROBE_PAGES))
     });
     unsafe { libc::munmap(map, bytes) };
     measured
@@ -720,24 +733,21 @@ fn present_runs(base: u64, bytes: u64) -> Result<Vec<(u64, u64)>, String> {
     let pagemap = std::fs::File::open("/proc/self/pagemap")
         .map_err(|error| format!("pagemap: {error}"))?;
     let pages = bytes.div_ceil(PAGE);
-    let mut entries = vec![0_u8; 8 * PAGEMAP_BATCH as usize];
+    let mut entries = vec![0_u8; 8 * PAGEMAP_BATCH.to_usize_or_max()];
     let mut runs: Vec<(u64, u64)> = Vec::new();
     let mut page = 0;
     while page < pages {
         let count = (pages - page).min(PAGEMAP_BATCH);
-        let read = &mut entries[..count as usize * 8];
+        let read = &mut entries[..count.to_usize_or_max() * 8];
         pagemap
             .read_exact_at(read, (base / PAGE + page) * 8)
             .map_err(|error| format!("pagemap: {error}"))?;
-        for (index, entry) in read.chunks_exact(8).enumerate() {
-            let value = u64::from_le_bytes([
-                entry[0], entry[1], entry[2], entry[3], entry[4], entry[5],
-                entry[6], entry[7],
-            ]);
+        for (index, entry) in read.as_chunks::<8>().0.iter().enumerate() {
+            let value = u64::from_le_bytes(*entry);
             if value >> 62 == 0 {
                 continue;
             }
-            let start = base + (page + index as u64) * PAGE;
+            let start = base + (page + index.to_u64()) * PAGE;
             match runs.last_mut() {
                 Some(last) if last.1 == start => last.1 = start + PAGE,
                 _ => runs.push((start, start + PAGE)),
@@ -750,7 +760,8 @@ fn present_runs(base: u64, bytes: u64) -> Result<Vec<(u64, u64)>, String> {
 
 /// Granule indices `[first, last]` of the guest offsets `[start, end)`.
 fn granules(start: u64, end: u64) -> core::ops::RangeInclusive<u32> {
-    (start / GRANULE) as u32..=((end.max(start + 1) - 1) / GRANULE) as u32
+    let granule = |at: u64| u32::try_from(at / GRANULE).unwrap_or(u32::MAX);
+    granule(start)..=granule(end.max(start + 1) - 1)
 }
 
 /// `[start, end)` minus `[cut_start, cut_end)`: up to two pieces.
@@ -865,7 +876,7 @@ impl LinearExecution {
             ));
         }
         let reference = LinearReference::new(&self.poly, self.heap_end)?;
-        let layout = Layout::new(program.text.len() as u64);
+        let layout = Layout::new(program.text.len().to_u64());
         let opened = std::time::Instant::now();
         let mut device = open_device(layout.total)?;
         if device.cached() {
@@ -874,7 +885,7 @@ impl LinearExecution {
         device.upload(layout.text, &program.text)?;
         device.upload(
             layout.log,
-            &vec![0xff; program::PAGE_LOG_BYTES as usize],
+            &vec![0xff; program::PAGE_LOG_BYTES.to_usize_or_max()],
         )?;
         device.load_launcher(&program::launcher(
             &polytime_machine_npu::compiler::target::firmware()?,
@@ -887,7 +898,7 @@ impl LinearExecution {
             opened.elapsed().as_secs_f64()
         );
         if let Some(vertex) = device.vertex() {
-            match OffloadRoute::open(&vertex) {
+            match efficiency::open(&vertex) {
                 Ok(route) => {
                     if let Ok(mut placement) = self.placement.lock() {
                         placement.attach(route);
@@ -1001,9 +1012,7 @@ impl LinearExecution {
         let loaded = state.loaded.as_mut().ok_or("linear program")?;
         let transfers = runs
             .iter()
-            .map(|&(start, end)| {
-                ((memory + start) as *const u8, start, end - start)
-            })
+            .map(|&(start, end)| (host_at(memory + start), start, end - start))
             .collect::<Vec<_>>();
         unsafe { loaded.device.upload_runs(&transfers) }?;
         for &(start, end) in &runs {
@@ -1027,9 +1036,8 @@ impl LinearExecution {
             .filter_map(|&granule| {
                 let start = u64::from(granule) * GRANULE;
                 let end = (start + GRANULE).min(capacity);
-                (start < end).then(|| {
-                    ((memory + start) as *const u8, start, end - start)
-                })
+                (start < end)
+                    .then(|| (host_at(memory + start), start, end - start))
             })
             .collect::<Vec<_>>();
         unsafe { loaded.device.upload_runs(&transfers) }?;
@@ -1052,7 +1060,7 @@ impl LinearExecution {
         let called = std::time::Instant::now();
         let mut guard = self.state.lock().map_err(|_| "linear state lock")?;
         let state = &mut *guard;
-        let memory = memory as u64;
+        let memory = memory.expose_provenance().to_u64();
         let admission = state.admitted.get(&callee).copied();
         if admission == Some(Admission::Kept) {
             return Ok(None);
@@ -1096,7 +1104,7 @@ impl LinearExecution {
             let loaded = state.loaded.as_mut().ok_or("linear program")?;
             unsafe {
                 loaded.device.upload_runs(&[(
-                    (memory + frames.0) as *const u8,
+                    host_at(memory + frames.0),
                     frames.0,
                     frames.1 - frames.0,
                 )])
@@ -1104,7 +1112,7 @@ impl LinearExecution {
             state.touched.extend(granules(frames.0, frames.1));
             uploaded.push(frames);
         }
-        // Host operations in flight may write their pages while the device
+        // Host operations in flight write their pages while the device
         // runs: keep what they held at launch.
         let snapshot = self
             .host_ranges
@@ -1120,8 +1128,8 @@ impl LinearExecution {
                                 start - memory,
                                 unsafe {
                                     core::slice::from_raw_parts(
-                                        (start) as *const u8,
-                                        (end - start) as usize,
+                                        host_at(start),
+                                        (end - start).to_usize_or_max(),
                                     )
                                 }
                                 .to_vec(),
@@ -1166,7 +1174,8 @@ impl LinearExecution {
                 return Ok(None);
             }
         };
-        state.counters.device_nanos += started.elapsed().as_nanos() as u64;
+        state.counters.device_nanos +=
+            u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX);
         state.touched.extend(granules.iter().copied());
         if status != 0 {
             // A trap or a host service: the host bytes stand for the call.
@@ -1205,14 +1214,14 @@ impl LinearExecution {
             })
             .collect::<Vec<_>>();
         let total = pieces.iter().map(|(start, end)| end - start).sum::<u64>();
-        let mut bytes = vec![0_u8; total as usize];
+        let mut bytes = vec![0_u8; total.to_usize_or_max()];
         {
             let loaded = state.loaded.as_mut().ok_or("linear program")?;
             let mut at = 0_usize;
             let transfers = pieces
                 .iter()
                 .map(|&(start, end)| {
-                    let length = (end - start) as usize;
+                    let length = (end - start).to_usize_or_max();
                     let out = unsafe { bytes.as_mut_ptr().add(at) };
                     at += length;
                     (out, start, end - start)
@@ -1223,16 +1232,17 @@ impl LinearExecution {
         state.counters.downloaded += total;
         let mut at = 0_usize;
         for &(start, end) in &pieces {
-            let length = (end - start) as usize;
+            let length = (end - start).to_usize_or_max();
             let device = &mut bytes[at..at + length];
             for (origin, held) in &snapshot {
                 let (from, to) =
-                    (start.max(*origin), end.min(origin + held.len() as u64));
+                    (start.max(*origin), end.min(origin + held.len().to_u64()));
                 for offset in from..to {
-                    let index = (offset - start) as usize;
-                    if device[index] == held[(offset - origin) as usize] {
-                        device[index] =
-                            unsafe { *((memory + offset) as *const u8) };
+                    let index = (offset - start).to_usize_or_max();
+                    if device[index]
+                        == held[(offset - origin).to_usize_or_max()]
+                    {
+                        device[index] = unsafe { *host_at(memory + offset) };
                     }
                 }
             }
@@ -1240,7 +1250,7 @@ impl LinearExecution {
             // pages a native-address store marked stay as they are.
             let host = unsafe {
                 core::slice::from_raw_parts_mut(
-                    (memory + start) as *mut u8,
+                    host_at_mut(memory + start),
                     length,
                 )
             };
@@ -1275,7 +1285,7 @@ impl LinearExecution {
                 "Polytime linear: {} device calls in {:.3} s on the device \
                  side, {} bytes up, {} bytes down, {} traps, {} declined",
                 counters.served,
-                counters.device_nanos as f64 / 1e9,
+                Duration::from_nanos(counters.device_nanos).as_secs_f64(),
                 counters.uploaded,
                 counters.downloaded,
                 counters.traps,
@@ -1308,8 +1318,8 @@ impl LinearExecution {
     /// to share their upload (each object's remaining reads by
     /// [`Reuse::remaining`], weighed by its pending bytes) and the write
     /// faults those pages cost when the host refills them; for every other
-    /// callee, every present page of a window the device block does not
-    /// mirror yet, or the pages writes reached since the last sync.
+    /// callee, every present page of a window the device block leaves
+    /// unmirrored so far, or the pages writes reached since the last sync.
     fn pending(
         &self,
         callee: u32,
@@ -1341,15 +1351,15 @@ impl LinearExecution {
                     .get(&(from, to))
                     .map_or(0, |object| object.reads);
                 bytes += moved;
-                shared += moved as f64 / state.reuse.remaining(seen);
+                shared += to_f64(moved) / state.reuse.remaining(seen);
             }
             let reuse = if shared > 0.0 {
-                bytes as f64 / shared
+                to_f64(bytes) / shared
             } else {
                 1.0
             };
             let refill_seconds =
-                state.fault_seconds.unwrap_or(0.0) * (bytes / PAGE) as f64;
+                state.fault_seconds.unwrap_or(0.0) * to_f64(bytes / PAGE);
             return Some(Pending {
                 bytes,
                 reuse,
@@ -1566,7 +1576,7 @@ impl LinearExecution {
                 }
             }
             // Pages protected ahead of their upload: a write past the
-            // protection reports, so the upload never outruns it.
+            // protection reports, so the upload stays ahead of it.
             for (gap, stop) in gaps(&state.valid, from, to) {
                 watch
                     .protect_range(memory + gap, memory + stop)
@@ -1579,9 +1589,7 @@ impl LinearExecution {
         let loaded = state.loaded.as_mut().ok_or("linear program")?;
         let transfers = runs
             .iter()
-            .map(|&(start, end)| {
-                ((memory + start) as *const u8, start, end - start)
-            })
+            .map(|&(start, end)| (host_at(memory + start), start, end - start))
             .collect::<Vec<_>>();
         unsafe { loaded.device.upload_runs(&transfers) }?;
         for &(start, end) in &runs {
@@ -1619,7 +1627,7 @@ impl LinearExecution {
                 return Ok(None);
             }
         };
-        state.counters.device_nanos += (run_seconds * 1e9) as u64;
+        state.counters.device_nanos += from_f64(run_seconds * 1e9);
         state.touched.extend(granules.iter().copied());
         // The card holds the call's bytes of the total's pages and stale
         // bytes around them: those pages read anew on their next leaf read.
@@ -1632,7 +1640,7 @@ impl LinearExecution {
             state.counters.traps += 1;
             return Ok(None);
         }
-        let mut result = vec![0_u8; total_bytes as usize];
+        let mut result = vec![0_u8; total_bytes.to_usize_or_max()];
         state
             .loaded
             .as_mut()
@@ -1643,14 +1651,14 @@ impl LinearExecution {
         if admission {
             let name = self.names.get(&callee).map_or("", String::as_str);
             let mut replica =
-                super::classes::GuestMemory::new(capacity as usize)?;
+                super::classes::GuestMemory::new(capacity.to_usize_or_max())?;
             let reference =
                 state.reference.as_ref().ok_or("linear reference")?;
             let checked = unsafe {
                 reference.call(
                     callee,
                     replica.base,
-                    memory as *const u8,
+                    host_at(memory),
                     capacity,
                     arguments,
                     stack,
@@ -1670,8 +1678,9 @@ impl LinearExecution {
                                         {page:#x} outside the total"
                     ));
                 }
-                let expected =
-                    replica.bytes(total, total_bytes as usize).to_vec();
+                let expected = replica
+                    .bytes(total, total_bytes.to_usize_or_max())
+                    .to_vec();
                 if expected != result {
                     return Err(format!(
                         "total {result:02x?} on the device, \
@@ -1702,7 +1711,7 @@ impl LinearExecution {
         unsafe {
             core::ptr::copy_nonoverlapping(
                 result.as_ptr(),
-                (memory + total) as *mut u8,
+                host_at_mut(memory + total),
                 result.len(),
             )
         };
@@ -1717,7 +1726,7 @@ impl LinearExecution {
                 "Polytime linear: {} device calls in {:.3} s on the device \
                  side, {} bytes up, {} bytes down, {} traps, {} declined",
                 counters.served,
-                counters.device_nanos as f64 / 1e9,
+                Duration::from_nanos(counters.device_nanos).as_secs_f64(),
                 counters.uploaded,
                 counters.downloaded,
                 counters.traps,
@@ -1755,19 +1764,20 @@ impl LinearExecution {
     ) -> Result<bool, String> {
         let name = self.names.get(&callee).map_or("", String::as_str);
         let started = std::time::Instant::now();
-        let mut replica = super::classes::GuestMemory::new(capacity as usize)?;
+        let mut replica =
+            super::classes::GuestMemory::new(capacity.to_usize_or_max())?;
         let reference = state.reference.as_ref().ok_or("linear reference")?;
         let called = unsafe {
             reference.call(
                 callee,
                 replica.base,
-                memory as *const u8,
+                host_at(memory),
                 capacity,
                 arguments,
                 stack,
             )
         };
-        let host = |offset: u64| unsafe { *((memory + offset) as *const u8) };
+        let host = |offset: u64| unsafe { *host_at(memory + offset) };
         let dead = (self.heap_end, stack);
         let mut differing = Vec::new();
         let called = called
@@ -1798,8 +1808,9 @@ impl LinearExecution {
                     without(start, (start + GRANULE).min(capacity), dead)
                 {
                     for offset in from..to {
-                        let got = device_bytes[ordinal * GRANULE as usize
-                            + (offset - start) as usize];
+                        let got = device_bytes[ordinal
+                            * GRANULE.to_usize_or_max()
+                            + (offset - start).to_usize_or_max()];
                         let want = expected(&mut replica, offset);
                         if got != want {
                             differing.push((offset, got, want));
@@ -1810,15 +1821,18 @@ impl LinearExecution {
             for page in pages.iter().map(|&page| page * PAGE).filter(|&page| {
                 page < capacity
                     && written
-                        .binary_search(&((page / GRANULE) as u32))
+                        .binary_search(
+                            &u32::try_from(page / GRANULE).unwrap_or(u32::MAX),
+                        )
                         .is_err()
             }) {
                 for (from, to) in
                     without(page, (page + PAGE).min(capacity), dead)
                 {
-                    let held = replica.bytes(from, (to - from) as usize);
+                    let held =
+                        replica.bytes(from, (to - from).to_usize_or_max());
                     for (index, &want) in held.iter().enumerate() {
-                        let offset = from + index as u64;
+                        let offset = from + index.to_u64();
                         if host(offset) != want {
                             differing.push((offset, host(offset), want));
                         }
@@ -1851,11 +1865,9 @@ impl LinearExecution {
                 &differing[..differing.len().min(24)]
             );
         }
-        // POLYTIME_NPU_DUMP=<dir> keeps the device and interpreter bytes of
-        // the written granules of a stopped admission.
-        if let Some(directory) =
-            std::env::var_os("POLYTIME_NPU_DUMP").map(std::path::PathBuf::from)
-        {
+        // `--polytime-npu-dump <dir>` keeps the device and interpreter
+        // bytes of the written granules of a stopped admission.
+        if let Some(directory) = crate::settings::settings().npu_dump.clone() {
             let expected = written
                 .iter()
                 .flat_map(|&granule| {
@@ -1922,6 +1934,28 @@ impl LinearExecution {
     }
 }
 
+/// The address of [`linear_call`], as the word a binding hands the emitted
+/// image.
+#[expect(
+    clippy::as_conversions,
+    reason = "a function item reaches its entry address through a pointer \
+              cast alone"
+)]
+fn entry_word() -> u64 {
+    (linear_call as *const ()).addr().to_u64()
+}
+
+/// The host byte at address `at` of a guest window this process maps.
+fn host_at(at: u64) -> *const u8 {
+    core::ptr::with_exposed_provenance(at.to_usize_or_max())
+}
+
+/// The writable host byte at address `at` of a guest window this process
+/// maps.
+fn host_at_mut(at: u64) -> *mut u8 {
+    core::ptr::with_exposed_provenance_mut(at.to_usize_or_max())
+}
+
 /// The call-site entry of a linear callee. `stack` is the caller's guest
 /// stack pointer. The placement serves the call on the lane body, the host
 /// kernel that agrees with the callee or the NPU.
@@ -1955,16 +1989,13 @@ unsafe extern "C" fn linear_call(
     let npu = execution.serves(callee);
     let arguments =
         unsafe { core::slice::from_raw_parts(file, ARGUMENTS) }.to_vec();
-    execution.settle(callee, &arguments, memory as u64, capacity as u64);
+    let (address, window) =
+        (memory.expose_provenance().to_u64(), capacity.to_u64());
+    execution.settle(callee, &arguments, address, window);
     let choice = match execution.placement.lock() {
         Ok(mut placement) => {
             placement.choose(callee, operand, host, npu, || {
-                execution.pending(
-                    callee,
-                    &arguments,
-                    memory as u64,
-                    capacity as u64,
-                )
+                execution.pending(callee, &arguments, address, window)
             })
         }
         Err(_) if npu => Choice::Npu,
@@ -1973,7 +2004,7 @@ unsafe extern "C" fn linear_call(
     let answer = serve(
         execution, choice, callee, operand, file, memory, capacity, stack,
     );
-    execution.count_reads(callee, &arguments, capacity as u64);
+    execution.count_reads(callee, &arguments, window);
     answer
 }
 
@@ -1999,7 +2030,7 @@ fn serve(
             match unsafe {
                 execution
                     .standby
-                    .serve(callee, file, memory, capacity as u64)
+                    .serve(callee, file, memory, capacity.to_u64())
             } {
                 Some(Ok(())) => {
                     let seconds = started.elapsed().as_secs_f64();
@@ -2015,7 +2046,13 @@ fn serve(
         Choice::Npu => {
             let result = std::panic::catch_unwind(
                 std::panic::AssertUnwindSafe(|| unsafe {
-                    execution.call(callee, file, memory, capacity as u64, stack)
+                    execution.call(
+                        callee,
+                        file,
+                        memory,
+                        capacity.to_u64(),
+                        stack,
+                    )
                 }),
             );
             match result {

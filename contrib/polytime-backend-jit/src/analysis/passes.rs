@@ -115,38 +115,6 @@ fn names_first(step: &Step) -> Option<Filed> {
     })
 }
 
-/// Answers the vector access one opcode performs, when it is one.
-///
-/// Kept apart from [`access`] by design. That answer is what [`forward_memory`]
-/// builds cells out of, and a cell carries the bytes one register holds, which
-/// a vector is wider than.
-///
-/// It is one of two things keeping a vector out of an integer copy. A cell
-/// carries the file it holds and [`copying`] answers `None` for the vector
-/// file, so a vector cell built anyway would stay unanswered out of. This is
-/// the outer of the two: the pass sees zero vectors, and the inner one holds
-/// wherever one reaches it.
-///
-/// A plain move alone is answered. A widening load defines more bytes than it
-/// reads, and the walk hands a machine one destination and one address with
-/// zero room to say that, so those wait for a directive that carries it.
-pub fn vector_access(opcode: Opcode) -> Option<Access> {
-    ::polyasm_format::access::access(opcode).filter(|shape| {
-        shape.atomic.is_none()
-            && shape.address_bytes == UNGUARDED_ADDRESS_BYTES
-            && self::formed_plainly(shape.family)
-            && !matches!(shape.order, Some(ByteOrder::Big))
-            && matches!(
-                shape.value,
-                Value::Vector {
-                    lane_bytes,
-                    lane_register_bytes,
-                    ..
-                } if lane_bytes == lane_register_bytes
-            )
-    })
-}
-
 /// Answers whether one step leaves guest memory changed where no cell of
 /// this pass names it.
 ///
@@ -856,10 +824,9 @@ fn writes_integer(step: &Step) -> Option<Register> {
 /// written.
 ///
 /// The vector file is stopped here, ahead of the machine. A forwarded cell is a
-/// value a host register holds, and a vector value is wider than one, the same
-/// reason [`vector_access`] stands apart from [`access`]. A machine handed this
-/// bank would be told one register holds what several of its own do, so the
-/// bank stays out of every directive.
+/// value a host register holds, and a vector value is wider than one. A
+/// machine handed this bank would be told one register holds what several of
+/// its own do, so the bank stays out of every directive.
 ///
 /// # The frame rows, which are the one arm that stopped being a guess
 ///
@@ -1058,7 +1025,7 @@ pub fn coalesce_carried_copies(named: Passing<'_>) {
             ::wasm_direct_core::tracing::debug!(
                 record = body.record,
                 "carried copy stopped: the body lands through a table this \
-                 pass cannot read",
+                 pass leaves unread",
             );
             continue;
         }
@@ -1113,7 +1080,7 @@ pub fn coalesce_carried_copies(named: Passing<'_>) {
                         at,
                         header,
                         "carried copy stopped: a step whose write this pass \
-                         cannot name stands inside the turn",
+                         leaves unnamed stands inside the turn",
                     );
                     continue;
                 }
@@ -1130,7 +1097,7 @@ pub fn coalesce_carried_copies(named: Passing<'_>) {
                         record = body.record,
                         header,
                         "carried copy stopped: the turn reaches back over \
-                         the step whose write this pass cannot name",
+                         the step whose write this pass leaves unnamed",
                     );
                     continue;
                 }
@@ -1250,7 +1217,7 @@ pub fn coalesce_carried_copies(named: Passing<'_>) {
                     shadowed,
                     entered,
                     leaves,
-                    "carried copy stopped: the turn is not confined",
+                    "carried copy stopped: the turn is unconfined",
                 );
                 continue;
             }

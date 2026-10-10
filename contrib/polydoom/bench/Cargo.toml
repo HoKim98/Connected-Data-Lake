@@ -31,5 +31,12 @@ clap = { workspace = true, features = [
 ] }
 polydoom-engine = { workspace = true }
 polydoom-pure = { workspace = true }
-# `std` owns `panic_impl` and the global allocator of this executable.
-wasm-direct-core = { workspace = true, features = ["foreign-lang-items"] }
+# `std` owns `panic_impl` and the global allocator of this executable;
+# `clap` and `opentelemetry` carry the log options and the subscriber the
+# result line reaches.
+wasm-direct-core = { workspace = true, features = [
+    "clap",
+    "edma-blocking",
+    "foreign-lang-items",
+    "opentelemetry",
+] }

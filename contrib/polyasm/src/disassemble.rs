@@ -5,11 +5,12 @@ use core::fmt::{self, Debug, Display, Write};
 
 use crate::{Module, Opcode, Register, SectionKind, ValueType};
 
-/// How an optional value is spelled in a disassembly, `none` for its absence.
+/// How an optional value is spelled in a disassembly, `none` for an absent
+/// value.
 ///
 /// A disassembly is read by a person, so absence takes a word: an opcode with
-/// no byte order and a module with no entry each print `none`, in place of a
-/// reserved ordinal such as `4294967295` the reader would have to decode.
+/// zero byte order and a module with zero entries each print `none`, in place
+/// of a reserved ordinal such as `4294967295` the reader would have to decode.
 struct OrNone<T>(Option<T>);
 
 impl<T: Debug> Display for OrNone<T> {
@@ -21,11 +22,11 @@ impl<T: Debug> Display for OrNone<T> {
     }
 }
 
-/// A disassembly under construction, whose writes answer no error.
+/// A disassembly under construction, whose writes always succeed.
 ///
 /// [`Write`] for [`String`] answers a `Result` whose error arm a
 /// growable buffer leaves empty, so a discarded value at every call site
-/// carries no fact about the dump. The one failure that reaches a sink is a
+/// carries zero facts about the dump. The one failure that reaches a sink is a
 /// [`Display`] implementation failing to format, and that failure
 /// belongs in the text where the reader of the dump sees it, because the
 /// bytes it would have produced are missing from the line either way.
@@ -45,7 +46,7 @@ impl Dump {
         self.0.push('\n');
     }
 
-    /// Appends text that carries no formatting arguments.
+    /// Appends text that carries zero formatting arguments.
     fn text(&mut self, value: &str) {
         self.0.push_str(value);
     }
@@ -270,9 +271,9 @@ pub fn disassemble(module: &Module) -> String {
 /// Writes the executable image's own instruction stream.
 ///
 /// The graph a Rust guest carries is one `PortableFallback` per function, so
-/// the module disassembly above says nothing about what such a guest actually
-/// executes. The image body is that program, and a reader who cannot see it
-/// cannot tell an offloaded region from an interpreted one.
+/// the module disassembly above stays silent about what such a guest actually
+/// executes. The image body is that program, and a reader tells an offloaded
+/// region from an interpreted one by reading it.
 fn executable_image(output: &mut Dump, image: &crate::executable::Image) {
     for (index, function) in image.functions().iter().enumerate() {
         output.part(format_args!(

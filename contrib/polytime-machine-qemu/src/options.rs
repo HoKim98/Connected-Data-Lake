@@ -1,4 +1,5 @@
 use ::core::{ffi::CStr, time::Duration};
+use ::polytime_core::capability::{Arch, Capabilities};
 
 /// The instruction set of a QEMU guest, independent of the launcher host.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -35,6 +36,20 @@ impl Architecture {
         match self {
             Self::Aarch64 | Self::Riscv64 => c"virt",
             Self::X86_64 => c"q35",
+        }
+    }
+
+    /// What a hosted 64-bit Linux process of this instruction set says of
+    /// itself, the target an executable of it runs as.
+    #[inline]
+    pub const fn capabilities(self) -> Capabilities {
+        Capabilities {
+            arch: match self {
+                Self::Aarch64 => Arch::Aarch64,
+                Self::Riscv64 => Arch::Riscv64,
+                Self::X86_64 => Arch::X86_64,
+            },
+            ..Capabilities::NATIVE
         }
     }
 

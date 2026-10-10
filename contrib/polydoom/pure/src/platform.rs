@@ -18,9 +18,9 @@ use crate::{
     protocol::{FRAME_INDICES, FRAME_PALETTE, INPUT_RELEASE, SCREEN_PIXELS},
 };
 
-/// Writes one 320x200 indexed frame and its palette into a `RUN/frame`
-/// image: RGBA8 palette entries at `FRAME_PALETTE`, the indices at
-/// `FRAME_INDICES`. `palette` holds `0x00RRGGBB` values with gamma applied.
+/// Writes one 320x200 indexed frame and its palette into a frame image:
+/// RGBA8 palette entries at `FRAME_PALETTE`, the indices at `FRAME_INDICES`.
+/// `palette` holds `0x00RRGGBB` values with gamma applied.
 ///
 /// # Safety
 ///

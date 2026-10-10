@@ -1,7 +1,7 @@
 //! The warm-up record of one stepped run: dynamic steps per program step,
 //! calls per record, and the calls captured for lift admission.
 //!
-//! [`recorder`] answers the factory [`polytime::observe`] installs. Every
+//! [`recorder`] answers the factory a stepping lane installs. Every
 //! stepped instance of the image then reports to one [`Recorder`], and every
 //! recorder of the process adds into one [`Profile`] written to the
 //! directory the run names:
@@ -31,24 +31,24 @@
 use std::{
     collections::BTreeMap,
     io::Write as _,
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::{Arc, Mutex},
 };
 
-pub use crate::consts::lift::observe::PAGE;
+pub(crate) use crate::consts::lift::observe::PAGE;
 use crate::consts::lift::observe::{
     CAPTURE_PAGES, CAPTURE_STEPS, CAPTURES_PER_RECORD, FLUSH_STEPS, MAGIC,
     WORDS,
 };
-use polytime::RuntimeImage;
+use polytime_core::ir::Image;
 use polytime_core::{environment::Environment, observe::Observer};
 
 /// The register files of one moment of a run.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Registers {
-    pub ints: Vec<u64>,
-    pub floats: Vec<u64>,
-    pub vectors: Vec<u8>,
+pub(crate) struct Registers {
+    pub(crate) ints: Vec<u64>,
+    pub(crate) floats: Vec<u64>,
+    pub(crate) vectors: Vec<u8>,
 }
 
 impl Registers {
@@ -76,22 +76,22 @@ impl Registers {
 
 /// One captured call of one record.
 #[derive(Clone, Debug, Default)]
-pub struct Capture {
-    pub record: u32,
+pub(crate) struct Capture {
+    pub(crate) record: u32,
     /// Which call of the record this is, counting from one.
-    pub call: u64,
+    pub(crate) call: u64,
     /// Steps the call retired, its callees' among them.
-    pub steps: u64,
+    pub(crate) steps: u64,
     /// Whether the call reached the host.
-    pub hosted: bool,
-    pub stack_base: u64,
-    pub stack_bytes: u64,
-    pub entry: Registers,
-    pub exit: Registers,
+    pub(crate) hosted: bool,
+    pub(crate) stack_base: u64,
+    pub(crate) stack_bytes: u64,
+    pub(crate) entry: Registers,
+    pub(crate) exit: Registers,
     /// The first value of every byte read before the call wrote it, as runs.
-    pub read: Vec<(u64, Vec<u8>)>,
+    pub(crate) read: Vec<(u64, Vec<u8>)>,
     /// The final value of every byte the call wrote, as runs.
-    pub written: Vec<(u64, Vec<u8>)>,
+    pub(crate) written: Vec<(u64, Vec<u8>)>,
 }
 
 struct CapturePage {
@@ -214,7 +214,7 @@ fn push_byte(runs: &mut Vec<(u64, Vec<u8>)>, address: u64, byte: u8) {
 }
 
 /// The step and call totals of every instance of one image in one process.
-pub struct Profile {
+pub(crate) struct Profile {
     directory: PathBuf,
     /// Program index of each record's first step, by record number.
     first: Vec<u32>,
@@ -243,7 +243,7 @@ pub struct Profile {
 }
 
 impl Profile {
-    fn new(directory: PathBuf, image: &RuntimeImage) -> Self {
+    fn new(directory: PathBuf, image: &Image) -> Self {
         let program = image.program();
         let records: Vec<u32> = program.records().collect();
         let widest = records
@@ -274,7 +274,8 @@ impl Profile {
                 first[record as usize] = function.first;
                 count[record as usize] = function.count;
                 names[record as usize] =
-                    image.record_name(record).unwrap_or_default().to_owned();
+                    ::polyasm_format::ir::Program::record_name(image, record)
+                        .to_owned();
                 total = total
                     .max(function.first as usize + function.count as usize);
             }
@@ -359,7 +360,7 @@ impl Profile {
     }
 
     /// Writes `steps.bin` and `profile.json`.
-    pub fn flush(&self) -> std::io::Result<()> {
+    pub(crate) fn flush(&self) -> std::io::Result<()> {
         std::fs::create_dir_all(&self.directory)?;
         let mut bytes = Vec::with_capacity(self.steps.len() * 8);
         for value in &self.steps {
@@ -506,7 +507,8 @@ impl Recorder {
                 .get(record as usize)
                 .is_some_and(|&taken| taken < CAPTURES_PER_RECORD)
             && (call <= 2
-                || call.is_power_of_two() && call.trailing_zeros() % 3 == 0)
+                || call.is_power_of_two()
+                    && call.trailing_zeros().is_multiple_of(3))
     }
 
     /// Write the entry state of call `call` of `record` when
@@ -778,9 +780,11 @@ impl Drop for Recorder {
 }
 
 /// The factory that has every stepped instance report into `directory`.
-pub fn recorder(directory: PathBuf) -> polytime::ObserverFactory {
+pub(crate) fn recorder(
+    directory: PathBuf,
+) -> polytime_core::warm::ObserverFactory {
     let profiles: Mutex<Option<Arc<Mutex<Profile>>>> = Mutex::new(None);
-    Box::new(move |image: &RuntimeImage| {
+    Box::new(move |image: &Image| {
         let shared = {
             let mut held = profiles
                 .lock()
@@ -817,7 +821,7 @@ fn put_runs(bytes: &mut Vec<u8>, runs: &[(u64, Vec<u8>)]) {
 }
 
 /// The bytes of one capture file.
-pub fn encode(capture: &Capture) -> Vec<u8> {
+pub(crate) fn encode(capture: &Capture) -> Vec<u8> {
     let mut bytes = MAGIC.to_vec();
     bytes.extend_from_slice(&capture.record.to_le_bytes());
     bytes.extend_from_slice(&capture.call.to_le_bytes());
@@ -830,98 +834,4 @@ pub fn encode(capture: &Capture) -> Vec<u8> {
     put_runs(&mut bytes, &capture.read);
     put_runs(&mut bytes, &capture.written);
     bytes
-}
-
-struct Reader<'a> {
-    bytes: &'a [u8],
-    at: usize,
-}
-
-impl Reader<'_> {
-    fn take(&mut self, len: usize) -> Option<&[u8]> {
-        let slice = self.bytes.get(self.at..self.at.checked_add(len)?)?;
-        self.at += len;
-        Some(slice)
-    }
-
-    fn u8(&mut self) -> Option<u8> {
-        self.take(1).map(|bytes| bytes[0])
-    }
-
-    fn u32(&mut self) -> Option<u32> {
-        Some(u32::from_le_bytes(self.take(4)?.try_into().ok()?))
-    }
-
-    fn u64(&mut self) -> Option<u64> {
-        Some(u64::from_le_bytes(self.take(8)?.try_into().ok()?))
-    }
-
-    fn words(&mut self) -> Option<Vec<u64>> {
-        let count = self.u32()? as usize;
-        (0..count).map(|_| self.u64()).collect()
-    }
-
-    fn registers(&mut self) -> Option<Registers> {
-        let ints = self.words()?;
-        let floats = self.words()?;
-        let len = self.u32()? as usize;
-        Some(Registers {
-            ints,
-            floats,
-            vectors: self.take(len)?.to_vec(),
-        })
-    }
-
-    fn runs(&mut self) -> Option<Vec<(u64, Vec<u8>)>> {
-        let count = self.u64()? as usize;
-        let mut runs = Vec::with_capacity(count.min(1 << 20));
-        for _ in 0..count {
-            let at = self.u64()?;
-            let len = self.u64()? as usize;
-            runs.push((at, self.take(len)?.to_vec()));
-        }
-        Some(runs)
-    }
-}
-
-/// Reads one capture file's bytes back.
-pub fn decode(bytes: &[u8]) -> Option<Capture> {
-    let mut reader = Reader { bytes, at: 0 };
-    if reader.take(8)? != MAGIC {
-        return None;
-    }
-    Some(Capture {
-        record: reader.u32()?,
-        call: reader.u64()?,
-        steps: reader.u64()?,
-        hosted: reader.u8()? != 0,
-        stack_base: reader.u64()?,
-        stack_bytes: reader.u64()?,
-        entry: reader.registers()?,
-        exit: reader.registers()?,
-        read: reader.runs()?,
-        written: reader.runs()?,
-    })
-}
-
-/// Every capture under one observed directory.
-pub fn captures(directory: &Path) -> Vec<PathBuf> {
-    let mut found: Vec<PathBuf> = std::fs::read_dir(directory.join("captures"))
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|entry| entry.path())
-        .filter(|path| path.extension().is_some_and(|ext| ext == "cap"))
-        .collect();
-    found.sort();
-    found
-}
-
-/// The steps file of one observed directory, one count per program step.
-pub fn steps(directory: &Path) -> std::io::Result<Vec<u64>> {
-    let bytes = std::fs::read(directory.join("steps.bin"))?;
-    Ok(bytes
-        .chunks_exact(8)
-        .map(|chunk| u64::from_le_bytes(chunk.try_into().unwrap_or([0; 8])))
-        .collect())
 }

@@ -1,3 +1,6 @@
+//! Loops plugin: checks and rewrites PolyASM IR, under the Plugin impl of
+//! [`LoopsPlugin`].
+//!
 //! The check that decides whether a body's loops are known to end.
 //!
 //! This is the one check in the tree whose output is a verdict over a whole
@@ -31,9 +34,9 @@
 //! every loop in the record is bounded because the record holds no loop. That
 //! is the whole of what reading steps proves without a value analysis: to say
 //! that a *counted* loop ends, something has to follow the register the
-//! condition tests through every write that reaches it, and this walk follows
-//! no register. Widening the verdict takes that analysis; a bigger table here
-//! widens nothing.
+//! condition examines through every write that reaches it, and this walk
+//! follows no register. Widening the verdict takes that analysis; a bigger
+//! table here widens nothing.
 //!
 //! The verdict therefore errs in one direction alone. A record it declines
 //! stays home even when its loops end; a record it accepts has no backward
@@ -60,7 +63,7 @@
 extern crate alloc;
 extern crate std;
 
-pub mod consts;
+mod consts;
 mod global;
 
 use ::alloc::vec::Vec;
@@ -71,7 +74,7 @@ use ::polyasm_format::{
     transfer::Landings,
 };
 use ::polytime_core::Result;
-pub use ::polytime_core::plugin::{Guard, Plugin, Stop, Transforming};
+use ::polytime_core::plugin::{Guard, Plugin, Transforming};
 use ::std::string::String;
 use ::wasm_direct_core::primitive::ShortPrimitive;
 
@@ -99,7 +102,7 @@ pub struct LoopsPlugin {
         default_missing_value = "true",
         value_parser = BoolishValueParser::new(),
     )]
-    pub proved: bool,
+    proved: bool,
 
     /// The most jump-table arms this walk reads for one step.
     ///
@@ -112,7 +115,7 @@ pub struct LoopsPlugin {
         env = "POLYTIME_LOOPS_MAX_TABLE_ARMS",
         default_value_t = crate::consts::MAX_TABLE_ARMS,
     )]
-    pub max_table_arms: usize,
+    max_table_arms: usize,
 
     /// Which records this walk stated [`Attributes::BOUNDED_LOOPS`] about.
     ///
@@ -154,18 +157,12 @@ impl LoopsPlugin {
     /// a verdict belongs to the walk that reached it, and one written from
     /// outside would be a claim again.
     #[inline]
-    pub const fn new(proved: bool, max_table_arms: usize) -> Self {
+    const fn new(proved: bool, max_table_arms: usize) -> Self {
         Self {
             proved,
             max_table_arms,
             proved_records: RefCell::new(Vec::new()),
         }
-    }
-
-    /// Forgets every verdict, so this check reads another program afresh.
-    #[inline]
-    pub fn reset(&self) {
-        self.proved_records.borrow_mut().clear();
     }
 
     /// Whether one step transfers backwards, closing a loop.
@@ -188,7 +185,7 @@ impl LoopsPlugin {
         level = Level::INFO,
         fields(record = ?record),
     )]
-    pub fn bounded<Ir: Program + ?Sized>(&self, ir: &Ir, record: u32) -> bool {
+    fn bounded<Ir: Program + ?Sized>(&self, ir: &Ir, record: u32) -> bool {
         for index in 0..ir.length(record) {
             let Some(step) = ir.at(Site { record, index }) else {
                 return false;
@@ -217,7 +214,7 @@ impl LoopsPlugin {
     /// that wants the verdict without going through the trait reads the
     /// one ledger both answers come from.
     #[inline]
-    pub fn proved_record(&self, record: u32) -> bool {
+    fn proved_record(&self, record: u32) -> bool {
         self.proved_records
             .borrow()
             .get(record.to_usize())

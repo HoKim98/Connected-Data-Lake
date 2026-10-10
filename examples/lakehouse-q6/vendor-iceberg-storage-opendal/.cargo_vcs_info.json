@@ -1,6 +1,0 @@
-{
-  "git": {
-    "sha1": "b882e63652f4d4a172812994679a1dbc0c64cbd0"
-  },
-  "path_in_vcs": "crates/storage/opendal"
-}

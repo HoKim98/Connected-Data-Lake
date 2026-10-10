@@ -16,7 +16,7 @@ struct Area {
 static AREA: Mutex<Option<Area>> = Mutex::new(None);
 
 /// Opens the counter area for a profiled compile, or closes it.
-pub fn enable(on: bool) {
+pub(crate) fn enable(on: bool) {
     if let Ok(mut area) = AREA.lock() {
         *area = on.then(|| Area {
             next: AREA_START,
@@ -27,7 +27,7 @@ pub fn enable(on: bool) {
 
 /// Base of `phases` pairs for bodies of `kind`, when the compile is
 /// profiled and the area holds them.
-pub fn counters(kind: &str, phases: u64) -> Option<u64> {
+pub(crate) fn counters(kind: &str, phases: u64) -> Option<u64> {
     let mut guard = AREA.lock().ok()?;
     let area = guard.as_mut()?;
     if let Some(base) = area.kinds.get(kind) {

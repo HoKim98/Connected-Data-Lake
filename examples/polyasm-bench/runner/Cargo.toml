@@ -16,32 +16,25 @@ version = { workspace = true }
 [lints]
 workspace = true
 
-[features]
-default = ["tracing"]
-tracing = ["dep:tracing-subscriber", "wasm-direct-core/tracing"]
-
 [dependencies]
-clap = { workspace = true, features = [
-    "derive",
-    "env",
-    "error-context",
-    "help",
-    "std",
-    "usage",
-] }
-libc = { workspace = true, features = ["std"] }
+clap = { workspace = true, features = ["derive", "env", "error-context", "help", "std", "usage"] }
 polyasm-format = { workspace = true }
-polytime = { workspace = true }
-polytime-core = { workspace = true }
-polytime-frontend-polyasm = { workspace = true }
-polytime-plugin-cost = { workspace = true, features = ["std"] }
+polytime = { workspace = true, features = [
+    "backend-aot",
+    "backend-interpret",
+    "backend-jit",
+    "frontend-c",
+    "frontend-cranelift",
+    "frontend-llvm",
+    "frontend-polyasm",
+    "plugin-admission",
+    "plugin-bounds",
+    "plugin-cost",
+    "plugin-fuel",
+    "plugin-loops",
+    "std",
+] }
 serde = { workspace = true, features = ["derive", "std"] }
 serde-json = { workspace = true, features = ["std"] }
-tracing-subscriber = { workspace = true, optional = true, features = [
-    "fmt",
-    "std",
-] }
-wasm-direct-core = { workspace = true }
-wasm-direct-example-polyasm-bench-guest = { workspace = true, features = [
-    "std",
-] }
+wasm-direct-core = { workspace = true, features = ["clap", "edma-blocking", "opentelemetry", "std", "tracing"] }
+wasm-direct-example-polyasm-bench-guest = { workspace = true }

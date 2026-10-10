@@ -2,7 +2,7 @@
 //!
 //! A body is cut into blocks at every landing and after every transfer. Each
 //! block names its successors with the edge that reaches each one, so the
-//! lifter can say under which condition an edge is taken. Natural loops come
+//! lifter names the condition under which an edge is taken. Natural loops come
 //! from the back edges of one depth-first walk; a body whose loop is entered
 //! anywhere but its header is irreducible and answers no shape.
 
@@ -13,7 +13,7 @@ use polytime_core::portable::decode::{Function, Instruction, Program};
 
 /// How control leaves one block for one successor.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub enum Edge {
+pub(crate) enum Edge {
     /// The only way out.
     Always,
     /// A conditional branch taken.
@@ -30,7 +30,7 @@ pub enum Edge {
 
 /// How one block ends.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub enum End {
+pub(crate) enum End {
     /// Falls into or jumps to its successors.
     Onward,
     /// Returns from the record.
@@ -40,44 +40,39 @@ pub enum End {
 }
 
 #[derive(Clone, Debug)]
-pub struct Block {
+pub(crate) struct Block {
     /// Record-local index of the first step.
-    pub start: u32,
+    pub(crate) start: u32,
     /// Record-local index past the last step; equal to `start` for a
     /// dispatch block, which holds no step.
-    pub end: u32,
-    pub successors: Vec<(u32, Edge)>,
+    pub(crate) end: u32,
+    pub(crate) successors: Vec<(u32, Edge)>,
     /// The route value each successor edge sets, beside `successors`.
-    pub routes: Vec<Option<u32>>,
-    pub ends: End,
+    pub(crate) routes: Vec<Option<u32>>,
+    pub(crate) ends: End,
 }
 
 #[derive(Clone, Debug)]
-pub struct LoopShape {
-    pub header: u32,
-    pub blocks: BTreeSet<u32>,
-    pub parent: Option<u32>,
+pub(crate) struct LoopShape {
+    pub(crate) header: u32,
+    pub(crate) blocks: BTreeSet<u32>,
+    pub(crate) parent: Option<u32>,
 }
 
 /// The blocks and loops of one body.
 #[derive(Clone, Debug)]
-pub struct Shape {
+pub(crate) struct Shape {
     /// Program index of the body's first step.
-    pub first: u32,
-    pub blocks: Vec<Block>,
-    pub block_of: Vec<u32>,
-    pub loops: Vec<LoopShape>,
+    pub(crate) first: u32,
+    pub(crate) blocks: Vec<Block>,
+    pub(crate) loops: Vec<LoopShape>,
     /// The innermost loop holding each block.
-    pub innermost: Vec<Option<u32>>,
-    /// Blocks no walk from the entry reaches.
-    pub unreached: BTreeSet<u32>,
-    /// Whether some edge sets the route value of a dispatch block.
-    pub routed: bool,
+    pub(crate) innermost: Vec<Option<u32>>,
 }
 
 /// Why a body has no shape.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Unshaped {
+pub(crate) enum Unshaped {
     Empty,
     /// A transfer lands outside the body.
     Outside(u32),
@@ -134,7 +129,7 @@ fn transfer(
 }
 
 impl Shape {
-    pub fn read(
+    pub(crate) fn read(
         program: &Program,
         function: &Function,
     ) -> Result<Self, Unshaped> {
@@ -179,9 +174,9 @@ impl Shape {
                 ends: End::Onward,
             });
         }
-        for ordinal in 0..blocks.len() {
-            let last = blocks[ordinal].end - 1;
-            let next = blocks[ordinal].end;
+        for block in &mut blocks {
+            let last = block.end - 1;
+            let next = block.end;
             let fall = || {
                 if next < count {
                     Ok(block_of[next as usize])
@@ -228,16 +223,15 @@ impl Shape {
                     }
                     Transfer::Stop(end) => (Vec::new(), end),
                 };
-            blocks[ordinal].routes = vec![None; successors.len()];
-            blocks[ordinal].successors = successors;
-            blocks[ordinal].ends = ends;
+            block.routes = vec![None; successors.len()];
+            block.successors = successors;
+            block.ends = ends;
         }
         // A cycle entered at more than one block gets one dispatch block in
         // front of its entries: every edge into an entry reaches the dispatch
         // block instead and sets the route value naming that entry.
         let ceiling = blocks.len() + 64;
-        let mut routed = false;
-        let (loops, unreached) = loop {
+        let (loops, _) = loop {
             match natural_loops(&blocks) {
                 Ok(found) => break found,
                 Err(Entered { mut entries }) => {
@@ -298,7 +292,6 @@ impl Shape {
                         successors,
                         ends: End::Onward,
                     });
-                    routed = true;
                 }
             }
         };
@@ -314,18 +307,19 @@ impl Shape {
         Ok(Self {
             first,
             blocks,
-            block_of,
             loops,
             innermost,
-            unreached,
-            routed,
         })
     }
 
     /// The node standing for one block inside a region: the block itself or
     /// the header of the child loop holding it; nothing where the block lies
     /// outside the region.
-    pub fn node_of(&self, region: Option<u32>, block: u32) -> Option<u32> {
+    pub(crate) fn node_of(
+        &self,
+        region: Option<u32>,
+        block: u32,
+    ) -> Option<u32> {
         let mut current = self.innermost[block as usize];
         if current == region {
             return Some(block);
@@ -341,7 +335,11 @@ impl Shape {
     }
 
     /// The child loop a node of a region stands for.
-    pub fn child_at(&self, region: Option<u32>, node: u32) -> Option<u32> {
+    pub(crate) fn child_at(
+        &self,
+        region: Option<u32>,
+        node: u32,
+    ) -> Option<u32> {
         if self.innermost[node as usize] == region {
             return None;
         }
@@ -353,7 +351,11 @@ impl Shape {
 
     /// The blocks a node reaches when it is left: a block's successors, or
     /// the targets outside a child loop that its blocks reach.
-    pub fn node_successors(&self, region: Option<u32>, node: u32) -> Vec<u32> {
+    pub(crate) fn node_successors(
+        &self,
+        region: Option<u32>,
+        node: u32,
+    ) -> Vec<u32> {
         match self.child_at(region, node) {
             None => self.blocks[node as usize]
                 .successors
@@ -379,7 +381,7 @@ impl Shape {
     }
 
     /// The nodes of a region in reverse postorder from its start.
-    pub fn order(&self, region: Option<u32>) -> Vec<u32> {
+    pub(crate) fn order(&self, region: Option<u32>) -> Vec<u32> {
         let start = match region {
             Some(ordinal) => self.loops[ordinal as usize].header,
             None => 0,
@@ -411,7 +413,7 @@ impl Shape {
     /// runs its immediate dominator: such a node takes that dominator's
     /// predicate. Edges back to the head and edges out of the region end at
     /// one sink.
-    pub fn joins(
+    pub(crate) fn joins(
         &self,
         region: Option<u32>,
         order: &[u32],
@@ -632,8 +634,8 @@ fn natural_loops(
             at = dominator[at];
         }
     };
-    // A back edge whose target does not dominate its source closes a cycle
-    // entered at more than one block: the latest entry is split off.
+    // A back edge whose target lies outside its source's dominators closes a
+    // cycle entered at more than one block: the latest entry is split off.
     for (&header, sources) in &latches {
         for &source in sources {
             if dominates(header, source) {
@@ -724,8 +726,8 @@ fn natural_loops(
             .min_by_key(|&other| loops[other].blocks.len())
             .map(|other| other as u32);
     }
-    // Two loops that overlap without one holding the other share blocks no
-    // single forest can place.
+    // Two loops that overlap with neither holding the other share blocks
+    // outside every single forest.
     for left in 0..loops.len() {
         for right in left + 1..loops.len() {
             let (a, b) = (&loops[left].blocks, &loops[right].blocks);

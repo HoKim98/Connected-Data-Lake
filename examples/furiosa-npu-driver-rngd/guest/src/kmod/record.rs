@@ -17,18 +17,9 @@
 //! the record, and the polylogy class names the attributes a lease
 //! snapshots.
 
+use crate::consts::record::{BUSY, INVALID, SLOT_BYTES};
 use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicBool, Ordering};
-
-/// The bytes one `firmware_slots` record holds.
-const SLOT_BYTES: usize = 256;
-
-/// `-EINVAL`, a record text outside the `key=value` form.
-const INVALID: i32 = -22;
-
-/// `-EBUSY`, a record another writer holds at this moment.
-const BUSY: i32 = -16;
-
 
 /// One line of `key=value` words rendered into a sysfs page.
 pub(crate) struct Text<'a> {
@@ -44,7 +35,8 @@ impl<'a> Text<'a> {
     pub(crate) fn raw(&mut self, text: &[u8]) -> &mut Self {
         let room = self.bytes.len().saturating_sub(self.length);
         let taken = text.len().min(room);
-        self.bytes[self.length..self.length + taken].copy_from_slice(&text[..taken]);
+        self.bytes[self.length..self.length + taken]
+            .copy_from_slice(&text[..taken]);
         self.length += taken;
         self
     }
@@ -105,11 +97,21 @@ unsafe impl Sync for Slots {}
 
 impl Slots {
     const fn new() -> Self {
-        Self { busy: AtomicBool::new(false), text: UnsafeCell::new(([0; SLOT_BYTES], 0)) }
+        Self {
+            busy: AtomicBool::new(false),
+            text: UnsafeCell::new(([0; SLOT_BYTES], 0)),
+        }
     }
 
-    fn with<T>(&self, work: impl FnOnce(&mut ([u8; SLOT_BYTES], usize)) -> T) -> Result<T, i32> {
-        if self.busy.compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed).is_err() {
+    fn with<T>(
+        &self,
+        work: impl FnOnce(&mut ([u8; SLOT_BYTES], usize)) -> T,
+    ) -> Result<T, i32> {
+        if self
+            .busy
+            .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .is_err()
+        {
             return Err(BUSY);
         }
         // SAFETY: `busy` admits one holder at a time.
@@ -147,8 +149,13 @@ pub(crate) fn atu_state(chip: u32, text: &mut Text<'_>) -> Result<(), i32> {
 }
 
 /// `firmware_slots`: the call cells the installed PE runtime image carries.
-pub(crate) fn firmware_slots(chip: u32, text: &mut Text<'_>) -> Result<(), i32> {
-    let Some(slots) = SLOTS.get(chip) else { return Ok(()) };
+pub(crate) fn firmware_slots(
+    chip: u32,
+    text: &mut Text<'_>,
+) -> Result<(), i32> {
+    let Some(slots) = SLOTS.get(chip) else {
+        return Ok(());
+    };
     slots.with(|(bytes, length)| {
         text.raw(&bytes[..*length]);
     })
@@ -156,7 +163,10 @@ pub(crate) fn firmware_slots(chip: u32, text: &mut Text<'_>) -> Result<(), i32> 
 
 /// Stores the `firmware_slots` record an image loader writes: one line of
 /// `key=value` words, at most [`SLOT_BYTES`] bytes. An empty line clears it.
-pub(crate) fn store_firmware_slots(chip: u32, written: &[u8]) -> Result<(), i32> {
+pub(crate) fn store_firmware_slots(
+    chip: u32,
+    written: &[u8],
+) -> Result<(), i32> {
     let mut line = written;
     while let [rest @ .., b'\n' | b' '] = line {
         line = rest;
@@ -164,7 +174,10 @@ pub(crate) fn store_firmware_slots(chip: u32, written: &[u8]) -> Result<(), i32>
     if line.len() > SLOT_BYTES {
         return Err(INVALID);
     }
-    for word in line.split(|byte| *byte == b' ').filter(|word| !line.is_empty() || !word.is_empty()) {
+    for word in line
+        .split(|byte| *byte == b' ')
+        .filter(|word| !line.is_empty() || !word.is_empty())
+    {
         let printable = word.iter().all(|byte| byte.is_ascii_graphic());
         let paired = word.iter().filter(|byte| **byte == b'=').count() == 1;
         if !printable || !paired || word.first() == Some(&b'=') {

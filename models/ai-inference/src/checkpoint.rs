@@ -75,12 +75,18 @@ pub struct Inventory {
 }
 
 impl Inventory {
-    /// Closes every shard file.
+    /// Closes every shard file; the first close that fails names the
+    /// answer once every file closed.
     pub async fn close(mut self) -> Result<(), AssetError> {
+        let mut closed = Ok(());
         for file in self.files.drain(..) {
-            file.close().await?;
+            if let Err(error) = file.close().await
+                && closed.is_ok()
+            {
+                closed = Err(AssetError::from(error));
+            }
         }
-        Ok(())
+        closed
     }
 
     /// The bytes of every tensor payload together.
@@ -139,7 +145,7 @@ fn skip(cursor: &mut Cursor<'_>) -> Option<()> {
 }
 
 /// Reads `bytes` bytes at `offset` of `file`.
-async fn read_exact_at(
+pub(crate) async fn read_exact_at(
     file: &File,
     offset: u64,
     bytes: u64,
@@ -238,53 +244,74 @@ fn descriptor(
 }
 
 /// Reads the index and every shard header of the checkpoint in
-/// `directory`.
+/// `directory`. Every shard file it opened closes before an error answers.
 pub async fn inspect(directory: &Path) -> Result<Inventory, AssetError> {
     let shards = shards(directory).await?;
-    let mut files = Vec::with_capacity(shards.len());
-    let mut tensors = BTreeMap::new();
-    let mut payload = 0_u64;
-    let prefix = u64::try_from(SAFETENSORS_PREFIX_BYTES)
-        .map_err(|_| AssetError::Format)?;
+    let mut inventory = Inventory {
+        files: Vec::with_capacity(shards.len()),
+        tensors: BTreeMap::new(),
+        payload: 0,
+    };
     for (shard, name) in shards.iter().enumerate() {
-        let file = open(directory, name).await?;
-        let head = read_exact_at(&file, 0, prefix).await?;
-        let size = u64::from_le_bytes(
-            head.as_slice().try_into().map_err(|_| AssetError::Format)?,
-        );
-        if size > MAX_HEADER_BYTES {
-            return Err(AssetError::Format);
+        let read = match open(directory, name).await {
+            Ok(file) => {
+                let read = header(&file, shard, &mut inventory).await;
+                inventory.files.push(file);
+                read
+            }
+            Err(error) => Err(error),
+        };
+        if let Err(error) = read {
+            inventory.close().await?;
+            return Err(error);
         }
-        let header = read_exact_at(&file, prefix, size).await?;
-        let mut cursor = Cursor::new(document(&header)?);
-        cursor
-            .object(|cursor, tensor| {
-                if tensor.is(METADATA) {
-                    return skip(cursor);
-                }
-                let (encoding, shape, begin, bytes) = descriptor(cursor)?;
-                payload = payload.checked_add(bytes)?;
-                let name = tensor.chars().collect::<String>();
-                let entry = Entry {
-                    shard,
-                    encoding,
-                    shape,
-                    offset: prefix.checked_add(size)?.checked_add(begin)?,
-                    bytes,
-                };
-                tensors.insert(name, entry).is_none().then_some(())
-            })
-            .ok_or(AssetError::Format)?;
-        files.push(file);
     }
-    if tensors.is_empty() {
+    if inventory.tensors.is_empty() {
+        inventory.close().await?;
         return Err(AssetError::Format);
     }
-    Ok(Inventory {
-        files,
-        tensors,
-        payload,
-    })
+    Ok(inventory)
+}
+
+/// Records every tensor the header of shard `shard`, open as `file`, names
+/// into `inventory`.
+async fn header(
+    file: &File,
+    shard: usize,
+    inventory: &mut Inventory,
+) -> Result<(), AssetError> {
+    let prefix = u64::try_from(SAFETENSORS_PREFIX_BYTES)
+        .map_err(|_| AssetError::Format)?;
+    let head = read_exact_at(file, 0, prefix).await?;
+    let size = u64::from_le_bytes(
+        head.as_slice().try_into().map_err(|_| AssetError::Format)?,
+    );
+    if size > MAX_HEADER_BYTES {
+        return Err(AssetError::Format);
+    }
+    let header = read_exact_at(file, prefix, size).await?;
+    let mut cursor = Cursor::new(document(&header)?);
+    let Inventory {
+        tensors, payload, ..
+    } = inventory;
+    cursor
+        .object(|cursor, tensor| {
+            if tensor.is(METADATA) {
+                return skip(cursor);
+            }
+            let (encoding, shape, begin, bytes) = descriptor(cursor)?;
+            *payload = payload.checked_add(bytes)?;
+            let name = tensor.chars().collect::<String>();
+            let entry = Entry {
+                shard,
+                encoding,
+                shape,
+                offset: prefix.checked_add(size)?.checked_add(begin)?,
+                bytes,
+            };
+            tensors.insert(name, entry).is_none().then_some(())
+        })
+        .ok_or(AssetError::Format)
 }
 
 /// The bytes the host still offers new allocations (`MemAvailable`).
@@ -337,7 +364,7 @@ pub struct Placement<M, G> {
 
 /// Places the checkpoint in `directory`: every published tensor in resident
 /// memory, the tokenizer, the stops, the bound model and the template's
-/// grammar.
+/// grammar. The shard files close on every answer.
 pub async fn place<M: Model, T: Template>(
     directory: &Path,
     template: &T,
@@ -345,6 +372,21 @@ pub async fn place<M: Model, T: Template>(
     let inventory = inspect(directory)
         .await
         .map_err(|_| Rejection::CheckpointRejected)?;
+    let placed = bind::<M, T>(&inventory, directory, template).await;
+    let closed = inventory.close().await;
+    let placed = placed?;
+    closed.map_err(|_| Rejection::CheckpointRejected)?;
+    Ok(placed)
+}
+
+/// Binds the checkpoint `inventory` describes: every published tensor in
+/// resident memory, the tokenizer, the stops, the model and the template's
+/// grammar.
+async fn bind<M: Model, T: Template>(
+    inventory: &Inventory,
+    directory: &Path,
+    template: &T,
+) -> Result<Placement<M, T::Grammar>, Rejection> {
     let tokenizer = Tokenizer::load(directory)
         .await
         .map_err(|_| Rejection::CheckpointRejected)?;
@@ -386,10 +428,6 @@ pub async fn place<M: Model, T: Template>(
             View::dense(address, encoding, &entry.shape),
         );
     }
-    inventory
-        .close()
-        .await
-        .map_err(|_| Rejection::CheckpointRejected)?;
     let model = M::new(config, &placed).ok_or(Rejection::CheckpointRejected)?;
     let grammar = template.grammar(&tokenizer)?;
     Ok(Placement {

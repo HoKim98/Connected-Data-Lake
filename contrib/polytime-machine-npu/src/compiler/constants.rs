@@ -15,21 +15,21 @@ use crate::compiler::store::{Origin, Store};
 use crate::consts::compiler::constants::PART;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Tensor {
-    pub name: String,
-    pub dtype: String,
-    pub shape: Vec<u64>,
+pub(crate) struct Tensor {
+    pub(crate) name: String,
+    pub(crate) dtype: String,
+    pub(crate) shape: Vec<u64>,
     /// The first data byte in its file.
-    pub origin: Origin,
-    pub byte_len: u64,
+    pub(crate) origin: Origin,
+    pub(crate) byte_len: u64,
 }
 
 impl Tensor {
-    pub fn element_bytes(&self) -> Result<u64, String> {
+    pub(crate) fn element_bytes(&self) -> Result<u64, String> {
         dtype_bytes(&self.dtype)
     }
 
-    pub fn element_count(&self) -> Result<u64, String> {
+    pub(crate) fn element_count(&self) -> Result<u64, String> {
         self.shape.iter().try_fold(1_u64, |count, &dimension| {
             count.checked_mul(dimension).ok_or_else(|| {
                 format!("tensor {} element count overflows", self.name)
@@ -72,7 +72,7 @@ impl Tensor {
 
     /// Streams the bytes of `element_count` elements from `first_element`
     /// to `output`, one part at a time.
-    pub fn copy_elements(
+    pub(crate) fn copy_elements(
         &self,
         store: &dyn Store,
         first_element: u64,
@@ -103,7 +103,7 @@ impl Tensor {
 
 /// The tensors of one checkpoint directory, by name.
 #[derive(Clone)]
-pub struct Constants {
+pub(crate) struct Constants {
     tensors: BTreeMap<String, Tensor>,
     files: Vec<String>,
     store: Arc<dyn Store>,
@@ -122,7 +122,7 @@ impl std::fmt::Debug for Constants {
 impl Constants {
     /// An empty table: the constants of a lowering whose stages name zero
     /// tensors.
-    pub fn empty(store: Arc<dyn Store>) -> Self {
+    pub(crate) fn empty(store: Arc<dyn Store>) -> Self {
         Self {
             tensors: BTreeMap::new(),
             files: Vec::new(),
@@ -133,7 +133,7 @@ impl Constants {
     /// The tensors of the safetensors files of the fs directory `model`: the
     /// files `model.safetensors.index.json` names, else every
     /// `.safetensors` file below it.
-    pub fn discover(
+    pub(crate) fn discover(
         store: Arc<dyn Store>,
         model: &str,
     ) -> Result<Self, String> {
@@ -202,42 +202,14 @@ impl Constants {
         })
     }
 
-    pub fn get(&self, name: &str) -> Option<&Tensor> {
+    pub(crate) fn get(&self, name: &str) -> Option<&Tensor> {
         self.tensors.get(name)
     }
 
-    pub fn len(&self) -> usize {
-        self.tensors.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.tensors.is_empty()
-    }
-
-    pub fn iter(&self) -> impl Iterator<Item = (&str, &Tensor)> {
-        self.tensors
-            .iter()
-            .map(|(name, tensor)| (name.as_str(), tensor))
-    }
-
-    /// The fs names of the checkpoint files.
-    pub fn files(&self) -> &[String] {
-        &self.files
-    }
-
     /// The store the tensor bytes come from.
-    pub fn store(&self) -> &dyn Store {
+    pub(crate) fn store(&self) -> &dyn Store {
         self.store.as_ref()
     }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) struct TensorSlice {
-    pub name: String,
-    pub first_element: u64,
-    pub element_count: u64,
-    pub dtype: String,
-    pub shape: Vec<u64>,
 }
 
 fn collect_files(

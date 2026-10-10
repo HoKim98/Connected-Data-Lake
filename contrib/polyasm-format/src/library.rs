@@ -35,8 +35,9 @@ pub fn instruction(symbol: &str) -> Option<(Opcode, Option<&str>)> {
 /// digit, the rule `core::polyasm::intrinsics` names its intrinsics by.
 #[must_use]
 pub fn row(name: &str) -> Option<Opcode> {
-    (0..=u16::MAX)
-        .filter_map(Opcode::from_tag)
+    Opcode::EVERY
+        .iter()
+        .copied()
         .find(|opcode| spells(*opcode, name))
 }
 

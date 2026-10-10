@@ -1,6 +1,6 @@
 //! Build-stage options every PolyASM image is compiled and linked under.
 //!
-//! These are decisions the build makes, not ones a guest may make for itself:
+//! These are decisions the build makes on the guest's behalf:
 //! a guest that named its own heap would fix a runtime geometry its compiler
 //! is the one answerable for. One struct carries them so the AOT linker and
 //! the JIT read the same declaration rather than each reading an environment
@@ -15,16 +15,16 @@ pub use crate::consts::{
     heap_bytes, heap_grain,
 };
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 #[cfg_attr(feature = "clap", derive(::clap::Parser))]
 #[cfg_attr(feature = "clap", command(next_help_heading = "PolyASM build"))]
 pub struct BuildOptions {
-    /// Whether the Cranelift verifier runs over every lowered body.
+    /// Whether Cranelift's IR checks run over every lowered body.
     #[cfg_attr(
         feature = "clap",
         arg(
-            long = "polyasm-verify",
-            env = "POLYASM_VERIFY",
+            long = "polyasm-ir-checks",
+            env = "POLYASM_IR_CHECKS",
             default_value_t = false,
             action = ::clap::ArgAction::Set,
             num_args = 0..=1,
@@ -33,7 +33,7 @@ pub struct BuildOptions {
             value_parser = ::clap::builder::BoolishValueParser::new(),
         )
     )]
-    pub verify: bool,
+    pub ir_checks: bool,
 
     /// Arguments a JIT-executed image is entered with.
     #[cfg_attr(
@@ -45,14 +45,4 @@ pub struct BuildOptions {
         )
     )]
     pub jit_args: Vec<String>,
-}
-
-impl Default for BuildOptions {
-    #[inline]
-    fn default() -> Self {
-        Self {
-            verify: false,
-            jit_args: Vec::new(),
-        }
-    }
 }

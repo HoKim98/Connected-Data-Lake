@@ -50,6 +50,7 @@ use crate::watcher::module_type;
 
 /// Where deployments come from.
 #[derive(Debug, Parser)]
+#[group(skip)]
 pub(crate) struct Builder {
     /// The wasm-direct-fs root the gateway serves deployments from and runs in
     #[arg(long, env = "WASM_DIRECT_FS_ROOT")]
@@ -313,7 +314,7 @@ impl Deployer {
             Some(path) => Ok(PathBuf::from(path)),
             None => ::wasm_direct_core::error::bail!(
                 NotFound,
-                "{name} lives in its table row, not in an object",
+                "{name} lives in its table row, apart from objects",
             ),
         }
     }
@@ -445,8 +446,8 @@ impl Deployer {
             .get("module")
             .and_then(Value::as_str)
             .ok_or(ErrorKind::InvalidData)?;
-        let ty = module_type(Path::new(module))
-            .ok_or(ErrorKind::InvalidData)?;
+        let ty =
+            module_type(Path::new(module)).ok_or(ErrorKind::InvalidData)?;
         let path = self.object(module).await?;
         let key = wasm_direct_core::path::PathBuf::try_from(format!(
             "{}/{name}",

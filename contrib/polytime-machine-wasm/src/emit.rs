@@ -1,8 +1,7 @@
 //! What a body becomes when something emits it for WebAssembly.
 //!
 //! WebAssembly is the one target in this tree with no registers and no
-//! branches, so two things a machine usually does not have to decide are
-//! decided here.
+//! branches, so two things other machines leave undecided are decided here.
 //!
 //! # The register file is a set of globals
 //!
@@ -13,37 +12,38 @@
 //! and a call carries no operand at all, which is exactly the PolyASM calling
 //! convention, spelled rather than translated.
 //!
-//! There are three banks and not one. PolyASM names integer, float and vector
-//! registers separately, and each typed operand names its bank explicitly.
-//! The integer bank sits at global zero, the float bank directly above it and
-//! the optional vector bank above both. The scalar banks are `i64`, because a
-//! float register holds bits and nothing here interprets them until an
-//! instruction does; the vector bank is `v128`.
+//! There are three banks rather than one. PolyASM names integer, float and
+//! vector registers separately, and each typed operand names its bank
+//! explicitly. The integer bank sits at global zero, the float bank directly
+//! above it and the optional vector bank above both. The scalar banks are
+//! `i64`, because a float register holds bits and nothing here interprets them
+//! until an instruction does; the vector bank is `v128`.
 //!
 //! # A transfer is rebuilt as a dispatch
 //!
 //! WebAssembly has no instruction that transfers to an arbitrary point. It
-//! has structured blocks a branch may only *leave*, which is enough for a
-//! reducible loop and not enough for a body of directed steps whose transfers
-//! are settled by another machine's arithmetic. So a record that transfers at
-//! all is written as one `loop` around one `br_table`: the steps between two
-//! landings are a segment, a transfer writes the landing's segment into a
-//! local and re-enters the loop, and the table sends the run to that segment.
+//! has structured blocks a branch *leaves* and nothing more, which is enough
+//! for a reducible loop and too little for a body of directed steps whose
+//! transfers are settled by another machine's arithmetic. So a record that
+//! transfers at all is written as one `loop` around one `br_table`: the steps
+//! between two landings are a segment, a transfer writes the landing's segment
+//! into a local and re-enters the loop, and the table sends the run to that
+//! segment.
 //!
-//! This is total (it spells any control flow a record can have, reducible or
-//! not), and it is not free: every transfer costs a store, a branch and a table
-//! lookup where a native machine spends one jump. A record with no landing at
-//! all pays none of it and is written as a straight run.
+//! This is total (it spells every control flow a record holds, reducible or
+//! irreducible), and it has a price: every transfer costs a store, a branch and
+//! a table lookup where a native machine spends one jump. A record with no
+//! landing at all pays none of it and is written as a straight run.
 //!
 //! # It allocates nothing
 //!
-//! A machine can be hardware, and hardware has no heap. Every buffer is a
+//! A machine is sometimes hardware, and hardware has no heap. Every buffer is a
 //! const-generic array the caller sized, and the module bytes are written into
 //! a slice the caller lends. There is no `extern crate alloc` here.
 //!
 //! Errors are `wasm_direct_core`'s, raised through its `error!` and `bail!`.
 //! Every span goes through [`::wasm_direct_core::tracing`], which the
-//! `tracing` feature switches on.
+//! `tracing` feature of `wasm-direct-core` switches on.
 
 use polyasm_format::ir::Program;
 use polyasm_format::{operands::OpCode, register::Register, spill::Slot};
@@ -144,10 +144,10 @@ pub(crate) enum Bank {
     /// The float file, whose registers hold bits until an instruction reads
     /// them as a number.
     Float,
-    /// The vector file, whose registers are `v128` globals and not `i64`
+    /// The vector file, whose registers are `v128` globals rather than `i64`
     /// ones.
     ///
-    /// The one bank whose globals a module may not declare unconditionally: an
+    /// The one bank whose globals a module declares on a condition: an
     /// engine without the simd proposal fails a module carrying a `v128`
     /// global whole, so whether these exist is
     /// [`WasmMachineOptions::simd`]'s answer and every reader of a vector
@@ -170,19 +170,19 @@ pub(crate) enum Kind {
     /// A hundred-and-twenty-eight-bit vector, which is a vector register as
     /// it stands.
     ///
-    /// Alone among these it is never converted on the way in or out. The other
+    /// Alone among these it stays unconverted on the way in and out. The other
     /// four all live in an `i64` global and are reinterpreted or narrowed at
     /// the boundary; a vector lives in a `v128` global, which holds exactly
     /// what a vector instruction reads.
     V128,
 }
 
-/// One transfer whose landing is not known when it is written.
+/// One transfer whose landing is unknown when it is written.
 ///
 /// Two fields of the instruction stream are patched from this. The segment the
-/// transfer names is not known until the record closes, because the step it
-/// reaches may not are directed yet; and the depth of the `loop` is not
-/// known until the segments are counted, because a branch leaves as many
+/// transfer names is known once the record closes, because the step it
+/// reaches is directed later at times; and the depth of the `loop` is
+/// known once the segments are counted, because a branch leaves as many
 /// structures as there are segments after the one it sits in.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Fixup {
@@ -200,9 +200,9 @@ impl Fixup {
     /// The note a slot holds before anything is written into it.
     ///
     /// Zero in every field, like [`Opened::EMPTY`]: the arena is fixed and
-    /// `fixup_count` says how much of it is live, so a slot past the count is
-    /// never read and needs no value that means "absent". A reserved ordinal
-    /// here would be one, and anything that ever walked the array rather than
+    /// `fixup_count` says how much of it is live, so a slot past the count
+    /// stays unread and needs no value that means "absent". A reserved
+    /// ordinal here would be one, and anything walking the array rather than
     /// the count would read it as a step this record transfers to.
     pub const EMPTY: Self = Self {
         segment_at: 0,
@@ -223,7 +223,7 @@ pub struct Opened {
     /// its expression.
     pub bytes: u32,
     /// How many segments its transfers are rebuilt over, absent where the
-    /// record never transfers.
+    /// record holds zero transfers.
     ///
     /// An `Option`, because a record that
     /// lands nowhere is written as a straight run with no dispatch at all,
@@ -236,7 +236,7 @@ pub struct Opened {
 }
 
 impl Opened {
-    /// The record that is never opened.
+    /// The record that stays unopened.
     pub const EMPTY: Self = Self {
         record: 0,
         first: 0,
@@ -251,15 +251,15 @@ impl Opened {
 /// `REGISTERS` is the guest file the trait carries, and this machine declares
 /// twice that many globals: the integer bank and the float bank. `CODE` bounds
 /// every instruction byte of every record together, `RECORDS` how many records
-/// can be opened, and `STEPS` bounds the landings, transfers, and distinct
-/// private slot identities one record may carry. A private identity consumes
+/// open, and `STEPS` bounds the landings, transfers, and distinct
+/// private slot identities one record carries. A private identity consumes
 /// one value local and one validity local, independently of its numeric ID.
 #[derive(Clone, Debug)]
 pub struct WasmMachine<
-    const REGISTERS: usize,
-    const CODE: usize,
-    const RECORDS: usize,
-    const STEPS: usize,
+    const REGISTERS: usize = { crate::consts::OFFER_REGISTERS },
+    const CODE: usize = { crate::consts::OFFER_CODE },
+    const RECORDS: usize = { crate::consts::OFFER_RECORDS },
+    const STEPS: usize = { crate::consts::OFFER_STEPS },
 > {
     options: WasmMachineOptions,
     code: [u8; CODE],
@@ -304,7 +304,7 @@ impl<
 {
     /// Reads a machine that writes what `options` asks for.
     #[inline]
-    pub const fn new(options: WasmMachineOptions) -> Self {
+    pub(crate) const fn new(options: WasmMachineOptions) -> Self {
         Self {
             options,
             code: [0; CODE],
@@ -331,11 +331,12 @@ impl<
     /// Reads a machine directly into heap storage.
     ///
     /// A build-time compiler ordinarily gives this machine arenas measured in
-    /// mebibytes, not the small arrays an embedded caller keeps on its stack.
-    /// Constructing `Self` and only then moving it into a box would therefore
-    /// make the compiler process reserve the whole arena on its stack first.
-    /// Every field is written in its final allocation here, including the two
-    /// arrays whose element types may not use an all-zero representation.
+    /// mebibytes, unlike the small arrays an embedded caller keeps on its
+    /// stack. Constructing `Self` and only then moving it into a box would
+    /// therefore make the compiler process reserve the whole arena on its
+    /// stack first. Every field is written in its final allocation here,
+    /// including the two arrays whose element types hold a nonzero
+    /// representation.
     #[cfg(feature = "std")]
     pub fn boxed(options: WasmMachineOptions) -> ::std::boxed::Box<Self> {
         let mut machine = ::std::boxed::Box::<Self>::new_uninit();
@@ -393,13 +394,13 @@ impl<
 
     /// Answers every record that is opened, in the order it is opened.
     #[inline]
-    pub fn opened(&self) -> &[Opened] {
+    pub(crate) fn opened(&self) -> &[Opened] {
         self.opened.get(..self.opened_count).unwrap_or_default()
     }
 
-    /// Answers one record's body, or `None` where it is never opened.
+    /// Answers one record's body, or `None` where it stays unopened.
     #[inline]
-    pub fn record(&self, record: u32) -> Option<&[u8]> {
+    pub(crate) fn record(&self, record: u32) -> Option<&[u8]> {
         let opened = self
             .opened()
             .iter()
@@ -411,10 +412,10 @@ impl<
 
     /// Answers how many records this module has to declare.
     ///
-    /// One past the highest ordinal anything named, which is not the same as
-    /// how many are opened: a call may name a record this machine never saw,
-    /// and the module still has to carry a function at that index for the call
-    /// to be valid.
+    /// One past the highest ordinal anything named, which differs from how
+    /// many are opened: a call names a record this machine left unseen at
+    /// times, and the module still carries a function at that index so that
+    /// the call loads.
     #[inline]
     pub const fn declared(&self) -> u32 {
         self.records
@@ -422,18 +423,18 @@ impl<
 
     /// Answers whether any record reached a function through the table.
     #[inline]
-    pub const fn indirect(&self) -> bool {
+    pub(crate) const fn indirect(&self) -> bool {
         self.indirect
     }
 
     /// Answers the policy this machine writes by.
     #[inline]
-    pub const fn options(&self) -> &WasmMachineOptions {
+    pub(crate) const fn options(&self) -> &WasmMachineOptions {
         &self.options
     }
 
     /// Forgets everything written, keeping the policy it is built with.
-    pub fn forget(&mut self) {
+    pub(crate) fn forget(&mut self) {
         self.written = 0;
         self.opened_count = 0;
         self.segment_count = 0;
@@ -514,13 +515,13 @@ impl<
 {
     /// Answers what WebAssembly is, rather than what would be convenient.
     ///
-    /// The vector answers are the module's and not the language's. This
+    /// The vector answers are the module's rather than the language's. This
     /// machine writes `simd128` when [`WasmMachineOptions::simd`] says to, and
     /// then a hundred-and-twenty-eight-bit step and a lane mask are each one
     /// instruction, which is what
     /// [`Instructions::VECTOR128`] and [`Instructions::VECTOR_BITMASK`] state.
     /// Nothing wider is claimed: the two-hundred-and-fifty-six-bit family
-    /// could be run as pairs of these, and a machine that said so would answer
+    /// runs as pairs of these at best, and a machine that said so would answer
     /// `vector256` and then go at half the rate a caller reading that flag had
     /// planned for. The flag exists so the caller picks the width, so the
     /// width this target has is the width it reports.
@@ -541,11 +542,11 @@ impl<
     /// selection and every typed emission method admit only steps whose banks
     /// the module declares. A placement
     /// weighing this against another machine read a target with no float bank
-    /// and an `Instructions::FLOATING` beside it, which is a machine that does
-    /// not exist, and the two answers could not both be acted on.
+    /// and an `Instructions::FLOATING` beside it, which is a machine with zero
+    /// existence, and the two answers contradict each other.
     ///
-    /// `vector_over_floating` stays absent, and that is not the same
-    /// oversight. It says a packed register is numbered *above* the floating
+    /// `vector_over_floating` stays absent, and that is a separate decision.
+    /// It says a packed register is numbered *above* the floating
     /// ones inside one file a guest addresses as one, so a number in one bank
     /// says something about the other. Here each bank is its own run of
     /// globals at its own fixed base and a guest register is numbered from
@@ -559,15 +560,15 @@ impl<
     /// machine that answers it.
     ///
     /// Two are affirmative and worth saying. A bulk copy is one instruction,
-    /// which almost nothing else in this tree can claim. And the ordering is
+    /// which almost nothing else in this tree claims. And the ordering is
     /// [`Ordering::Sequential`]: the threads proposal gives every directly
-    /// mapped atomic its strongest WebAssembly ordering even when its memory
-    /// is not shared by this particular module.
+    /// mapped atomic its strongest WebAssembly ordering even when this
+    /// particular module keeps its memory unshared.
     ///
     /// # What it requires of a plugin chain, and why that is nothing
     ///
     /// `requires` is empty, and this is the one target in the tree where that
-    /// is a claim and not an omission. WebAssembly's linear memory is
+    /// is a claim rather than an omission. WebAssembly's linear memory is
     /// checked by the engine on every access: an address past the declared
     /// memory traps, and there is no instruction and no encoding that reaches
     /// past it. So the guarantee the `bounds` plugin exists to establish is
@@ -577,20 +578,19 @@ impl<
     ///
     /// Nothing is required of `loops` either, and for the opposite reason from
     /// eBPF's: no loader here demands that a loop be shown to end, so naming
-    /// the plugin would ask for a proof nothing reads.
-    /// `cost` and `fuel` are a caller's policy and never this machine's
+    /// the plugin would ask for a bound nothing reads.
+    /// `cost` and `fuel` are a caller's policy rather than this machine's
     /// correctness, so neither is named.
     ///
-    /// # What may take a body away, and why that is nothing
+    /// # What takes a body away, and why that is nothing
     ///
     /// [`Context::None`]. A record is one WebAssembly function and the engine
     /// runs it to its `end`; there is no yield instruction without the stack
-    /// proposal and nothing beneath a plain module can suspend it. The state
-    /// that would have to survive a switch is not merely inconvenient to name
-    /// here, it is not nameable at all: the operand stack a step's temporaries
-    /// live on belongs to the engine and no module can read or write it. A
-    /// machine that answered wider would be promising something no embedder
-    /// could deliver.
+    /// proposal and nothing beneath a plain module suspends it. The state
+    /// that would have to survive a switch lies outside every name here: the
+    /// operand stack a step's temporaries live on belongs to the engine and
+    /// stays out of every module's reach. A machine that answered wider would
+    /// be promising something no embedder delivers.
     fn capabilities(&self) -> Capabilities {
         let file = u32::try_from_usize(REGISTERS);
         Capabilities {
@@ -634,7 +634,7 @@ impl<
     }
 
     /// Answers no linear memory, because the memory this machine writes about
-    /// is the module's and does not exist until something instantiates it.
+    /// is the module's and exists once something instantiates it.
     #[inline]
     fn linear(&mut self) -> &mut [u8] {
         &mut self.linear
@@ -648,13 +648,13 @@ impl<
     /// Answers an error: the device runs what this machine writes.
     ///
     /// A WebAssembly module runs inside an engine, reached by instantiating
-    /// it. That is a runtime's work and not an emission, so it is not this
-    /// machine's to answer.
+    /// it. That is a runtime's work rather than an emission, so the runtime
+    /// answers it.
     #[inline]
     fn enter(&mut self, _record: u32) -> Result<u32> {
         bail!(
             Unsupported,
-            "this machine writes WebAssembly and does not instantiate it"
+            "this machine writes WebAssembly and leaves instantiation to the runtime"
         )
     }
 
@@ -826,7 +826,7 @@ impl<
             }
             OpCode::BrTable32(_) => bail!(
                 Unsupported,
-                "BrTable32 is the record dispatch and not a standalone step"
+                "BrTable32 is the record dispatch rather than a standalone step"
             ),
             OpCode::Xmov(operands) => Selected::Xmov(*operands),
             OpCode::Xzero(operands) => Selected::Xzero(*operands),
@@ -2680,7 +2680,7 @@ impl<
                 }
                 Selected::BrTable32 => bail!(
                     Unsupported,
-                    "BrTable32 is the record dispatch and not a standalone step"
+                    "BrTable32 is the record dispatch rather than a standalone step"
                 ),
                 Selected::Xmov(operands) => {
                     machine.emit(&OpCode::Xmov(*operands))
@@ -4327,7 +4327,7 @@ impl<
         }
         Emitter::close(&mut machine)?;
         let Some(bytes) = machine.record(0) else {
-            bail!(InvalidData, "the selected record was not retained")
+            bail!(InvalidData, "the selected record went unretained")
         };
         let Some(destination) = into.get_mut(..bytes.len()) else {
             bail!(OutOfMemory, "the selected record outgrew its output")
@@ -4370,7 +4370,7 @@ impl<
             bail!(InvalidInput, "a record closed with none open")
         };
         let Some(first) = u32::try_from_usize(self.body) else {
-            bail!(OutOfMemory, "a record begins past what an index can name")
+            bail!(OutOfMemory, "a record begins past what an index names")
         };
         let (bytes, segments) = self.assemble(|assembler| assembler.close())?;
         let Some(slot) = self.opened.get_mut(self.opened_count) else {
@@ -4392,7 +4392,7 @@ impl<
         self.open = None;
         self.fixup_count = 0;
         usize::try_from(bytes).map_err(|_| {
-            error!(OutOfMemory, "a record outgrew what a length can name")
+            error!(OutOfMemory, "a record outgrew what a length names")
         })
     }
 
@@ -6789,7 +6789,7 @@ impl<
         let _ = (index, arms);
         bail!(
             Unsupported,
-            "BrTable32 is the record dispatch and not a standalone step"
+            "BrTable32 is the record dispatch rather than a standalone step"
         )
     }
 
@@ -11479,16 +11479,19 @@ impl<
         &mut self,
         operands: &::polyasm_format::operands::carried::Fexp32<'_>,
     ) -> Result<()> {
-        use wasm_direct_core::math::consts::{
-            ELEMENTARY_EXP_LOWER, ELEMENTARY_EXP_TERMS, ELEMENTARY_EXP_UPPER,
-            ELEMENTARY_F64_BIAS, ELEMENTARY_F64_SHIFT, ELEMENTARY_LN_2,
-            ELEMENTARY_LOG2_E,
+        use wasm_direct_core::{
+            math::consts::{
+                ELEMENTARY_EXP_LOWER, ELEMENTARY_EXP_TERMS,
+                ELEMENTARY_EXP_UPPER, ELEMENTARY_F64_BIAS,
+                ELEMENTARY_F64_SHIFT, ELEMENTARY_LN_2, ELEMENTARY_LOG2_E,
+            },
+            primitive::Primitive,
         };
         let ::polyasm_format::operands::carried::Fexp32 { into, from } =
             *operands;
         self.assemble(|assembler| {
             let constant = |a: &mut Assembler<'_>, value: f64| -> Result<()> {
-                a.constant(value.to_bits() as i64, Kind::I64)?;
+                a.constant(value.to_bits().cast_signed(), Kind::I64)?;
                 a.put(OP_F64_REINTERPRET_I64)
             };
             let local = |a: &mut Assembler<'_>, index: u32| -> Result<()> {
@@ -11558,7 +11561,7 @@ impl<
             for index in 1..=ELEMENTARY_EXP_TERMS {
                 local(assembler, LOCAL_SCRATCH_HIGH)?;
                 local(assembler, LOCAL_SCRATCH_LOW)?;
-                constant(assembler, index as f64)?;
+                constant(assembler, index.to_f64_rounded())?;
                 assembler.put(OP_F64_DIV)?;
                 assembler.put(OP_F64_MUL)?;
                 assembler.put(OP_I64_REINTERPRET_F64)?;
@@ -16756,7 +16759,7 @@ impl<
         } = *operands;
         self.assemble(|assembler| {
             // Stage every input before writing the answer, because the row
-            // may direct its answer at any one of the three input registers.
+            // directs its answer at any one of the three input registers.
             assembler.push(Bank::Integer, lhs.register, Kind::I64)?;
             assembler.put_indexed(OP_LOCAL_SET, LOCAL_SCRATCH_LEFT)?;
             assembler.push(Bank::Integer, rhs.register, Kind::I64)?;
@@ -17102,7 +17105,7 @@ impl<
         let _ = (answer, return_slot, command_pointer, command_length);
         bail!(
             Unsupported,
-            "EpipeRunHost requires a host runtime ABI a standalone WebAssembly module does not import"
+            "EpipeRunHost requires a host runtime ABI that a standalone WebAssembly module leaves unimported"
         )
     }
 
@@ -17393,7 +17396,7 @@ fn last_segment(count: usize) -> Result<u32> {
 #[inline]
 fn segment_count(count: usize) -> Result<u64> {
     u64::try_from(count).map_err(|_| {
-        error!(OutOfMemory, "more segments than a branch table can name")
+        error!(OutOfMemory, "more segments than a branch table names")
     })
 }
 
@@ -17405,12 +17408,16 @@ fn segment_count(count: usize) -> Result<u64> {
 /// integer one.
 #[inline]
 fn register_width(registers: usize) -> Result<u32> {
-    u32::try_from(registers).map_err(|_| {
-        error!(
-            OutOfMemory,
-            "a register file wider than a module can index globals for"
-        )
-    })
+    u32::try_from(registers).map_err(|_| wide_file())
+}
+
+/// The error of a register file wider than the globals a module indexes.
+#[inline]
+fn wide_file() -> ::wasm_direct_core::error::Error {
+    error!(
+        OutOfMemory,
+        "a register file outgrew the globals a module indexes"
+    )
 }
 
 /// The lowering, over whatever arena a caller lends it.
@@ -17422,8 +17429,8 @@ fn register_width(registers: usize) -> Result<u32> {
 /// reached it. A directive stream lends [`WasmMachine`]'s own arena and a
 /// selection lends the caller's bytes; that is the whole of the difference.
 ///
-/// It allocates nothing. A machine can be hardware and hardware has no heap,
-/// so the code, the segment list and the transfer list are all slices
+/// It allocates nothing. A machine is sometimes hardware and hardware has no
+/// heap, so the code, the segment list and the transfer list are all slices
 /// somebody else owns and the rest is a cursor and two counts.
 pub struct Assembler<'a> {
     /// The policy this lowering spells by.
@@ -17431,7 +17438,7 @@ pub struct Assembler<'a> {
 
     /// How wide the guest register file is.
     ///
-    /// A value and not a const parameter, because one assembler serves a
+    /// A value rather than a const parameter, because one assembler serves a
     /// machine whose width is a const generic and a selection whose width is
     /// the trait's associated constant, and both are the same number.
     registers: usize,
@@ -17469,60 +17476,18 @@ pub struct Assembler<'a> {
     /// The lowest ordinal count a module holding these records must declare.
     records: u32,
 
-    /// How many frame bytes the record being written has reserved and not
-    /// released.
+    /// How many frame bytes the record being written has reserved and kept
+    /// unreleased.
     ///
     /// Held because [`::polyasm_format::frame::released`] is a question about
-    /// the body and not about the row: the same release is a body's own after
-    /// a matching reservation and is a stack pointer moved above where the
-    /// frame began when it stands alone. A machine keeping no count has
-    /// nowhere to ask it and writes the adjustment either way.
+    /// the body rather than about the row: the same release is a body's own
+    /// after a matching reservation and is a stack pointer moved above
+    /// where the frame began when it stands alone. A machine keeping no
+    /// count has nowhere to ask it and writes the adjustment either way.
     frame_bytes: u32,
 }
 
-impl<'a> Assembler<'a> {
-    /// Reads an assembler that writes into `code` from its first byte.
-    ///
-    /// `segments` and `fixups` are the two lists a dispatch needs while it is
-    /// being built; a caller with no arena of its own lends stack arrays, and
-    /// their length is the ceiling on what one record may carry.
-    pub fn new(
-        options: &'a WasmMachineOptions,
-        registers: usize,
-        code: &'a mut [u8],
-        segments: &'a mut [u32],
-        fixups: &'a mut [Fixup],
-    ) -> Self {
-        Self {
-            options,
-            registers,
-            code,
-            segments,
-            fixups,
-            written: 0,
-            body: 0,
-            segment_count: 0,
-            fixup_count: 0,
-            open: false,
-            landed: false,
-            indirect: false,
-            records: 0,
-            frame_bytes: 0,
-        }
-    }
-
-    /// Answers how many bytes are written.
-    #[inline]
-    pub const fn written(&self) -> usize {
-        self.written
-    }
-
-    /// Whether this record reaches another record through the table.
-    #[inline]
-    pub const fn indirect(&self) -> bool {
-        self.indirect
-    }
-
+impl Assembler<'_> {
     /// Opens one record, which begins where the cursor stands.
     ///
     /// A record is written body-first and the dispatch is spelled into a gap
@@ -17545,8 +17510,8 @@ impl<'a> Assembler<'a> {
     /// Closes the record, rebuilding its transfers.
     ///
     /// Answers how many bytes the record took and how many segments its
-    /// dispatch holds, which is absent where the record never landed and so
-    /// is written as a straight run.
+    /// dispatch holds, which is absent where the record holds zero landings
+    /// and so is written as a straight run.
     pub fn close(&mut self) -> Result<(u32, Option<u32>)> {
         if !self.open {
             bail!(InvalidInput, "a record closed with none open")
@@ -17559,7 +17524,7 @@ impl<'a> Assembler<'a> {
         let count = last_segment(self.segment_count)?.saturating_add(1);
         for index in 0..self.fixup_count {
             let Some(fixup) = self.fixups.get(index).copied() else {
-                bail!(InvalidData, "a fixup is noted that is not there")
+                bail!(InvalidData, "a fixup is noted past the fixup list")
             };
             let segment = self.segment_of(fixup.step)?;
             let depth = count
@@ -17735,7 +17700,7 @@ impl<'a> Assembler<'a> {
             )
         }
         u8::try_from(index)
-            .map_err(|_| error!(InvalidInput, "lane {index} is not one byte"))
+            .map_err(|_| error!(InvalidInput, "lane {index} outgrows one byte"))
     }
 
     /// Reads and checks one byte of a two-source `i8x16.shuffle` mask.
@@ -17782,13 +17747,7 @@ impl<'a> Assembler<'a> {
                     .map(|above| {
                         above.saturating_add(u32::from(register_number))
                     })
-                    .ok_or_else(|| {
-                        error!(
-                            OutOfMemory,
-                            "a register file wider than a module can index \
-                             globals for"
-                        )
-                    })?
+                    .ok_or_else(wide_file)?
             }
         })
     }
@@ -17802,18 +17761,14 @@ impl<'a> Assembler<'a> {
         }
         register_width(self.registers)?
             .checked_mul(self.options.banks_narrow())
-            .ok_or_else(|| {
-                error!(
-                    OutOfMemory,
-                    "a register file wider than a module can index globals for"
-                )
-            })
+            .ok_or_else(wide_file)
     }
 
     /// Walks the integer registers one frame promises in their slot order.
     ///
-    /// The mask is not a register-file word: bit zero names the first register
-    /// in the saved bank, not `R0`.  Both directions therefore ask
+    /// The mask is a saved-bank word rather than a register-file word: bit
+    /// zero names the first register in the saved bank, `R0` aside.  Both
+    /// directions therefore ask
     /// [`::polyasm_format::saved`] for the register and the descending slot
     /// rather than interpreting either here.  A bit that names nothing ends
     /// with an error before any access is written, so every later register
@@ -17827,7 +17782,7 @@ impl<'a> Assembler<'a> {
             bail!(
                 InvalidInput,
                 "a frame promises to preserve {preserved:#x}, which names a \
-                 register no body may preserve"
+                 register outside the bodies' saved bank"
             )
         }
         let mut ordinal = 0_u32;
@@ -17838,8 +17793,8 @@ impl<'a> Assembler<'a> {
             let Some(register) = ::polyasm_format::saved::named(bit) else {
                 bail!(
                     InvalidInput,
-                    "a frame promises bit {bit}, which names no register a \
-                     body may preserve"
+                    "a frame promises bit {bit}, which names no register of \
+                     the saved bank"
                 )
             };
             let Some(slot) = ::polyasm_format::saved::slot(ordinal) else {
@@ -17907,7 +17862,7 @@ impl<'a> Assembler<'a> {
     /// A straight body has one lexical path, so a release wider than its
     /// preceding reservation is malformed. A body with landings is written
     /// as a dispatch whose mutually exclusive segments stand beside one
-    /// another in the output arena. Two valid exit segments can therefore
+    /// another in the output arena. Two well-formed exit segments therefore
     /// release the same reservation sequentially while being exclusive at
     /// runtime. The linear construction counter has no control-flow state to
     /// distinguish them, so an underflow after a landing closes that path's
@@ -17949,14 +17904,14 @@ impl<'a> Assembler<'a> {
         Ok(())
     }
 
-    /// Writes one number at a width a later patch may write over, and answers
+    /// Writes one number at a width a later patch writes over, and answers
     /// where it went.
     #[inline]
     pub(crate) fn put_padded(&mut self, value: u32) -> Result<u32> {
         let at = self.written;
         self.written = leb::padded(self.code, at, value)?;
         u32::try_from(at).map_err(|_| {
-            error!(OutOfMemory, "a record outgrew what a patch can name")
+            error!(OutOfMemory, "a record outgrew what a patch names")
         })
     }
 
@@ -18033,7 +17988,7 @@ impl<'a> Assembler<'a> {
             }
             Kind::F32 | Kind::F64 | Kind::V128 => bail!(
                 Unsupported,
-                "{kind:?} carries no immediate a directive can hand it: a \
+                "{kind:?} carries no immediate a directive hands it: a \
                  float and a vector each name their constant with an \
                  instruction of their own"
             ),
@@ -18118,13 +18073,13 @@ impl<'a> Assembler<'a> {
         for (index, first) in opened.iter().enumerate() {
             if *first == step {
                 return u32::try_from(index).map_err(|_| {
-                    error!(OutOfMemory, "more segments than a depth can name")
+                    error!(OutOfMemory, "more segments than a depth names")
                 });
             }
         }
         bail!(
             InvalidData,
-            "a transfer reaches step {step}, which is never marked"
+            "a transfer reaches step {step}, which stays unmarked"
         )
     }
 
@@ -18191,7 +18146,7 @@ impl<'a> Assembler<'a> {
 
     /// Enters a record the placement put on another machine.
     ///
-    /// WebAssembly cannot enter an eBPF program or a synthesised design, so
+    /// WebAssembly enters neither an eBPF program nor a synthesised design, so
     /// a standalone module closes this seam with `unreachable`. The record
     /// and machine operands remain in the body so the instruction has its
     /// exact ABI shape, but reaching it deterministically traps instead of

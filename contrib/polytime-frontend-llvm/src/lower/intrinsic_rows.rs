@@ -1,4 +1,4 @@
-//! Intrinsics whose supported scalar form never enters another record.
+//! Intrinsics whose supported scalar form stays inside its own record.
 
 use inkwell::{
     types::BasicTypeEnum,
@@ -9,8 +9,8 @@ use super::BasicOperand;
 
 /// The exact word-sized min/max forms selected as a compare and a select.
 ///
-/// Their LLVM spelling is a call, but they have no callee that can overwrite
-/// the argument window. Wider, narrower and vector forms keep the ordinary
+/// Their LLVM spelling is a call, and they have zero callees to overwrite the
+/// argument window. Wider, narrower and vector forms keep the ordinary
 /// conservative call classification. Checking the callee's kind also avoids
 /// treating an indirect call through a similarly named argument as a leaf.
 pub(super) fn scalar_min_max(instruction: InstructionValue<'_>) -> bool {
@@ -47,7 +47,7 @@ pub(super) fn scalar_min_max(instruction: InstructionValue<'_>) -> bool {
         return false;
     };
     // SAFETY: `callee` is a live value in the instruction's module. This
-    // query checks its kind without dereferencing a runtime guest pointer.
+    // query checks its kind and dereferences zero runtime guest pointers.
     if unsafe { llvm_sys::core::LLVMIsAFunction(callee.as_value_ref()) }
         .is_null()
     {

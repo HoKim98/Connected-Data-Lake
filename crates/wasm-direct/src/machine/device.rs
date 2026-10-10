@@ -120,7 +120,7 @@ pub(super) struct Execution<'a> {
 }
 
 impl Options {
-    pub(super) fn validate(&self, target: Target) -> Result<()> {
+    pub(super) fn check(&self, target: Target) -> Result<()> {
         let device = matches!(
             target,
             Target::Verilog
@@ -194,19 +194,19 @@ impl Options {
         if self.machine_yosys.is_some() && target != Target::Verilog {
             bail!(InvalidInput, "Yosys selection requires the verilog target")
         }
-        if target == Target::Dpu && self.machine_device_runner.is_none() {
-            if !self.machine_device_runner_arg.is_empty()
+        if target == Target::Dpu
+            && self.machine_device_runner.is_none()
+            && (!self.machine_device_runner_arg.is_empty()
                 || !self.machine_device_arg.is_empty()
                 || self.machine_device_place.is_some()
-                || self.machine_device_expect_exit != 0
-            {
-                bail!(
-                    InvalidInput,
-                    "DPU CPU execution uses --machine-executor, --machine-arg \
-                     and --machine-expect-exit; device options require an \
-                     explicit runner"
-                )
-            }
+                || self.machine_device_expect_exit != 0)
+        {
+            bail!(
+                InvalidInput,
+                "DPU CPU execution uses --machine-executor, --machine-arg \
+                 and --machine-expect-exit; device options require an \
+                 explicit runner"
+            )
         }
         Ok(())
     }
@@ -604,11 +604,17 @@ impl Options {
 
 fn capability(target: &str) -> Result<ComputeCapability> {
     let Some(digits) = target.strip_prefix("sm_") else {
-        bail!(InvalidInput, "the emitted PTX target is not sm_MM")
+        bail!(
+            InvalidInput,
+            "the emitted PTX target names a target other than sm_MM"
+        )
     };
     let bytes = digits.as_bytes();
     let [major, minor] = bytes else {
-        bail!(InvalidInput, "the emitted PTX target is not sm_MM")
+        bail!(
+            InvalidInput,
+            "the emitted PTX target names a target other than sm_MM"
+        )
     };
     ComputeCapability::checked(
         major.wrapping_sub(b'0'),

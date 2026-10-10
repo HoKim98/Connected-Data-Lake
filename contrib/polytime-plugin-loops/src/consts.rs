@@ -10,7 +10,7 @@
 /// ceiling above every real switch keeps a record from being declined for the
 /// size of a buffer rather than for the shape of a body. A wider table
 /// declines its record, because an unread arm earns no forward verdict.
-pub const MAX_TABLE_ARMS: usize = 256;
+pub(crate) const MAX_TABLE_ARMS: usize = 256;
 
 /// Whether this check states anything at all by default.
 ///
@@ -18,4 +18,4 @@ pub const MAX_TABLE_ARMS: usize = 256;
 /// default is to answer; turning it off is how a caller asks what a build
 /// without the verdict does, which is what a benchmark gets for free by
 /// assembling no plugin at all.
-pub const PROVED: bool = true;
+pub(crate) const PROVED: bool = true;

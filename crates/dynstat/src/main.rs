@@ -210,6 +210,12 @@ struct Args {
         global = true
     )]
     use_status_code: bool,
+
+    /// Log level and export of every event the sampler records.
+    #[cfg(feature = "tracing")]
+    #[command(flatten)]
+    #[serde(skip)]
+    runtime: ::wasm_direct_core::RuntimeBuilder,
 }
 
 /// The first record: the arguments and the start time.
@@ -232,7 +238,7 @@ struct Finalize {
 }
 
 /// The sink every record goes to: `stat.jsons` under the output directory,
-/// or one info event per record without one.
+/// or one info event per record for an absent output directory.
 struct StatWriter {
     /// The JSON line each record serializes into on its way to the file.
     buf: Vec<u8>,
@@ -241,8 +247,8 @@ struct StatWriter {
 }
 
 impl StatWriter {
-    /// Opens `stat.jsons` under `output_dir`, or reports through events
-    /// without one.
+    /// Opens `stat.jsons` under `output_dir`, or reports through events for
+    /// an absent `output_dir`.
     fn new(output_dir: Option<&Path>) -> Self {
         Self {
             buf: Vec::new(),
@@ -283,14 +289,15 @@ fn main() {
     /// The process the signal handler passes every signal on to.
     static CHILD_PID: AtomicU32 = AtomicU32::new(0);
 
-    // Print every event to the terminal
-    #[cfg(feature = "tracing")]
-    ::tracing_subscriber::fmt()
-        .with_writer(::std::io::stderr)
-        .init();
-
     // Parse arguments
     let args = Args::parse();
+
+    // Print every event to the terminal
+    #[cfg(feature = "tracing")]
+    ::wasm_direct_core::edma::EDMABuilder::observe(
+        args.runtime.edma.openark.clone(),
+    );
+
     let &Args {
         ref command,
         ref numa,
@@ -301,6 +308,7 @@ fn main() {
                 ref output_dir,
             },
         use_status_code,
+        ..
     } = &args;
 
     // Create an output directory
@@ -330,7 +338,6 @@ fn main() {
     let mut child = numa
         .build()
         .args(command)
-        .stdin(Stdio::inherit())
         .stdout(stdout)
         .stderr(stderr)
         .spawn()
@@ -384,12 +391,12 @@ fn main() {
     let mut writer = StatWriter::new(output_dir.as_deref());
 
     // Write metadata
+    let time_zone = TimeZone::system();
     let metadata = Metadata {
         args,
-        started_at: {
-            let timestamp = Timestamp::try_from(started_at).unwrap();
-            timestamp.to_zoned(TimeZone::system())
-        },
+        started_at: Timestamp::try_from(started_at)
+            .unwrap()
+            .to_zoned(time_zone.clone()),
     };
     writer.write(&metadata);
 
@@ -409,9 +416,8 @@ fn main() {
         // Yield
         let timeout = epoch * interval;
         let elapsed = started_at.elapsed().unwrap();
-        let duration = match timeout.checked_sub(elapsed) {
-            Some(idle) => idle,
-            None => continue,
+        let Some(duration) = timeout.checked_sub(elapsed) else {
+            continue;
         };
         sleep(duration);
 
@@ -421,9 +427,8 @@ fn main() {
             remove_dead_processes,
             refresh_kind,
         );
-        let proc = match sys.process(pid) {
-            Some(proc) => proc,
-            None => break,
+        let Some(proc) = sys.process(pid) else {
+            break;
         };
 
         // Serialize
@@ -438,15 +443,15 @@ fn main() {
 
     // Wait
     let status = child.wait().expect("the command exits");
-    let completed_at = Timestamp::now();
+    let completed_at = Timestamp::now().to_zoned(time_zone);
     let status_code = status.code().unwrap_or_default();
 
-    // Write metadata
-    let metadata = Finalize {
-        completed_at: completed_at.to_zoned(TimeZone::system()),
+    // Write the final record
+    let finalize = Finalize {
+        completed_at,
         status_code,
     };
-    writer.write(&metadata);
+    writer.write(&finalize);
     drop(writer);
 
     // Exit

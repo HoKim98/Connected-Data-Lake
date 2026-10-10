@@ -20,8 +20,8 @@ pub struct EnvironmentVariable {
     pub value: OsString,
 }
 
-/// A process invocation whose argument boundaries cannot be re-parsed by a
-/// shell.
+/// A process invocation whose argument boundaries stay fixed, with zero shell
+/// parsing between them.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ExternalCommand {
     pub executable: PathBuf,
@@ -79,7 +79,7 @@ impl ExternalCommand {
     ) -> Result<ProcessOutput> {
         if self.executable.as_os_str().is_empty() {
             return Err(Error::InvalidRequest {
-                detail: "an external executable cannot be empty",
+                detail: "an external executable needs a nonempty path",
             });
         }
         for variable in &self.environment {

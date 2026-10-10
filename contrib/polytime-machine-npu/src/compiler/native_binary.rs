@@ -12,38 +12,35 @@
 use crate::compiler::{
     device::NativeDeviceTask,
     device_vector,
-    isa::{
-        Condition, Label, RngdAssembler, TUC_YIELD_STACK_BYTES, TucCommand,
-        TucOperand, Width,
-    },
+    isa::{Condition, Label, RngdAssembler, TucCommand, TucOperand, Width},
 };
 
 use crate::consts::compiler::native_binary::{
     BATCH_ELEMENTS, COUNT, FRAME_BYTES, LHS, LIMIT, LOCAL_WINDOW, LOCALS,
     OUTPUT, PACKET_SPAN, REMAINING, RHS,
 };
-pub use crate::consts::compiler::native_binary::{
+pub(crate) use crate::consts::compiler::native_binary::{
     STACK_BYTES, WORKSPACE_BYTES,
 };
-pub use device_vector::{BinaryFormat, BinaryOperation};
+pub(crate) use device_vector::{BinaryFormat, BinaryOperation};
 
 /// Guest integer slots carrying the two inputs, result pointer, and length.
 #[derive(Copy, Clone, Debug)]
-pub struct BinaryArguments {
-    pub lhs: u32,
-    pub rhs: u32,
-    pub output: u32,
-    pub length: u32,
+pub(crate) struct BinaryArguments {
+    pub(crate) lhs: u32,
+    pub(crate) rhs: u32,
+    pub(crate) output: u32,
+    pub(crate) length: u32,
 }
 
 /// Integer argument slots and the byte offset of the FP32 scalar in the
 /// floating-point register file.
 #[derive(Copy, Clone, Debug)]
-pub struct ScalarArguments {
-    pub input: u32,
-    pub output: u32,
-    pub length: u32,
-    pub scalar_float: u32,
+pub(crate) struct ScalarArguments {
+    pub(crate) input: u32,
+    pub(crate) output: u32,
+    pub(crate) length: u32,
+    pub(crate) scalar_float: u32,
 }
 
 #[derive(Copy, Clone)]
@@ -52,17 +49,9 @@ enum RightInput {
     Scalar(u32),
 }
 
-pub fn emit_callable(
-    operation: BinaryOperation,
-    arguments: BinaryArguments,
-    workspace: u64,
-) -> Result<NativeDeviceTask, String> {
-    emit_callable_format(operation, arguments, workspace, BinaryFormat::F32)
-}
-
 /// Each slice combines four values. Forward-overlapping output advances one
 /// element at a time to retain the source loop's load/store dependencies.
-pub fn emit_callable_format(
+pub(crate) fn emit_callable_format(
     operation: BinaryOperation,
     arguments: BinaryArguments,
     _workspace: u64,
@@ -78,23 +67,10 @@ pub fn emit_callable_format(
     )
 }
 
-/// Multiply a BF16 array by one FP32 scalar and narrow each result in Commit.
-pub fn emit_scalar_callable(
-    arguments: ScalarArguments,
-    workspace: u64,
-) -> Result<NativeDeviceTask, String> {
-    emit_scalar_callable_operation(
-        BinaryOperation::Mul,
-        arguments,
-        workspace,
-        BinaryFormat::Bf16,
-    )
-}
-
 /// Apply a binary operation with a dynamic FP32 scalar as its right operand.
 /// F32ToBf16 reads FP32 array elements and rounds the hardware result in
 /// Commit.
-pub fn emit_scalar_callable_operation(
+pub(crate) fn emit_scalar_callable_operation(
     operation: BinaryOperation,
     arguments: ScalarArguments,
     _workspace: u64,
@@ -208,7 +184,7 @@ fn emit_binary(
     a.store(Width::Dword, 4, 31, LIMIT)?;
     // Packet spans: X21 left, X22 right, X23 results, 256-byte aligned SCM.
     packet_bases(&mut a)?;
-    // Earlier stack users may hold dirty lines over the packets.
+    // Dirty lines of earlier stack users over the packets leave first.
     a.mov_reg64(1, 21)?;
     a.mov_imm64(2, 3 * PACKET_SPAN)?;
     lines(&mut a, 1, 2, 0xd50b_7e20)?; // dc civac

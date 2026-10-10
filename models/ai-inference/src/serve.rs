@@ -2,13 +2,18 @@
 //! placement, the generation loop and the response encoding behind the one
 //! handler [`crate::serve!`] registers.
 //!
-//! [`Service::handle`] reads the body, parses it through
-//! [`crate::request::Chat`], renders the template's prompt, drives the
-//! generation over the placed checkpoint, and answers either one whole
-//! `chat.completion` through [`crate::response::Completion`] or the
-//! server-sent event stream through [`crate::stream::Chunk`], one event per
-//! generated token as it is decoded. Every failure answers as a value
-//! through [`crate::error::Error`].
+//! [`Service::handle`] reads the body and answers by the request path. A
+//! chat request parses through [`crate::request::Chat`], renders the
+//! template's prompt, drives the generation over the placed checkpoint, and
+//! answers either one whole `chat.completion` through
+//! [`crate::response::Completion`] or the server-sent event stream through
+//! [`crate::stream::Chunk`], one event per generated token as it is decoded.
+//! A text completion request (`/v1/completions`) parses through
+//! [`crate::request::Completions`], continues its token-id or text prompt
+//! as given, and answers one whole `text_completion` through
+//! [`crate::response::TextCompletion`] or its event stream through
+//! [`crate::stream::TextChunk`]. Every failure answers as a value through
+//! [`crate::error::Error`].
 
 use alloc::{
     boxed::Box,
@@ -21,6 +26,7 @@ use core::{
     sync::atomic::{AtomicPtr, AtomicU8, Ordering},
 };
 
+use dynmodel::json::Text;
 use wasm_direct_core::{
     builtins::clock, error::ErrorKind, futures::stream, path::PathBuf,
     result::Result,
@@ -37,11 +43,12 @@ use crate::{
     error::{Error, Rejection},
     generate::{Generation, Step},
     model::Model,
-    request::Chat,
-    response::{Completion, Finish},
-    stream::{Chunk, Delta},
+    request::{Chat, Completions, Prompt, Sampling},
+    response::{Completion, Finish, TextCompletion, TextLogprobs},
+    sampling::Sample,
+    stream::{Chunk, Delta, TextChunk},
     template::{Grammar, Reader, Template, Visible},
-    tokenizer::Tokenizer,
+    tokenizer::{Tokenizer, Utf8},
 };
 
 /// The names the handler [`crate::serve!`] writes reaches through this
@@ -93,11 +100,25 @@ async fn reject(
     failure(handle, rejection, rejection.message()).await
 }
 
-/// One fresh completion identifier.
-async fn identifier() -> Result<String> {
+/// `sampling` with the seed of its draws: the request's own, or a fresh one
+/// where the selection draws.
+async fn seeded(sampling: Sampling) -> Result<Sampling> {
+    if sampling.seed.is_some() || crate::sampling::greedy(&sampling) {
+        return Ok(sampling);
+    }
+    let mut random = [0_u8; size_of::<u64>()];
+    clock::fill_random(&mut random).await?;
+    Ok(Sampling {
+        seed: Some(u64::from_le_bytes(random)),
+        ..sampling
+    })
+}
+
+/// One fresh completion identifier after `prefix`.
+async fn identifier(prefix: &str) -> Result<String> {
     let mut random = [0_u8; ID_BYTES];
     clock::fill_random(&mut random).await?;
-    let mut id = String::from(ID_PREFIX);
+    let mut id = String::from(prefix);
     for byte in random {
         write!(&mut id, "{byte:02x}").map_err(|_| ErrorKind::OutOfMemory)?;
     }
@@ -163,6 +184,12 @@ impl<M: Model, T: Template> Service<M, T> {
                 // lifetime.
                 Ok(unsafe { &*raw })
             }
+            // A placement that awaits host memory returns to idle, so the
+            // next request places it again once memory frees.
+            Err(Rejection::CheckpointAbsent) => {
+                self.state.store(STATE_IDLE, Ordering::Release);
+                Err(Rejection::CheckpointAbsent)
+            }
             Err(rejection) => {
                 self.state.store(STATE_FAILED, Ordering::Release);
                 Err(rejection)
@@ -170,19 +197,32 @@ impl<M: Model, T: Template> Service<M, T> {
         }
     }
 
-    /// Answers one `POST /v1/chat/completions`.
+    /// Whether `requested` names this service: its whole name, or the name
+    /// after its organization.
+    fn serves(&self, requested: &Text<'_>) -> bool {
+        requested.is(self.name)
+            || self
+                .name
+                .rsplit_once(ORGANIZATION_SEPARATOR)
+                .is_some_and(|(_, own)| requested.is(own))
+    }
+
+    /// Answers one `POST /v1/chat/completions` or `POST /v1/completions`.
     pub async fn handle(&self, mut handle: HttpHandle) -> Result<HttpResponse> {
         let body = handle.body().await?;
         if body.len() > REQUEST_BYTES {
             return reject(handle, Rejection::Oversized).await;
         }
+        if handle.path().trim_end_matches('/') == COMPLETIONS_PATH {
+            return self.complete(handle, &body).await;
+        }
         let Some(request) = core::str::from_utf8(&body)
             .ok()
-            .and_then(Chat::<MESSAGES>::parse_gpt_oss)
+            .and_then(|text| Chat::<MESSAGES>::parse(text, T::REASONING))
         else {
             return reject(handle, Rejection::Malformed).await;
         };
-        if !request.model.is(self.name) {
+        if !self.serves(&request.model) {
             return reject(handle, Rejection::UnknownModel).await;
         }
         if request
@@ -208,7 +248,7 @@ impl<M: Model, T: Template> Service<M, T> {
             .map_err(|_| ErrorKind::OutOfMemory)?;
             let mut response = handle.ok().await?;
             response.append_header(HEADER_CONTENT_TYPE, CONTENT_JSON);
-            response.append_header(HEADER_CONTROL, CONTROL_NO_DECODER);
+            response.append_header(HEADER_CONTROL, CONTROL_DECODER_IDLE);
             return response.body(answer.as_bytes()).await;
         }
         let placement = match self.placement().await {
@@ -240,18 +280,25 @@ impl<M: Model, T: Template> Service<M, T> {
         let Some(reader) = self.template.reader(tokenizer) else {
             return reject(handle, Rejection::CheckpointRejected).await;
         };
+        let stops: &'static [usize] = if request.ignore_eos {
+            &[]
+        } else {
+            &placement.stops
+        };
+        let sampling = seeded(request.sampling).await?;
         let Some(generation) = Generation::new(
             &placement.model,
             &tokens,
             limit,
             placement.grammar.clone(),
             tokenizer.len(),
-            &placement.stops,
+            stops,
             request.logprobs.then_some(request.top_logprobs),
         ) else {
             return reject(handle, Rejection::DecodeFailed).await;
         };
-        let id = identifier().await?;
+        let generation = generation.with_sampling(sampling, &tokens);
+        let id = identifier(ID_PREFIX).await?;
         if request.stream == Some(true) {
             let live = Live::<M, T> {
                 id,
@@ -298,6 +345,258 @@ impl<M: Model, T: Template> Service<M, T> {
         response.append_header(HEADER_CONTENT_TYPE, CONTENT_JSON);
         response.body(answer.as_bytes()).await
     }
+
+    /// Answers one `POST /v1/completions` whose `body` the handler read:
+    /// the generation continues the prompt as given, outside every
+    /// template.
+    async fn complete(
+        &self,
+        handle: HttpHandle,
+        body: &[u8],
+    ) -> Result<HttpResponse> {
+        let Some(request) =
+            core::str::from_utf8(body).ok().and_then(Completions::parse)
+        else {
+            return reject(handle, Rejection::Malformed).await;
+        };
+        if !self.serves(&request.model) {
+            return reject(handle, Rejection::UnknownModel).await;
+        }
+        if request
+            .max_tokens
+            .is_some_and(|limit| limit > GENERATION_CAPACITY)
+        {
+            return reject(handle, Rejection::LimitExceeded).await;
+        }
+        let created = u64::try_from(clock::wall_clock_now().await?.as_second())
+            .map_err(|_| ErrorKind::InvalidData)?;
+        let placement = match self.placement().await {
+            Ok(placement) => placement,
+            Err(rejection) => return reject(handle, rejection).await,
+        };
+        let tokenizer = &placement.tokenizer;
+        let tokens = match request.prompt {
+            Prompt::Tokens(tokens) => tokens,
+            Prompt::Text(prompt) => {
+                match tokenizer.encode(&prompt.chars().collect::<String>()) {
+                    Some(tokens) => tokens,
+                    None => {
+                        return reject(handle, Rejection::UnencodablePrompt)
+                            .await;
+                    }
+                }
+            }
+        };
+        if tokens.is_empty() {
+            return reject(handle, Rejection::EmptyPrompt).await;
+        }
+        if tokens.iter().any(|&token| token >= tokenizer.len()) {
+            return reject(handle, Rejection::UnknownToken).await;
+        }
+        let limit = request.max_tokens.unwrap_or(DEFAULT_COMPLETION_TOKENS);
+        if tokens.len().saturating_add(limit) > SERVED_CONTEXT {
+            return reject(handle, Rejection::ContextExceeded).await;
+        }
+        let stops: &'static [usize] = if request.ignore_eos {
+            &[]
+        } else {
+            &placement.stops
+        };
+        let sampling = seeded(request.sampling).await?;
+        let Some(generation) = Generation::<M, T::Grammar>::new(
+            &placement.model,
+            &tokens,
+            limit,
+            None,
+            tokenizer.len(),
+            stops,
+            request.logprobs,
+        ) else {
+            return reject(handle, Rejection::DecodeFailed).await;
+        };
+        let generation = generation.with_sampling(sampling, &tokens);
+        let id = identifier(COMPLETION_ID_PREFIX).await?;
+        if request.stream == Some(true) {
+            let live = Continuation::<M, T::Grammar> {
+                id,
+                created,
+                name: self.name,
+                generation,
+                tokenizer,
+                text: Utf8::default(),
+                offset: 0,
+                ids: request.return_token_ids,
+                prompt: request.return_token_ids.then_some(tokens),
+                phase: Phase::Tokens,
+            };
+            let events = stream::unfold(live, |mut live| async move {
+                let event = live.next()?;
+                Some((event, live))
+            });
+            let mut response = handle.ok().await?;
+            response.append_header(HEADER_CONTENT_TYPE, CONTENT_STREAM);
+            return response.send_stream(events).await;
+        }
+        let Some(whole) = Continued::collect(generation, tokenizer) else {
+            return reject(handle, Rejection::DecodeFailed).await;
+        };
+        let mut answer = String::new();
+        TextCompletion {
+            id: &id,
+            created,
+            model: self.name,
+            text: &whole.text,
+            finish: whole.finish,
+            prompt_tokens: tokens.len(),
+            completion_tokens: whole.tokens.len(),
+        }
+        .write_json(
+            &mut answer,
+            request.return_token_ids.then_some(whole.tokens.as_slice()),
+            request.return_token_ids.then_some(tokens.as_slice()),
+            request.logprobs.map(|_| TextLogprobs {
+                samples: &whole.samples,
+                offsets: &whole.offsets,
+            }),
+            |token| tokenizer.piece_bytes(token),
+        )
+        .map_err(|_| ErrorKind::OutOfMemory)?;
+        let mut response = handle.ok().await?;
+        response.append_header(HEADER_CONTENT_TYPE, CONTENT_JSON);
+        response.body(answer.as_bytes()).await
+    }
+}
+
+/// One whole text completion.
+struct Continued {
+    text: String,
+    tokens: Vec<usize>,
+    samples: Vec<Sample>,
+    /// The completion text offset of every token.
+    offsets: Vec<usize>,
+    finish: Finish,
+}
+
+impl Continued {
+    /// Runs `generation` to its end, decoding every token's bytes.
+    fn collect<M: Model, G: Grammar>(
+        mut generation: Generation<'_, M, G>,
+        tokenizer: &Tokenizer,
+    ) -> Option<Self> {
+        let mut held = Utf8::default();
+        let mut whole = Self {
+            text: String::new(),
+            tokens: Vec::new(),
+            samples: Vec::new(),
+            offsets: Vec::new(),
+            finish: Finish::Length,
+        };
+        loop {
+            match generation.step()? {
+                Step::Token { token, sample } => {
+                    whole.offsets.push(whole.text.len());
+                    whole.text.push_str(&held.push(tokenizer.piece(token)?)?);
+                    whole.tokens.push(token);
+                    whole.samples.extend(sample);
+                }
+                Step::Finish(finish) => {
+                    whole.text.push_str(&held.finish());
+                    whole.finish = finish;
+                    return Some(whole);
+                }
+            }
+        }
+    }
+}
+
+/// One live text completion stream: every generated token answers one event
+/// as soon as its decode step ends.
+struct Continuation<M: Model, G: 'static> {
+    id: String,
+    created: u64,
+    name: &'static str,
+    generation: Generation<'static, M, G>,
+    tokenizer: &'static Tokenizer,
+    /// The bytes of a character the tokens decoded so far leave open.
+    text: Utf8,
+    /// The completion text offset of the next token.
+    offset: usize,
+    /// Whether every event carries its token ids.
+    ids: bool,
+    /// The prompt tokens the first event carries.
+    prompt: Option<Vec<usize>>,
+    phase: Phase,
+}
+
+impl<M: Model, G: Grammar> Continuation<M, G> {
+    /// The next event of the stream.
+    fn next(&mut self) -> Option<Result<Vec<u8>>> {
+        let tokenizer = self.tokenizer;
+        let piece = |token| tokenizer.piece_bytes(token);
+        let mut events = String::new();
+        let written = match self.phase {
+            Phase::Role | Phase::Tokens => match self.generation.step() {
+                Some(Step::Token { token, sample }) => {
+                    let text = tokenizer
+                        .piece(token)
+                        .and_then(|bytes| self.text.push(bytes));
+                    let offset = self.offset;
+                    let prompt = self.prompt.take();
+                    text.ok_or(core::fmt::Error).and_then(|text| {
+                        self.offset += text.len();
+                        TextChunk {
+                            id: &self.id,
+                            created: self.created,
+                            model: self.name,
+                            text: &text,
+                            finish: None,
+                        }
+                        .write_event(
+                            &mut events,
+                            self.ids.then_some(core::slice::from_ref(&token)),
+                            prompt.as_deref(),
+                            sample.as_ref().map(|sample| TextLogprobs {
+                                samples: core::slice::from_ref(sample),
+                                offsets: core::slice::from_ref(&offset),
+                            }),
+                            piece,
+                        )
+                    })
+                }
+                Some(Step::Finish(finish)) => {
+                    self.phase = Phase::Done;
+                    let text = self.text.finish();
+                    TextChunk {
+                        id: &self.id,
+                        created: self.created,
+                        model: self.name,
+                        text: &text,
+                        finish: Some(finish),
+                    }
+                    .write_event(
+                        &mut events,
+                        self.ids.then_some(&[][..]),
+                        None,
+                        None,
+                        piece,
+                    )
+                }
+                None => Err(core::fmt::Error),
+            },
+            Phase::Done => {
+                self.phase = Phase::Closed;
+                return Some(Ok(SSE_DONE.as_bytes().to_vec()));
+            }
+            Phase::Closed => return None,
+        };
+        match written {
+            Ok(()) => Some(Ok(events.into_bytes())),
+            Err(_) => {
+                self.phase = Phase::Closed;
+                Some(Err(ErrorKind::InvalidData.into()))
+            }
+        }
+    }
 }
 
 /// One whole completion.
@@ -305,7 +604,7 @@ struct Whole {
     content: String,
     reasoning: String,
     tokens: Vec<usize>,
-    samples: Vec<crate::sampling::Sample>,
+    samples: Vec<Sample>,
     finish: Finish,
 }
 
@@ -374,25 +673,22 @@ struct Live<M: Model, T: Template> {
 }
 
 impl<M: Model, T: Template> Live<M, T> {
-    /// Appends one `chat.completion.chunk` event to `bytes`.
+    /// Appends one `chat.completion.chunk` event to `events`.
     fn event(
         &self,
-        bytes: &mut Vec<u8>,
+        events: &mut String,
         delta: Delta<'_>,
         token_ids: Option<&[usize]>,
         prompt_token_ids: Option<&[usize]>,
     ) -> Option<()> {
-        let mut event = String::new();
         Chunk {
             id: &self.id,
             created: self.created,
             model: self.name,
             delta,
         }
-        .write_event_with_ids(&mut event, token_ids, prompt_token_ids)
-        .ok()?;
-        bytes.extend_from_slice(event.as_bytes());
-        Some(())
+        .write_event_with_ids(events, token_ids, prompt_token_ids)
+        .ok()
     }
 
     /// The events of one token's visible text: the reasoning, then the
@@ -402,11 +698,11 @@ impl<M: Model, T: Template> Live<M, T> {
         &self,
         visible: &Visible,
         token: Option<usize>,
-    ) -> Option<Vec<u8>> {
-        let mut bytes = Vec::new();
+    ) -> Option<String> {
+        let mut events = String::new();
         if !visible.reasoning.is_empty() {
             self.event(
-                &mut bytes,
+                &mut events,
                 Delta::Reasoning(&visible.reasoning),
                 None,
                 None,
@@ -415,33 +711,33 @@ impl<M: Model, T: Template> Live<M, T> {
         let ids = self.prompt.as_ref().and(token);
         if !visible.content.is_empty() || ids.is_some() {
             self.event(
-                &mut bytes,
+                &mut events,
                 Delta::Content(&visible.content),
                 ids.as_ref().map(core::slice::from_ref),
                 None,
             )?;
         }
-        Some(bytes)
+        Some(events)
     }
 
-    /// The next non-empty chunk of the stream.
+    /// The next chunk of the stream that carries bytes.
     fn next(&mut self) -> Option<Result<Vec<u8>>> {
         let failed = || Some(Err(ErrorKind::InvalidData.into()));
         match self.phase {
             Phase::Role => {
                 self.phase = Phase::Tokens;
-                let mut bytes = Vec::new();
+                let mut events = String::new();
                 let delta = match self.prompt {
                     Some(_) => Delta::RoleWithEmptyContent,
                     None => Delta::Role,
                 };
                 match self.event(
-                    &mut bytes,
+                    &mut events,
                     delta,
                     None,
                     self.prompt.as_deref(),
                 ) {
-                    Some(()) => Some(Ok(bytes)),
+                    Some(()) => Some(Ok(events.into_bytes())),
                     None => failed(),
                 }
             }
@@ -452,7 +748,7 @@ impl<M: Model, T: Template> Live<M, T> {
                 };
                 match step {
                     Step::Token { token, .. } => {
-                        let Some(bytes) =
+                        let Some(events) =
                             self.reader.push(self.tokenizer, token).and_then(
                                 |visible| self.visible(&visible, Some(token)),
                             )
@@ -460,8 +756,8 @@ impl<M: Model, T: Template> Live<M, T> {
                             self.phase = Phase::Closed;
                             return failed();
                         };
-                        if !bytes.is_empty() {
-                            return Some(Ok(bytes));
+                        if !events.is_empty() {
+                            return Some(Ok(events.into_bytes()));
                         }
                     }
                     Step::Finish(finish) => {
@@ -473,13 +769,13 @@ impl<M: Model, T: Template> Live<M, T> {
                             Some(_) => Delta::FinishWithEmptyContent(finish),
                             None => Delta::Finish(finish),
                         };
-                        let bytes =
-                            self.visible(&rest, None).and_then(|mut bytes| {
-                                self.event(&mut bytes, delta, ids, None)?;
-                                Some(bytes)
+                        let events =
+                            self.visible(&rest, None).and_then(|mut events| {
+                                self.event(&mut events, delta, ids, None)?;
+                                Some(events)
                             });
-                        return match bytes {
-                            Some(bytes) => Some(Ok(bytes)),
+                        return match events {
+                            Some(events) => Some(Ok(events.into_bytes())),
                             None => failed(),
                         };
                     }

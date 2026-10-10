@@ -8,7 +8,7 @@
 use alloc::{string::String, vec::Vec};
 
 use polylogy_control::{Config, attr};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use wasm_direct_core::error::ErrorKind;
 
 use crate::Result;
@@ -126,25 +126,36 @@ impl Settings {
 
     /// Reads one configuration file, or the defaults when it is absent.
     pub async fn load_from(path: &str) -> Result<Self> {
-        let bytes = match attr::read(path).await {
-            Ok(bytes) => bytes,
+        match attr::read(path).await {
+            Ok(bytes) => Self::parse(&bytes),
             Err(fault) if *fault.kind() == ErrorKind::NotFound => {
-                Vec::from(&b"{}"[..])
+                Self::parse(b"{}")
             }
-            Err(fault) => return Err(fault),
-        };
-        Self::parse(&bytes)
+            Err(fault) => Err(fault),
+        }
     }
 
     /// Takes every view from one configuration document.
     pub fn parse(bytes: &[u8]) -> Result<Self> {
         let raw: ::serde_json::Value = ::serde_json::from_slice(bytes)?;
         Ok(Self {
-            control: ::serde_json::from_value(raw.clone())?,
-            kube: ::serde_json::from_value(raw.clone())?,
-            own: ::serde_json::from_value(raw.clone())?,
+            control: Config::deserialize(&raw)?,
+            kube: polylogy_kube::settings::Settings::deserialize(&raw)?,
+            own: Own::deserialize(&raw)?,
             raw,
         })
+    }
+
+    /// The top-level section `name` of the raw file; absent or `null` yields
+    /// `None`.
+    pub fn section<T: DeserializeOwned>(
+        &self,
+        name: &str,
+    ) -> Result<Option<T>> {
+        match self.raw.get(name).filter(|value| !value.is_null()) {
+            Some(section) => Ok(Some(T::deserialize(section)?)),
+            None => Ok(None),
+        }
     }
 
     /// The state directory.

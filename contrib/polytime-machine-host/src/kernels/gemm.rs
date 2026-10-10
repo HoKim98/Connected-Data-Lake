@@ -24,7 +24,7 @@ thread_local! {
 }
 
 /// One operand's place in every batch, and its row and column strides.
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 struct Place {
     view: View,
     batch: [isize; RANK],
@@ -70,7 +70,7 @@ struct Plan {
     bias: Option<Place>,
     alpha: Option<f32>,
     beta: Option<f32>,
-    /// The binary32 rows of A, per batch, when A is not binary32 already.
+    /// The binary32 rows of A, per batch, when A arrives in another format.
     rows: Vec<f32>,
 }
 

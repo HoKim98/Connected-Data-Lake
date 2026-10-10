@@ -292,20 +292,18 @@ impl GameState {
     }
 }
 
-// Self-referential pointers (e.g. sound channel links) can only be computed
+// Self-referential pointers (e.g. sound channel links) take their values
 // once the value is at its final, permanently-stable address -- i.e. here,
-// not inside any XxxState::new(). Must run exactly once, right after the
-// GameState this reference points at is constructed and will never move
-// again.
+// after every XxxState::new(). Runs exactly once, right after the GameState
+// this reference points at is constructed and pinned for good.
 pub fn finish_init(state: &mut GameState) {
     state.audio.sounds.fixup_self_links();
     fixup_numanims(&mut state.ui.wi_stuff);
 }
 
 /// Constructs the single `GameState`, wired to the given platform and
-/// filesystem backends, and leaks it to obtain a `&'static mut` -- the state is
-/// meant to live for the remainder of the process, so this is not actually a
-/// leak in practice.
+/// filesystem backends, and leaks it to obtain a `&'static mut` -- the state
+/// lives for the remainder of the process.
 pub fn init_game_state(
     platform: Box<dyn DoomPlatform>,
     fs: Box<dyn DoomFileSystem>,

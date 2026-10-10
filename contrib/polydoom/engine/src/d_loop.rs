@@ -79,7 +79,7 @@ impl Default for DLoopState {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 pub struct NetConnectData {
     pub gamemode: i32,
     pub gamemission: i32,
@@ -89,7 +89,7 @@ pub struct NetConnectData {
     pub is_freedoom: bool,
     pub player_class: i32,
 }
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 pub struct NetGameSettings {
     pub ticdup: i32,
     pub extratics: i32,
@@ -110,14 +110,14 @@ pub struct NetGameSettings {
     pub player_classes: [i32; 8],
 }
 type RunTicFn = fn(&mut GameState, &[TicCmd], &[bool]);
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 pub struct LoopInterface {
     pub process_events: Option<fn(&mut GameState)>,
     pub build_ticcmd: Option<fn(&mut GameState, &mut TicCmd, i32)>,
     pub run_tic: Option<RunTicFn>,
     pub run_menu: Option<fn(&mut GameState)>,
 }
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 pub struct TicCmdSet {
     pub cmds: [TicCmd; 8],
     pub ingame: [bool; 8],

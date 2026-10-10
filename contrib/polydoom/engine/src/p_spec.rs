@@ -1,3 +1,4 @@
+use crate::console::doom_eprintln;
 use crate::d_player::CheatFlags;
 use crate::d_player::PowerType;
 use crate::index::ToIndex;
@@ -73,7 +74,7 @@ use crate::p_switch::EMPTY_BUTTON;
 use crate::p_switch::MAXBUTTONS;
 
 // Generation-checked handle into PSpecState's floor arena -- mirrors DoorId.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct FloorId {
     index: u32,
     generation: u32,
@@ -177,7 +178,7 @@ impl PSpecState {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 pub struct Anim {
     pub istexture: bool,
     pub picnum: i32,
@@ -185,14 +186,14 @@ pub struct Anim {
     pub numpics: i32,
     pub speed: i32,
 }
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 pub struct AnimDef {
     pub istexture: bool,
     pub endname: FixedCStr<9>,
     pub startname: FixedCStr<9>,
     pub speed: i32,
 }
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 pub struct Button {
     pub line: LineId,
     pub position: BWhere,
@@ -200,7 +201,7 @@ pub struct Button {
     pub btimer: i32,
     pub soundorg: SectorId,
 }
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 pub struct Plat {
     pub thinker: Thinker,
     pub sector: SectorId,
@@ -217,7 +218,7 @@ pub struct Plat {
 }
 // Placeholder passed to PPlatsState::spawn() -- every real field is set by
 // the caller within a few lines of spawn() returning (do_plat, and
-// p_saveg.rs's restore branch), so these values are never actually read.
+// p_saveg.rs's restore branch), so the caller overwrites these values first.
 impl Default for Plat {
     fn default() -> Self {
         Self {
@@ -240,17 +241,17 @@ impl Default for Plat {
 }
 /// Which way a moving sector plane (door, ceiling, floor) is heading:
 /// `direction` in the C source.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub enum Direction {
     /// Lowering / closing.
     Down = -1,
-    /// Not moving: a ceiling in stasis, or a door waiting at the top for its
+    /// Still: a ceiling in stasis, or a door waiting at the top for its
     /// countdown.
     #[default]
     Still,
     /// Raising / opening.
     Up,
-    /// A door that has not started its countdown yet
+    /// A door before its countdown starts
     /// (`P_SpawnDoorRaiseIn5Mins`).
     InitialWait,
 }
@@ -261,9 +262,9 @@ impl Direction {
         self as i32
     }
 
-    /// The direction a savegame value stands for. A value this engine never
-    /// writes is read as [`Direction::Still`] (vanilla kept the garbage,
-    /// which no thinker `match` handled).
+    /// The direction a savegame value stands for. A value outside the ones
+    /// this engine writes is read as [`Direction::Still`] (vanilla kept the
+    /// garbage, which no thinker `match` handled).
     pub const fn from_save(value: i32) -> Self {
         match value {
             -1 => Self::Down,
@@ -275,13 +276,13 @@ impl Direction {
 }
 
 /// Which surface `move_plane` moves: `floorOrCeiling` in the C source.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Plane {
     Floor,
     Ceiling,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 pub struct Ceiling {
     pub thinker: Thinker,
     pub kind: CeilingE,
@@ -296,7 +297,7 @@ pub struct Ceiling {
 }
 // Placeholder passed to PCeilngState::spawn() -- every real field is set by
 // the caller within a few lines of spawn() returning (do_ceiling, and
-// p_saveg.rs's restore branch), so these values are never actually read.
+// p_saveg.rs's restore branch), so the caller overwrites these values first.
 impl Default for Ceiling {
     fn default() -> Self {
         Self {
@@ -315,7 +316,7 @@ impl Default for Ceiling {
         }
     }
 }
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 pub struct FloorMove {
     pub thinker: Thinker,
     pub kind: FloorE,
@@ -330,7 +331,7 @@ pub struct FloorMove {
 // Placeholder passed to PSpecState::spawn_floor() -- every real field is set
 // by the caller within a few lines of spawn() returning (do_floor,
 // build_stairs x2, the donut-overrun sites below, and p_saveg.rs's
-// restore branch), so these values are never actually read.
+// restore branch), so the caller overwrites these values first.
 impl Default for FloorMove {
     fn default() -> Self {
         Self {
@@ -723,7 +724,7 @@ pub fn cross_special_line(
     let special = state.world.p_setup.line(line).special;
     let by_player = state.world.p_mobj.mo(thing).player.is_some();
     if !by_player {
-        // Missiles never set off a line, and monsters only a few kinds.
+        // Missiles set off zero lines, and monsters only a few kinds.
         if matches!(
             state.world.p_mobj.mo(thing).kind,
             MobjType::Rocket
@@ -1106,13 +1107,19 @@ pub fn spawn_specials(state: &mut GameState) {
             state.world.p_spec.numlinespecials += 1;
         }
     }
-    for i in 0..MAXCEILINGS {
-        state.world.p_ceilng.activeceilings[i] = None;
+    for ceiling in state
+        .world
+        .p_ceilng
+        .activeceilings
+        .iter_mut()
+        .take(MAXCEILINGS)
+    {
+        *ceiling = None;
     }
-    for i in 0..MAXPLATS {
-        state.world.p_plats.activeplats[i] = None;
+    for plat in state.world.p_plats.activeplats.iter_mut().take(MAXPLATS) {
+        *plat = None;
     }
-    for i in 0..MAXBUTTONS {
-        state.world.p_switch.buttonlist[i] = EMPTY_BUTTON;
+    for button in state.world.p_switch.buttonlist.iter_mut().take(MAXBUTTONS) {
+        *button = EMPTY_BUTTON;
     }
 }

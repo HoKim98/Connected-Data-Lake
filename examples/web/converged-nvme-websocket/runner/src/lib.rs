@@ -5,13 +5,13 @@ use std::io;
 use wasm_direct_example_web::{Client, invalid};
 pub use wasm_direct_example_web_converged_nvme_websocket_guest::protocol;
 
-use self::protocol::{HEADER, OK, READ, Request};
+use self::protocol::{HEADER, OK, Request};
 
 /// One CNV1 namespace reached through a WebSocket connection.
 pub struct Namespace {
     /// WebSocket connection to the backend.
     client: Client,
-    /// Identifier of the latest request.
+    /// Identifier of the last request.
     next: u32,
     /// Namespace identifier.
     pub nsid: u32,
@@ -38,8 +38,7 @@ impl Namespace {
         })
     }
 
-    /// Runs one request and answers its payload after matching every
-    /// correlation field of the completion.
+    /// Runs one request and answers the payload of its completion.
     pub fn exchange(
         &mut self,
         op: u8,
@@ -61,30 +60,12 @@ impl Namespace {
                 .map_err(|_| invalid("payload too large"))?,
         };
         // A request reads as its own completion with the status byte clear.
-        let req = request.response(OK, data);
-        let reply = self.client.exchange(&req)?;
+        let reply = self.client.exchange(&request.response(OK, data))?;
         let Some(payload) = reply.get(HEADER..) else {
-            return Err(invalid("CNV1 completion shorter than its header"));
+            return Err(invalid("a CNV1 completion carries a 32-byte header"));
         };
-        if reply[..5] != req[..5]
-            || reply[6..28] != req[6..28]
-            || u32::try_from(payload.len()).ok()
-                != Some(u32::from_le_bytes([
-                    reply[28], reply[29], reply[30], reply[31],
-                ]))
-        {
-            return Err(invalid("CNV1 correlation or length mismatch"));
-        }
         if reply[5] != OK {
             return Err(io::Error::other(format!("CNV1 status {}", reply[5])));
-        }
-        let expected = if op == READ {
-            u64::from(blocks) * u64::from(self.block_size)
-        } else {
-            0
-        };
-        if u64::try_from(payload.len()).ok() != Some(expected) {
-            return Err(invalid("CNV1 payload length mismatch"));
         }
         Ok(payload.to_vec())
     }

@@ -21,7 +21,7 @@ use crate::w_wad::lump_bytes_name;
 use alloc::vec::Vec;
 
 /// Which framebuffer a drawing call targets.
-#[derive(Clone, Copy, Eq, PartialEq)]
+#[derive(Copy, Clone, PartialEq, Eq)]
 pub enum Screen {
     /// The main video buffer (what gets blitted to the window).
     Video,
@@ -41,7 +41,7 @@ impl GameState {
                 .r_draw
                 .background_buffer
                 .as_deref()
-                .expect("background screen not allocated"),
+                .expect("the background screen is allocated"),
         }
     }
 
@@ -54,7 +54,7 @@ impl GameState {
                 .r_draw
                 .background_buffer
                 .as_deref_mut()
-                .expect("background screen not allocated"),
+                .expect("the background screen is allocated"),
         }
     }
 }
@@ -131,7 +131,7 @@ pub fn copy_rect(
     }
 }
 /// Resolves a WAD lump number to its cached patch data. Cheap and
-/// idempotent: the lump cache never evicts.
+/// idempotent: the lump cache keeps every lump.
 pub fn cache_patch_num(
     fs: &dyn DoomFileSystem,
     w_wad: &mut WWadState,
@@ -140,8 +140,8 @@ pub fn cache_patch_num(
     Patch::new(lump_bytes(fs, w_wad, lumpnum))
 }
 /// [`cache_patch_num`] for a graphic whose lump number is looked up when its
-/// screen is set up (the status bar, intermission, ...); drawing one that was
-/// never loaded is a bug.
+/// screen is set up (the status bar, intermission, ...); drawing one before
+/// its load is a bug.
 pub fn cache_loaded_patch(
     fs: &dyn DoomFileSystem,
     w_wad: &mut WWadState,

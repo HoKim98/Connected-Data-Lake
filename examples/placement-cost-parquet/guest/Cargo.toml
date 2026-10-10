@@ -16,17 +16,34 @@ version = { workspace = true }
 [lints]
 workspace = true
 
+[lib]
+crate-type = ["cdylib", "rlib"]
+
 [features]
 default = []
-tracing = [
-    "wasm-direct-core/tracing",
-    "wasm-direct-example-placement-cost-guest/tracing",
+# The work this guest publishes: the Parquet decoder over wasm-direct-fs and
+# the standard streams. A host that links the library for its types builds
+# it without the work.
+works = [
+    "dep:arrow-array",
+    "dep:arrow-schema",
+    "dep:bytes",
+    "dep:parquet",
+    "dep:serde-json",
+    "dep:wasm-direct-example-placement-cost-guest",
+    "dep:wasm-direct-fs",
+    "wasm-direct-core/macros",
+    "wasm-direct-core/serde-json",
+    "wasm-direct-example-placement-cost-guest/stdio",
 ]
 
 [dependencies]
-arrow-array = { workspace = true }
-arrow-schema = { workspace = true }
-parquet = { workspace = true, features = ["arrow", "flate2-zlib-rs", "snap", "std", "zstd"] }
-serde = { workspace = true, features = ["derive", "std"] }
-wasm-direct-core = { workspace = true, features = ["std"] }
-wasm-direct-example-placement-cost-guest = { workspace = true, features = ["std"] }
+arrow-array = { workspace = true, optional = true }
+arrow-schema = { workspace = true, optional = true }
+bytes = { workspace = true, optional = true }
+parquet = { workspace = true, optional = true, features = ["arrow", "snap"] }
+serde = { workspace = true, features = ["alloc", "derive"] }
+serde-json = { workspace = true, optional = true, features = ["alloc"] }
+wasm-direct-core = { workspace = true, features = ["alloc"] }
+wasm-direct-example-placement-cost-guest = { workspace = true, optional = true }
+wasm-direct-fs = { workspace = true, optional = true }

@@ -1,10 +1,10 @@
 //! Where a basic block begins in one function's bytecode.
 //!
-//! Block partitioning is a property of the code itself, not a check upon it: a
-//! branch target starts a block and an instruction after a terminator starts a
-//! block, whether or not anything is verifying the function. It lives outside
-//! `verify` so that a build which excludes the verifier (as every measured
-//! build must) still knows where its blocks are.
+//! Block partitioning is a property of the code itself rather than a check
+//! upon it: a branch target starts a block and an instruction after a
+//! terminator starts a block, whatever else reads the function. It lives
+//! beside the checker so that a build which leaves the checker out (as every
+//! measured build does) still knows where its blocks are.
 
 use alloc::{vec, vec::Vec};
 
@@ -13,7 +13,7 @@ use crate::{Function, Opcode};
 /// Returns the ascending program counters that begin each basic block.
 ///
 /// Answers `None` when a branch names a target past the end of the code,
-/// because a partition that runs off the function is not a partition of it.
+/// because a partition that runs off the function leaves the function behind.
 pub fn always_block_starts(function: &Function) -> Option<Vec<u32>> {
     let mut starts = vec![0_u32];
     for (pc, instruction) in function.code().iter().enumerate() {

@@ -30,15 +30,15 @@ use crate::{
 
 /// One RV64 integer register, named by the standard ABI.
 #[derive(
-    Clone,
     Copy,
+    Clone,
     Debug,
+    PartialEq,
     Eq,
+    PartialOrd,
+    Ord,
     Hash,
     IntoPrimitive,
-    Ord,
-    PartialEq,
-    PartialOrd,
     TryFromPrimitive,
 )]
 #[repr(u32)]
@@ -91,15 +91,15 @@ impl Register {
 
 /// One RV64 floating-point register.
 #[derive(
-    Clone,
     Copy,
+    Clone,
     Debug,
+    PartialEq,
     Eq,
+    PartialOrd,
+    Ord,
     Hash,
     IntoPrimitive,
-    Ord,
-    PartialEq,
-    PartialOrd,
     TryFromPrimitive,
 )]
 #[repr(u32)]
@@ -151,21 +151,21 @@ impl FloatRegister {
 }
 
 /// The integer width selected by an instruction.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Width {
     Word,
     Doubleword,
 }
 
 /// Whether a direct jump writes the return-address register.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Link {
     No,
     Yes,
 }
 
 /// One RV64 branch relation.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) enum BranchCondition {
     Equal,
     NotEqual,
@@ -191,7 +191,7 @@ impl BranchCondition {
 }
 
 /// One rounding mode carried by an RV64 floating-point instruction.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) enum RoundingMode {
     NearestEven,
     TowardZero,
@@ -213,7 +213,7 @@ impl RoundingMode {
 }
 
 /// One named three-register integer instruction.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct IntegerRegisters {
     pub(crate) destination: Register,
     pub(crate) lhs: Register,
@@ -221,7 +221,7 @@ pub(crate) struct IntegerRegisters {
 }
 
 /// One named register-immediate instruction.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct IntegerImmediate {
     pub(crate) destination: Register,
     pub(crate) source: Register,
@@ -229,7 +229,7 @@ pub(crate) struct IntegerImmediate {
 }
 
 /// One named shift-immediate instruction.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ShiftImmediate {
     pub(crate) destination: Register,
     pub(crate) source: Register,
@@ -237,14 +237,14 @@ pub(crate) struct ShiftImmediate {
 }
 
 /// One named immediate placement.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Immediate {
     pub(crate) destination: Register,
     pub(crate) value: u64,
 }
 
 /// One named guest-register load.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct GuestLoad {
     pub(crate) destination: Register,
     pub(crate) source: GuestRegister,
@@ -252,7 +252,7 @@ pub(crate) struct GuestLoad {
 }
 
 /// One named guest-register store.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct GuestStore {
     pub(crate) destination: GuestRegister,
     pub(crate) source: Register,
@@ -260,7 +260,7 @@ pub(crate) struct GuestStore {
 }
 
 /// One integer load through a base register.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct IntegerLoad {
     pub(crate) destination: Register,
     pub(crate) base: Register,
@@ -268,7 +268,7 @@ pub(crate) struct IntegerLoad {
 }
 
 /// One integer store through a base register.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct IntegerStore {
     pub(crate) source: Register,
     pub(crate) base: Register,
@@ -276,7 +276,7 @@ pub(crate) struct IntegerStore {
 }
 
 /// One conditional transfer with an immediate supplied by the assembler.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Branch {
     pub(crate) condition: BranchCondition,
     pub(crate) lhs: Register,
@@ -284,7 +284,7 @@ pub(crate) struct Branch {
 }
 
 /// One indirect jump.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct IndirectJump {
     pub(crate) destination: Register,
     pub(crate) base: Register,
@@ -292,7 +292,7 @@ pub(crate) struct IndirectJump {
 }
 
 /// One three-register floating operation.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct FloatRegisters {
     pub(crate) destination: FloatRegister,
     pub(crate) lhs: FloatRegister,
@@ -300,14 +300,14 @@ pub(crate) struct FloatRegisters {
 }
 
 /// One two-register floating operation.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct FloatUnary {
     pub(crate) destination: FloatRegister,
     pub(crate) source: FloatRegister,
 }
 
 /// One floating-point load through an integer base.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct FloatLoad {
     pub(crate) destination: FloatRegister,
     pub(crate) base: Register,
@@ -315,7 +315,7 @@ pub(crate) struct FloatLoad {
 }
 
 /// One floating-point store through an integer base.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct FloatStore {
     pub(crate) source: FloatRegister,
     pub(crate) base: Register,
@@ -323,7 +323,7 @@ pub(crate) struct FloatStore {
 }
 
 /// One floating comparison whose integer answer is zero or one.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct FloatCompare {
     pub(crate) destination: Register,
     pub(crate) lhs: FloatRegister,
@@ -331,7 +331,7 @@ pub(crate) struct FloatCompare {
 }
 
 /// One conversion from a floating register to an integer register.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct FloatToInteger {
     pub(crate) destination: Register,
     pub(crate) source: FloatRegister,
@@ -339,7 +339,7 @@ pub(crate) struct FloatToInteger {
 }
 
 /// One conversion from an integer register to a floating register.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct IntegerToFloat {
     pub(crate) destination: FloatRegister,
     pub(crate) source: Register,
@@ -347,14 +347,14 @@ pub(crate) struct IntegerToFloat {
 }
 
 /// One exact move from an integer register into floating-point bits.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct FloatFromIntegerBits {
     pub(crate) destination: FloatRegister,
     pub(crate) source: Register,
 }
 
 /// One named guest floating-register load.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct GuestFloatLoad {
     pub(crate) destination: FloatRegister,
     pub(crate) source: GuestRegister,
@@ -362,7 +362,7 @@ pub(crate) struct GuestFloatLoad {
 }
 
 /// One named guest floating-register store.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct GuestFloatStore {
     pub(crate) destination: GuestRegister,
     pub(crate) source: FloatRegister,
@@ -370,7 +370,7 @@ pub(crate) struct GuestFloatStore {
 }
 
 /// One RV64 atomic read-modify-write instruction.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Atomic {
     pub(crate) destination: Register,
     pub(crate) address: Register,
@@ -380,7 +380,7 @@ pub(crate) struct Atomic {
 }
 
 /// The ordering bits carried in an RV64 A-extension instruction.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) enum AtomicOrdering {
     Acquire,
     Release,
@@ -398,7 +398,7 @@ impl AtomicOrdering {
 }
 
 /// One RV64 load-reserved instruction.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct AtomicLoadReserved {
     pub(crate) destination: Register,
     pub(crate) address: Register,
@@ -1037,7 +1037,7 @@ impl Assembler<'_> {
         if displacement & 1 != 0 {
             bail!(
                 InvalidData,
-                "an RV64 branch landing is not halfword aligned"
+                "an RV64 branch landing sits off a halfword boundary"
             )
         }
         let opcode = instruction & 0x7f;

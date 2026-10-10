@@ -1,7 +1,7 @@
 //! Readdresses branches and relocations when a native row needs more operand
 //! bytes.
 //!
-//! An interchange call can occupy five counters after its ABI moves
+//! An interchange call occupies up to five counters after its ABI moves
 //! disappear. A packet absolute row carries two registers and an i32,
 //! requiring six. Every in-body landing and symbolic fixup follows the same
 //! checked counter map.

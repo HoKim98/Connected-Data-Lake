@@ -49,7 +49,7 @@ impl Number {
 /// Invokes the host architecture's Linux syscall ABI.
 ///
 /// # Safety
-/// The caller must uphold the selected syscall's pointer and resource contract.
+/// The caller upholds the selected syscall's pointer and resource rules.
 #[inline]
 pub(super) unsafe fn call(invocation: Invocation) -> isize {
     let Invocation {

@@ -30,11 +30,6 @@ std = [
     "wasm-direct-http/std",
     "wasm-direct-scenario-log-filter-pipe/std",
 ]
-tracing = [
-    "wasm-direct-core/tracing",
-    "wasm-direct-http/tracing",
-    "wasm-direct-scenario-log-filter-pipe/tracing",
-]
 unwind = ["wasm-direct-core/unwind"]
 
 # Debugging

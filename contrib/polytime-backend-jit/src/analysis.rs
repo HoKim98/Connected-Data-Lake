@@ -10,20 +10,17 @@
 //! What each submodule owns is separate on purpose. [`steps`] is the form and
 //! the way into it from container bytes; [`ir`] is the way into it from a
 //! decoded program; [`passes`] is every rewrite; [`options`] is what a caller
-//! turns off; [`metrics`] is what one compilation did; and [`recording`] is the
-//! machine that writes down directives in place of instructions, so a reader
-//! sees what a backend asked for with zero instruction sets underneath it.
+//! turns off; and [`metrics`] is what one compilation did.
 //!
-//! The six modules are the whole of it. What is measured is the guest itself,
+//! The five modules are the whole of it. What is measured is the guest itself,
 //! because a hand-written mirror of the guest would be a second truth: two
 //! statements of the same program drift, and the one that is easier to change
 //! is the one that stops being true.
 
-pub mod ir;
-pub mod metrics;
+pub(crate) mod ir;
+pub(crate) mod metrics;
 pub mod options;
-pub mod passes;
-pub mod recording;
+pub(crate) mod passes;
 pub mod steps;
 
 use ::polyasm_format::ir::Program;

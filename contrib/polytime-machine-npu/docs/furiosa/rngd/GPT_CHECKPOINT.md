@@ -1,6 +1,6 @@
 # GPT checkpoint byte 위치와 resident 소유
 
-공급 모델 디렉터리는 `/mnt/build/models/furiosa-ai/gpt-oss-120b`다. `model.safetensors.index.json`은 687개 tensor를 15개 shard에 배치하고 payload 합 `65,248,815,744`B를 기록한다. 각 safetensors 파일은 little-endian u64 header 길이와 JSON header를 앞에 둔다. Shard 00의 header는 4640B, shard 14는 6056B다. Tensor byte 위치는 `8+header_length+data_offsets[i]`로 계산한다. `examples/ai-inference/gpt-oss-120b/guest/src/checkpoint/assets.rs::Inventory`는 이 byte 범위, dtype, 논리 형상을 보관한다.
+공급 모델 디렉터리는 `/mnt/build/models/furiosa-ai/gpt-oss-120b`다. `model.safetensors.index.json`은 687개 tensor를 15개 shard에 배치하고 payload 합 `65,248,815,744`B를 기록한다. 각 safetensors 파일은 little-endian u64 header 길이와 JSON header를 앞에 둔다. Shard 00의 header는 4640B, shard 14는 6056B다. Tensor byte 위치는 `8+header_length+data_offsets[i]`로 계산한다. `services/ai-inference/gpt-oss-120b`가 쓰는 모델 crate의 `models/ai-inference/src/checkpoint.rs::Inventory`는 이 byte 범위, dtype, 논리 형상을 보관한다.
 
 | tensor suffix         | dtype | checkpoint 논리 형상 |
 | --------------------- | ----- | -------------------- |

@@ -156,8 +156,7 @@ pub(crate) mod d_player {
 
     // CheatFlags::NOCLIP/CheatFlags::GODMODE/CheatFlags::NOMOMENTUM are bit
     // flags (1/2/4) combined with bitwise OR/AND/XOR into a single `cheats`
-    // field, not mutually-exclusive enum variants - not a candidate for
-    // enum conversion.
+    // field, so they stay bit flags in place of exclusive enum variants.
     pub const NUMPOWERS: usize = 6;
 
     pub const NUMWEAPONS: usize = 9;

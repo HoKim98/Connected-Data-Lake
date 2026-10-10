@@ -25,14 +25,13 @@ required-features = ["runner"]
 
 [features]
 default = ["runner"]
-# `std` gates no item and is never enabled by default: this host runner
-# draws on `wasm-direct-core` through the per-functionality features
-# below, and `clap` and `serde` are pinned to their own `std` outright.
-# The `wasm-direct-core` `std` suite is never forwarded.
+# `std` stays empty: this host runner draws on `wasm-direct-core` through
+# the per-functionality features below, and `clap` and `serde` pin their own
+# `std` outright.
 std = []
-# Named per functionality, never as the `std` suite: `edma-blocking` and
-# `mmap` are the two host facilities this provider needs, and each already
-# carries whatever wasm-direct-core requires to offer them.
+# Named per functionality: `edma-blocking` and `mmap` are the two host
+# facilities this provider needs, and each carries whatever wasm-direct-core
+# requires to offer them.
 epipe-provider = [
     "wasm-direct-core/builtins-epipe",
     "wasm-direct-core/edma-blocking",
@@ -42,6 +41,7 @@ epipe-provider = [
 ]
 runner = [
     "dep:clap",
+    "dep:wasm-direct-example-base",
     "epipe-provider",
     "wasm-direct-core/clap",
     "wasm-direct-core/dylib-native",
@@ -49,13 +49,16 @@ runner = [
     "wasm-direct-core/epipe-filesink",
     "wasm-direct-core/epipe-filesrc",
     "wasm-direct-core/epipe-sha256sum",
+    "wasm-direct-core/opentelemetry",
     "wasm-direct-core/runtime",
+    "wasm-direct-core/tracing",
 ]
 
 [dependencies]
 # Host side: maps the CXL device (mmap), runs the wasm-direct runtime, and loads
-# the guest via the native backend. (No `hw`/`nvme`, no heavy wasm engines.)
+# the guest through the native backend and Wasmtime.
 wasm-direct-core = { workspace = true }
+wasm-direct-example-base = { workspace = true, optional = true }
 
 clap = { workspace = true, optional = true, features = [
     "color",

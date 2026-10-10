@@ -171,21 +171,6 @@ pub struct Shape {
     bytes: Option<usize>,
 }
 
-impl Shape {
-    /// Answers what this step does.
-    #[inline]
-    pub const fn operation(&self) -> Operation {
-        self.operation
-    }
-
-    /// Answers how many bytes the register this step names carries, where
-    /// the registry declares a number, and nothing where it declares none.
-    #[inline]
-    pub const fn bytes(&self) -> Option<usize> {
-        self.bytes
-    }
-}
-
 /// Answers the vector step one opcode names, or nothing where it names none.
 ///
 /// The width comes from the access the family's own load declares, so the three
@@ -446,7 +431,7 @@ fn lane_of(step: &Step) -> Result<usize> {
     let Some(named) = named.try_to_usize() else {
         bail!(
             InvalidData,
-            "a lane index outgrew what this host can name an element by"
+            "a lane index outgrew what this host names an element by"
         )
     };
     let Some(lane) = packed(step.opcode) else {
@@ -478,10 +463,10 @@ fn lane_span(step: &Step, lane: usize) -> Result<::core::ops::Range<usize>> {
     };
     let bytes = usize::from(shape.bytes);
     let Some(start) = lane.checked_mul(bytes) else {
-        bail!(InvalidData, "a lane begins past what this host can name")
+        bail!(InvalidData, "a lane begins past what this host names")
     };
     let Some(end) = start.checked_add(bytes) else {
-        bail!(InvalidData, "a lane ends past what this host can name")
+        bail!(InvalidData, "a lane ends past what this host names")
     };
     Ok(start..end)
 }
@@ -652,7 +637,7 @@ where
             let Some(answer) = combined(shape.operation, &left, &right) else {
                 bail!(
                     InvalidData,
-                    "{:?} reached the lane-wise combination and is not one",
+                    "{:?} reached the lane-wise combination and is some other operation",
                     shape.operation
                 )
             };
@@ -668,7 +653,7 @@ where
                 bail!(
                     InvalidData,
                     "a bitmask writes a slot its own row leaves unnamed, and \
-                     an unnamed slot is not register zero"
+                     an unnamed slot differs from register zero"
                 )
             };
             let Some(cell) =
@@ -698,8 +683,8 @@ where
             let Some(order) = bodies.mask_of(step) else {
                 bail!(
                     InvalidData,
-                    "a shuffle names no lane order, and this step cannot \
-                     invent one"
+                    "a shuffle names no lane order, and this step invents \
+                     none"
                 )
             };
             let answer = shuffled(&left, &right, order);
@@ -717,7 +702,7 @@ where
             else {
                 bail!(
                     InvalidData,
-                    "{:?} reached the lane-wise shift and is not one",
+                    "{:?} reached the lane-wise shift and is some other operation",
                     shape.operation
                 )
             };
@@ -834,7 +819,7 @@ where
     if !matches!(banked(step.opcode, slot), Some(Bank::Integer)) {
         bail!(
             InvalidData,
-            "{:?} does not name the integer file at operand {slot}",
+            "{:?} names a file other than the integer one at operand {slot}",
             step.opcode
         )
     }
@@ -842,7 +827,7 @@ where
         bail!(
             InvalidData,
             "a vector step reads a slot its own row leaves unnamed, and an \
-             unnamed slot is not register zero"
+             unnamed slot differs from register zero"
         )
     };
     let Some(value) = environment.registers().get(usize::from(named.number()))
@@ -956,7 +941,7 @@ fn vectorial(step: &Step, slot: usize) -> Result<u8> {
     if !matches!(banked(step.opcode, slot), Some(Bank::Vector)) {
         bail!(
             InvalidData,
-            "{:?} does not name the vector file at operand {slot}",
+            "{:?} names a file other than the vector one at operand {slot}",
             step.opcode
         )
     }
@@ -964,7 +949,7 @@ fn vectorial(step: &Step, slot: usize) -> Result<u8> {
         bail!(
             InvalidData,
             "a vector step names operand {slot} at a slot its own row leaves \
-             unnamed, and an unnamed slot is not register zero"
+             unnamed, and an unnamed slot differs from register zero"
         )
     };
     Ok(named.number())
@@ -988,8 +973,8 @@ where
     let Some(file) = environment.vectors() else {
         bail!(
             Unsupported,
-            "{opcode:?} names the vector file, which this environment does \
-             not carry"
+            "{opcode:?} names the vector file, which this environment \
+             lacks"
         )
     };
     let Some(bytes) = shape.bytes else {

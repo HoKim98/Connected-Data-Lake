@@ -29,11 +29,6 @@ std = [
     "wasm-direct-core/std",
     "wasm-direct-http/std",
 ]
-tracing = [
-    "cdl/tracing",
-    "wasm-direct-core/tracing",
-    "wasm-direct-http/tracing",
-]
 unwind = ["wasm-direct-core/unwind"]
 
 [dependencies]

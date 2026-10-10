@@ -1,17 +1,17 @@
 //! Select row-major BF16 matrix products through loop and address operands.
 
 use polyasm_format::executable::{Opcode, STACK_POINTER, ScalarType};
-use polytime::RuntimeImage;
+use polytime_core::ir::Image;
 
 use crate::compiler::{
     native_matmul::MatmulArguments, native_matrix::MatrixOutput,
 };
 
 #[derive(Copy, Clone, Debug)]
-pub struct MatmulCallable {
-    pub record: u32,
-    pub arguments: MatmulArguments,
-    pub output: MatrixOutput,
+pub(crate) struct MatmulCallable {
+    pub(crate) record: u32,
+    pub(crate) arguments: MatmulArguments,
+    pub(crate) output: MatrixOutput,
 }
 
 #[derive(Copy, Clone)]
@@ -462,7 +462,7 @@ fn pattern(output: MatrixOutput, strided: bool) -> Vec<Pattern> {
 }
 
 fn select(
-    image: &RuntimeImage,
+    image: &Image,
     record: u32,
     rows: &[Pattern],
     output: MatrixOutput,
@@ -586,7 +586,7 @@ fn select(
 }
 
 /// Bind ordinary matrix loops to the target's shared-weight batch callable.
-pub fn find_matmul_functions(image: &RuntimeImage) -> Vec<MatmulCallable> {
+pub(crate) fn find_matmul_functions(image: &Image) -> Vec<MatmulCallable> {
     let patterns = [
         (MatrixOutput::Bf16, false),
         (MatrixOutput::F32, false),

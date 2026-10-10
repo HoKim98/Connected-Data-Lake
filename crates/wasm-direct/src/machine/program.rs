@@ -1,21 +1,125 @@
-//! Link a real Rust-produced PolyASM container for a machine's record ABI.
+//! One PolyASM program opened for a machine's record ABI, with its records
+//! laid into that machine through `polytime::Runtime`.
+//!
+//! The frontend the source language names translates the input, the
+//! ahead-of-time backend shapes it once under the inert policy, and every
+//! record the entry reaches is laid into the chosen machine under the strict
+//! stopping option, so the first record the machine stops ends the build.
+//! The plugins come from the machine's own
+//! [`polytime::core::capability::Capabilities::requires`], chained with the
+//! fuel and cost checks the command line names.
 
 use super::*;
-use polyasm_format::executable::{
-    InstructionRecord, InstructionStream, OperandLayout, instructions,
-};
-use polyasm_format::ir::{Program as _, Site};
-use polyasm_format::plugin::Role;
-use polytime_backend_jit::{
-    analysis::Bodies,
-    walk::{self, Directing},
-};
-use polytime_core::{
-    machine::Machine,
-    plugin::{Guard, Stopped},
-    portable::{container, link},
+use polyasm_format::{port, syscall::PointerWidth};
+use polytime::{
+    Laying, Runtime,
+    backend_aot::{
+        AotBackend, Laid,
+        options::{AotBackendOptions, Stopping},
+    },
+    backend_jit::{
+        JitBackend,
+        allocation::{self, Allocated, Allocating, RegisterMap},
+        analysis::{Bodies, ShapeOptions},
+        options::JitOptions,
+    },
+    core::{
+        ir::Image,
+        machine::Emitter,
+        plugin::{ChainPlugin, Plugin},
+        portable::link::DataPlacement,
+    },
+    frontend_polyasm::PolyasmFrontend,
+    plugin_bounds::BoundsPlugin,
+    plugin_cost::CostPlugin,
+    plugin_fuel::FuelPlugin,
+    plugin_loops::LoopsPlugin,
 };
 use wasm_direct_core::error::error;
+
+/// The combination every machine target lays its records through, with the
+/// plugin chain left to the machine.
+type Lane<F, G> = Runtime<F, G, AotBackend<JitBackend>, ()>;
+
+/// The source languages a machine build reads.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum Language {
+    /// A linked PolyASM container, `.poly`.
+    Polyasm,
+    /// C source, `.c`.
+    #[cfg(feature = "machine-sources")]
+    C,
+    /// C++ source, `.cc`, `.cpp` and `.cxx`.
+    #[cfg(feature = "machine-sources")]
+    Cxx,
+    /// The textual PolyASM source language, `.polysrc`.
+    #[cfg(feature = "machine-sources")]
+    Polysrc,
+    /// LLVM IR, `.ll` and `.bc`.
+    #[cfg(feature = "machine-sources")]
+    Llvm,
+}
+
+impl Language {
+    /// Answers the language a source file's extension names.
+    fn of(source: &Path) -> Result<Self> {
+        let extension = source
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .unwrap_or_default();
+        match extension {
+            "poly" => Ok(Self::Polyasm),
+            #[cfg(feature = "machine-sources")]
+            "c" => Ok(Self::C),
+            #[cfg(feature = "machine-sources")]
+            "cc" | "cpp" | "cxx" => Ok(Self::Cxx),
+            #[cfg(feature = "machine-sources")]
+            "polysrc" => Ok(Self::Polysrc),
+            #[cfg(feature = "machine-sources")]
+            "ll" | "bc" => Ok(Self::Llvm),
+            _ => bail!(
+                InvalidInput,
+                "a machine reads a .poly container or a source its frontends \
+                 translate: {}",
+                source.display()
+            ),
+        }
+    }
+}
+
+/// The checks every machine build chains beside the plugins its machine
+/// requires. Their defaults admit everything.
+#[derive(Clone, Debug, Args)]
+#[group(skip)]
+pub(super) struct Checks {
+    #[command(flatten)]
+    fuel: FuelPlugin,
+    #[command(flatten)]
+    cost: CostPlugin,
+}
+
+impl Checks {
+    /// Answers the fuel and cost checks as one chain.
+    fn chain(&self) -> ChainPlugin<FuelPlugin, CostPlugin> {
+        ChainPlugin {
+            first: self.fuel,
+            second: self.cost.clone(),
+        }
+    }
+}
+
+/// The options of the source-language frontends.
+#[cfg(feature = "machine-sources")]
+#[derive(Clone, Debug, Args)]
+#[group(skip)]
+pub(super) struct Sources {
+    #[command(flatten)]
+    c: polytime::frontend_c::CFrontend,
+    #[command(flatten)]
+    llvm: polytime::frontend_llvm::LlvmFrontend,
+    #[command(flatten)]
+    polysrc: polytime::frontend_cranelift::CraneliftFrontend,
+}
 
 pub(super) struct Opening<'a> {
     pub source: &'a Path,
@@ -23,52 +127,79 @@ pub(super) struct Opening<'a> {
     pub memory: Option<&'a Path>,
     /// The width of the machine the image lands on, which picks the port of
     /// a width-unfixed image.
-    pub width: polyasm_format::syscall::PointerWidth,
+    pub width: PointerWidth,
+    /// The checks every build chains.
+    pub checks: &'a Checks,
+    /// The options of the source-language frontends.
+    #[cfg(feature = "machine-sources")]
+    pub sources: &'a Sources,
 }
+
 pub(super) struct Program {
+    /// The program shaped once, the shape every machine lays from.
     bodies: Bodies,
-    pub code: Vec<u8>,
-    pub data_placements: Vec<link::DataPlacement>,
+    /// The checks every build chains.
+    checks: Checks,
+    pub data_placements: Vec<DataPlacement>,
     pub entry: u32,
+    /// The linked image, which a design reads its record table from, where
+    /// the frontend answers a linked container.
+    pub image: Option<Image>,
     pub linked_data_bytes: usize,
     pub memory: Vec<u8>,
-    pub records: Vec<polytime_machine_verilog::machine::Body>,
 }
-pub(super) struct Emission<'a, M: Machine> {
+
+/// One source a frontend translates into its own IR.
+#[cfg(feature = "machine-sources")]
+struct Translated<'a, F> {
+    checks: &'a Checks,
+    entry: Option<u32>,
+    frontend: F,
+    source: &'a [u8],
+}
+
+pub(super) struct Emission<'a, M: Emitter> {
     pub bodies: &'a Bodies,
     pub machine: &'a mut M,
 }
-struct Required<'a> {
-    bodies: &'a Bodies,
-}
-impl Guard for Required<'_> {
-    #[inline]
-    fn name(&self) -> Role {
-        Role::Noop
-    }
 
-    #[inline]
-    fn stopped(&self, halt: Stopped) -> Result<()> {
-        let step = self
-            .bodies
-            .bodies()
-            .iter()
-            .find(|body| body.record == halt.site.function)
-            .and_then(|body| {
-                self.bodies
-                    .window(body)
-                    .iter()
-                    .find(|step| step.pc == halt.site.pc)
-            });
-        bail!(
-            Unsupported,
-            "machine stopped at record {} pc {}: {:?}; step {step:?}",
-            halt.site.function,
-            halt.site.pc,
-            halt.stop
-        )
-    }
+/// Answers the combination a machine build lays a source frontend's program
+/// through: the ahead-of-time backend over the inert shape, stopping at the
+/// first record a machine stops.
+#[cfg(feature = "machine-sources")]
+fn lane<F>(frontend: F) -> Lane<F, ()> {
+    Runtime::new(frontend, (), backend(), ())
 }
+
+/// Answers the combination that reads a `.poly` through the PolyASM frontend,
+/// linked against the heap ceiling `heap_end`, and lays it the way [`lane`]
+/// lays every source.
+fn polyasm(heap_end: Option<u64>) -> Lane<PolyasmFrontend, ()> {
+    Runtime::polyasm(heap_end).with_backend(backend())
+}
+
+/// Answers the ahead-of-time backend over the inert shape, stopping at the
+/// first record a machine stops.
+fn backend() -> AotBackend<JitBackend> {
+    let jit = JitBackend {
+        options: JitOptions {
+            shape: ShapeOptions {
+                spread_at_an_ending: false,
+                ..ShapeOptions::inert()
+            },
+            ..JitOptions::default()
+        },
+        ..JitBackend::default()
+    };
+    AotBackend::new(
+        jit,
+        AotBackendOptions {
+            stopping: Stopping::Strict,
+            ..AotBackendOptions::default()
+        },
+    )
+}
+
 impl Program {
     pub(super) fn open(opening: Opening<'_>) -> Result<Self> {
         let Opening {
@@ -76,68 +207,80 @@ impl Program {
             entry,
             memory,
             width,
+            checks,
+            #[cfg(feature = "machine-sources")]
+            sources,
         } = opening;
-        if source
-            .extension()
-            .is_none_or(|extension| extension != "poly")
-        {
-            bail!(
-                InvalidInput,
-                "this machine needs a .poly container: {}",
-                source.display()
-            )
-        }
         let read = std::fs::read(source)?;
-        let bytes = match polyasm_format::port::port(&read, width) {
-            Ok(bytes) => bytes,
-            Err(error) => bail!(
-                InvalidData,
-                "porting the image to a {}-bit machine answered {error}",
-                u8::from(width)
-            ),
-        };
-        let opened = match container::decode(bytes) {
-            Ok(opened) => opened,
-            Err(error) => {
-                bail!(InvalidData, "invalid PolyASM container: {error}")
+        let image = match Language::of(source)? {
+            Language::Polyasm => {
+                let bytes = match port::port(&read, width) {
+                    Ok(bytes) => bytes,
+                    Err(error) => bail!(
+                        InvalidData,
+                        "porting the image to a {}-bit machine answered \
+                         {error}",
+                        u8::from(width)
+                    ),
+                };
+                polyasm(polytime_core::geometry::stack_base())
+                    .translate(bytes)?
             }
+            #[cfg(feature = "machine-sources")]
+            Language::C => {
+                return Self::translated(Translated {
+                    checks,
+                    entry,
+                    frontend: sources.c.clone(),
+                    source: &read,
+                });
+            }
+            #[cfg(feature = "machine-sources")]
+            Language::Cxx => {
+                return Self::translated(Translated {
+                    checks,
+                    entry,
+                    frontend: polytime::frontend_c::CxxFrontend::from(
+                        sources.c.clone(),
+                    ),
+                    source: &read,
+                });
+            }
+            #[cfg(feature = "machine-sources")]
+            Language::Polysrc => {
+                lane(sources.polysrc.clone()).translate(&read)?
+            }
+            #[cfg(feature = "machine-sources")]
+            Language::Llvm => lane(sources.llvm.clone()).translate(&read)?,
         };
-        let linked = match link::link(link::Linkable {
-            sections: &opened.sections,
-            header: opened.header,
-            heap_end: polytime_core::geometry::stack_base(),
-        }) {
-            Ok(linked) => linked,
-            Err(error) => bail!(InvalidData, "PolyASM link failed: {error}"),
-        };
-        if linked.lifecycle.is_some() {
+        if image.lifecycle().is_some() {
             bail!(
                 InvalidInput,
                 "this container declares runtime works; the selected machine \
-                 requires a record ABI"
+                 enters a record ABI"
             )
         }
-        let Some(entry) = entry.or(opened.header.entry) else {
+        let Some(entry) = entry.or(image.header().entry) else {
             bail!(
                 InvalidInput,
-                "the container declares no machine entry; use --machine-record"
+                "the container declares no machine entry; name one with \
+                 --machine-record"
             )
         };
-        if !linked
-            .functions
+        if !image
+            .functions()
             .iter()
             .any(|function| function.record == entry)
         {
-            bail!(InvalidInput, "the container has no record {entry}")
+            bail!(InvalidInput, "the container defines no record {entry}")
         }
-        let Ok(memory_bytes) = usize::try_from(opened.header.memory_bytes)
-        else {
-            bail!(OutOfMemory, "machine memory does not fit this process")
+        let Ok(memory_bytes) = usize::try_from(image.memory_bytes()) else {
+            bail!(OutOfMemory, "machine memory outgrows this process")
         };
         let initial = memory.map(std::fs::read).transpose()?;
-        // A record may borrow caller-owned memory without declaring a guest
-        // allocation. The explicit input file supplies that invocation's
-        // extent before execution begins.
+        // A record borrows caller-owned memory at times without declaring a
+        // guest allocation. The explicit input file supplies that
+        // invocation's extent before execution begins.
         let memory_bytes =
             memory_bytes.max(initial.as_ref().map_or(0, Vec::len));
         let mut linear = Vec::new();
@@ -145,132 +288,82 @@ impl Program {
             .try_reserve_exact(memory_bytes)
             .map_err(|_| Error::from_kind(ErrorKind::OutOfMemory))?;
         linear.resize(memory_bytes, 0);
-        let Some(data) = linear.get_mut(..linked.data.len()) else {
-            bail!(InvalidData, "linked data exceeds declared linear memory")
+        let Some(data) = linear.get_mut(..image.data().len()) else {
+            bail!(InvalidData, "linked data outgrows declared linear memory")
         };
-        data.copy_from_slice(&linked.data);
+        data.copy_from_slice(image.data());
         if let Some(initial) = initial {
             linear[..initial.len()].copy_from_slice(&initial);
         }
-        let mut bodies = Bodies::open(bytes)?;
-        bodies.mark_landings();
-        let mut code = Vec::new();
-        let mut records = Vec::new();
-        for function in &linked.functions {
-            if usize::try_from(function.record).ok() != Some(records.len()) {
-                bail!(
-                    Unsupported,
-                    "machine execution requires contiguous defined record \
-                     ordinals"
-                )
-            }
-            let Ok(offset) = u32::try_from(code.len()) else {
-                bail!(OutOfMemory, "instruction image exceeds 32-bit offsets")
-            };
-            let frames = match instructions(&function.code, function.code_size)
-            {
-                Ok(frames) => frames,
-                Err(error) => bail!(
-                    InvalidData,
-                    "record {} does not frame: {error}",
-                    function.record
-                ),
-            };
-            let mut normalized = Vec::new();
-            for (index, frame) in frames.enumerate() {
-                let mut operands = frame.operands().to_vec();
-                // This stream uses record-local program counters. Preserve
-                // the linked address of a PC-relative constant when its
-                // instruction is moved from the linked image into a record.
-                if frame.opcode().operand_layout()
-                    == OperandLayout::RegisterDisplacement
-                {
-                    let word =
-                        operands.last_chunk_mut::<4>().ok_or_else(|| {
-                            error!(
-                                InvalidData,
-                                "an address has no displacement"
-                            )
-                        })?;
-                    let displacement = i64::from(i32::from_le_bytes(*word))
-                        + i64::from(function.start);
-                    *word = i32::try_from(displacement)
-                        .map_err(|_| {
-                            error!(
-                                Unsupported,
-                                "a linked address lies beyond the reach of a \
-                                 displacement relative to its record"
-                            )
-                        })?
-                        .to_le_bytes();
-                }
-                // Linking resolves a direct call to a global program counter,
-                // while this machine enters callees through record ordinals.
-                // Bodies is the typed resolution shared with the lowering
-                // walk, so only a proven direct-call operand is relocated.
-                if let Some(record) = bodies.callee(Site {
-                    record: function.record,
-                    index: u32::try_from(index).map_err(|_| {
-                        Error::from_kind(ErrorKind::OutOfMemory)
-                    })?,
-                }) {
-                    let Some(target) = operands.last_chunk_mut::<4>() else {
-                        bail!(
-                            InvalidData,
-                            "a direct call has no record operand"
-                        )
-                    };
-                    *target = record.to_le_bytes();
-                }
-                normalized.push(InstructionRecord {
-                    advance: frame.advance(),
-                    opcode: frame.opcode(),
-                    operand_offset: frame.operand_offset(),
-                    operands,
-                });
-            }
-            let stream = match InstructionStream::try_encoded(&normalized) {
-                Ok(stream) => stream,
-                Err(error) => bail!(
-                    InvalidData,
-                    "normalized record {} does not frame: {error}",
-                    function.record
-                ),
-            };
-            if stream.code_size() != function.code_size {
-                bail!(InvalidData, "a normalized record changed its counter")
-            }
-            let length = u32::try_from(stream.bytes().len())
-                .map_err(|_| Error::from_kind(ErrorKind::OutOfMemory))?;
-            records.push(::polytime_machine_verilog::machine::Body {
-                offset: offset,
-                length: length,
-                code_size: stream.code_size(),
-            });
-            code.extend_from_slice(stream.bytes());
-        }
+        let bodies = polyasm(None).shape(&image)?;
         Ok(Self {
             bodies,
-            code,
-            data_placements: linked.data_placements,
+            checks: checks.clone(),
+            data_placements: image.linked().data_placements.clone(),
             entry,
-            linked_data_bytes: linked.data.len(),
+            linked_data_bytes: image.data().len(),
+            image: Some(image),
             memory: linear,
-            records,
         })
     }
 
+    /// Opens a program a source frontend translates into its own IR.
+    ///
+    /// The IR carries its records and its constants, which land at the head
+    /// of linear memory, and names no linked container, so a target that
+    /// reads a container's record table stops on it.
+    #[cfg(feature = "machine-sources")]
+    fn translated<F>(translated: Translated<'_, F>) -> Result<Self>
+    where
+        F: polytime::core::frontend::Frontend,
+    {
+        use polyasm_format::ir::Program as _;
+
+        let Translated {
+            checks,
+            entry,
+            frontend,
+            source,
+        } = translated;
+        let runtime = lane(frontend);
+        let program = runtime.translate(source)?;
+        let Some(entry) = entry.or(program.entry()) else {
+            bail!(
+                InvalidInput,
+                "the translated program names no entry; name one with \
+                 --machine-record"
+            )
+        };
+        let bodies = runtime.shape(&program)?;
+        let memory = program.constants().to_vec();
+        Ok(Self {
+            bodies,
+            checks: checks.clone(),
+            data_placements: Vec::new(),
+            entry,
+            linked_data_bytes: memory.len(),
+            image: None,
+            memory,
+        })
+    }
+
+    /// Lays every record the entry reaches into `machine`.
     #[inline]
-    pub(super) fn emit(&self, machine: &mut impl Machine) -> Result<()> {
+    pub(super) fn emit(&self, machine: &mut impl Emitter) -> Result<()> {
         self.emit_bodies(Emission {
             bodies: &self.bodies,
             machine,
         })
     }
 
-    #[inline]
-    pub(super) const fn bodies(&self) -> &Bodies {
-        &self.bodies
+    /// Answers the program with its registers allocated over one machine's
+    /// register map, rooted at the entry.
+    pub(super) fn allocated(&self, map: RegisterMap) -> Result<Allocated> {
+        allocation::allocate(Allocating {
+            entry: self.entry,
+            map,
+            program: &self.bodies,
+        })
     }
 
     /// Conservatively bounds one invocation's statically reserved frame.
@@ -307,53 +400,71 @@ impl Program {
         Ok(largest)
     }
 
-    #[inline]
-    pub(super) fn emit_bodies(
+    /// Lays every record the entry reaches over `bodies` into one machine,
+    /// under the plugins the machine requires and the checks the command
+    /// line names.
+    pub(super) fn emit_bodies<M: Emitter>(
         &self,
-        emission: Emission<'_, impl Machine>,
+        emission: Emission<'_, M>,
     ) -> Result<()> {
         let Emission { bodies, machine } = emission;
-        let mut scratch = Vec::new();
-        let mut reachable = vec![self.entry];
-        let mut next = 0;
-        while let Some(&record) = reachable.get(next) {
-            next += 1;
-            let Some(body) =
-                bodies.bodies().iter().find(|body| body.record == record)
-            else {
-                bail!(
-                    Unsupported,
-                    "record {record} has no defined machine body; host imports \
-                     require a host service"
-                )
-            };
-            for index in 0..body.count {
-                if let Some(callee) = bodies.callee(Site { record, index })
-                    && !reachable.contains(&callee)
-                {
-                    reachable.push(callee);
-                }
-            }
-            if let Err(error) = walk::direct(Directing {
-                bodies,
-                body,
-                plugin: &Required { bodies },
-                machine,
-                scratch: &mut scratch,
-                placed: &[],
-                here: 0,
-                forwarding: false,
-                widening: false,
-                turning: false,
-                ending: false,
-            }) {
-                bail!(
-                    Unsupported,
-                    "machine could not lower record {record} ({}): {error}",
-                    String::from_utf8_lossy(bodies.name(body))
-                )
-            }
-        }
+        let requires = machine.capabilities().requires;
+        let bounded = requires.contains(&polyasm_format::plugin::Role::Bounds);
+        let looped = requires.contains(&polyasm_format::plugin::Role::Loops);
+        let checks = self.checks.chain();
+        let laying = Laying {
+            bodies,
+            entry: self.entry,
+            machine,
+        };
+        let laid = match (bounded, looped) {
+            (true, true) => self.lay(
+                ChainPlugin {
+                    first: ChainPlugin {
+                        first: self.bounds()?,
+                        second: LoopsPlugin::default(),
+                    },
+                    second: checks,
+                },
+                laying,
+            ),
+            (true, false) => self.lay(
+                ChainPlugin {
+                    first: self.bounds()?,
+                    second: checks,
+                },
+                laying,
+            ),
+            (false, true) => self.lay(
+                ChainPlugin {
+                    first: LoopsPlugin::default(),
+                    second: checks,
+                },
+                laying,
+            ),
+            (false, false) => self.lay(checks, laying),
+        }?;
+        ::wasm_direct_core::tracing::debug!(
+            laid = laid.kept.len(),
+            "every reached record is laid"
+        );
         Ok(())
+    }
+
+    /// Answers the bounds check over this program's linear memory.
+    fn bounds(&self) -> Result<BoundsPlugin> {
+        Ok(BoundsPlugin::from(
+            u64::try_from(self.memory.len())
+                .map_err(|_| Error::from_kind(ErrorKind::OutOfMemory))?,
+        ))
+    }
+
+    /// Lays through the combination that chains `plugin`.
+    fn lay<G, M>(&self, plugin: G, laying: Laying<'_, '_, M>) -> Result<Laid>
+    where
+        G: Plugin<Image>,
+        M: Emitter,
+    {
+        polyasm(None).with_plugin(plugin).lay(laying)
     }
 }

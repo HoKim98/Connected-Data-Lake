@@ -1,19 +1,22 @@
 //! Shared example utilities on the command line.
 
-use std::{
-    io::{self, Write},
-    path::PathBuf,
-};
+use std::{io, path::PathBuf};
 
 use clap::{Args as ClapArgs, Parser, Subcommand};
+use wasm_direct_example_base::{ARCH, FAMILY, OS};
 
 /// Command-line arguments of the shared example utilities.
 #[derive(Parser)]
 #[command(about = "Shared example utilities")]
 struct Args {
-    /// Utility to run; its absence prints the usage line.
+    /// Utility to run; its absence reports the host facts.
     #[command(subcommand)]
     command: Option<Action>,
+
+    /// Log level and export of every event the utilities record.
+    #[cfg(feature = "tracing")]
+    #[command(flatten)]
+    runtime: ::wasm_direct_core::RuntimeBuilder,
 }
 
 /// One shared example utility.
@@ -23,6 +26,8 @@ enum Action {
     Render {
         /// Template whose placeholders the utility renders.
         file: PathBuf,
+        /// File receiving the rendered template.
+        output: PathBuf,
         /// Values the placeholders name.
         #[command(flatten)]
         values: Values,
@@ -123,45 +128,70 @@ impl Values {
     }
 }
 
-/// Runs the selected utility and writes its result to stdout.
+/// Answers `template` with every `@ENV{NAME}@` placeholder replaced by its
+/// value from `values`, quoted for SQL when `sql` holds.
+fn render(
+    template: &str,
+    values: &Values,
+    sql: bool,
+) -> Result<String, Box<dyn std::error::Error>> {
+    let mut remaining = template;
+    let mut result = String::new();
+    while let Some(start) = remaining.find("@ENV{") {
+        result.push_str(&remaining[..start]);
+        let rest = &remaining[start + 5..];
+        let end = rest
+            .find("}@")
+            .ok_or("an environment placeholder ends with }@")?;
+        let key = &rest[..end];
+        if key.is_empty()
+            || !key.bytes().all(|b| {
+                b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_'
+            })
+        {
+            return Err("invalid environment placeholder".into());
+        }
+        let value = values.get(key)?;
+        // SQL placeholders stand inside string literals.
+        if sql {
+            result.push_str(&value.replace('\'', "''"));
+        } else {
+            result.push_str(value);
+        }
+        remaining = &rest[end + 2..];
+    }
+    result.push_str(remaining);
+    Ok(result)
+}
+
+/// Runs the selected utility and reports its result through tracing.
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args = Args::parse();
+
+    // Print every event to the terminal
+    #[cfg(feature = "tracing")]
+    ::wasm_direct_core::edma::EDMABuilder::observe(args.runtime.edma.openark);
+
     match args.command {
-        None => writeln!(
-            io::stdout(),
-            "Shared example utilities. Use --help for commands."
-        )?,
-        Some(Action::Render { file, values }) => {
-            let input = std::fs::read_to_string(&file)?;
-            let mut remaining = input.as_str();
-            let mut result = String::new();
-            while let Some(start) = remaining.find("@ENV{") {
-                result.push_str(&remaining[..start]);
-                let rest = &remaining[start + 5..];
-                let end = rest
-                    .find("}@")
-                    .ok_or("unterminated environment placeholder")?;
-                let key = &rest[..end];
-                if key.is_empty()
-                    || !key.bytes().all(|b| {
-                        b.is_ascii_uppercase()
-                            || b.is_ascii_digit()
-                            || b == b'_'
-                    })
-                {
-                    return Err("invalid environment placeholder".into());
-                }
-                let value = values.get(key)?;
-                // SQL placeholders stand inside string literals.
-                if file.extension().is_some_and(|ext| ext == "sql") {
-                    result.push_str(&value.replace('\'', "''"));
-                } else {
-                    result.push_str(value);
-                }
-                remaining = &rest[end + 2..];
-            }
-            result.push_str(remaining);
-            io::stdout().lock().write_all(result.as_bytes())?;
+        None => ::wasm_direct_core::tracing::info!(
+            arch = ARCH,
+            family = FAMILY,
+            os = OS,
+            "the shared example utilities stand ready; --help lists them"
+        ),
+        Some(Action::Render {
+            file,
+            output,
+            values,
+        }) => {
+            let template = std::fs::read_to_string(&file)?;
+            let sql = file.extension().is_some_and(|ext| ext == "sql");
+            std::fs::write(&output, render(&template, &values, sql)?)?;
+            ::wasm_direct_core::tracing::info!(
+                template = %file.display(),
+                output = %output.display(),
+                "the template rendered"
+            );
         }
     }
     Ok(())

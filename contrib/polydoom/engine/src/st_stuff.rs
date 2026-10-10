@@ -288,12 +288,12 @@ impl StStuffState {
     }
 }
 
-#[derive(Clone, Copy, Eq, PartialEq)]
+#[derive(Copy, Clone, PartialEq, Eq)]
 pub enum StStateEnum {
     AutomapState,
     FirstPersonState,
 }
-#[derive(Clone, Copy, Eq, PartialEq)]
+#[derive(Copy, Clone, PartialEq, Eq)]
 pub enum StChatStateEnum {
     Start,
     WaitDest,
@@ -1143,8 +1143,8 @@ pub fn st_init_data(state: &mut GameState) {
             .player_mut(state.ui.st_stuff.plyr)
             .weaponowned[i];
     }
-    for i in 0..3 {
-        state.ui.st_stuff.keyboxes[i] = -1;
+    for keybox in state.ui.st_stuff.keyboxes.iter_mut().take(3) {
+        *keybox = -1;
     }
     stlib_init(
         &*state.assets.fs,

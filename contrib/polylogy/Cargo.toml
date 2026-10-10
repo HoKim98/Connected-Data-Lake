@@ -30,21 +30,12 @@ crate-type = ["cdylib", "rlib"]
 bench = false
 test = false
 
-[[bin]]
-name = "polylogy-claim"
-bench = false
-path = "src/bin/claim.rs"
-required-features = ["runtime"]
-test = false
-
 [features]
 default = ["works"]
 # A host build linked into a runtime binary: a dropped `Claim` releases on a
 # thread of its own over a runtime with the default eDMA (io-uring). Every
-# other build runs `polylogy-claim --return` inside `drop`. `clap` parses the
-# command line of `polylogy-claim`.
+# other build hands the release to the work that awaits it.
 runtime = [
-    "dep:clap",
     "std",
     "wasm-direct-core/edma-io-uring",
     "wasm-direct-core/runtime",
@@ -63,8 +54,6 @@ std = [
     "wasm-direct-core/std",
     "wasm-direct-http/std",
 ]
-# Diagnostics as `tracing` events.
-tracing = ["wasm-direct-core/tracing"]
 # A `no_std` host build of the cdylib takes the unwinder of
 # `wasm-direct-core`; the polyasm32 guest build leaves it off.
 unwind = ["wasm-direct-core/unwind"]
@@ -75,19 +64,14 @@ works = []
 
 [dependencies]
 base64 = { workspace = true, features = ["alloc"] }
-clap = { workspace = true, optional = true, features = [
-    "derive",
-    "error-context",
-    "help",
-    "std",
-    "usage",
-] }
 polylogy-control = { workspace = true }
 polylogy-graph = { workspace = true }
 polylogy-kube = { workspace = true }
 polylogy-probe = { workspace = true, features = ["snmp"] }
 serde = { workspace = true, features = ["alloc", "derive"] }
 serde-json = { workspace = true, features = ["alloc"] }
+# The releases of dropped claims a module hands to the work that awaits them.
+spin = { workspace = true, features = ["mutex", "spin_mutex"] }
 # `alloc` owns the global allocator, `macros` carries `#[export]`, and the
 # `builtins-*` features carry the host operations the works call directly
 # (process status of the containers the agent starts, TCP probes, sleeps).

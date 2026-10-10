@@ -109,8 +109,8 @@ type is `Filesystem`, rooted at one host directory; `Stat`, `Columns`,
   packed buffers in place.
 - Two batches take turns: each starts with room for 256 rows (64 bytes of
   name and of object key per row), and a published batch comes back cleared
-  as the spare of the next turn. A buffered row lands in room that stands
-  already, so the heap stays where the command left it while the command's
+  as the spare of the next turn. A buffered row lands in room the batch
+  holds, so the heap stays where the command left it while the command's
   answer lives. The guest allocator serves every request from the top of
   its heap first and reuses a released block once it joins the top, so a
   column vector that grows there strands every block below it: with growing
@@ -179,13 +179,20 @@ type is `Filesystem`, rooted at one host directory; `Stat`, `Columns`,
   `skip` takes `name`, `*suffix` and `prefix*` patterns. `export` copies a
   file or directory to a host path.
 - Every host read moves at most 1 MiB at a time.
+- `read_host(path, limit)` and `write_host(path, bytes)` reach one host file
+  in place, outside the table: a kernel or device attribute such as
+  `/proc/meminfo` or an LED trigger. `read_host` reads the file to its end
+  and answers `FileTooLarge` past `limit` bytes; `write_host` writes the
+  bytes with one write.
 - `Filesystem::side_by_side(futures, width)` awaits futures in order with at
   most `width` in flight, all under the awaiting task's own waker.
 - `publish_rows(area, columns)` writes one Parquet row file
   `<area>/date=YYYY-MM-DD/<HHMMSS>-<micros>-<token>.parquet` from
-  `Values` columns (texts, integers, microsecond instants): the
-  `telemetry/` and `usage/` rows a runtime records beside `stats/`. A row
-  file is an ordinary file, so `list`, `columns` and `read_column` serve it.
+  `Values` columns (texts, integers, microsecond instants, `DATE` days,
+  `DECIMAL` numbers): the `telemetry/` and `usage/` rows a runtime records
+  beside `stats/`. A row file is an ordinary file, so `list`, `columns` and
+  `read_column` serve it. `encode_rows(columns)` answers the same Parquet
+  bytes for a caller that writes them under its own name.
 
 ## Host processes
 
@@ -195,7 +202,7 @@ functions (the gateway, the compiler, the AOT lane, the offload runtime):
 - `store::attach(root)` names the root of the process (the gateway attaches
   its `--fs-root`; the first root stays), `store::attached()` answers it, and
   `store::attached_or_default()` attaches the default root for a process that
-  names none. `store::StoreBuilder::build` names that default:
+  names zero roots. `store::StoreBuilder::build` names that default:
   `<--fs-cache-home>/wasm-direct-fs` (else `<--fs-home>/.cache/wasm-direct-fs`);
   the `clap` feature fills both options from `XDG_CACHE_HOME` and `HOME`, and
   the `wasm-direct` command line flattens them.
@@ -270,13 +277,10 @@ Filesystem at `root`, publishes the stats rows and prints `{"ok": …}` or
 # host check
 cargo check -p wasm-direct-fs --features std,works
 
-# PolyASM guest on the LLVM lane: rustc's LLVM backend lowers the crate and
-# polyasm-llvm-emit writes the .poly
-cargo build --release -p polytime-frontend-llvm --features std,tracing \
-    --bin polyasm-llvm-emit
-POLYASM_LLVM_EMITTER=$PWD/target/release/polyasm-llvm-emit \
+# PolyASM guest on the LLVM lane: rustc's LLVM backend lowers the crate in
+# process and writes the .poly
 CARGO_TARGET_POLYASM32_UNKNOWN_UNKNOWN_RUSTFLAGS=-Zcodegen-backend=llvm \
-cargo +polyasm-stage1-current rustc --release --lib -p wasm-direct-fs \
+cargo +polyasm-stage1-llvm rustc --release --lib -p wasm-direct-fs \
     --features works --target polyasm32-unknown-unknown \
     -Zbuild-std=core,alloc --crate-type cdylib
 echo '{"root":"/mnt/build/fs","name":"a/b.json","text":"{}"}' |

@@ -2,13 +2,13 @@
  *
  * Emulates the shared CXL region across two physical nodes: the producer OWNS the
  * region in its RAM and EXPORTS it; the consumer materializes the region by fetching
- * it PAGE-BY-PAGE (a sequential eager walk; each 4 KiB page is a distinct wire fetch,
- * not CPU-fault/userfaultfd triggered) over the fabric — modelling "a consumer load served from
- * remote memory". Two fabrics:
+ * it PAGE-BY-PAGE (a sequential eager walk; each 4 KiB page is a distinct wire fetch
+ * the walk issues itself, ahead of any CPU fault) over the fabric — modelling "a consumer
+ * load served from remote memory". Two fabrics:
  *   - RDMA:  each page = one one-sided RDMA_READ from the producer's MR (RoCEv2).
  *   - TCP :  each page = one request/response (offset,len -> bytes) over a socket.
  * This is exactly software-DSM / RDMA-DSM: the interface looks shared, but every
- * access COPIES the page over the wire => NOT zero-copy (the honest label).
+ * access COPIES the page over the wire => a copying transport (the honest label).
  *
  *   producer-rdma <dev> <gididx> <regionfile> <nbytes> <selfp> <peerp>
  *   consumer-rdma <dev> <gididx> <nbytes> <selfp> <peerp> <outfile>
@@ -60,7 +60,7 @@ static struct rc rc_setup(const char*dev,int gididx,char*buf,long long nbytes,in
                           unsigned*out_pqpn){
     struct rc r; struct ibv_device**devs=ibv_get_device_list(NULL); if(!devs)die("devlist");
     struct ibv_device*d=NULL; for(int i=0;devs[i];i++) if(!strcmp(ibv_get_device_name(devs[i]),dev)){d=devs[i];break;}
-    if(!d)die("dev not found");
+    if(!d)die("dev absent");
     r.ctx=ibv_open_device(d); if(!r.ctx)die("open"); r.pd=ibv_alloc_pd(r.ctx); if(!r.pd)die("pd");
     r.cq=ibv_create_cq(r.ctx,64,NULL,NULL,0); if(!r.cq)die("cq");
     struct ibv_mr*mr=ibv_reg_mr(r.pd,buf,nbytes,access); if(!mr)die("reg_mr");
@@ -104,7 +104,7 @@ int main(int argc,char**argv){
         rc_setup(dev,gi,buf,n,IBV_ACCESS_LOCAL_WRITE|IBV_ACCESS_REMOTE_READ,sp,pp,1,NULL);
         fprintf(stderr,"producer-rdma: region exported (REMOTE_READ), QP RTS; serving passively.\n");
         printf("READY\n"); fflush(stdout);
-        for(;;) pause(); /* HCA serves RDMA_READs with no CPU; killed by orchestrator */
+        for(;;) pause(); /* HCA serves RDMA_READs CPU-free; the orchestrator kills this */
     }
     else if(!strcmp(mode,"consumer-rdma")){
         const char*dev=argv[2]; int gi=atoi(argv[3]); long long n=atoll(argv[4]);

@@ -1,20 +1,19 @@
 //! Every constant this crate defines.
 //!
-//! The instruction set is not defined here: it is
-//! [`::polytime_machine_ebpf::consts`], because the words this machine runs are
-//! the words that crate writes and the two must not drift. What is here is the
-//! other half of that encoding (the masks that read a field back out of an
-//! opcode byte) together with the three numbers a userspace run needs and the
-//! kernel never states, because in the kernel they are the verifier's to
-//! fix, with no caller choosing them.
+//! The instruction set is defined in [`::polytime_machine_ebpf::consts`],
+//! because the words this machine runs are the words that crate writes and the
+//! two stay in step. What is here is the other half of that encoding (the
+//! masks that read a field back out of an opcode byte) together with the three
+//! numbers a userspace run needs and the kernel leaves unstated, because in the
+//! kernel they are the kernel checker's to fix, with no caller choosing them.
 
 /// How many registers one eBPF program holds, counting the frame pointer.
 ///
-/// Eleven, which is the instruction set's number and not this machine's: the
-/// register field of a word is four bits and `r10` is the last one named. It
-/// is [`::polytime_machine_ebpf::consts::REGISTERS`] in the width an index
-/// takes, and it is here rather than derived at each site so that no
-/// conversion of it can be written differently in two places.
+/// Eleven, which is the instruction set's number rather than this machine's:
+/// the register field of a word is four bits and `r10` is the last one named.
+/// It is [`::polytime_machine_ebpf::consts::REGISTERS`] in the width an index
+/// takes, and it is here rather than derived at each site so that every
+/// conversion of it is written once.
 ///
 /// The independent guest owns all ten writable registers. Native instructions
 /// read every operand before writing results and reserve no scratch register.
@@ -60,7 +59,7 @@ pub const PRESERVED_REGISTERS: usize = {
 /// reads `bswap` as [`crate::run::Order::Reversed`] and reverses the bytes
 /// whatever order this host holds them in.
 ///
-/// Unlike [`SIGN_EXTENDING_LOADS`] this is not only a length. The two words
+/// Unlike [`SIGN_EXTENDING_LOADS`] this is more than a length. The two words
 /// the kernel machine falls back to name the order the bytes are to be left
 /// in, so which of them reverses depends on the host; `bswap` names the
 /// reversal and depends on nothing.
@@ -75,16 +74,17 @@ pub const CLASS: u8 = 0x07;
 /// How many bits one double-word byte-order conversion turns.
 ///
 /// Sixty-four. The eBPF byte-swap family names its width in bits and the
-/// width is read in a `match`, where a pattern can only be a constant, so
+/// width is read in a `match`, where a pattern is a constant, so
 /// each of the three widths has a name that says what it counts.
 pub const DOUBLE_WORD_BITS: u32 = u64::BITS;
 
 /// The bytes one userspace call frame reserves.
 ///
-/// Sixteen kibibytes. The kernel's five hundred and twelve is the verifier's
-/// number and nothing in the instruction set asks for it, so a userspace run
-/// takes a frame a real body fits in. It is a default a caller may raise or
-/// lower, which is the whole difference this machine is here to show.
+/// Sixteen kibibytes. The kernel's five hundred and twelve is the kernel
+/// checker's number and nothing in the instruction set asks for it, so a
+/// userspace run takes a frame a real body fits in. It is a default a caller
+/// raises or lowers, which is the whole difference this machine is here to
+/// show.
 pub const FRAME_BYTES: u32 = 16 << 10;
 
 /// How many bits one half-word byte-order conversion turns.
@@ -136,7 +136,7 @@ pub const OPERATION: u8 = 0xf0;
 /// reads back out of a run under each policy.
 pub const SIGN_EXTENDING_LOADS: bool = true;
 
-/// Whether a signed divide or remainder can be spelled at all.
+/// Whether a signed divide or remainder is spelled at all.
 ///
 /// True, and this is one of the two places the machines sharing this
 /// instruction set answer differently about the same instruction: whether a
@@ -183,9 +183,6 @@ pub(crate) const PACKET_RANGE_MARKER: i16 = 0x1500;
 /// The native private-load word.
 pub(crate) const RESTORE: u8 = 0xc8;
 
-/// How many section headers an adopted eBPF object holds at most.
-pub(crate) const SECTION_LIMIT: usize = 32;
-
 /// The native private-store word.
 pub(crate) const SPILL: u8 = 0xd8;
 
@@ -216,3 +213,39 @@ pub(crate) const PRESERVED_REGISTER_NAMES: [crate::machine::BpfRegister;
     crate::machine::BpfRegister::R8,
     crate::machine::BpfRegister::R9,
 ];
+
+/// The PolyASM registers this machine holds natively, in the order a
+/// register allocator colours values with them: X0..X9 occupy native R0..R9,
+/// and R10 stays the native frame pointer.
+pub const ALLOCATED_REGISTERS: &[::polyasm_format::register::Register] = &[
+    ::polyasm_format::register::Register::R0,
+    ::polyasm_format::register::Register::R1,
+    ::polyasm_format::register::Register::R2,
+    ::polyasm_format::register::Register::R3,
+    ::polyasm_format::register::Register::R4,
+    ::polyasm_format::register::Register::R5,
+    ::polyasm_format::register::Register::R6,
+    ::polyasm_format::register::Register::R7,
+    ::polyasm_format::register::Register::R8,
+    ::polyasm_format::register::Register::R9,
+];
+
+/// How many of [`ALLOCATED_REGISTERS`] carry a record's arguments at entry:
+/// every one, because an independent runtime enters a record with the whole
+/// file it lends.
+pub const ARGUMENT_REGISTERS: usize = 10;
+
+/// Whether a call crosses a kernel program's boundary: an independent BPF
+/// runtime calls records with the whole register file.
+pub const KERNEL_CALLS: bool = false;
+
+/// The integer registers of the machine [`crate::UbpfMachine`] holds by
+/// default.
+pub(crate) const OFFER_REGISTERS: usize = 10;
+
+/// The instructions the machine [`crate::UbpfMachine`] holds by default.
+pub(crate) const OFFER_STEPS: usize = 4096;
+
+/// The call depth of the machine [`crate::UbpfMachine`] reaches by
+/// default.
+pub(crate) const OFFER_DEPTH: usize = 64;

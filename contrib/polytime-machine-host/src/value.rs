@@ -8,7 +8,7 @@ use ::wasm_direct_core::primitive::{
 
 use crate::consts::SINGLE_WIDTH_VALUE_MASK;
 
-macro_rules! define_values {
+macro define_values {
     [
         $(
             {
@@ -50,11 +50,11 @@ macro_rules! define_values {
                 }
             }
         )*
-    };
+    },
 }
 
 /// A target-independent PolyASM runtime value.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Value {
     bits: u64,
     ty: ValueType,

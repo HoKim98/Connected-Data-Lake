@@ -1,11 +1,73 @@
-//! Server-sent events carrying chat-completion deltas.
+//! Server-sent events carrying chat-completion deltas ([`Chunk`]) and text
+//! completion pieces ([`TextChunk`]).
 
+use alloc::vec::Vec;
 use core::fmt::{self, Write};
 
 use crate::{
     consts::*,
-    response::{Finish, text, write_ids},
+    response::{Finish, TextLogprobs, text, write_ids},
 };
+
+/// One `text_completion` stream event: the text one generated token adds,
+/// or the closing piece and its finish reason.
+pub struct TextChunk<'a> {
+    /// The completion id.
+    pub id: &'a str,
+    /// The creation time in seconds since the Unix epoch.
+    pub created: u64,
+    /// The served model name.
+    pub model: &'a str,
+    /// The text this event adds.
+    pub text: &'a str,
+    /// The finish reason the closing event carries.
+    pub finish: Option<Finish>,
+}
+
+impl TextChunk<'_> {
+    /// Writes one complete SSE event with the requested token ids, prompt
+    /// token ids and log-probability report. Finish with
+    /// `consts::SSE_DONE` after the closing event.
+    pub fn write_event(
+        &self,
+        output: &mut impl Write,
+        token_ids: Option<&[usize]>,
+        prompt_token_ids: Option<&[usize]>,
+        logprobs: Option<TextLogprobs<'_>>,
+        piece: impl Fn(usize) -> Option<Vec<u8>>,
+    ) -> fmt::Result {
+        output.write_str(SSE_DATA)?;
+        output.write_str("{\"id\":")?;
+        text(output, self.id)?;
+        output.write_str(",\"object\":")?;
+        text(output, OBJECT_TEXT_COMPLETION)?;
+        write!(output, ",\"created\":{},\"model\":", self.created)?;
+        text(output, self.model)?;
+        output.write_str(",\"choices\":[{\"index\":0,\"text\":")?;
+        text(output, self.text)?;
+        output.write_str(",\"logprobs\":")?;
+        match logprobs {
+            Some(logprobs) => logprobs.write_json(output, &piece)?,
+            None => output.write_str(VALUE_NULL)?,
+        }
+        output.write_str(",\"finish_reason\":")?;
+        match self.finish {
+            Some(finish) => text(output, finish.name())?,
+            None => output.write_str(VALUE_NULL)?,
+        }
+        if let Some(ids) = token_ids {
+            output.write_str(",\"token_ids\":")?;
+            write_ids(output, ids)?;
+        }
+        output.write_str("}]")?;
+        if let Some(ids) = prompt_token_ids {
+            output.write_str(",\"prompt_token_ids\":")?;
+            write_ids(output, ids)?;
+        }
+        output.write_char('}')?;
+        output.write_str(SSE_END)
+    }
+}
 
 /// One ordered stream update. A finish update carries an empty delta.
 pub enum Delta<'a> {
@@ -38,7 +100,8 @@ pub struct Chunk<'a> {
 impl Chunk<'_> {
     /// Writes one complete SSE event. Content newlines are JSON-escaped and
     /// stay inside the event. Finish with `consts::SSE_DONE` after the
-    /// final chunk. Writer failure may leave a prefix in caller storage.
+    /// final chunk. A writer failure leaves the prefix written so far in
+    /// caller storage.
     pub fn write_event(&self, output: &mut impl Write) -> fmt::Result {
         self.write_event_with_ids(output, None, None)
     }

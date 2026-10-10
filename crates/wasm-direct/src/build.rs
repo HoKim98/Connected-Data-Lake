@@ -5,12 +5,13 @@ use wasm_direct_core::result::Result;
 #[cfg(feature = "dylib-polytime")]
 use wasm_direct_dylib_polytime as polytime;
 
-/// One artifact kind the build command may leave behind.
+/// One artifact kind the build command leaves behind.
 ///
 /// These are extensions rather than engine names. A caller asks for the file
 /// another tool consumes, and `cwasm` is deliberately distinct from `wasm`:
 /// the former is tied to this Wasmtime build while the latter is the portable
-/// module `wasm-direct run` and `wasm-direct bench` may compile themselves.
+/// module `wasm-direct run` and `wasm-direct bench` compile themselves on
+/// demand.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, ValueEnum)]
 enum Emit {
     /// every artifact compatible with the input
@@ -148,15 +149,21 @@ impl Builder {
     /// agree on what a level means.
     pub(super) fn handle(
         self,
+        #[cfg_attr(
+            not(feature = "tracing"),
+            expect(
+                unused_variables,
+                reason = "the runtime options carry the log destination, which \
+                          the tracing build installs"
+            )
+        )]
         rt: ::wasm_direct_core::RuntimeBuilder,
     ) -> Result<()> {
         cfg_select! {
             feature = "tracing" => {
                 ::wasm_direct_core::edma::EDMABuilder::observe(rt.edma.openark);
-            },
-            _ => {
-                drop(rt);
-            },
+            }
+            _ => {}
         }
 
         let Self {
@@ -281,9 +288,9 @@ impl Builder {
                                 cfg_select! {
                                     feature = "dylib-wasm-wasmtime" => {
                                         let engine = wasmtime_engine
-                                            .get_or_try_insert_with(
-                                                || wasmtime.build(),
-                                            )?;
+                                            .get_or_try_insert_with(|| {
+                                                wasmtime.build()
+                                            })?;
                                         let destination = self::destination(
                                             source,
                                             artifact_dir.as_deref(),

@@ -3,7 +3,7 @@
 //! Layout (from the DMX / Chocolate Doom documentation): the ASCII tag
 //! `#OPL_II#`, then 175 instruments of 36 bytes (128 General MIDI melodic ones
 //! followed by 47 percussion ones, keys 35..=81), then 175 32-byte names that
-//! are not needed for playback.
+//! playback skips.
 
 pub use crate::consts::genmidi::{FLAG_FIXED, FLAG_TWO_VOICE, NUM_INSTRUMENTS};
 use crate::consts::genmidi::{
@@ -12,7 +12,7 @@ use crate::consts::genmidi::{
 use crate::le::{le_i16, le_u16};
 
 /// One operator's register values, in the units the OPL registers take.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub struct Operator {
     /// Register 0x20: tremolo, vibrato, sustain, key-scale rate, multiplier.
     pub tremolo: u8,
@@ -28,7 +28,7 @@ pub struct Operator {
     pub level: u8,
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub struct Voice {
     pub modulator: Operator,
     /// Register 0xC0: feedback and connection (bit 0: additive instead of FM).
@@ -38,7 +38,7 @@ pub struct Voice {
     pub base_note_offset: i16,
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub struct Instrument {
     pub flags: u16,
     /// 128 is no detune; only the second voice of a two-voice instrument uses
@@ -74,7 +74,7 @@ fn voice(b: &[u8]) -> Voice {
 }
 
 impl GenMidi {
-    /// Parses the lump, or `None` if it is not a `GENMIDI` lump.
+    /// Parses the lump, or `None` for a lump other than `GENMIDI`.
     pub fn parse(lump: &[u8]) -> Option<Self> {
         let body = lump.strip_prefix(TAG)?;
         if body.len() < NUM_INSTRUMENTS * INSTRUMENT_LEN {

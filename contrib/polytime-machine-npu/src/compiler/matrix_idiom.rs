@@ -11,7 +11,7 @@ use polyasm_format::{
     ir::Site,
     operands::OpCode,
 };
-use polytime::RuntimeImage;
+use polytime_core::ir::Image;
 use polytime_core::portable::decode::Instruction;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -23,8 +23,8 @@ use crate::consts::compiler::matrix_idiom::{
 /// Follow integer parameter subdivisions used by portable tensor loops.
 /// A dimension divided by a constant power of two supplies a smaller
 /// contraction geometry alongside its public tensor dimension.
-pub fn subdivided_widths(
-    image: &RuntimeImage,
+pub(crate) fn subdivided_widths(
+    image: &Image,
     widths: &[u64],
     reachable: &[u32],
 ) -> Vec<u64> {
@@ -93,9 +93,9 @@ pub fn subdivided_widths(
 
 #[derive(Copy, Clone, Debug)]
 pub(crate) struct MatrixVectorMatch {
-    pub record: u32,
-    pub arguments: MatrixArguments,
-    pub output: MatrixOutput,
+    pub(crate) record: u32,
+    pub(crate) arguments: MatrixArguments,
+    pub(crate) output: MatrixOutput,
 }
 
 #[derive(Copy, Clone, PartialEq, Eq)]
@@ -166,7 +166,10 @@ impl Pattern {
     }
 }
 
-pub(crate) const fn p(opcode: Opcode, registers: &'static [Capture]) -> Pattern {
+pub(crate) const fn p(
+    opcode: Opcode,
+    registers: &'static [Capture],
+) -> Pattern {
     Pattern {
         opcode,
         registers,
@@ -192,7 +195,7 @@ fn immediate(op: OpCode<'_>) -> Option<i64> {
     }
 }
 
-fn select(image: &RuntimeImage, record: u32) -> Option<MatrixVectorMatch> {
+fn select(image: &Image, record: u32) -> Option<MatrixVectorMatch> {
     let program = image.program();
     let function = program.function_by_record(record)?;
     if function.count as usize != MATRIX_VECTOR.len()
@@ -291,7 +294,7 @@ fn select(image: &RuntimeImage, record: u32) -> Option<MatrixVectorMatch> {
 }
 
 /// Return callable tensor-instruction selections from the executable operands.
-pub fn find_matrix_vectors(image: &RuntimeImage) -> Vec<MatrixVectorMatch> {
+pub(crate) fn find_matrix_vectors(image: &Image) -> Vec<MatrixVectorMatch> {
     image
         .program()
         .records()
@@ -731,7 +734,7 @@ fn flow_step(
 
 /// Lower register-allocated scalar loop forms through their tensor operands.
 /// LLVM loop unrolling and unswitching retain the same operand relationships.
-fn select_flow(image: &RuntimeImage, record: u32) -> Option<MatrixVectorMatch> {
+fn select_flow(image: &Image, record: u32) -> Option<MatrixVectorMatch> {
     let program = image.program();
     let function = program.function_by_record(record)?;
     if function.params.len() != 6

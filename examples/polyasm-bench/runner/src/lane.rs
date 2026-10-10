@@ -1,34 +1,34 @@
-//! The engines one guest is measured on.
+//! The engines one guest is measured on, and the artifact each one reads.
 
 use clap::ValueEnum;
 use serde::Serialize;
 
 use crate::consts::{ID_SEPARATOR, NATIVE_FEATURES};
 
-/// Which engine one lane of a measurement is taken on.
+/// Which engine one lane of a measurement runs on.
 #[derive(
     Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, ValueEnum,
 )]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Lane {
-    /// hand the shared object to the native engine
+    /// The shared object on the native engine
     Native,
-    /// hand the wasm module to Wasmtime
+    /// The wasm module on Wasmtime
     Wasmtime,
-    /// emit the PolyASM container into a shared object and enter the image
+    /// The PolyASM container emitted into a shared object
     PolytimeAot,
-    /// enter the PolyASM container in the benchmarker's own process
+    /// The PolyASM container entered in the benchmarker's own process
     PolytimeJit,
 }
 
-/// Which artifact a lane reads, and how that artifact is built.
+/// Which artifact a lane reads, and how that artifact builds.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Artifact {
-    /// a shared object for this machine
+    /// A shared object for this machine.
     Native,
-    /// a WebAssembly module
+    /// A WebAssembly module.
     Wasm,
-    /// a PolyASM container
+    /// A PolyASM container.
     Poly,
 }
 
@@ -52,8 +52,7 @@ impl Lane {
         }
     }
 
-    /// Answers the PolyASM lane the benchmarker enters, where this lane is
-    /// one.
+    /// Answers the PolyASM lane the benchmarker enters, for a PolyASM lane.
     pub(crate) const fn mode(self) -> Option<&'static str> {
         match self {
             Self::Native | Self::Wasmtime => None,
@@ -78,7 +77,7 @@ impl Lane {
 }
 
 impl Artifact {
-    /// Answers the directory this artifact is built into and read from.
+    /// Answers the directory this artifact builds into and is read from.
     pub(crate) const fn directory(self) -> &'static str {
         match self {
             Self::Native => "native",
@@ -87,9 +86,8 @@ impl Artifact {
         }
     }
 
-    /// Answers the file this artifact is, given the guest's file stem.
-    ///
-    /// The shared object carries the `lib` prefix cargo gives it.
+    /// Answers the file this artifact is, given the guest's file stem; the
+    /// shared object carries the `lib` prefix Cargo gives it.
     pub(crate) fn file(self, stem: &str) -> String {
         match self {
             Self::Native => format!("lib{stem}.so"),
@@ -98,7 +96,7 @@ impl Artifact {
         }
     }
 
-    /// Answers the guest features this artifact is built with.
+    /// Answers the guest features this artifact builds with.
     pub(crate) const fn features(self) -> Option<&'static str> {
         match self {
             Self::Native => Some(NATIVE_FEATURES),

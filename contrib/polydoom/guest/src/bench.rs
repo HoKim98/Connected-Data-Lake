@@ -3,9 +3,9 @@
 //! the same bytecode through the same pure entries.
 //!
 //! - W0 boot: `polydoom_boot` once over the preloaded IWAD (`init_game_state` +
-//!   `doomgeneric_create`), timed alone. The IWAD read from `RUN` is timed on
-//!   its own line.
-//! - W1 fixed (`-polydoom-bench w1`): the arguments of `RUN/polydoom.args`
+//!   `doomgeneric_create`), timed alone. The IWAD read from the store is timed
+//!   on its own line.
+//! - W1 fixed (`-polydoom-bench w1`): the argument text on standard input
 //!   (`-iwad doom1.wad -warp 1 1 -skill 3`), no input, `polydoom_frame` per
 //!   step with the mailbox clock moved to the next tic boundary, so every step
 //!   runs one tic and renders it (DOOM's `-singletics` mode). The run ends 2100
@@ -16,11 +16,11 @@
 //!   M realtics` line counts real time.
 //!
 //! The timed region holds the frame entries and the clock arithmetic (W2
-//! adds one wall clock reading per step): console text, the frame file and
-//! every other host call come after it. The result lines `polydoom-bench: w0
+//! adds one wall clock reading per step): console text, the store and every
+//! other host call come after it. The result lines `polydoom-bench: w0
 //! ...` and `polydoom-bench: w1|w2 ...` go to stdout, and the final frame
-//! lands in `RUN/w1-final.frame` or `RUN/w2-final.frame` in the `RUN/frame`
-//! layout (65032 bytes).
+//! image (65032 bytes) lands in the store file `w1-final.frame` or
+//! `w2-final.frame` (`-polydoom-store DIR`, default the run directory).
 
 use alloc::{format, string::String, vec::Vec};
 
@@ -28,22 +28,20 @@ use polydoom_pure::W1_TICS;
 use wasm_direct_core::{
     error::bail,
     export,
-    fs::{self, File},
-    path::PathBuf,
     primitive::{SignedPrimitive, SplitPrimitive, U64Primitive},
     print::STDOUT,
     result::Result,
-    tracing::{error, info, warn},
+    tracing::info,
 };
 
 use crate::{
-    RawFile,
-    args::{DEFAULT_ARGS, Launch},
-    boot_marked, booted, drain_all_console, frame_marked,
+    args::Launch,
+    booted, drain_all_console,
     mailbox::{Mailbox, STATUS_RUNNING},
-    memfs,
+    open_store,
     platform::GuestPlatform,
-    protocol::ARGS_FILE,
+    polydoom_boot, polydoom_frame, preload, read_args,
+    screen::Options,
     wall_ns,
 };
 
@@ -69,26 +67,14 @@ fn split_mode(text: &str) -> (Option<String>, String) {
     (mode, rest.join(" "))
 }
 
-/// Writes the 65032-byte frame image into `RUN/<name>` and closes it.
-async fn save_frame(name: &str, image: &[u8]) -> Result<()> {
-    let path = PathBuf::try_from(name)?;
-    let file: RawFile = File::create(&path, false).await?.forget();
-    let written = file.write_to(0, image).await;
-    let closed = file.close().await;
-    written?;
-    closed?;
-    Ok(())
-}
-
 /// The work `polydoom/bench`: W0, then W1 or W2 as `-polydoom-bench`
-/// names it, with the result lines on stdout and the final frame in `RUN`.
+/// names it, with the result lines on stdout and the final frame in the
+/// store.
 #[export(namespace = "polydoom", name = "bench")]
 pub async fn bench() -> Result<()> {
     // Arguments.
-    let text = match fs::read(&PathBuf::try_from(ARGS_FILE)?).await {
-        Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
-        Err(_) => String::from(DEFAULT_ARGS),
-    };
+    let text = read_args().await?;
+    let store = open_store(&Options::parse(&text).store);
     let (mode, doom_text) = split_mode(&text);
     let mode = mode.unwrap_or_else(|| String::from("w1"));
     let w2 = mode.eq_ignore_ascii_case("w2");
@@ -96,26 +82,8 @@ pub async fn bench() -> Result<()> {
     info!("polydoom-bench: mode {mode} args [{doom_text}]");
 
     // The IWAD, read once; PWADs and demo files staged for boot.
-    let mut wad: Vec<u8> = Vec::new();
     let read_start = wall_us().await?;
-    for (index, name) in launch.preload.iter().enumerate() {
-        match fs::read(&PathBuf::try_from(name.as_str())?).await {
-            Ok(data) => {
-                if index == 0 {
-                    wad = data;
-                } else {
-                    memfs::stage(name, data);
-                }
-            }
-            Err(error) if index == 0 => {
-                error!("polydoom-bench: IWAD {name} failed to load ({error})");
-                return Err(error);
-            }
-            Err(_) => warn!(
-                "polydoom-bench: {name} stays unloaded, DOOM reads the lump"
-            ),
-        }
-    }
+    let wad = preload(&store, &launch.preload).await?;
     let read_us = wall_us().await? - read_start;
 
     // The mailbox.
@@ -134,7 +102,7 @@ pub async fn bench() -> Result<()> {
 
     // W0: boot.
     let boot_start = wall_us().await?;
-    let boot = boot_marked(mailbox_ptr);
+    let boot = polydoom_boot(mailbox_ptr);
     let boot_us = wall_us().await? - boot_start;
     drain_all_console(&mut mailbox).await;
     let line = format!(
@@ -164,7 +132,7 @@ pub async fn bench() -> Result<()> {
         loop {
             let since_boot_ms = (wall_us().await? - boot_start) / 1000;
             mailbox.clock_ms = since_boot_ms.to_unsigned().low_half();
-            let status = frame_marked(mailbox_ptr).to_unsigned();
+            let status = polydoom_frame(mailbox_ptr).to_unsigned();
             steps += 1;
             if status != STATUS_RUNNING {
                 break status;
@@ -179,7 +147,7 @@ pub async fn bench() -> Result<()> {
             {
                 mailbox.clock_ms = next.to_unsigned().low_half();
             }
-            let status = frame_marked(mailbox_ptr).to_unsigned();
+            let status = polydoom_frame(mailbox_ptr).to_unsigned();
             steps += 1;
             if status != STATUS_RUNNING {
                 break status;
@@ -204,7 +172,7 @@ pub async fn bench() -> Result<()> {
     } else {
         "w1-final.frame"
     };
-    let saved = save_frame(name, mailbox.frame_image()).await;
+    let saved = store.write(name, mailbox.frame_image()).await.map(drop);
     info!(
         "polydoom-bench: frame {name} seq {} gametic {} saved {}",
         mailbox.frame_seq,

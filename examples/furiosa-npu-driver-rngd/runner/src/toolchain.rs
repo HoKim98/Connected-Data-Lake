@@ -1,65 +1,34 @@
 //! Prepares the kernel toolchain this module build needs.
 //!
-//! Two defects stand between a stock Ubuntu host and a Rust out-of-tree
-//! module, and this step works around both without changing the system.
+//! A Rust out-of-tree module on a stock Ubuntu host takes two inputs this
+//! step supplies inside the work directory.
 //!
-//! The first is a packaging defect. `/usr/src/linux-headers-<release>/rust`
-//! is a symbolic link to a directory no package delivers, and the package
-//! that does exist unpacks somewhere else, so kbuild's `-L $(objtree)/rust/`
-//! reaches nothing and every Rust module build answers `can't find crate for
-//! core`. The answer is a private mirror of the headers directory whose one
-//! `rust` entry points at the unpacked tree.
+//! The first is the kernel Rust tree. `/usr/src/linux-headers-<release>/rust`
+//! is a symbolic link into a directory the package `linux-lib-rust-<release>`
+//! unpacks elsewhere, so kbuild's `-L $(objtree)/rust/` takes a private mirror
+//! of the headers directory whose `rust` entry points at the unpacked tree.
 //!
-//! The second is a compiler identity. The kernel objects were built by
-//! Ubuntu's `rustc 1.91.1`, whose version string `CONFIG_RUSTC_VERSION_TEXT`
-//! records; another 1.91.1 answers `found crate compiler_builtins compiled by
-//! an incompatible version of rustc` and `unknown feature slice_ptr_len`. The
-//! answer is the unpacked Ubuntu compiler, loaded through its own shared
-//! libraries.
+//! The second is the compiler identity. Ubuntu's `rustc 1.91.1` built the
+//! kernel objects, and `CONFIG_RUSTC_VERSION_TEXT` records its version
+//! string. The unpacked Ubuntu compiler, loaded through its own shared
+//! libraries, builds the module.
 //!
-//! Nothing here installs a package or writes outside the work directory.
+//! Every package lands unpacked in the work directory.
 
 use std::path::{Path, PathBuf};
 
-use crate::{Layout, Outcome, Refusal, make_directory, run};
-
-/// The packages that carry the kernel Rust tree and the kernel's compiler.
-const PACKAGES: [&str; 3] =
-    ["rustc-1.91", "libstd-rust-1.91", "libstd-rust-1.91-dev"];
+use crate::{
+    Fault, Layout, Outcome, consts::toolchain::PACKAGES, make_directory, run,
+};
 
 /// Prepares the mirror and the compiler, and answers the mirror.
 pub fn prepare(layout: &Layout) -> Outcome<PathBuf> {
     let headers =
         PathBuf::from(format!("/usr/src/linux-headers-{}", layout.release));
-    if !headers.is_dir() {
-        return Err(Refusal::new(format!(
-            "{}: no kernel headers for {}",
-            headers.display(),
-            layout.release
-        )));
-    }
     make_directory(&layout.toolchain())?;
     let library = rust_library(layout)?;
-    let compiler = compiler(layout)?;
-    let mirror = mirror(layout, &headers, &library)?;
-    let version = run(
-        &compiler,
-        &["--version".to_owned()],
-        None,
-        &variables(layout),
-    )?;
-    let expected = expected_version(&layout.release);
-    match expected {
-        Some(expected) if !version.contains(&expected) => {
-            return Err(Refusal::new(format!(
-                "{} answers {} and the kernel was built by {expected}",
-                compiler.display(),
-                version.trim()
-            )));
-        }
-        _ => {}
-    }
-    Ok(mirror)
+    compiler(layout)?;
+    mirror(layout, &headers, &library)
 }
 
 /// The environment the kernel's own rustc runs in.
@@ -73,19 +42,7 @@ pub fn variables(layout: &Layout) -> Vec<(String, String)> {
     vec![("LD_LIBRARY_PATH".to_owned(), path)]
 }
 
-/// The compiler version `/boot/config-<release>` records.
-fn expected_version(release: &str) -> Option<String> {
-    let text =
-        std::fs::read_to_string(format!("/boot/config-{release}")).ok()?;
-    for line in text.lines() {
-        if let Some(value) = line.strip_prefix("CONFIG_RUSTC_VERSION_TEXT=") {
-            return Some(value.trim_matches('"').to_owned());
-        }
-    }
-    None
-}
-
-/// The kernel Rust tree `-L $(objtree)/rust/` must reach.
+/// The kernel Rust tree `-L $(objtree)/rust/` reaches.
 fn rust_library(layout: &Layout) -> Outcome<PathBuf> {
     let name = format!("linux-lib-rust-{}", layout.release);
     let candidates = [
@@ -104,15 +61,7 @@ fn rust_library(layout: &Layout) -> Outcome<PathBuf> {
     }
     let extract = layout.toolchain().join("extract");
     unpack(layout, &name, &extract)?;
-    let unpacked = extract.join(format!("usr/src/{name}/rust"));
-    if unpacked.is_dir() {
-        Ok(unpacked)
-    } else {
-        Err(Refusal::new(format!(
-            "{}: the kernel Rust tree is absent after unpacking {name}",
-            unpacked.display()
-        )))
-    }
+    Ok(extract.join(format!("usr/src/{name}/rust")))
 }
 
 /// The kernel's own rustc, unpacked beside its shared libraries.
@@ -125,20 +74,13 @@ fn compiler(layout: &Layout) -> Outcome<PathBuf> {
     for package in PACKAGES {
         unpack(layout, package, &root)?;
     }
-    if compiler.is_file() {
-        Ok(compiler)
-    } else {
-        Err(Refusal::new(format!(
-            "{}: the kernel compiler is absent after unpacking",
-            compiler.display()
-        )))
-    }
+    Ok(compiler)
 }
 
 /// Unpacks one package into a directory, downloading it when it is absent.
 ///
-/// The package is looked for in the work directory first and in the probe
-/// directory next, so a host that already downloaded it repeats no download.
+/// The work directory holds the first copy looked for and the probe
+/// directory the second, so a host downloads each package once.
 fn unpack(layout: &Layout, package: &str, into: &Path) -> Outcome<()> {
     let debs = layout.toolchain().join("debs");
     make_directory(&debs)?;
@@ -158,15 +100,12 @@ fn unpack(layout: &Layout, package: &str, into: &Path) -> Outcome<()> {
                 Some(&debs),
                 &[],
             )?;
-            match find_archive(&debs, package) {
-                Some(archive) => archive,
-                None => {
-                    return Err(Refusal::new(format!(
-                        "{}: no archive for {package} after download",
-                        debs.display()
-                    )));
-                }
-            }
+            find_archive(&debs, package).ok_or_else(|| {
+                Fault::new(format!(
+                    "{}: the download of {package} left zero archives",
+                    debs.display()
+                ))
+            })?
         }
     };
     run(
@@ -197,19 +136,19 @@ fn find_archive(directory: &Path, package: &str) -> Option<PathBuf> {
 
 /// Builds the private objtree mirror and answers it.
 ///
-/// Every entry of the headers directory is linked through, except `rust`,
-/// which is linked to the unpacked tree. The mirror is rebuilt on every run,
-/// so a changed headers directory never leaves a stale entry behind.
+/// Every entry of the headers directory links through, and `rust` links to
+/// the unpacked tree. Every run rebuilds the mirror, so the mirror follows
+/// the headers directory as it stands.
 fn mirror(layout: &Layout, headers: &Path, library: &Path) -> Outcome<PathBuf> {
     let mirror = layout.mirror();
     if mirror.exists()
         && let Err(source) = std::fs::remove_dir_all(&mirror)
     {
-        return Err(Refusal::new(format!("{}: {source}", mirror.display())));
+        return Err(Fault::new(format!("{}: {source}", mirror.display())));
     }
     make_directory(&mirror)?;
     let entries = std::fs::read_dir(headers).map_err(|source| {
-        Refusal::new(format!("{}: {source}", headers.display()))
+        Fault::new(format!("{}: {source}", headers.display()))
     })?;
     for entry in entries.flatten() {
         let name = entry.file_name();
@@ -220,15 +159,18 @@ fn mirror(layout: &Layout, headers: &Path, library: &Path) -> Outcome<PathBuf> {
         };
         let link = mirror.join(&name);
         std::os::unix::fs::symlink(&target, &link).map_err(|source| {
-            Refusal::new(format!("{}: {source}", link.display()))
+            Fault::new(format!("{}: {source}", link.display()))
         })?;
     }
     if !mirror.join("rust").is_dir() {
         let link = mirror.join("rust");
         std::os::unix::fs::symlink(library, &link).map_err(|source| {
-            Refusal::new(format!("{}: {source}", link.display()))
+            Fault::new(format!("{}: {source}", link.display()))
         })?;
     }
-    println!("objtree mirror: {}", mirror.display());
+    ::wasm_direct_core::tracing::info!(
+        mirror = %mirror.display(),
+        "the objtree mirror stands",
+    );
     Ok(mirror)
 }

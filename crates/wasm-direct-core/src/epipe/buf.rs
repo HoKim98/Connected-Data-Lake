@@ -343,18 +343,18 @@ impl<const MODE: AccessMode> EPipeBufQueue<MODE> {
         let pool = cfg_select! {
             all(feature = "mmap", not(miri), unix) => {
                 crate::buf::DMABuf::anonymous(capacity)?.into_dyn()
-            },
-            _ => {{
-                // validate the layout
-                let size = capacity;
-                let align = chunk_size;
-                let layout = ::core::alloc::Layout::from_size_align(
-                    size,
-                    align,
-                )?;
+            }
+            _ => {
+                {
+                    // validate the layout
+                    let size = capacity;
+                    let align = chunk_size;
+                    let layout =
+                        ::core::alloc::Layout::from_size_align(size, align)?;
 
-                crate::buf::DMABuf::new_heap(layout).into_dyn()
-            }},
+                    crate::buf::DMABuf::new_heap(layout).into_dyn()
+                }
+            }
         };
 
         // initialize

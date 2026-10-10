@@ -1,18 +1,14 @@
 # 모델 서빙 측정 규칙
 
-`benchmarks/serve-*/reproduce.py`는 모델 디렉터리 하나를 데이터로 받아 arm, 요청, 장치 수를 탐침으로 정한다. 모델 이름, 차원, bucket 목록, 카드 수는 모두 모델 디렉터리, SDK, polylogy class에서 읽는다.
+노드의 모든 측정은 `examples/furiosa-npu-driver-rngd/runner`의 `experiment`다(`--goal`, `--npus`, `--available`, `--model`, `--guest`). 목표 arm과 공식 arm이 같은 lease 카드에서 차례로 같은 streamed `/v1/completions` 요청(prompt token id)을 받고, 요청의 답(token id와 step마다 log probability의 IEEE-754 bit)을 bit 단위로 비교한다.
 
-| 항목          | 입력                                                                                                       |
-| ------------- | ---------------------------------------------------------------------------------------------------------- |
-| 기준 artifact | `artifact.json`(SDK `NextGenArtifact.load_without_blob` 통과) 또는 SDK `fxb.show`가 읽는 `*.fxb`           |
-| 칩 수         | 첫 EDF CBOR의 `binary_shape[0]` (`[칩, 칩당 cluster, 1, image]`)                                           |
-| `--devices`   | artifact: `model.pipelines[].devices` 값의 합집합, FXB: `npu:0..칩-1`                                      |
-| `-tp/-pp`     | FXB manifest `parallel_config`, artifact는 자체 값                                                         |
-| prompt 길이   | `kv_cache_size=0` attention bucket 중 가장 긴 decode가 최대 attention 안에 드는 값, 기하 간격으로 최대 3개 |
-| prompt 내용   | 모델 tokenizer로 `/usr/share/common-licenses/GPL-3`을 부호화한 id의 서로 다른 시작 창                      |
-| 기준 ids      | transformers greedy: `model*.safetensors`, artifact 하위 shard 디렉터리 view(+index), 또는 hub id snapshot |
+| arm          | 서빙                                                                         |
+| ------------ | ---------------------------------------------------------------------------- |
+| `official`   | 공식 모듈, 공식 serve, 공식 artifact                                         |
+| `own-driver` | 목표 1: 자체 모듈 위 공식 serve와 공식 artifact                              |
+| `gateway`    | 목표 3: `wasm-direct gateway`가 `--guest` PolyASM guest를 서빙, 자체 모듈 옆 |
 
-arm은 `official`(공식 모듈), `own-driver`(자체 모듈), `own-fxb`, `gateway`, `builder`, `reference`다. 공식 artifact가 탐침 밖이면 `fxb build`를 [FURIOSA_BUILDER](FURIOSA_BUILDER.md) 조건으로 실행하고 그 FXB를 두 모듈 arm에 쓴다. gateway arm은 `wasm-direct gateway --deployments`와 이 모델을 가리키는 배포 record가 있을 때 열린다.
+카드 번호는 polylogy가 노드에서 조사한 PCI 순서다. `--available`은 run이 고를 카드 번호, `--npus`는 lease할 카드 수다(기본 모두). runner role은 `local`(build·전송), `node`(hardware lock, polylogy VFIO lease, VM 기동), `guest`(VM 안의 arm 실행)이다.
 
 ## 실행 환경
 
@@ -27,6 +23,5 @@ NPU host는 polylogy lease로 칩 수만큼 VFIO 카드를 받아 q35 VM에 넘�
 host가 부팅하면 공식 DKMS 모듈이 카드를 잡는다. polylogy `acquire`의 VFIO 전환은 `/sys/bus/pci/drivers_autoprobe` 쓰기에서 `WriteZero`로 끝나고, root의 `driver_override=vfio-pci`, `unbind`, `vfio-pci/bind`가 카드를 VFIO로 옮긴다.
 
 ```sh
-python3 benchmarks/serve-*/reproduce.py --model /mnt/build/models/<org>/<dir> [--model ...]
-python3 benchmarks/serve-*/reproduce.py --role synthesize --synthesize-from <dir> --synthesize-to <dir> --seed N
+furiosa-npu-driver-rngd-runner experiment --goal 1 --available 0,1,2,3 --model /mnt/build/models/<org>/<dir>
 ```

@@ -12,24 +12,13 @@
 use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicBool, Ordering};
 
+use crate::consts::native_boot::{
+    BUSY, DEVICE, HBM_IMAGE_BASE, HBM_IMAGE_STRIDE, IMAGE_BASE, INVALID, IO,
+    PE_BAR_BYTES, PE_SPM_PHYSICAL, PE_SPM_RESOURCE_BYTES, RELEASE_BYTES,
+    SRAM_BYTES, TIMEOUT,
+};
 use kernel::bindings;
 use kernel::prelude::*;
-
-const IMAGE_BASE: u64 = 0xffff_ffc0_1000_0000;
-const SRAM_BYTES: usize = 8 * 1024 * 1024;
-const PE_BAR_BYTES: u64 = 0x2000_0000;
-const PE_SPM_PHYSICAL: u64 = 0x1_0000_0000;
-const PE_SPM_RESOURCE_BYTES: u64 = 0x0038_0000;
-const HBM_IMAGE_BASE: u64 = 0xc0_1000_0000;
-const HBM_IMAGE_STRIDE: u64 = 0x0040_0000;
-const INVALID: i32 = -22;
-const DEVICE: i32 = -19;
-const IO: i32 = -5;
-const TIMEOUT: i32 = -110;
-const BUSY: i32 = -16;
-
-/// Bytes of a release string the firmware answers (three words).
-const RELEASE_BYTES: usize = 12;
 
 unsafe extern "C" {
     fn msleep(msecs: u32);
@@ -58,11 +47,21 @@ unsafe impl Sync for Descriptor {}
 
 impl Descriptor {
     fn new() -> Self {
-        Self { busy: AtomicBool::new(false), value: UnsafeCell::new(None) }
+        Self {
+            busy: AtomicBool::new(false),
+            value: UnsafeCell::new(None),
+        }
     }
 
-    fn with<T>(&self, work: impl FnOnce(&mut Option<([u8; RELEASE_BYTES], usize, Layout)>) -> T) -> Result<T, i32> {
-        if self.busy.compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed).is_err() {
+    fn with<T>(
+        &self,
+        work: impl FnOnce(&mut Option<([u8; RELEASE_BYTES], usize, Layout)>) -> T,
+    ) -> Result<T, i32> {
+        if self
+            .busy
+            .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .is_err()
+        {
             return Err(BUSY);
         }
         // SAFETY: `busy` admits one holder at a time.
@@ -73,7 +72,8 @@ impl Descriptor {
 }
 
 /// Every function's release descriptor, by management index.
-static DESCRIPTORS: crate::table::Table<Descriptor> = crate::table::Table::new(Descriptor::new);
+static DESCRIPTORS: crate::table::Table<Descriptor> =
+    crate::table::Table::new(Descriptor::new);
 
 /// A decimal or `0x` hexadecimal number.
 fn number(text: &[u8]) -> Result<u64, i32> {
@@ -81,7 +81,9 @@ fn number(text: &[u8]) -> Result<u64, i32> {
         [b'0', b'x' | b'X', rest @ ..] => (rest, 16),
         _ => (text, 10),
     };
-    if digits.is_empty() { return Err(INVALID); }
+    if digits.is_empty() {
+        return Err(INVALID);
+    }
     let mut value = 0u64;
     for byte in digits {
         let digit = match byte {
@@ -90,8 +92,13 @@ fn number(text: &[u8]) -> Result<u64, i32> {
             b'A'..=b'F' => u64::from(byte - b'A' + 10),
             _ => return Err(INVALID),
         };
-        if digit >= radix { return Err(INVALID); }
-        value = value.checked_mul(radix).and_then(|value| value.checked_add(digit)).ok_or(INVALID)?;
+        if digit >= radix {
+            return Err(INVALID);
+        }
+        value = value
+            .checked_mul(radix)
+            .and_then(|value| value.checked_add(digit))
+            .ok_or(INVALID)?;
     }
     Ok(value)
 }
@@ -109,43 +116,86 @@ pub(crate) fn store_layout(chip: u32, written: &[u8]) -> Result<(), i32> {
     }
     let mut release = None;
     let mut fields = [None::<u64>; 8];
-    for word in line.split(|byte| *byte == b' ').filter(|word| !word.is_empty()) {
-        let position = word.iter().position(|byte| *byte == b'=').ok_or(INVALID)?;
+    for word in line
+        .split(|byte| *byte == b' ')
+        .filter(|word| !word.is_empty())
+    {
+        let position =
+            word.iter().position(|byte| *byte == b'=').ok_or(INVALID)?;
         let (key, value) = (&word[..position], &word[position + 1..]);
         if key == b"release" {
-            if value.is_empty() || value.len() > RELEASE_BYTES { return Err(INVALID); }
+            if value.is_empty() || value.len() > RELEASE_BYTES {
+                return Err(INVALID);
+            }
             release = Some(value);
             continue;
         }
         let index = match key {
-            b"silicon" => 0, b"nec" => 1, b"state" => 2, b"reserved" => 3,
-            b"pec" => 4, b"core" => 5, b"sram_resource" => 6, b"pec_enable" => 7,
+            b"silicon" => 0,
+            b"nec" => 1,
+            b"state" => 2,
+            b"reserved" => 3,
+            b"pec" => 4,
+            b"core" => 5,
+            b"sram_resource" => 6,
+            b"pec_enable" => 7,
             _ => return Err(INVALID),
         };
         fields[index] = Some(number(value)?);
     }
     let release = release.ok_or(INVALID)?;
-    let [Some(silicon), Some(nec), Some(state), Some(reserved), Some(pec), Some(core), Some(sram_resource), Some(enable)] = fields
+    let [
+        Some(silicon),
+        Some(nec),
+        Some(state),
+        Some(reserved),
+        Some(pec),
+        Some(core),
+        Some(sram_resource),
+        Some(enable),
+    ] = fields
     else {
         return Err(INVALID);
     };
     let pec_enable = u32::try_from(enable).map_err(|_| INVALID)?;
     let mut text = [0u8; RELEASE_BYTES];
     text[..release.len()].copy_from_slice(release);
-    let layout = Layout { silicon, nec, state, reserved, pec, core, sram_resource, pec_enable };
+    let layout = Layout {
+        silicon,
+        nec,
+        state,
+        reserved,
+        pec,
+        core,
+        sram_resource,
+        pec_enable,
+    };
     slot.with(|value| *value = Some((text, release.len(), layout)))
 }
 
 /// Renders the stored release descriptor.
-pub(crate) fn render_layout(chip: u32, text: &mut crate::record::Text<'_>) -> Result<(), i32> {
-    let Some(slot) = DESCRIPTORS.get(chip) else { return Ok(()) };
+pub(crate) fn render_layout(
+    chip: u32,
+    text: &mut crate::record::Text<'_>,
+) -> Result<(), i32> {
+    let Some(slot) = DESCRIPTORS.get(chip) else {
+        return Ok(());
+    };
     slot.with(|value| {
-        let Some((release, length, map)) = value else { return };
+        let Some((release, length, map)) = value else {
+            return;
+        };
         text.key("release").raw(&release[..*length]);
-        for (key, field) in [("silicon", map.silicon), ("nec", map.nec), ("state", map.state),
-            ("reserved", map.reserved), ("pec", map.pec), ("core", map.core),
-            ("sram_resource", map.sram_resource), ("pec_enable", u64::from(map.pec_enable))]
-        {
+        for (key, field) in [
+            ("silicon", map.silicon),
+            ("nec", map.nec),
+            ("state", map.state),
+            ("reserved", map.reserved),
+            ("pec", map.pec),
+            ("core", map.core),
+            ("sram_resource", map.sram_resource),
+            ("pec_enable", u64::from(map.pec_enable)),
+        ] {
             text.key(key).hex(field);
         }
     })
@@ -166,9 +216,13 @@ pub(crate) fn release_tables() {
 
 fn read32(chip: u32, address: u64) -> Result<u32, i32> {
     let reply = crate::admin::exchange(
-        chip, 100, &[address as u32, (address >> 32) as u32],
+        chip,
+        100,
+        &[address as u32, (address >> 32) as u32],
     )?;
-    if reply.count != 1 { return Err(IO); }
+    if reply.count != 1 {
+        return Err(IO);
+    }
     Ok(reply.data[0])
 }
 
@@ -179,7 +233,9 @@ fn write32(chip: u32, address: u64, value: u32) -> Result<(), i32> {
         pr_err!("native boot: npu{chip} admin101 address={address:#x} value={value:#x} returned {code}\n");
         code
     })?;
-    if reply.count != 0 { return Err(IO); }
+    if reply.count != 0 {
+        return Err(IO);
+    }
     Ok(())
 }
 
@@ -196,21 +252,32 @@ fn update32(chip: u32, address: u64, clear: u32, set: u32) -> Result<(), i32> {
 
 fn pointer(chip: u32, image_offset: u64) -> Result<u64, i32> {
     let address = read64(chip, IMAGE_BASE + image_offset)?;
-    if address == 0 || address & 3 != 0 { return Err(DEVICE); }
+    if address == 0 || address & 3 != 0 {
+        return Err(DEVICE);
+    }
     Ok(address)
 }
 
 fn layout(chip: u32) -> Result<Layout, i32> {
     let reply = crate::admin::exchange(chip, 113, &[])?;
-    if reply.count < 3 { return Err(DEVICE); }
+    if reply.count < 3 {
+        return Err(DEVICE);
+    }
     let mut release = [0u8; 12];
     for (index, word) in reply.data[..3].iter().enumerate() {
         release[index * 4..index * 4 + 4].copy_from_slice(&word.to_le_bytes());
     }
-    let answered = release.iter().position(|byte| *byte == 0).unwrap_or(RELEASE_BYTES);
+    let answered = release
+        .iter()
+        .position(|byte| *byte == 0)
+        .unwrap_or(RELEASE_BYTES);
     let found = match DESCRIPTORS.get(chip) {
         Some(slot) => slot.with(|value| match value {
-            Some((text, length, map)) if release[..answered].starts_with(&text[..*length]) => Some(*map),
+            Some((text, length, map))
+                if release[..answered].starts_with(&text[..*length]) =>
+            {
+                Some(*map)
+            }
             _ => None,
         })?,
         None => None,
@@ -236,21 +303,36 @@ struct Control {
 
 fn control(chip: u32, map: Layout, pe: u32) -> Result<Control, i32> {
     let silicon = read32(chip, IMAGE_BASE + map.silicon)?;
-    if silicon > 1 { return Err(DEVICE); }
+    if silicon > 1 {
+        return Err(DEVICE);
+    }
     let nec = pointer(chip, map.nec)?;
     let reserved = pointer(chip, map.reserved)?;
     for index in 0..8u64 {
         let state = IMAGE_BASE + map.state + 48 * index;
         let physical = read32(chip, state)?;
-        if physical != pe { continue; }
+        if physical != pe {
+            continue;
+        }
         let local = read32(chip, state + 4)?;
-        let cluster = if silicon == 0 { read32(chip, state + 8)? } else { 1 };
+        let cluster = if silicon == 0 {
+            read32(chip, state + 8)?
+        } else {
+            1
+        };
         let reserved = read32(chip, reserved + index * 4)?;
-        if local >= 4 || cluster >= 2 || reserved > 64 { return Err(DEVICE); }
+        if local >= 4 || cluster >= 2 || reserved > 64 {
+            return Err(DEVICE);
+        }
         let clock_index = physical as usize + if silicon == 0 { 0 } else { 4 };
         let entry = u64::from(physical) * 8;
         return Ok(Control {
-            physical, local, cluster, clock_index, reserved, nec,
+            physical,
+            local,
+            cluster,
+            clock_index,
+            reserved,
+            nec,
             pec: pointer(chip, map.pec + entry)?,
             core: pointer(chip, map.core + entry)?,
         });
@@ -258,21 +340,37 @@ fn control(chip: u32, map: Layout, pe: u32) -> Result<Control, i32> {
     Err(DEVICE)
 }
 
-fn sram_mapping(chip: u32, map: Layout, pe: u32, bytes: usize) -> Result<(u64, u64, u64), i32> {
+fn sram_mapping(
+    chip: u32,
+    map: Layout,
+    pe: u32,
+    bytes: usize,
+) -> Result<(u64, u64, u64), i32> {
     let entry = IMAGE_BASE + map.sram_resource + u64::from(pe) * 24;
     let physical = read64(chip, entry)?;
     let mapped = read64(chip, entry + 8)?;
     let extent = read64(chip, entry + 16)?;
     if physical != PE_SPM_PHYSICAL + u64::from(pe) * PE_BAR_BYTES
-        || mapped < 0xffff_ff80_0000_0000 || mapped >= u64::MAX - 4095
-        || mapped & 3 != 0 || bytes as u64 > extent || extent != PE_SPM_RESOURCE_BYTES
-    { return Err(DEVICE); }
+        || mapped < 0xffff_ff80_0000_0000
+        || mapped >= u64::MAX - 4095
+        || mapped & 3 != 0
+        || bytes as u64 > extent
+        || extent != PE_SPM_RESOURCE_BYTES
+    {
+        return Err(DEVICE);
+    }
     Ok((physical, mapped, extent))
 }
 
-fn clock_bit(pe: &Control) -> u32 { 1 << (pe.cluster * 5 + pe.local) }
-fn idle_bit(pe: &Control) -> u32 { 1 << pe.local }
-fn idle_base(pe: &Control) -> u64 { 0x2000 + u64::from(pe.cluster) * 0x400 }
+fn clock_bit(pe: &Control) -> u32 {
+    1 << (pe.cluster * 5 + pe.local)
+}
+fn idle_bit(pe: &Control) -> u32 {
+    1 << pe.local
+}
+fn idle_base(pe: &Control) -> u64 {
+    0x2000 + u64::from(pe.cluster) * 0x400
+}
 
 fn park(chip: u32, pe: &Control) -> Result<(), i32> {
     let bit = clock_bit(pe);
@@ -288,7 +386,9 @@ fn park(chip: u32, pe: &Control) -> Result<(), i32> {
             }
             unsafe { msleep(1) };
         }
-        if !ready { return Err(TIMEOUT); }
+        if !ready {
+            return Err(TIMEOUT);
+        }
     }
     update32(chip, pe.nec + 0x14, 0, bit)?;
     update32(chip, pe.nec + 0x10, bit, 0)
@@ -302,7 +402,9 @@ fn hold(chip: u32, pe: &Control) -> Result<(), i32> {
         let idle = idle_base(pe);
         update32(chip, pe.nec + idle + 8, 0, idle_bit(pe))?;
         for _ in 0..1000 {
-            if read32(chip, pe.nec + idle)? & idle_bit(pe) != 0 { break; }
+            if read32(chip, pe.nec + idle)? & idle_bit(pe) != 0 {
+                break;
+            }
             unsafe { msleep(1) };
         }
     }
@@ -313,17 +415,23 @@ fn hold(chip: u32, pe: &Control) -> Result<(), i32> {
 fn release_idle(chip: u32, pe: &Control) -> Result<(), i32> {
     let idle = idle_base(pe);
     let bit = idle_bit(pe);
-    if read32(chip, pe.nec + idle + 4)? & bit == 0 { return Ok(()); }
+    if read32(chip, pe.nec + idle + 4)? & bit == 0 {
+        return Ok(());
+    }
     update32(chip, pe.nec + idle + 8, bit, 0)?;
     for _ in 0..1000 {
-        if read32(chip, pe.nec + idle)? & bit == 0 { return Ok(()); }
+        if read32(chip, pe.nec + idle)? & bit == 0 {
+            return Ok(());
+        }
         unsafe { msleep(1) };
     }
     Err(TIMEOUT)
 }
 
 fn prepare_core(chip: u32, pe: &Control, clock: u32) -> Result<(), i32> {
-    if clock & 0x3ff == 0 { return Err(INVALID); }
+    if clock & 0x3ff == 0 {
+        return Err(INVALID);
+    }
     let bit = clock_bit(pe);
     update32(chip, pe.nec + 0x10, 0, bit)?;
     update32(chip, pe.nec + 0x14, bit, 0)?;
@@ -341,7 +449,9 @@ fn prepare_core(chip: u32, pe: &Control, clock: u32) -> Result<(), i32> {
             }
             unsafe { msleep(1) };
         }
-        if !settled { return Err(TIMEOUT); }
+        if !settled {
+            return Err(TIMEOUT);
+        }
     }
     Ok(())
 }
@@ -356,18 +466,31 @@ fn finish_prepare(chip: u32, pe: &Control, enable: u32) -> Result<(), i32> {
 
 /// Establishes management-owned NEC and PEC state and returns each PE's
 /// reserved slice index for the userspace 64-bit register publisher.
-pub(crate) fn prepare(chip: u32, mask: u32, reserved: &mut [u32; 8]) -> Result<(), i32> {
-    if mask == 0 || mask & !0xff != 0 { return Err(INVALID); }
+pub(crate) fn prepare(
+    chip: u32,
+    mask: u32,
+    reserved: &mut [u32; 8],
+) -> Result<(), i32> {
+    if mask == 0 || mask & !0xff != 0 {
+        return Err(INVALID);
+    }
     let map = layout(chip)?;
     let config = crate::admin::exchange(chip, 120, &[])?;
-    if config.count < 8 { return Err(DEVICE); }
+    if config.count < 8 {
+        return Err(DEVICE);
+    }
     for physical in 0..8 {
-        if mask & (1 << physical) == 0 { continue; }
+        if mask & (1 << physical) == 0 {
+            continue;
+        }
         let pe = control(chip, map, physical)?;
-        if pe.clock_index >= config.count { return Err(DEVICE); }
+        if pe.clock_index >= config.count {
+            return Err(DEVICE);
+        }
         hold(chip, &pe)?;
         prepare_core(chip, &pe, config.data[pe.clock_index])?;
-        // The core resets stay asserted until `start` releases the placed image.
+        // The core resets stay asserted until `start` releases the placed
+        // image.
         update32(chip, pe.core + 4, 0x1f, 0)?;
         reserved[physical as usize] = pe.reserved;
     }
@@ -377,33 +500,51 @@ pub(crate) fn prepare(chip: u32, mask: u32, reserved: &mut [u32; 8]) -> Result<(
 /// Places one authored image in the HBM input for management DMA into PE SPM.
 ///
 /// # Safety
-/// The channel node owns the PCI function and `user` names a live caller buffer.
+/// The channel node owns the PCI function and `user` names a live caller
+/// buffer.
 pub(crate) unsafe fn stage(
-    chip: u32, function: *mut bindings::pci_dev, mask: u32,
-    user: u64, size: u32,
+    chip: u32,
+    function: *mut bindings::pci_dev,
+    mask: u32,
+    user: u64,
+    size: u32,
 ) -> Result<usize, i32> {
     let bytes = size as usize;
-    if function.is_null() || mask == 0 || mask & !0xff != 0
-        || bytes == 0 || bytes > SRAM_BYTES || bytes & 3 != 0
-    { return Err(INVALID); }
+    if function.is_null()
+        || mask == 0
+        || mask & !0xff != 0
+        || bytes == 0
+        || bytes > SRAM_BYTES
+        || bytes & 3 != 0
+    {
+        return Err(INVALID);
+    }
     let map = layout(chip)?;
-    let mut controls: [Option<(Control, u64)>; 8] = core::array::from_fn(|_| None);
+    let mut controls: [Option<(Control, u64)>; 8] =
+        core::array::from_fn(|_| None);
     for pe in 0..8 {
         if mask & (1 << pe) != 0 {
             let selected = control(chip, map, pe)?;
-            let (physical, mapped, extent) = sram_mapping(chip, map, pe, bytes)?;
-            pr_info!("native boot: npu{chip} pe{pe} SPM physical={physical:#x} mapping={mapped:#x} length={extent:#x} image={size}\n");
+            let (physical, mapped, extent) =
+                sram_mapping(chip, map, pe, bytes)?;
+            pr_info!(
+                "native boot: npu{chip} pe{pe} SPM physical={physical:#x} mapping={mapped:#x} length={extent:#x} image={size}\n"
+            );
             controls[pe as usize] = Some((selected, physical));
         }
     }
     let _ = user.checked_add(u64::from(size)).ok_or(INVALID)?;
     for pe in 0..8usize {
-        let Some(_) = controls[pe] else { continue; };
+        let Some(_) = controls[pe] else {
+            continue;
+        };
         let source = HBM_IMAGE_BASE + pe as u64 * HBM_IMAGE_STRIDE;
         let copied = crate::admin::with_bridge(chip, 0, |bridge| unsafe {
             bridge.copy_user(0, 0, user, source, bytes)
         })?;
-        if copied != bytes { return Err(IO); }
+        if copied != bytes {
+            return Err(IO);
+        }
     }
     Ok(bytes)
 }
@@ -425,7 +566,9 @@ fn release(chip: u32, pe: &Control) -> Result<(), i32> {
 /// own fused-group words as their first steps, so they leave reset first and
 /// the lead last.
 pub(crate) fn start(chip: u32, mask: u32) -> Result<(), i32> {
-    if mask == 0 || mask & !0xff != 0 { return Err(INVALID); }
+    if mask == 0 || mask & !0xff != 0 {
+        return Err(INVALID);
+    }
     let map = layout(chip)?;
     for physical in (0..8).rev() {
         if mask & (1 << physical) != 0 {
@@ -439,7 +582,9 @@ pub(crate) fn start(chip: u32, mask: u32) -> Result<(), i32> {
 
 /// Quiesces every selected core before the host coherent CQ is withdrawn.
 pub(crate) fn stop(chip: u32, mask: u32) -> Result<(), i32> {
-    if mask == 0 || mask & !0xff != 0 { return Err(INVALID); }
+    if mask == 0 || mask & !0xff != 0 {
+        return Err(INVALID);
+    }
     let map = layout(chip)?;
     for physical in 0..8 {
         if mask & (1 << physical) != 0 {

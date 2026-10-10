@@ -51,9 +51,19 @@ use polyasm_format::{
 use serde_json::Value;
 
 use super::rows;
+use crate::compiler::trace::{ExtentLaw, ReplayLaws};
 use crate::consts::compiler::lower::rngd::replay::{
-    ALIGNMENT, BF16, BOOL8, DEPTH_PART, F16, F32, F64, NARROW_OUTPUTS,
-    ROLE_READ, ROLE_WRITE,
+    ALIGNMENT, BF16, BINARY_ADD, BINARY_DIV, BINARY_EQ, BINARY_MIN, BINARY_MUL,
+    BINARY_NE, BINARY_SUB, BOOL8, CLASS_BINARY_AND, CLASS_BINARY_GT,
+    CLASS_BINARY_LT, CLASS_FOLD_ALL, CLASS_FOLD_ANY, CLASS_FOLD_ARG_MAX,
+    CLASS_FOLD_ARG_MIN, CLASS_FOLD_LOG_SUM_EXP, CLASS_FOLD_MAX, CLASS_FOLD_MIN,
+    CLASS_FOLD_PROD, CLASS_FOLD_SUM, CLASS_FOLD_SUM_SQUARES, CLASS_VALUES,
+    COMBINE_ADD, COMBINE_ASSIGN, COMPACT_ELEMENTS, DEPTH_PART,
+    DESTINATION_ELEMENTS, EXACT_INTEGERS, F16, F32, F64, FILL_CONSTANT,
+    FOLD_MAX, FOLD_SUM, I32, I64, INDEXING_ELEMENTWISE, INDEXING_TAKE,
+    LIVE_BLOCK, LIVE_FUSED_BLOCKS, NARROW_OUTPUTS, ONEHOT_DEPTH, OUTSIDE_FAULT,
+    POSITION_SPAN, ROLE_READ, ROLE_WRITE, RUNNING_SUM, SELECTING_COORDINATES,
+    SELECTING_POSITIONS,
 };
 
 /// What a replayed address counts from.
@@ -72,6 +82,19 @@ enum Place {
 struct At {
     place: Place,
     offset: i64,
+    /// The row-written integer the address counts past its place.
+    index: Option<Count>,
+}
+
+/// A row-written integer an address counts: where it lies, its bytes and
+/// signedness, and the bytes one unit of it moves the address.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+struct Count {
+    place: Place,
+    offset: i64,
+    bytes: u8,
+    signed: bool,
+    scale: i64,
 }
 
 /// One allocation's place.
@@ -102,28 +125,103 @@ enum Event {
         fresh: u64,
         zeroed: bool,
     },
+    /// The traced path holds where the integer `at` names (scale 0) lies in
+    /// `low..=high` and equals none of `except`.
+    Guard {
+        at: Count,
+        low: i64,
+        high: i64,
+        except: Vec<i64>,
+    },
+    /// The events up to the `Land` of `to` run where the integer `at` names
+    /// lies in `low..=high` and equals none of `except`.
+    Skip {
+        at: Count,
+        low: i64,
+        high: i64,
+        except: Vec<i64>,
+        to: u64,
+    },
+    /// Where the skips of `id` land.
+    Land {
+        id: u64,
+    },
+    /// The `events` events after this one are one loop iteration at
+    /// `capacity` rows of the extent the integer `at` names: descriptor word
+    /// `word` of the `offset`th of them follows that extent, for each
+    /// `(offset, word)` of `fields`.
+    Live {
+        at: Count,
+        capacity: u64,
+        events: usize,
+        fields: Vec<(usize, usize)>,
+    },
+    /// The events up to the `Again` of `id` are one loop pass, run at most
+    /// `copies` times; pass `k` moves each `(event past this one, field)` of
+    /// `slopes` by `k` times its step. [`Planned::passes`] leaves the
+    /// slopes counted by the pass word, and the event marks the top of the
+    /// pass.
+    Repeat {
+        id: u64,
+        copies: u64,
+        slopes: Vec<(usize, Slope, i64)>,
+    },
+    /// After pass `k` the loop runs again where the integer `at` names less
+    /// `step · k` lies in `low..=high` and equals none of `except`;
+    /// [`Planned::passes`] leaves `at` the trip word, which counts the step
+    /// down itself, and `step` zero.
+    Again {
+        at: Count,
+        low: i64,
+        high: i64,
+        except: Vec<i64>,
+        step: i64,
+        to: u64,
+    },
     Removed,
+}
+
+/// A field of a loop pass that moves with the pass.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum Slope {
+    /// The address of a row's relocated word.
+    Relocation(u32),
+    /// The place of the integer a row's relocated word counts.
+    Index(u32),
+    /// The place of a store, a guard or a `Live` event's integer.
+    At,
+    /// The pointer a store writes.
+    Pointer,
 }
 
 /// The planned replay of one stage.
 #[derive(Clone)]
-pub struct Planned {
+pub(crate) struct Planned {
     events: Vec<Event>,
     slots: Vec<Slot>,
     bytes: Vec<u64>,
+    /// Places of the integers guards and addresses read at run time.
+    counted: std::collections::BTreeSet<Place>,
     /// Constant operands the rewrites add.
     constants: Vec<Vec<u8>>,
+    /// The class's word values `low..=high`, and each mask its pass
+    /// computes at entry (`Planned::mask`): the mask's place and, per
+    /// capacity position, the first and the last value that keep it.
+    span: Option<(u64, u64)>,
+    classed: Vec<(At, Vec<u64>, Vec<u64>)>,
     /// Converts and constant products folded into their readers.
-    pub folds: (usize, usize),
+    pub(crate) folds: (usize, usize),
     /// Masked softmax chains made one row, and rows no later row reads.
-    pub softmaxes: usize,
-    pub dead: usize,
+    pub(crate) softmaxes: usize,
+    pub(crate) dead: usize,
+    /// Attention chains made one `Attend` row.
+    pub(crate) attended: usize,
     /// Matrix-row factors transposed into the matrix body's layout.
-    pub transposed: usize,
+    pub(crate) transposed: usize,
     /// Matrix rows whose B-broadcast batch axis became M.
-    pub stacked: usize,
+    pub(crate) stacked: usize,
     /// Matrix rows split along K.
-    pub split: usize,
+    pub(crate) split: usize,
 }
 
 fn at(value: &Value) -> Result<At, String> {
@@ -146,7 +244,36 @@ fn at(value: &Value) -> Result<At, String> {
         "c" => Place::Constant(index),
         other => return Err(format!("replay base kind {other}")),
     };
-    Ok(At { place, offset })
+    Ok(At {
+        place,
+        offset,
+        index: None,
+    })
+}
+
+/// A row-written integer `[kind, index, offset, bytes, signed]` and the
+/// bytes one unit of it moves an address.
+fn count_at(parts: &[Value], scale: i64) -> Result<Count, String> {
+    let at = at(&Value::Array(
+        parts.get(..3).ok_or("replay integer")?.to_vec(),
+    ))?;
+    let bytes = parts
+        .get(3)
+        .and_then(Value::as_u64)
+        .and_then(|bytes| u8::try_from(bytes).ok())
+        .filter(|bytes| matches!(bytes, 4 | 8))
+        .ok_or("replay integer bytes")?;
+    let signed = parts
+        .get(4)
+        .and_then(Value::as_bool)
+        .ok_or("replay integer signedness")?;
+    Ok(Count {
+        place: at.place,
+        offset: at.offset,
+        bytes,
+        signed,
+        scale,
+    })
 }
 
 /// Bytes of one element of an encoding code; nothing for block encodings.
@@ -168,7 +295,7 @@ fn exact(from: u64, to: u64) -> bool {
             (from, to),
             (BF16 | F16, F32)
                 | (BF16 | F16 | F32, F64)
-                | (7 | 8 | 9 | 10, 11)
+                | (7..=10, 11)
                 | (7 | 8, 9 | 10)
                 | (9, 10)
         )
@@ -372,11 +499,11 @@ fn split(words: &mut [u64], axis: usize, extents: &[u64]) -> bool {
     true
 }
 
+/// One planned row: its opcode, descriptor words and relocations.
+type RowParts<'a> = (&'a Opcode, &'a Vec<u64>, &'a Vec<(u32, At)>);
+
 impl Planned {
-    fn row(
-        &self,
-        index: usize,
-    ) -> Option<(&Opcode, &Vec<u64>, &Vec<(u32, At)>)> {
+    fn row(&self, index: usize) -> Option<RowParts<'_>> {
         match &self.events[index] {
             Event::Row {
                 row,
@@ -480,7 +607,11 @@ impl Planned {
         {
             return false;
         }
-        if x_at.place == y_at.place || self.stored(y_at.place) {
+        if x_at.place == y_at.place
+            || self.stored(y_at.place)
+            || self.counted(y_at.place)
+            || y_at.index.is_some()
+        {
             return false;
         }
         let readers = self.touching(y_at.place, writer);
@@ -605,6 +736,7 @@ impl Planned {
                 let address = At {
                     place: x_at.place,
                     offset: x_at.offset + first * x_bytes,
+                    index: x_at.index,
                 };
                 match relocations.iter_mut().find(|(held, _)| *held == word) {
                     Some(entry) => entry.1 = address,
@@ -732,6 +864,743 @@ impl Planned {
         (converts, products)
     }
 
+    /// Guards and skips whose integer a plain copy row moved unchanged into
+    /// an arena temporary read it where the copy read it, while both places
+    /// hold their bytes from the copy to the guard: the copy and the
+    /// temporary then reach nobody. Answers the guards moved.
+    fn forwarded_guards(&mut self) -> usize {
+        let mut forwarded = 0;
+        for index in 0..self.events.len() {
+            let (Event::Guard { at, .. } | Event::Skip { at, .. }) =
+                &self.events[index]
+            else {
+                continue;
+            };
+            let count = *at;
+            if !matches!(count.place, Place::Fresh(fresh)
+                if matches!(self.slots.get(fresh as usize), Some(Slot::Arena(_))))
+            {
+                continue;
+            }
+            let Some(source) = self.copied_integer(index, count) else {
+                continue;
+            };
+            if let Event::Guard { at, .. } | Event::Skip { at, .. } =
+                &mut self.events[index]
+            {
+                at.place = source.place;
+                at.offset = source.offset;
+                forwarded += 1;
+            }
+        }
+        forwarded
+    }
+
+    /// Where the integer `count` reads at event `index` lies unchanged: the
+    /// source bytes of the plain copy row that last wrote it, when every
+    /// event between the copy and `index` leaves both places as they are.
+    fn copied_integer(&self, index: usize, count: Count) -> Option<At> {
+        let span = (count.offset, count.offset + i64::from(count.bytes));
+        let overlaps = |from: i64, to: i64| from < span.1 && span.0 < to;
+        // The last event before `index` that writes the integer's place.
+        let mut copy = None;
+        for earlier in (0..index).rev() {
+            match &self.events[earlier] {
+                Event::Store { at, bytes, .. } if at.place == count.place => {
+                    if at.index.is_some()
+                        || overlaps(at.offset, at.offset + bytes.len() as i64)
+                    {
+                        return None;
+                    }
+                }
+                Event::Row { .. } => {
+                    let (_, words, _) = self.row(earlier)?;
+                    let (operands, _) = head(words);
+                    let writes = (0..operands).any(|slot| {
+                        operand(words, slot).is_some_and(|held| {
+                            held.role != ROLE_READ
+                                && self
+                                    .address(earlier, slot)
+                                    .is_none_or(|at| at.place == count.place)
+                        })
+                    });
+                    if writes {
+                        copy = Some(earlier);
+                        break;
+                    }
+                }
+                Event::Allocate { fresh, .. }
+                    if Place::Fresh(*fresh) == count.place =>
+                {
+                    return None;
+                }
+                Event::Land { .. }
+                | Event::Repeat { .. }
+                | Event::Again { .. } => {
+                    return None;
+                }
+                _ => {}
+            }
+        }
+        let copy = copy?;
+        let (row, words, _) = self.row(copy)?;
+        let (operands, _) = head(words);
+        let (from, to) = (operand(words, 0)?, operand(words, 1)?);
+        let (from_at, to_at) = (self.address(copy, 0)?, self.address(copy, 1)?);
+        let bytes = element(to.encoding)?;
+        let elements = to.extents[..to.rank].iter().product::<u64>() as i64;
+        let unit = |view: &Operand| {
+            view.rank == 1 && (view.extents[0] == 1 || view.strides[0] == 1)
+        };
+        if *row != Opcode::Convert
+            || (2..operands).any(|slot| operand(words, slot).is_some())
+            || from.role != ROLE_READ
+            || to.role == ROLE_READ
+            || from.encoding != to.encoding
+            || from.extents[..from.rank] != to.extents[..to.rank]
+            || !unit(&from)
+            || !unit(&to)
+            || from_at.index.is_some()
+            || to_at.index.is_some()
+            || to_at.place != count.place
+            || to_at.offset > span.0
+            || span.1 > to_at.offset + elements * bytes
+        {
+            return None;
+        }
+        let source = At {
+            place: from_at.place,
+            offset: from_at.offset + (span.0 - to_at.offset),
+            index: None,
+        };
+        // Both places hold their bytes from the copy to the guard.
+        for between in copy + 1..index {
+            match &self.events[between] {
+                Event::Store { at, .. }
+                    if at.place == source.place || at.place == count.place =>
+                {
+                    return None;
+                }
+                Event::Row { .. } => {
+                    let (_, words, _) = self.row(between)?;
+                    let (operands, _) = head(words);
+                    let writes = (0..operands).any(|slot| {
+                        operand(words, slot).is_some_and(|held| {
+                            held.role != ROLE_READ
+                                && self.address(between, slot).is_none_or(
+                                    |at| {
+                                        at.place == source.place
+                                            || at.place == count.place
+                                    },
+                                )
+                        })
+                    });
+                    if writes {
+                        return None;
+                    }
+                }
+                Event::Land { .. }
+                | Event::Repeat { .. }
+                | Event::Again { .. } => {
+                    return None;
+                }
+                _ => {}
+            }
+        }
+        Some(source)
+    }
+
+    /// Stores into arena temporaries whose bytes no row, guard, address,
+    /// loop word or stored pointer reads leave: the arena is the stage's
+    /// own memory, so those bytes reach nobody. Answers the stores removed.
+    fn dead_stores(&mut self) -> usize {
+        let mut read = std::collections::BTreeSet::new();
+        for event in &self.events {
+            match event {
+                Event::Row {
+                    words, relocations, ..
+                } => {
+                    for (word, at) in relocations {
+                        if let Some(count) = at.index {
+                            read.insert(count.place);
+                        }
+                        let slot = (*word as usize).saturating_sub(1);
+                        let writes = slot.is_multiple_of(OPERAND_WORDS)
+                            && operand(words, slot / OPERAND_WORDS)
+                                .is_some_and(|held| held.role == ROLE_WRITE);
+                        if !writes {
+                            read.insert(at.place);
+                        }
+                    }
+                }
+                Event::Store { at, pointer, .. } => {
+                    if let Some(count) = at.index {
+                        read.insert(count.place);
+                    }
+                    if let Some(pointer) = pointer {
+                        read.insert(pointer.place);
+                    }
+                }
+                Event::Guard { at, .. }
+                | Event::Skip { at, .. }
+                | Event::Live { at, .. }
+                | Event::Again { at, .. } => {
+                    read.insert(at.place);
+                }
+                Event::Allocate { .. }
+                | Event::Land { .. }
+                | Event::Repeat { .. }
+                | Event::Removed => {}
+            }
+        }
+        let (slots, counted) = (&self.slots, &self.counted);
+        let mut removed = 0;
+        for event in &mut self.events {
+            if let Event::Store { at, .. } = event
+                && let Place::Fresh(fresh) = at.place
+                && matches!(slots.get(fresh as usize), Some(Slot::Arena(_)))
+                && !read.contains(&at.place)
+                && !counted.contains(&at.place)
+            {
+                *event = Event::Removed;
+                removed += 1;
+            }
+        }
+        removed
+    }
+
+    /// Copies that move into their writers ([`Planned::destination`]).
+    /// Answers the copies removed.
+    fn destinations(&mut self) -> usize {
+        (0..self.events.len())
+            .filter(|&index| self.destination(index))
+            .count()
+    }
+
+    /// The `Convert` at `copy` reads the arena temporary `T` whole (a
+    /// permuted dense span from its start) and writes `F` in the same
+    /// encoding: every row writing `T` is an elementwise row before it with
+    /// one write-only operand there, and those rows together write every
+    /// element of `T`. Each writer then writes its elements where the copy
+    /// would have moved them in `F`, and the copy leaves. No other row,
+    /// store, zeroing or loop boundary meets `F` or `T` from the first
+    /// writer through the copy.
+    fn destination(&mut self, copy: usize) -> bool {
+        let Some((Opcode::Convert, words, _)) = self.row(copy) else {
+            return false;
+        };
+        let (Some(x), Some(y)) = (operand(words, 0), operand(words, 1)) else {
+            return false;
+        };
+        let (Some(x_at), Some(y_at)) =
+            (self.address(copy, 0), self.address(copy, 1))
+        else {
+            return false;
+        };
+        if x.encoding & 0xff != y.encoding & 0xff
+            || x.rank != y.rank
+            || x.extents[..x.rank] != y.extents[..y.rank]
+            || x_at.offset != 0
+            || x_at.index.is_some()
+            || y_at.index.is_some()
+            || x_at.place == y_at.place
+            || !self.temporary(x_at.place)
+            || y.strides[..y.rank].iter().any(|&stride| stride < 0)
+        {
+            return false;
+        }
+        let Place::Fresh(fresh) = x_at.place else {
+            return false;
+        };
+        let Some(bytes) = element(x.encoding) else {
+            return false;
+        };
+        let elements = count(&x);
+        if elements as i64 * bytes < self.bytes[fresh as usize] as i64
+            || elements > DESTINATION_ELEMENTS
+            || dense_order(&x).is_none()
+        {
+            return false;
+        }
+        let mut writers = Vec::new();
+        for (index, slots, writes) in self.touching(x_at.place, copy) {
+            let [slot] = slots.as_slice() else {
+                return false;
+            };
+            let Some((row, held, _)) = self.row(index) else {
+                return false;
+            };
+            if !writes
+                || index > copy
+                || !matches!(
+                    row,
+                    Opcode::MapUnary
+                        | Opcode::MapBinary
+                        | Opcode::Select
+                        | Opcode::Convert
+                )
+                || operand(held, *slot).is_none_or(|out| out.role != ROLE_WRITE)
+            {
+                return false;
+            }
+            writers.push((index, *slot));
+        }
+        let Some(first) = writers.iter().map(|&(index, _)| index).min() else {
+            return false;
+        };
+        if self
+            .touching(y_at.place, copy)
+            .iter()
+            .any(|&(index, _, _)| index >= first && index < copy)
+        {
+            return false;
+        }
+        let boundary =
+            self.events[first..copy].iter().any(|event| match event {
+                Event::Store { at, pointer, .. } => {
+                    at.place == x_at.place
+                        || at.place == y_at.place
+                        || pointer.is_some_and(|pointer| {
+                            pointer.place == x_at.place
+                                || pointer.place == y_at.place
+                        })
+                }
+                Event::Allocate { fresh, zeroed } => {
+                    *zeroed && Place::Fresh(*fresh) == y_at.place
+                }
+                Event::Skip { .. }
+                | Event::Land { .. }
+                | Event::Repeat { .. }
+                | Event::Again { .. }
+                | Event::Live { .. } => true,
+                Event::Row { .. } | Event::Guard { .. } | Event::Removed => {
+                    false
+                }
+            });
+        if boundary {
+            return false;
+        }
+        // Every element of T takes a writer.
+        let mut covered = vec![false; elements as usize];
+        let mut rewritten = Vec::new();
+        for &(index, slot) in &writers {
+            let Some((_, held, relocations)) = self.row(index) else {
+                return false;
+            };
+            let (mut words, mut relocations) =
+                (held.clone(), relocations.clone());
+            let Some(out) = operand(&words, slot) else {
+                return false;
+            };
+            let offset = self.address(index, slot).map_or(0, |at| at.offset);
+            if offset % bytes != 0 {
+                return false;
+            }
+            let base = offset / bytes;
+            let mut at = vec![0_u64; out.rank];
+            'cover: loop {
+                let element = base
+                    + (0..out.rank)
+                        .map(|axis| at[axis] as i64 * out.strides[axis])
+                        .sum::<i64>();
+                match usize::try_from(element)
+                    .ok()
+                    .and_then(|element| covered.get_mut(element))
+                {
+                    Some(mark) => *mark = true,
+                    None => return false,
+                }
+                for axis in (0..out.rank).rev() {
+                    at[axis] += 1;
+                    if at[axis] < out.extents[axis] {
+                        continue 'cover;
+                    }
+                    at[axis] = 0;
+                }
+                break;
+            }
+            let Some((groups, start)) = walk(&out, offset, &x) else {
+                return false;
+            };
+            for axis in (0..groups.len()).rev() {
+                if groups[axis].len() < 2 {
+                    continue;
+                }
+                let extents = groups[axis]
+                    .iter()
+                    .map(|&held| x.extents[held])
+                    .collect::<Vec<_>>();
+                if !split(&mut words, axis, &extents) {
+                    return false;
+                }
+            }
+            let Some(mut out) = operand(&words, slot) else {
+                return false;
+            };
+            let flat = groups
+                .iter()
+                .flat_map(|group| {
+                    if group.is_empty() {
+                        vec![None]
+                    } else {
+                        group.iter().map(|&held| Some(held)).collect()
+                    }
+                })
+                .collect::<Vec<_>>();
+            if flat.len() != out.rank {
+                return false;
+            }
+            for (axis, held) in flat.iter().enumerate() {
+                out.strides[axis] = match held {
+                    Some(held) => y.strides[*held],
+                    None if out.extents[axis] == 1 => 0,
+                    None => return false,
+                };
+            }
+            out.encoding = y.encoding;
+            let moved = (0..x.rank)
+                .map(|axis| start[axis] as i64 * y.strides[axis])
+                .sum::<i64>();
+            put(&mut words, slot, &out);
+            let word = (1 + slot * OPERAND_WORDS) as u32;
+            let address = At {
+                place: y_at.place,
+                offset: y_at.offset + moved * bytes,
+                index: None,
+            };
+            match relocations.iter_mut().find(|(held, _)| *held == word) {
+                Some(entry) => entry.1 = address,
+                None => relocations.push((word, address)),
+            }
+            rewritten.push((index, words, relocations));
+        }
+        if covered.iter().any(|&mark| !mark) {
+            return false;
+        }
+        for (index, words, relocations) in rewritten {
+            if let Event::Row {
+                words: held,
+                relocations: moved,
+                ..
+            } = &mut self.events[index]
+            {
+                *held = words;
+                *moved = relocations;
+            }
+        }
+        self.events[copy] = Event::Removed;
+        for event in &mut self.events {
+            if let Event::Allocate {
+                fresh: held,
+                zeroed,
+            } = event
+                && *held == fresh
+            {
+                *zeroed = false;
+            }
+        }
+        true
+    }
+
+    /// A row that repeats an earlier row over the same inputs gives way to
+    /// it: the same descriptor words and input places, every input as it
+    /// was between the two, and each output a temporary its row alone
+    /// writes.
+    /// The later row's readers read the earlier row's output. Answers the
+    /// rows removed.
+    fn shared_rows(&mut self) -> usize {
+        let mut removed = 0;
+        for later in 0..self.events.len() {
+            let Some((row, words, relocations)) = self.row(later) else {
+                continue;
+            };
+            let (row, words, relocations) =
+                (*row, words.clone(), relocations.clone());
+            let scale = match &self.events[later] {
+                Event::Row { scale, .. } => *scale,
+                _ => continue,
+            };
+            let (operands, _) = head(&words);
+            let mut output = None;
+            let mut inputs = Vec::new();
+            let mut plain = true;
+            for slot in 0..operands {
+                let Some(held) = operand(&words, slot) else {
+                    continue;
+                };
+                let Some(at) = self.address(later, slot) else {
+                    plain = false;
+                    break;
+                };
+                if at.index.is_some() {
+                    plain = false;
+                    break;
+                }
+                if held.role == ROLE_READ {
+                    inputs.push(at);
+                } else if output.is_none() && at.offset == 0 {
+                    output = Some(at.place);
+                } else {
+                    plain = false;
+                    break;
+                }
+            }
+            let Some(output) = output.filter(|_| plain) else {
+                continue;
+            };
+            if !self.temporary(output) || self.writer(output) != Some(later) {
+                continue;
+            }
+            let earlier = (0..later).rev().find(|&earlier| {
+                let Some((held_row, held_words, held_relocations)) =
+                    self.row(earlier)
+                else {
+                    return false;
+                };
+                if *held_row != row
+                    || *held_words != words
+                    || !matches!(&self.events[earlier], Event::Row { scale: held, .. }
+                        if held.to_bits() == scale.to_bits())
+                {
+                    return false;
+                }
+                // The same inputs at the same slots, the output aside.
+                let same = held_relocations.len() == relocations.len()
+                    && held_relocations.iter().zip(&relocations).all(
+                        |((held_word, held_at), (word, at))| {
+                            held_word == word
+                                && (held_at == at
+                                    || (at.place == output
+                                        && held_at.offset == at.offset))
+                        },
+                    );
+                let Some(source) = same
+                    .then(|| {
+                        held_relocations
+                            .iter()
+                            .zip(&relocations)
+                            .find(|(_, (_, at))| at.place == output)
+                            .map(|((_, held_at), _)| held_at.place)
+                    })
+                    .flatten()
+                else {
+                    return false;
+                };
+                self.temporary(source)
+                    && self.writer(source) == Some(earlier)
+                    && inputs.iter().all(|at| {
+                        !self.written_between(at.place, earlier, later)
+                    })
+            });
+            let Some(earlier) = earlier else {
+                continue;
+            };
+            let Some(source) = self
+                .row(earlier)
+                .and_then(|(_, _, held)| {
+                    held.iter()
+                        .zip(&relocations)
+                        .find(|(_, (_, at))| at.place == output)
+                })
+                .map(|((_, held_at), _)| held_at.place)
+            else {
+                continue;
+            };
+            for event in &mut self.events[later + 1..] {
+                if let Event::Row { relocations, .. } = event {
+                    for (_, at) in relocations.iter_mut() {
+                        if at.place == output {
+                            at.place = source;
+                        }
+                    }
+                }
+            }
+            self.events[later] = Event::Removed;
+            removed += 1;
+        }
+        removed
+    }
+
+    /// Whether a row writes `place`, a store names it, or a loop boundary
+    /// stands strictly between events `from` and `to`.
+    fn written_between(&self, place: Place, from: usize, to: usize) -> bool {
+        (from + 1..to).any(|index| match &self.events[index] {
+            Event::Row { .. } => self
+                .touching(place, usize::MAX)
+                .iter()
+                .any(|&(held, _, writes)| held == index && writes),
+            Event::Store { at, .. } => at.place == place,
+            Event::Skip { .. }
+            | Event::Land { .. }
+            | Event::Repeat { .. }
+            | Event::Again { .. }
+            | Event::Live { .. } => true,
+            Event::Allocate { .. } | Event::Guard { .. } | Event::Removed => {
+                false
+            }
+        })
+    }
+
+    /// An elementwise row's input that repeats over a broadcast axis (a zero
+    /// stride, or one element under an output axis of more) and steps past
+    /// its elements along its innermost walking axis reads a dense copy: one
+    /// `Convert` in the input's encoding writes the input's distinct
+    /// elements into an arena place of its own ahead of the row, and the row
+    /// reads that copy, still broadcast. Rows that read the same view with
+    /// no write to its place between share one copy. Answers the copies
+    /// made.
+    fn dense_broadcasts(&mut self) -> usize {
+        type Key = (At, u64, Vec<u64>, Vec<i64>);
+        let mut copies: Vec<(Key, At, usize)> = Vec::new();
+        let mut replacements = Vec::new();
+        let mut made = 0;
+        for index in 0..self.events.len() {
+            let Some(Event::Row {
+                row,
+                mut words,
+                mut relocations,
+                scale,
+            }) = self.events.get(index).cloned()
+            else {
+                continue;
+            };
+            if !matches!(
+                row,
+                Opcode::MapUnary | Opcode::MapBinary | Opcode::Select
+            ) {
+                continue;
+            }
+            let (operands, _) = head(&words);
+            // The output's extents: an input axis of one element under an
+            // output axis of more repeats as a zero stride does.
+            let output = (0..operands)
+                .filter_map(|slot| operand(&words, slot))
+                .find(|held| held.role != ROLE_READ);
+            let mut rows = Vec::new();
+            let mut changed = false;
+            for slot in 0..operands {
+                let (Some(view), Some(view_at)) =
+                    (operand(&words, slot), self.address(index, slot))
+                else {
+                    continue;
+                };
+                if view.role != ROLE_READ || view_at.index.is_some() {
+                    continue;
+                }
+                let walking = (0..view.rank)
+                    .filter(|&axis| {
+                        view.extents[axis] > 1 && view.strides[axis] != 0
+                    })
+                    .collect::<Vec<_>>();
+                let repeats = (0..view.rank)
+                    .map(|axis| {
+                        if view.extents[axis] > 1 && view.strides[axis] == 0 {
+                            view.extents[axis]
+                        } else if view.extents[axis] == 1 {
+                            output
+                                .filter(|output| output.rank == view.rank)
+                                .map_or(1, |output| output.extents[axis])
+                        } else {
+                            1
+                        }
+                    })
+                    .product::<u64>();
+                let Some(&inner) = walking
+                    .iter()
+                    .min_by_key(|&&axis| view.strides[axis].unsigned_abs())
+                else {
+                    continue;
+                };
+                if repeats < 2
+                    || view.strides[inner] == 1
+                    || walking.iter().any(|&axis| view.strides[axis] < 0)
+                {
+                    continue;
+                }
+                let Some(width) = element(view.encoding) else {
+                    continue;
+                };
+                let extents = walking
+                    .iter()
+                    .map(|&axis| view.extents[axis])
+                    .collect::<Vec<_>>();
+                let strides = walking
+                    .iter()
+                    .map(|&axis| view.strides[axis])
+                    .collect::<Vec<_>>();
+                let dense = dense_strides(&extents);
+                let key = (view_at, view.encoding, extents.clone(), strides);
+                let shared = copies
+                    .iter()
+                    .rev()
+                    .find(|(held, _, at)| {
+                        *held == key
+                            && !self.written_between(view_at.place, *at, index)
+                    })
+                    .map(|&(_, copy, _)| copy);
+                let copy = match shared {
+                    Some(copy) => copy,
+                    None => {
+                        let copy = self.arena(
+                            extents.iter().product::<u64>() * width as u64,
+                        );
+                        rows.push(row_event(
+                            Opcode::Convert,
+                            &[
+                                (
+                                    0,
+                                    record(
+                                        view.encoding,
+                                        &extents,
+                                        &key.3,
+                                        ROLE_READ,
+                                    ),
+                                    view_at,
+                                ),
+                                (
+                                    1,
+                                    record(
+                                        view.encoding,
+                                        &extents,
+                                        &dense,
+                                        ROLE_WRITE,
+                                    ),
+                                    copy,
+                                ),
+                            ],
+                            &[0],
+                        ));
+                        copies.push((key, copy, index));
+                        made += 1;
+                        copy
+                    }
+                };
+                let mut moved = view;
+                for (position, &axis) in walking.iter().enumerate() {
+                    moved.strides[axis] = dense[position];
+                }
+                put(&mut words, slot, &moved);
+                let word = (1 + slot * OPERAND_WORDS) as u32;
+                match relocations.iter_mut().find(|(held, _)| *held == word) {
+                    Some(entry) => entry.1 = copy,
+                    None => relocations.push((word, copy)),
+                }
+                changed = true;
+            }
+            if changed {
+                rows.push(Event::Row {
+                    row,
+                    words,
+                    relocations,
+                    scale,
+                });
+                replacements.push((index, rows));
+            }
+        }
+        self.splice(replacements);
+        made
+    }
+
     /// The row that alone writes `place`.
     fn writer(&self, place: Place) -> Option<usize> {
         let writers = self
@@ -757,6 +1626,13 @@ impl Planned {
     fn temporary(&self, place: Place) -> bool {
         matches!(place, Place::Fresh(fresh) if matches!(self.slots.get(fresh as usize), Some(Slot::Arena(_))))
             && !self.stored(place)
+            && !self.counted(place)
+    }
+
+    /// Whether a guard or an address counts an integer at `place`: the
+    /// stage reads it at run time.
+    fn counted(&self, place: Place) -> bool {
+        self.counted.contains(&place)
     }
 
     /// The constant a `Fill` row alone writes at `place`.
@@ -913,6 +1789,7 @@ impl Planned {
         let mask_at = At {
             place: c.place,
             offset: c.offset + first,
+            index: c.index,
         };
         // The safe chain on x, or none.
         let mut removed = vec![add];
@@ -965,7 +1842,7 @@ impl Planned {
             {
                 return None;
             }
-            // where(not any, 0, softmax): the zero a Fill writes, the
+            // where(none, 0, softmax): the zero a Fill writes, the
             // softmax output read by the Select alone.
             let select_zero = self.address(select, 1)?;
             if self.constant(select_zero.place)? != 0.0
@@ -1055,7 +1932,9 @@ impl Planned {
                 }
             }
             if written.is_empty()
-                || written.iter().any(|&place| !self.temporary(place))
+                || written
+                    .iter()
+                    .any(|&place| !self.temporary(place) || self.counted(place))
             {
                 continue;
             }
@@ -1111,6 +1990,7 @@ impl Planned {
         At {
             place: Place::Constant(index as u64),
             offset: 0,
+            index: None,
         }
     }
 
@@ -1191,6 +2071,7 @@ impl Planned {
             let temporary = At {
                 place: Place::Fresh(fresh),
                 offset: 0,
+                index: None,
             };
             // BF16 rows take the matrix body: Bᵀ = I · B read as K = N
             // columns of N contiguous elements, each row the identity's one
@@ -1269,8 +2150,10 @@ impl Planned {
             // B reads the temporary: kept axes at its strides, broadcast
             // axes at zero, K at one, N at K.
             let mut factor = b;
-            for axis in 0..rank - 2 {
-                factor.strides[axis] = kept
+            for (axis, stride) in
+                factor.strides.iter_mut().enumerate().take(rank - 2)
+            {
+                *stride = kept
                     .iter()
                     .position(|&held| held == axis)
                     .map_or(0, |position| dense[position]);
@@ -1455,15 +2338,15 @@ impl Planned {
                         1 => (
                             word,
                             At {
-                                place: a_at.place,
                                 offset: a_at.offset + (offset as i64) * a_bytes,
+                                ..a_at
                             },
                         ),
                         17 => (
                             word,
                             At {
-                                place: b_at.place,
                                 offset: b_at.offset + (offset as i64) * b_bytes,
+                                ..b_at
                             },
                         ),
                         _ => (word, at),
@@ -1488,6 +2371,7 @@ impl Planned {
                 let temporary = At {
                     place: Place::Fresh(fresh),
                     offset: 0,
+                    index: None,
                 };
                 let (mut held, mut moved) = part_words(offset, width);
                 let mut out = dense;
@@ -1557,47 +2441,6 @@ impl Planned {
         }
         count
     }
-
-    /// The final rows' descriptor words, with the product rows the scales
-    /// add.
-    pub fn descriptors(&self) -> Vec<Vec<u64>> {
-        self.events
-            .iter()
-            .flat_map(|event| match event {
-                Event::Row { words, scale, .. } => {
-                    let mut held = vec![words.clone()];
-                    if *scale != 1.0 {
-                        held.push(scaled(words, *scale).0);
-                    }
-                    held
-                }
-                _ => Vec::new(),
-            })
-            .collect()
-    }
-
-    /// The row kinds the replay enters.
-    pub fn kinds(&self) -> Vec<Opcode> {
-        let mut kinds = self
-            .descriptors()
-            .iter()
-            .filter_map(|words| {
-                words
-                    .first()
-                    .and_then(|&head| Opcode::from_tag(head as u16))
-            })
-            .collect::<Vec<_>>();
-        if self
-            .events
-            .iter()
-            .any(|event| matches!(event, Event::Allocate { zeroed: true, .. }))
-        {
-            kinds.push(Opcode::Fill);
-        }
-        kinds.sort_by_key(|row| row.tag());
-        kinds.dedup();
-        kinds
-    }
 }
 
 /// The product row `Y ← Y · scale` over the FP32 output of a matrix row's
@@ -1629,8 +2472,1040 @@ fn scaled(gemm: &[u64], scale: f64) -> (Vec<u64>, [usize; 2]) {
     (words, [0, 2])
 }
 
+/// One operand record of a row the rewrites write.
+fn record(
+    encoding: u64,
+    extents: &[u64],
+    strides: &[i64],
+    role: u64,
+) -> Operand {
+    let mut held = Operand {
+        encoding,
+        rank: extents.len(),
+        extents: [1; RANK],
+        strides: [0; RANK],
+        role,
+    };
+    held.extents[..extents.len()].copy_from_slice(extents);
+    held.strides[..strides.len()].copy_from_slice(strides);
+    held
+}
+
+/// The row-major strides of `extents`.
+fn dense_strides(extents: &[u64]) -> Vec<i64> {
+    let mut strides = vec![0_i64; extents.len()];
+    let mut step = 1_i64;
+    for axis in (0..extents.len()).rev() {
+        strides[axis] = step;
+        step *= extents[axis] as i64;
+    }
+    strides
+}
+
+/// A row of `row` over `operands` (slot, record, place) and `attributes`.
+fn row_event(
+    row: Opcode,
+    operands: &[(usize, Operand, At)],
+    attributes: &[u64],
+) -> Event {
+    let (count, attribute_count) = operator::layout(row).unwrap_or((0, 0));
+    let (count, attribute_count) =
+        (usize::from(count), usize::from(attribute_count));
+    let mut words = vec![
+        operator::Head {
+            tag: row.tag(),
+            operands: count as u8,
+            attributes: attribute_count as u8,
+        }
+        .word(),
+    ];
+    words.resize(1 + count * OPERAND_WORDS + attribute_count, 0);
+    for slot in 0..count {
+        let base = 1 + slot * OPERAND_WORDS;
+        for axis in 0..RANK {
+            words[base + field::EXTENTS + axis] = 1;
+        }
+    }
+    let mut relocations = Vec::with_capacity(operands.len());
+    for &(slot, held, at) in operands {
+        put(&mut words, slot, &held);
+        relocations.push(((1 + slot * OPERAND_WORDS) as u32, at));
+    }
+    for (index, &attribute) in
+        attributes.iter().enumerate().take(attribute_count)
+    {
+        words[1 + count * OPERAND_WORDS + index] = attribute;
+    }
+    Event::Row {
+        row,
+        words,
+        relocations,
+        scale: 1.0,
+    }
+}
+
+/// Whether encoding `code` holds integers.
+fn integral(code: u64) -> bool {
+    matches!(code & 0xff, 7..=12)
+}
+
+/// The bytes of `value` in encoding `code`, where it holds it exactly.
+fn encoded(value: f64, code: u64) -> Option<Vec<u8>> {
+    let whole = value.fract() == 0.0;
+    Some(match code & 0xff {
+        F64 => value.to_le_bytes().to_vec(),
+        F32 => {
+            let single = value as f32;
+            (f64::from(single) == value)
+                .then(|| single.to_le_bytes().to_vec())?
+        }
+        BF16 => {
+            let single = value as f32;
+            (f64::from(single) == value && single.to_bits() & 0xffff == 0)
+                .then(|| {
+                    ((single.to_bits() >> 16) as u16).to_le_bytes().to_vec()
+                })?
+        }
+        I64 if whole && value.abs() < 9.2e18 => {
+            (value as i64).to_le_bytes().to_vec()
+        }
+        I32 if whole && value.abs() < 2.1e9 => {
+            (value as i32).to_le_bytes().to_vec()
+        }
+        BOOL8 | 8 if whole && (0.0..256.0).contains(&value) => {
+            vec![value as u8]
+        }
+        7 if whole && (-128.0..128.0).contains(&value) => {
+            vec![value as i8 as u8]
+        }
+        9 if whole && value.abs() < 32768.0 => {
+            (value as i16).to_le_bytes().to_vec()
+        }
+        _ => return None,
+    })
+}
+
+/// The value the bytes `bytes` hold in encoding `code`.
+fn decoded(bytes: &[u8], code: u64) -> Option<f64> {
+    let take = |count: usize| bytes.get(..count);
+    Some(match code & 0xff {
+        F64 => f64::from_le_bytes(take(8)?.try_into().ok()?),
+        F32 => f64::from(f32::from_le_bytes(take(4)?.try_into().ok()?)),
+        BF16 => f64::from(f32::from_bits(
+            u32::from(u16::from_le_bytes(take(2)?.try_into().ok()?)) << 16,
+        )),
+        I64 => i64::from_le_bytes(take(8)?.try_into().ok()?) as f64,
+        I32 => f64::from(i32::from_le_bytes(take(4)?.try_into().ok()?)),
+        9 => f64::from(i16::from_le_bytes(take(2)?.try_into().ok()?)),
+        7 => f64::from(*take(1)?.first()? as i8),
+        8 | BOOL8 => f64::from(*take(1)?.first()?),
+        _ => return None,
+    })
+}
+
+/// The (extent, stride) axes of `view` past its axes of one element,
+/// adjacent axes that continue each other joined: two views of one place
+/// and offset with equal axes here walk the same elements in the same order.
+fn canonical(view: &Operand) -> Vec<(u64, i64)> {
+    let mut axes: Vec<(u64, i64)> = Vec::with_capacity(view.rank);
+    for axis in 0..view.rank {
+        let (extent, stride) = (view.extents[axis], view.strides[axis]);
+        if extent == 1 {
+            continue;
+        }
+        match axes.last_mut() {
+            Some(outer) if outer.1 == stride * extent as i64 => {
+                outer.0 *= extent;
+                outer.1 = stride;
+            }
+            _ => axes.push((extent, stride)),
+        }
+    }
+    axes
+}
+
+/// `view` with its innermost axis cut to its first `extent` elements.
+fn narrowed(view: &Operand, extent: Option<u64>) -> Operand {
+    let mut held = *view;
+    if let Some(extent) = extent
+        && held.rank > 0
+    {
+        held.extents[held.rank - 1] = extent;
+    }
+    held
+}
+
+/// Whether attribute bits hold one: the absent word or 1.0.
+fn unit(bits: u64) -> bool {
+    bits == 0 || bits == 1.0_f64.to_bits()
+}
+
+/// Whether encoding `code` holds the floats the vector units convert.
+fn floating(code: u64) -> bool {
+    matches!(code & 0xff, F32 | BF16 | F16)
+}
+
+/// The attention heads among a matrix row's batch axes of more than one
+/// element: an image axis and a KV-head axis that A, B and Y walk, and a
+/// group axis B broadcasts (the query heads of one KV head), outermost
+/// first; query head `h` is `kv · G + g`.
+#[derive(Copy, Clone, Debug)]
+struct Heads {
+    image: Option<usize>,
+    kv: Option<usize>,
+    group: Option<usize>,
+}
+
+impl Heads {
+    fn of(a: &Operand, b: &Operand, y: &Operand) -> Option<Self> {
+        let rank = y.rank;
+        if rank < 2 || a.rank != rank || b.rank != rank {
+            return None;
+        }
+        let (mut walked, mut group) = (Vec::new(), None);
+        for axis in 0..rank - 2 {
+            let extent = y.extents[axis];
+            if extent == 1 {
+                continue;
+            }
+            if a.extents[axis] != extent || group.is_some() {
+                return None;
+            }
+            if b.extents[axis] == 1 || b.strides[axis] == 0 {
+                group = Some(axis);
+            } else if b.extents[axis] == extent {
+                walked.push(axis);
+            } else {
+                return None;
+            }
+        }
+        let (image, kv) = match walked.as_slice() {
+            [] => (None, None),
+            [kv] => (None, Some(*kv)),
+            [image, kv] => (Some(*image), Some(*kv)),
+            _ => return None,
+        };
+        Some(Self { image, kv, group })
+    }
+
+    /// Images, KV heads and query heads per KV head.
+    fn extents(&self, view: &Operand) -> [u64; 3] {
+        [self.image, self.kv, self.group]
+            .map(|axis| axis.map_or(1, |axis| view.extents[axis]))
+    }
+
+    fn stride(axis: Option<usize>, view: &Operand) -> i64 {
+        axis.map_or(0, |axis| view.strides[axis])
+    }
+
+    /// The stride of query head `h` in `view`, whose KV and group axes
+    /// continue each other.
+    fn head(&self, view: &Operand) -> Option<i64> {
+        match (self.kv, self.group) {
+            (Some(kv), Some(group)) => (view.strides[kv]
+                == view.extents[group] as i64 * view.strides[group])
+                .then_some(view.strides[group]),
+            (None, Some(axis)) | (Some(axis), None) => Some(view.strides[axis]),
+            (None, None) => Some(0),
+        }
+    }
+}
+
+/// One attention chain behind a product `P·V`: the rows it folds, the
+/// product `S = Q·Kᵀ` that opens it, the scale of its scores, its additive
+/// mask (the view the sum reads, its place and the sum's output) and its
+/// sinks (the concatenated column's source and its place).
+#[derive(Clone)]
+struct Chain {
+    rows: Vec<usize>,
+    scores: usize,
+    scale: f64,
+    mask: Option<(Operand, At, Operand)>,
+    sinks: Option<(Operand, At)>,
+    /// The class selects (`Planned::class_select`) on the chain's
+    /// temporaries.
+    selects: Vec<usize>,
+}
+
+impl Planned {
+    /// The class mask row `index` writes its fold's identity under, where
+    /// it is one of the in-place `Select` rows of [`Planned::mask`]: the
+    /// mask's ordinal in `classed` and the identity.
+    fn class_select(&self, index: usize) -> Option<(usize, f64)> {
+        let (Opcode::Select, words, _) = self.row(index)? else {
+            return None;
+        };
+        let condition = self.address(index, 0)?;
+        let mask = self
+            .classed
+            .iter()
+            .position(|(held, _, _)| *held == condition)?;
+        let (input, output) =
+            (self.address(index, 1)?, self.address(index, 3)?);
+        if input != output {
+            return None;
+        }
+        let identity =
+            self.constant_value(self.address(index, 2)?, &operand(words, 2)?)?;
+        Some((mask, identity))
+    }
+
+    /// The rows writing `place` other than its class selects, and the class
+    /// selects.
+    fn chain_writers(&self, place: Place) -> (Vec<usize>, Vec<usize>) {
+        self.touching(place, usize::MAX)
+            .into_iter()
+            .filter(|&(_, _, writes)| writes)
+            .map(|(index, _, _)| index)
+            .partition(|&index| self.class_select(index).is_none())
+    }
+
+    /// The key mask the class selects `selects` of an attention chain over
+    /// `keys` keys write their identities under: every select masks the
+    /// innermost axis of its view from the view's first element, the score
+    /// selects with -inf and the probability selects (`probability`) with
+    /// zero, all keep the same keys at every value of the word and keep the
+    /// positions past the keys (the sink column) at every value. Answers
+    /// the mask's place, read from its first position.
+    fn key_mask(
+        &self,
+        selects: &[usize],
+        probability: &[usize],
+        keys: u64,
+    ) -> Option<At> {
+        let (low, high) = self.span?;
+        let mut kept = None::<(Vec<u64>, Vec<u64>)>;
+        let mut place = None;
+        for &index in selects {
+            let (ordinal, identity) = self.class_select(index)?;
+            let expected = if probability.contains(&index) {
+                0.0
+            } else {
+                f64::NEG_INFINITY
+            };
+            if identity != expected {
+                return None;
+            }
+            let (_, words, _) = self.row(index)?;
+            let condition = operand(words, 0)?;
+            let rank = condition.rank;
+            if rank == 0
+                || condition.strides[rank - 1] != 1
+                || condition.strides[..rank - 1].iter().any(|&held| held != 0)
+            {
+                return None;
+            }
+            let (at, first, last) = &self.classed[ordinal];
+            let width = first.len();
+            let keys = usize::try_from(keys).ok()?;
+            if width < keys
+                || (keys..width).any(|position| {
+                    first[position] > low || last[position] < high
+                })
+            {
+                return None;
+            }
+            let held = (first[..keys].to_vec(), last[..keys].to_vec());
+            match &kept {
+                Some(kept) if *kept != held => return None,
+                Some(_) => {}
+                None => kept = Some(held),
+            }
+            place.get_or_insert(*at);
+        }
+        place
+    }
+
+    /// Whether row `reader` reads through operand `slot`, at the place where
+    /// row `writer` writes through `out`, the first `extent` elements of
+    /// each innermost run `writer` writes (every element without an
+    /// extent), in `writer`'s order.
+    fn feeds(
+        &self,
+        writer: usize,
+        out: usize,
+        reader: usize,
+        slot: usize,
+        extent: Option<u64>,
+    ) -> bool {
+        let (Some((_, written, _)), Some((_, read, _))) =
+            (self.row(writer), self.row(reader))
+        else {
+            return false;
+        };
+        let (Some(y), Some(x)) = (operand(written, out), operand(read, slot))
+        else {
+            return false;
+        };
+        let (Some(y_at), Some(x_at)) =
+            (self.address(writer, out), self.address(reader, slot))
+        else {
+            return false;
+        };
+        y_at == x_at
+            && y_at.index.is_none()
+            && y.encoding & 0xff == x.encoding & 0xff
+            && canonical(&x) == canonical(&narrowed(&y, extent))
+    }
+
+    /// The rows that read `place`, in order.
+    fn reader_rows(&self, place: Place) -> Vec<usize> {
+        let mut rows = self
+            .readers(place)
+            .into_iter()
+            .map(|(index, _)| index)
+            .collect::<Vec<_>>();
+        rows.sort_unstable();
+        rows
+    }
+
+    /// The softmax whose probabilities row `pv` reads as its factor A (the
+    /// first `keys` of each row), through conversions alone, the
+    /// conversions, and the class selects on the way.
+    #[allow(
+        clippy::type_complexity,
+        reason = "the softmax row, the conversions and the class selects of \
+                  one chain go to the single caller"
+    )]
+    fn probabilities(
+        &self,
+        pv: usize,
+        keys: u64,
+    ) -> Option<(usize, Vec<usize>, Vec<usize>)> {
+        let (mut links, mut reader, mut extent) = (Vec::new(), pv, Some(keys));
+        let mut selects = Vec::new();
+        loop {
+            let at = self.address(reader, 0)?;
+            if at.offset != 0
+                || at.index.is_some()
+                || !self.temporary(at.place)
+                || self.reader_rows(at.place) != [reader]
+            {
+                return None;
+            }
+            let (writers, classed) = self.chain_writers(at.place);
+            let [writer] = writers.as_slice() else {
+                return None;
+            };
+            let writer = *writer;
+            if classed
+                .iter()
+                .any(|&select| select <= writer || select >= reader)
+            {
+                return None;
+            }
+            selects.extend(classed);
+            let (row, words, _) = self.row(writer)?;
+            let out = match row {
+                Opcode::Softmax => 3,
+                Opcode::Convert => 1,
+                _ => return None,
+            };
+            if writer >= reader || !self.feeds(writer, out, reader, 0, extent) {
+                return None;
+            }
+            let (x, y) = (operand(words, 0)?, operand(words, out)?);
+            if !floating(x.encoding)
+                || !floating(y.encoding)
+                || x.rank != y.rank
+                || x.extents[..x.rank] != y.extents[..y.rank]
+            {
+                return None;
+            }
+            if *row == Opcode::Softmax {
+                if operand(words, 1).is_some()
+                    || operand(words, 2).is_some()
+                    || !unit(attribute(words, 0))
+                    || attribute(words, 1) != 0
+                    || attribute(words, 2) != 0
+                {
+                    return None;
+                }
+                return Some((writer, links, selects));
+            }
+            links.push(writer);
+            reader = writer;
+            extent = None;
+        }
+    }
+
+    /// The chain from the scores row `reader` reads through operand `slot`
+    /// (rows of `columns` elements, read by `reader` and `also` alone) back
+    /// to the product `S = Q·Kᵀ`: the subtraction of the row maximum next to
+    /// the softmax (`shift`), conversions, one concatenated sink column, one
+    /// additive mask and products and quotients by constants.
+    fn scores(
+        &self,
+        reader: usize,
+        slot: usize,
+        also: Option<usize>,
+        columns: u64,
+        shift: bool,
+        mut chain: Chain,
+    ) -> Option<Chain> {
+        let at = self.address(reader, slot)?;
+        if at.offset != 0 || at.index.is_some() || !self.temporary(at.place) {
+            return None;
+        }
+        let mut expected = vec![reader];
+        expected.extend(also);
+        expected.sort_unstable();
+        if self.reader_rows(at.place) != expected {
+            return None;
+        }
+        let (writers, classed) = self.chain_writers(at.place);
+        if writers.iter().any(|&writer| writer >= reader)
+            || classed.iter().any(|&select| {
+                select >= reader
+                    || writers.iter().any(|&writer| select <= writer)
+            })
+        {
+            return None;
+        }
+        chain.selects.extend(classed);
+        if let [first, second] = writers.as_slice() {
+            return self.concatenated(
+                reader,
+                slot,
+                at,
+                columns,
+                [*first, *second],
+                chain,
+            );
+        }
+        let [writer] = writers.as_slice() else {
+            return None;
+        };
+        let writer = *writer;
+        let (row, words, _) = self.row(writer)?;
+        match *row {
+            Opcode::Gemm => {
+                let (a, b, y) = (
+                    operand(words, 0)?,
+                    operand(words, 1)?,
+                    operand(words, 2)?,
+                );
+                if !self.feeds(writer, 2, reader, slot, None)
+                    || operand(words, 3).is_some()
+                    || attribute(words, 1) != 0
+                    || a.encoding & 0xff != BF16
+                    || b.encoding & 0xff != BF16
+                    || !floating(y.encoding)
+                    || y.rank < 2
+                    || y.extents[y.rank - 1] != columns
+                {
+                    return None;
+                }
+                let alpha = attribute(words, 0);
+                if alpha != 0 {
+                    chain.scale *= f64::from_bits(alpha);
+                }
+                if let Event::Row { scale, .. } = &self.events[writer] {
+                    chain.scale *= *scale;
+                }
+                chain.scores = writer;
+                Some(chain)
+            }
+            Opcode::Convert => {
+                let (x, y) = (operand(words, 0)?, operand(words, 1)?);
+                if !self.feeds(writer, 1, reader, slot, None)
+                    || !floating(x.encoding)
+                    || !floating(y.encoding)
+                    || x.rank != y.rank
+                    || x.extents[..x.rank] != y.extents[..y.rank]
+                {
+                    return None;
+                }
+                chain.rows.push(writer);
+                self.scores(writer, 0, None, columns, shift, chain)
+            }
+            Opcode::MapBinary => {
+                let y = operand(words, 2)?;
+                if !self.feeds(writer, 2, reader, slot, None)
+                    || !unit(attribute(words, 2))
+                    || y.rank == 0
+                    || y.extents[y.rank - 1] != columns
+                {
+                    return None;
+                }
+                chain.rows.push(writer);
+                match (attribute(words, 0), operand(words, 1)) {
+                    (op @ (BINARY_MUL | BINARY_DIV), None) => {
+                        let constant = f64::from_bits(attribute(words, 1));
+                        if op == BINARY_MUL {
+                            chain.scale *= constant;
+                        } else {
+                            chain.scale /= constant;
+                        }
+                        self.scores(writer, 0, None, columns, false, chain)
+                    }
+                    (BINARY_ADD, Some(_)) if chain.mask.is_none() => (0..2)
+                        .find_map(|side| {
+                            let mut tried = chain.clone();
+                            tried.mask = Some((
+                                operand(words, 1 - side)?,
+                                self.address(writer, 1 - side)?,
+                                y,
+                            ));
+                            self.scores(
+                                writer, side, None, columns, false, tried,
+                            )
+                        }),
+                    (BINARY_SUB, Some(maxima)) if shift => {
+                        // `x − max(x)` along the row: x read whole by the
+                        // subtraction and the row maximum alone.
+                        let maxima_at = self.address(writer, 1)?;
+                        if maxima.extents[maxima.rank - 1] != 1
+                            || maxima_at.offset != 0
+                            || !self.temporary(maxima_at.place)
+                            || self.reader_rows(maxima_at.place) != [writer]
+                        {
+                            return None;
+                        }
+                        let reduce = self.writer(maxima_at.place)?;
+                        let (Opcode::Reduce, reduce_words, _) =
+                            self.row(reduce)?
+                        else {
+                            return None;
+                        };
+                        let x = operand(reduce_words, 0)?;
+                        if reduce > writer
+                            || x.rank == 0
+                            || attribute(reduce_words, 0) != FOLD_MAX
+                            || attribute(reduce_words, 1) != 1 << (x.rank - 1)
+                            || self.address(reduce, 0)
+                                != self.address(writer, 0)
+                            || canonical(&x) != canonical(&operand(words, 0)?)
+                            || canonical(&maxima)
+                                != canonical(&operand(reduce_words, 1)?)
+                        {
+                            return None;
+                        }
+                        chain.rows.push(reduce);
+                        self.scores(
+                            writer,
+                            0,
+                            Some(reduce),
+                            columns,
+                            false,
+                            chain,
+                        )
+                    }
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
+    /// The scores of a concatenation `cat([s, sinks], -1)`: two conversions
+    /// write the place `reader` reads, the first the leading `columns − 1`
+    /// of each row from the scores `s`, the second the last column from
+    /// sinks broadcast over the queries.
+    fn concatenated(
+        &self,
+        reader: usize,
+        slot: usize,
+        at: At,
+        columns: u64,
+        writers: [usize; 2],
+        mut chain: Chain,
+    ) -> Option<Chain> {
+        let (_, read, _) = self.row(reader)?;
+        let whole = operand(read, slot)?;
+        let bytes = element(whole.encoding)?;
+        let mut parts = Vec::with_capacity(2);
+        for writer in writers {
+            let (Opcode::Convert, words, _) = self.row(writer)? else {
+                return None;
+            };
+            let (x, y) = (operand(words, 0)?, operand(words, 1)?);
+            let (x_at, y_at) =
+                (self.address(writer, 0)?, self.address(writer, 1)?);
+            if !floating(x.encoding)
+                || y.encoding & 0xff != whole.encoding & 0xff
+                || x.rank != y.rank
+                || y.rank == 0
+                || x.extents[..x.rank] != y.extents[..y.rank]
+                || y_at.place != at.place
+                || y_at.index.is_some()
+                || (y_at.offset - at.offset) % bytes != 0
+            {
+                return None;
+            }
+            let first = ((y_at.offset - at.offset) / bytes) as u64;
+            let extent = y.extents[y.rank - 1];
+            if canonical(&y) != canonical(&narrowed(&whole, Some(extent))) {
+                return None;
+            }
+            parts.push((first, extent, writer, x, x_at));
+        }
+        parts.sort_by_key(|part| part.0);
+        let [(0, scored, scores, _, _), (after, 1, sunk, sinks, sinks_at)] =
+            parts.as_slice()
+        else {
+            return None;
+        };
+        if *after != *scored || scored + 1 != columns || chain.sinks.is_some() {
+            return None;
+        }
+        chain.sinks = Some((*sinks, *sinks_at));
+        chain.rows.extend([*scores, *sunk]);
+        self.scores(*scores, 0, None, *scored, false, chain)
+    }
+
+    /// The `Attend` row of the attention chain whose probabilities matrix
+    /// row `pv` multiplies by V, the rows before it (a mask's conversion to
+    /// FP32 rows) and the chain's rows it takes the place of.
+    fn attending(&mut self, pv: usize) -> Option<(Vec<Event>, Vec<usize>)> {
+        let (row, words, _) = self.row(pv)?;
+        if *row != Opcode::Gemm
+            || operand(words, 3).is_some()
+            || !unit(attribute(words, 0))
+            || attribute(words, 1) != 0
+        {
+            return None;
+        }
+        if let Event::Row { scale, .. } = &self.events[pv]
+            && *scale != 1.0
+        {
+            return None;
+        }
+        let words = words.clone();
+        let (a2, b2, y2) = (
+            operand(&words, 0)?,
+            operand(&words, 1)?,
+            operand(&words, 2)?,
+        );
+        if b2.encoding & 0xff != BF16
+            || !matches!(y2.encoding & 0xff, F32 | BF16)
+            || y2.rank < 2
+            || a2.rank != y2.rank
+        {
+            return None;
+        }
+        let keys = a2.extents[a2.rank - 1];
+        let (softmax, converts, probability) = self.probabilities(pv, keys)?;
+        let width = operand(self.row(softmax)?.1, 3)
+            .map(|y| y.extents[y.rank.max(1) - 1])?;
+        let chain = self.scores(
+            softmax,
+            0,
+            None,
+            width,
+            true,
+            Chain {
+                rows: vec![softmax],
+                scores: usize::MAX,
+                scale: 1.0,
+                mask: None,
+                sinks: None,
+                selects: probability.clone(),
+            },
+        )?;
+        // A class stage's selects keep the call's keys: one key mask over
+        // the capacity's keys, every select the chain takes the place of.
+        let key_mask = if chain.selects.is_empty() {
+            None
+        } else {
+            Some(self.key_mask(&chain.selects, &probability, keys)?)
+        };
+        if chain.sinks.is_some() != (width == keys + 1)
+            || (chain.sinks.is_none() && width != keys)
+        {
+            return None;
+        }
+        let qk = chain.scores;
+        let (_, qk_words, _) = self.row(qk)?;
+        let (a, b, y) = (
+            operand(qk_words, 0)?,
+            operand(qk_words, 1)?,
+            operand(qk_words, 2)?,
+        );
+        let (heads, value_heads) =
+            (Heads::of(&a, &b, &y)?, Heads::of(&a2, &b2, &y2)?);
+        let [images, kv, group] = heads.extents(&y);
+        let (r, r2) = (y.rank, y2.rank);
+        let (queries, depth, value_depth) =
+            (a.extents[r - 2], a.extents[r - 1], y2.extents[r2 - 1]);
+        if value_heads.extents(&y2) != [images, kv, group]
+            || y.extents[r - 1] != keys
+            || b.extents[r - 2] != depth
+            || y2.extents[r2 - 2] != queries
+            || a2.extents[r2 - 2] != queries
+            || b2.extents[r2 - 2] != keys
+        {
+            return None;
+        }
+        let count = kv * group;
+        let q = record(
+            a.encoding,
+            &[images, queries, count, depth],
+            &[
+                Heads::stride(heads.image, &a),
+                a.strides[r - 2],
+                heads.head(&a)?,
+                a.strides[r - 1],
+            ],
+            ROLE_READ,
+        );
+        let k = record(
+            b.encoding,
+            &[images, keys, kv, depth],
+            &[
+                Heads::stride(heads.image, &b),
+                b.strides[r - 1],
+                Heads::stride(heads.kv, &b),
+                b.strides[r - 2],
+            ],
+            ROLE_READ,
+        );
+        let v = record(
+            b2.encoding,
+            &[images, keys, kv, value_depth],
+            &[
+                Heads::stride(value_heads.image, &b2),
+                b2.strides[r2 - 2],
+                Heads::stride(value_heads.kv, &b2),
+                b2.strides[r2 - 1],
+            ],
+            ROLE_READ,
+        );
+        let out = record(
+            y2.encoding,
+            &[images, queries, count, value_depth],
+            &[
+                Heads::stride(value_heads.image, &y2),
+                y2.strides[r2 - 2],
+                value_heads.head(&y2)?,
+                y2.strides[r2 - 1],
+            ],
+            ROLE_WRITE,
+        );
+        let (q_at, k_at, v_at, out_at) = (
+            self.address(qk, 0)?,
+            self.address(qk, 1)?,
+            self.address(pv, 1)?,
+            self.address(pv, 2)?,
+        );
+        // The mask: one run of keys per query, broadcast over every image
+        // and head.
+        let mask = match chain.mask {
+            None => None,
+            Some((m, m_at, sum)) => {
+                let rank = m.rank;
+                if rank < 2
+                    || sum.rank != rank
+                    || sum.extents[rank - 2] != queries
+                    || m.extents[rank - 1] != keys
+                    || (keys > 1 && m.strides[rank - 1] != 1)
+                    || m_at.index.is_some()
+                    || !matches!(m.encoding & 0xff, F32 | BF16)
+                    || (0..rank - 2)
+                        .any(|axis| m.extents[axis] > 1 && m.strides[axis] != 0)
+                {
+                    return None;
+                }
+                let along = if m.extents[rank - 2] == 1 {
+                    0
+                } else {
+                    m.strides[rank - 2]
+                };
+                Some((
+                    record(
+                        m.encoding,
+                        &[queries, keys],
+                        &[along, m.strides[rank - 1]],
+                        ROLE_READ,
+                    ),
+                    m_at,
+                ))
+            }
+        };
+        // The sinks: one per head, broadcast over images and queries.
+        let sinks = match chain.sinks {
+            None => None,
+            Some((s, s_at)) => {
+                let walking = (0..s.rank)
+                    .filter(|&axis| s.extents[axis] > 1 && s.strides[axis] != 0)
+                    .collect::<Vec<_>>();
+                let stride = match walking.as_slice() {
+                    [] if count == 1 => 0,
+                    [axis]
+                        if *axis + 2 < s.rank && s.extents[*axis] == count =>
+                    {
+                        s.strides[*axis]
+                    }
+                    _ => return None,
+                };
+                if !matches!(s.encoding & 0xff, F32 | BF16)
+                    || s_at.index.is_some()
+                {
+                    return None;
+                }
+                Some((record(s.encoding, &[count], &[stride], ROLE_READ), s_at))
+            }
+        };
+        let mut rows = chain.rows;
+        rows.extend(converts);
+        rows.extend(chain.selects);
+        rows.push(qk);
+        // Every operand the chain reads before `pv` holds still from the
+        // chain's first row to `pv`; `P·V` reads V at `pv` in both forms.
+        let first = rows.iter().copied().min()?;
+        let inputs = [Some(q_at), Some(k_at)]
+            .into_iter()
+            .chain([mask.map(|held| held.1), sinks.map(|held| held.1)])
+            .flatten();
+        for input in inputs {
+            if self.touching(input.place, usize::MAX).iter().any(
+                |&(index, _, writes)| {
+                    writes && index > first && index < pv && !rows.contains(&index)
+                },
+            ) || self.events[first..pv].iter().any(|event| {
+                matches!(event, Event::Store { at, .. } if at.place == input.place)
+            }) {
+                return None;
+            }
+        }
+        let mut events = Vec::new();
+        let mask = match key_mask {
+            // A class stage's key mask joins the chain's mask as -inf over
+            // the keys the call leaves out, in FP32 rows; a temporary K
+            // takes zeros there, so every score the mask leaves out is
+            // finite before it.
+            Some(key_mask) => {
+                let wide = self.arena(queries * keys * 4);
+                let dense = |role: u64| {
+                    record(F32, &[queries, keys], &[keys as i64, 1], role)
+                };
+                events.push(match mask {
+                    Some((m, m_at)) => row_event(
+                        Opcode::Convert,
+                        &[(0, m, m_at), (1, dense(ROLE_WRITE), wide)],
+                        &[0],
+                    ),
+                    None => row_event(
+                        Opcode::Fill,
+                        &[(0, dense(ROLE_WRITE), wide)],
+                        &[FILL_CONSTANT, 0.0_f64.to_bits(), 0],
+                    ),
+                });
+                let floor =
+                    self.constant_at(identity_bytes(f64::NEG_INFINITY, F32)?);
+                events.push(row_event(
+                    Opcode::Select,
+                    &[
+                        (
+                            0,
+                            record(BOOL8, &[queries, keys], &[0, 1], ROLE_READ),
+                            key_mask,
+                        ),
+                        (1, dense(ROLE_READ), wide),
+                        (
+                            2,
+                            record(F32, &[queries, keys], &[0, 0], ROLE_READ),
+                            floor,
+                        ),
+                        (3, dense(ROLE_WRITE), wide),
+                    ],
+                    &[],
+                ));
+                if self.temporary(k_at.place) {
+                    let zero =
+                        self.constant_at(identity_bytes(0.0, k.encoding)?);
+                    let mut condition = record(
+                        BOOL8,
+                        &k.extents[..k.rank],
+                        &[0; RANK][..k.rank],
+                        ROLE_READ,
+                    );
+                    condition.strides[1] = 1;
+                    let mut written = k;
+                    written.role = ROLE_WRITE;
+                    events.push(row_event(
+                        Opcode::Select,
+                        &[
+                            (0, condition, key_mask),
+                            (1, k, k_at),
+                            (
+                                2,
+                                record(
+                                    k.encoding,
+                                    &k.extents[..k.rank],
+                                    &[0; RANK][..k.rank],
+                                    ROLE_READ,
+                                ),
+                                zero,
+                            ),
+                            (3, written, k_at),
+                        ],
+                        &[],
+                    ));
+                }
+                Some((dense(ROLE_READ), wide))
+            }
+            // A BF16 mask whose rows differ by query reaches the
+            // several-query products as FP32 rows.
+            None => match mask {
+                Some((m, m_at))
+                    if queries > 1
+                        && m.strides[0] != 0
+                        && m.encoding & 0xff == BF16 =>
+                {
+                    let wide = self.arena(queries * keys * 4);
+                    let dense = |role: u64| {
+                        record(F32, &[queries, keys], &[keys as i64, 1], role)
+                    };
+                    events.push(row_event(
+                        Opcode::Convert,
+                        &[(0, m, m_at), (1, dense(ROLE_WRITE), wide)],
+                        &[0],
+                    ));
+                    Some((dense(ROLE_READ), wide))
+                }
+                held => held,
+            },
+        };
+        let mut operands =
+            vec![(0, q, q_at), (1, k, k_at), (2, v, v_at), (3, out, out_at)];
+        operands.extend(mask.map(|(m, at)| (4, m, at)));
+        operands.extend(sinks.map(|(s, at)| (5, s, at)));
+        let scale = if chain.scale == 1.0 {
+            0
+        } else {
+            chain.scale.to_bits()
+        };
+        events.push(row_event(Opcode::Attend, &operands, &[scale, 0, 0, 0]));
+        Some((events, rows))
+    }
+
+    /// Attention spelled as rows becomes one `Attend` row: `P·V` over
+    /// `P = softmax(scale · Q·Kᵀ + mask)` with the row maximum's
+    /// subtraction, conversions between float encodings, one concatenated
+    /// sink column (dropped from P) and grouped KV heads B broadcasts, the
+    /// chain's temporaries read within it alone. The row computes in FP32
+    /// and rounds the probabilities to BF16 once (device numerics). Answers
+    /// the chains folded.
+    fn attention(&mut self) -> usize {
+        let mut replacements = Vec::new();
+        for pv in 0..self.events.len() {
+            let Some((events, rows)) = self.attending(pv) else {
+                continue;
+            };
+            for row in rows {
+                self.events[row] = Event::Removed;
+            }
+            replacements.push((pv, events));
+        }
+        let folded = replacements.len();
+        self.splice(replacements);
+        folded
+    }
+}
+
 /// The replay events of `stage`, folded where `folds` holds.
-pub fn plan(stage: &Value, folds: bool) -> Result<Planned, String> {
+pub(crate) fn plan(stage: &Value, folds: bool) -> Result<Planned, String> {
     plan_rows(stage, folds, true)
 }
 
@@ -1638,10 +3513,42 @@ pub fn plan(stage: &Value, folds: bool) -> Result<Planned, String> {
 /// identity product, B-broadcast batch axes stacked into M, K split into
 /// parts) where `matrix` holds; a unit program that takes those forms
 /// itself reads the traced matrix rows.
-pub fn plan_rows(
+pub(crate) fn plan_rows(
     stage: &Value,
     folds: bool,
     matrix: bool,
+) -> Result<Planned, String> {
+    planned(stage, folds, matrix, false)
+}
+
+/// The plans a stage's command schedule tries, in order, each with its
+/// label: the attention chains as `Attend` rows over the traced and over
+/// the rewritten matrix rows (where the stage holds such a chain), then the
+/// traced and the rewritten matrix rows.
+pub(crate) fn plans(
+    stage: &Value,
+    folds: bool,
+) -> Result<Vec<(&'static str, Planned)>, String> {
+    let mut plans = Vec::with_capacity(4);
+    for (label, matrix, attention) in [
+        ("attending traced", false, true),
+        ("attending rewritten", true, true),
+        ("traced", false, false),
+        ("rewritten", true, false),
+    ] {
+        let held = planned(stage, folds, matrix, attention)?;
+        if !attention || held.attended > 0 {
+            plans.push((label, held));
+        }
+    }
+    Ok(plans)
+}
+
+fn planned(
+    stage: &Value,
+    folds: bool,
+    matrix: bool,
+    attention: bool,
 ) -> Result<Planned, String> {
     let events = stage
         .get("replay")
@@ -1686,7 +3593,7 @@ pub fn plan_rows(
                 .iter()
                 .map(|word| word.as_u64().ok_or("replay row word"))
                 .collect::<Result<Vec<_>, _>>()?;
-            let relocations = event
+            let mut relocations = event
                 .get("relocations")
                 .and_then(Value::as_array)
                 .into_iter()
@@ -1705,6 +3612,31 @@ pub fn plan_rows(
                     ))
                 })
                 .collect::<Result<Vec<_>, String>>()?;
+            // Address words that count a row-written integer past their
+            // relocated address.
+            for index in event
+                .get("indices")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+            {
+                let parts = index.as_array().ok_or("replay index")?;
+                let word = parts
+                    .first()
+                    .and_then(Value::as_u64)
+                    .and_then(|word| u32::try_from(word).ok())
+                    .ok_or("replay index word")?;
+                let scale = parts
+                    .get(6)
+                    .and_then(Value::as_i64)
+                    .ok_or("replay index scale")?;
+                let count = count_at(&parts[1..], scale)?;
+                let held = relocations
+                    .iter_mut()
+                    .find(|(held, _)| *held == word)
+                    .ok_or("replay index of an unrelocated word")?;
+                held.1.index = Some(count);
+            }
             parsed.push(Event::Row {
                 row,
                 words,
@@ -1743,6 +3675,144 @@ pub fn plan_rows(
                 fresh: index,
                 zeroed,
             });
+        } else if let Some(source) = event.get("guard") {
+            let parts = source.as_array().ok_or("replay guard")?;
+            let bound = |name: &str| {
+                event
+                    .get(name)
+                    .and_then(Value::as_i64)
+                    .ok_or_else(|| format!("replay guard {name}"))
+            };
+            parsed.push(Event::Guard {
+                at: count_at(parts, 0)?,
+                low: bound("low")?,
+                high: bound("high")?,
+                except: event
+                    .get("except")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .map(|value| value.as_i64().ok_or("replay guard except"))
+                    .collect::<Result<Vec<_>, _>>()?,
+            });
+        } else if let Some(source) = event.get("skip") {
+            let parts = source.as_array().ok_or("replay skip")?;
+            let number = |name: &str| {
+                event
+                    .get(name)
+                    .and_then(Value::as_i64)
+                    .ok_or_else(|| format!("replay skip {name}"))
+            };
+            parsed.push(Event::Skip {
+                at: count_at(parts, 0)?,
+                low: number("low")?,
+                high: number("high")?,
+                except: event
+                    .get("except")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .map(|value| value.as_i64().ok_or("replay skip except"))
+                    .collect::<Result<Vec<_>, _>>()?,
+                to: event
+                    .get("to")
+                    .and_then(Value::as_u64)
+                    .ok_or("replay skip landing")?,
+            });
+        } else if let Some(id) = event.get("land").and_then(Value::as_u64) {
+            parsed.push(Event::Land { id });
+        } else if let Some(source) = event.get("live") {
+            let parts = source.as_array().ok_or("replay live")?;
+            let fields = event
+                .get("fields")
+                .and_then(Value::as_array)
+                .ok_or("replay live fields")?
+                .iter()
+                .map(|pair| {
+                    let pair = pair.as_array().ok_or("replay live field")?;
+                    let part = |at: usize| {
+                        pair.get(at)
+                            .and_then(Value::as_u64)
+                            .map(|value| value as usize)
+                            .ok_or("replay live field")
+                    };
+                    Ok((part(0)?, part(1)?))
+                })
+                .collect::<Result<Vec<_>, String>>()?;
+            parsed.push(Event::Live {
+                at: count_at(parts, 0)?,
+                capacity: event
+                    .get("capacity")
+                    .and_then(Value::as_u64)
+                    .ok_or("replay live capacity")?,
+                events: event
+                    .get("events")
+                    .and_then(Value::as_u64)
+                    .ok_or("replay live events")?
+                    as usize,
+                fields,
+            });
+        } else if let Some(id) = event.get("repeat").and_then(Value::as_u64) {
+            let slopes = event
+                .get("slopes")
+                .and_then(Value::as_array)
+                .ok_or("replay repeat slopes")?
+                .iter()
+                .map(|entry| {
+                    let parts = entry.as_array().ok_or("replay slope")?;
+                    let number = |at: usize| {
+                        parts
+                            .get(at)
+                            .and_then(Value::as_i64)
+                            .ok_or("replay slope")
+                    };
+                    let word = u32::try_from(number(2)?)
+                        .map_err(|_| "replay slope word")?;
+                    let field = match number(1)? {
+                        0 => Slope::Relocation(word),
+                        1 => Slope::Index(word),
+                        2 => Slope::At,
+                        3 => Slope::Pointer,
+                        _ => return Err(String::from("replay slope kind")),
+                    };
+                    let offset = usize::try_from(number(0)?)
+                        .map_err(|_| "replay slope event")?;
+                    Ok((offset, field, number(3)?))
+                })
+                .collect::<Result<Vec<_>, String>>()?;
+            parsed.push(Event::Repeat {
+                id,
+                copies: event
+                    .get("copies")
+                    .and_then(Value::as_u64)
+                    .ok_or("replay repeat copies")?,
+                slopes,
+            });
+        } else if let Some(source) = event.get("again") {
+            let parts = source.as_array().ok_or("replay again")?;
+            let number = |name: &str| {
+                event
+                    .get(name)
+                    .and_then(Value::as_i64)
+                    .ok_or_else(|| format!("replay again {name}"))
+            };
+            parsed.push(Event::Again {
+                at: count_at(parts, 0)?,
+                low: number("low")?,
+                high: number("high")?,
+                except: event
+                    .get("except")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .map(|value| value.as_i64().ok_or("replay again except"))
+                    .collect::<Result<Vec<_>, _>>()?,
+                step: number("step")?,
+                to: event
+                    .get("to")
+                    .and_then(Value::as_u64)
+                    .ok_or("replay again pass")?,
+            });
         } else {
             return Err(format!("replay event {event}"));
         }
@@ -1763,21 +3833,40 @@ pub fn plan_rows(
                 .collect::<Result<Vec<u8>, _>>()
         })
         .collect::<Result<Vec<_>, _>>()?;
+    let class = stage.get("replay_class").map(Class::read).transpose()?;
+    let counted = counted_places(&parsed);
     let mut planned = Planned {
         events: parsed,
         slots,
         bytes,
+        counted,
         constants,
+        span: class.as_ref().map(|class| (class.low, class.high)),
+        classed: Vec::new(),
         folds: (0, 0),
         softmaxes: 0,
         dead: 0,
+        attended: 0,
         transposed: 0,
         stacked: 0,
         split: 0,
     };
+    if let Some(class) = &class {
+        planned.pad(class)?;
+    }
+    planned.passes()?;
+    planned.live()?;
+    // A guard that reads a plain copy of an integer reads the original: the
+    // copy and the stores into its temporary then reach nobody.
+    if planned.forwarded_guards() > 0 {
+        planned.counted = counted_places(&planned.events);
+        planned.dead += planned.dead_stores();
+    }
     if folds {
+        planned.dead += planned.dead_stores();
         loop {
             let (converts, products) = planned.pass();
+            let converts = converts + planned.destinations();
             let softmaxes = planned.masked_softmax();
             let dead = planned.dead_rows();
             planned.folds.0 += converts;
@@ -1786,6 +3875,16 @@ pub fn plan_rows(
             planned.dead += dead;
             if converts + products + softmaxes + dead == 0 {
                 break;
+            }
+        }
+        if attention {
+            planned.attended = planned.attention();
+            loop {
+                let dead = planned.dead_rows();
+                planned.dead += dead;
+                if dead == 0 {
+                    break;
+                }
             }
         }
         if matrix {
@@ -1797,30 +3896,36 @@ pub fn plan_rows(
     Ok(planned)
 }
 
+/// The places a guard, a skip, a loop event or an index counts an integer
+/// at: the stage reads them at run time.
+fn counted_places(events: &[Event]) -> std::collections::BTreeSet<Place> {
+    events
+        .iter()
+        .flat_map(|event| match event {
+            Event::Guard { at, .. }
+            | Event::Skip { at, .. }
+            | Event::Live { at, .. }
+            | Event::Again { at, .. } => vec![at.place],
+            Event::Row { relocations, .. } => relocations
+                .iter()
+                .filter_map(|(_, at)| at.index.map(|index| index.place))
+                .collect(),
+            _ => Vec::new(),
+        })
+        .collect()
+}
+
 /// A planned stage as unit-command steps (`rows::compile`): the steps, the
 /// linear-memory constants the rewrites add, and the first linear byte past
 /// the arena and those constants.
-pub struct Scheduled {
-    pub steps: Vec<rows::Step>,
-    pub table: (u64, Vec<u8>),
-    pub end: u64,
+pub(crate) struct Scheduled {
+    pub(crate) steps: Vec<rows::Step>,
+    pub(crate) table: (u64, Vec<u8>),
+    pub(crate) end: u64,
     /// Scatters whose one index the call's memory holds, made copies at that
     /// index; FP64 reductions narrowed into their FP32 conversions.
-    pub indexed: usize,
-    pub narrowed: usize,
-    /// RMS normalisation chains made `Normalize` rows, and zeroed
-    /// allocations the rows write whole first.
-    pub normalized: usize,
-    pub cleared: usize,
-    /// SiLU gating chains made `Gated` rows, and sums after one-row matrix
-    /// rows made those rows' biases.
-    pub gated: usize,
-    pub biased: usize,
-    /// FP32 matrix outputs one BF16 conversion alone read, and FP32
-    /// softmax rows one matrix row alone reads as its factor, made BF16.
-    pub narrowed_products: usize,
-    /// Matrix rows of depth one made elementwise products.
-    pub outer: usize,
+    pub(crate) indexed: usize,
+    pub(crate) narrowed: usize,
 }
 
 /// A one-element integer the stage knows at entry: `constant` plus the
@@ -2010,9 +4115,13 @@ impl Planned {
                     else {
                         continue;
                     };
+                    if table_at.index.is_some() {
+                        continue;
+                    }
                     let target = At {
                         place: table_at.place,
                         offset: table_at.offset + known.constant * step,
+                        index: None,
                     };
                     self.events[index] = Event::Row {
                         row: Opcode::Convert,
@@ -2027,10 +4136,12 @@ impl Planned {
                         found.insert(
                             (index, (1 + OPERAND_WORDS) as u32),
                             rows::Index {
-                                word: word as u32,
+                                word: Some(word as u32),
                                 offset,
                                 bytes,
                                 scale: step,
+                                late: false,
+                                bounds: None,
                             },
                         );
                     }
@@ -2964,6 +5075,7 @@ impl Planned {
                 let Some(At {
                     place: Place::Constant(constant),
                     offset,
+                    index: None,
                 }) = self.address(index, slot)
                 else {
                     continue;
@@ -3020,6 +5132,7 @@ impl Planned {
                             *at = At {
                                 place: Place::Constant(place as u64),
                                 offset: 0,
+                                index: None,
                             };
                         }
                     }
@@ -3120,38 +5233,1656 @@ impl Planned {
         dropped
     }
 
-    /// The stage as unit-command steps; the arena and the rewrites'
-    /// constants take linear memory from `offset` on.
-    pub fn schedule(&mut self, offset: u64) -> Result<Scheduled, String> {
-        let outer = self.outer_products();
-        self.narrow_constants();
-        let narrowed = self.narrow_reductions();
-        // POLYTIME_SCHEDULE_NORMALIZE=0 keeps the RMS chain as its rows.
-        let normalized = if std::env::var("POLYTIME_SCHEDULE_NORMALIZE")
-            .is_ok_and(|value| value == "0")
+    /// A new arena temporary of `bytes` bytes.
+    fn arena(&mut self, bytes: u64) -> At {
+        let fresh = self.slots.len() as u64;
+        self.slots.push(Slot::Arena(bytes.max(1)));
+        self.bytes.push(bytes.max(1));
+        At {
+            place: Place::Fresh(fresh),
+            offset: 0,
+            index: None,
+        }
+    }
+
+    /// The place of constant `bytes`, equal bytes sharing one.
+    fn constant_at(&mut self, bytes: Vec<u8>) -> At {
+        let index = match self.constants.iter().position(|held| *held == bytes)
         {
-            0
-        } else {
-            self.normalize_chains()
+            Some(index) => index,
+            None => {
+                self.constants.push(bytes);
+                self.constants.len() - 1
+            }
         };
-        let gated = self.gated_chains();
-        let biased = self.residual_bias();
-        let narrowed_products =
-            self.narrow_products() + self.narrow_probabilities();
-        let indexed_rows = self.entry_indices();
-        while self.dead_rows() > 0 {}
-        let cleared = self.whole_writes();
-        let mut cursor = offset.next_multiple_of(ALIGNMENT);
-        let mut places = Vec::with_capacity(self.slots.len());
-        for slot in &self.slots {
-            match *slot {
-                Slot::Port(word) => places.push((Some(word), 0)),
-                Slot::Arena(bytes) => {
-                    places.push((None, cursor));
-                    cursor =
-                        (cursor + bytes.max(1)).next_multiple_of(ALIGNMENT);
+        At {
+            place: Place::Constant(index as u64),
+            offset: 0,
+            index: None,
+        }
+    }
+
+    /// The one value a broadcast constant operand (every stride zero) reads.
+    fn constant_value(&self, at: At, held: &Operand) -> Option<f64> {
+        let Place::Constant(index) = at.place else {
+            return None;
+        };
+        if at.index.is_some()
+            || held.strides[..held.rank].iter().any(|&stride| stride != 0)
+        {
+            return None;
+        }
+        let bytes = self.constants.get(index as usize)?;
+        decoded(
+            bytes.get(usize::try_from(at.offset).ok()?..)?,
+            held.encoding,
+        )
+    }
+
+    /// The integers a place holds where `Fill` rows of constants and
+    /// assigning `Scatter` rows of broadcast constants alone write it.
+    fn integer_range(&self, place: Place) -> Option<(f64, f64)> {
+        let writers = self
+            .touching(place, usize::MAX)
+            .into_iter()
+            .filter(|&(_, _, writes)| writes)
+            .collect::<Vec<_>>();
+        if writers.is_empty() || self.stored(place) {
+            return None;
+        }
+        let mut range: Option<(f64, f64)> = None;
+        for (index, _, _) in writers {
+            let (row, words, _) = self.row(index)?;
+            let value = match row {
+                Opcode::Fill if attribute(words, 0) == FILL_CONSTANT => {
+                    f64::from_bits(attribute(words, 1))
+                }
+                Opcode::Scatter if attribute(words, 1) == COMBINE_ASSIGN => {
+                    let source = operand(words, 2)?;
+                    self.constant_value(self.address(index, 2)?, &source)?
+                }
+                _ => return None,
+            };
+            if value.fract() != 0.0 {
+                return None;
+            }
+            range = Some(range.map_or((value, value), |(low, high)| {
+                (low.min(value), high.max(value))
+            }));
+        }
+        range
+    }
+
+    /// Replace each event of `replacements` by its rows, in place.
+    fn splice(&mut self, mut replacements: Vec<(usize, Vec<Event>)>) {
+        replacements.sort_by_key(|(index, _)| core::cmp::Reverse(*index));
+        for (index, events) in replacements {
+            self.events.splice(index..=index, events);
+        }
+    }
+
+    /// `Gather` and `Scatter` rows of one index per element whose index
+    /// walks the row's axis alone (extent one on every other axis) take
+    /// along that axis: the table's other axes narrow to their first
+    /// element and the index reads as one list. Answers the rows rewritten.
+    fn single_lists(&mut self) -> usize {
+        let mut rewritten = 0;
+        for index in 0..self.events.len() {
+            let Some((row, words, _)) = self.row(index) else {
+                continue;
+            };
+            if !matches!(row, Opcode::Gather | Opcode::Scatter)
+                || attribute(words, 2) != INDEXING_ELEMENTWISE
+            {
+                continue;
+            }
+            let mut words = words.clone();
+            let axis = attribute(&words, 0) as usize;
+            let (Some(mut table), Some(list)) =
+                (operand(&words, 0), operand(&words, 1))
+            else {
+                continue;
+            };
+            if axis >= list.rank
+                || list.rank != table.rank
+                || (0..list.rank)
+                    .any(|held| held != axis && list.extents[held] != 1)
+            {
+                continue;
+            }
+            for held in 0..table.rank {
+                if held != axis {
+                    table.extents[held] = 1;
                 }
             }
+            let flat = record(
+                list.encoding,
+                &[list.extents[axis]],
+                &[list.strides[axis]],
+                ROLE_READ,
+            );
+            put(&mut words, 0, &table);
+            put(&mut words, 1, &flat);
+            let (operands, _) = head(&words);
+            words[1 + operands * OPERAND_WORDS + 2] = INDEXING_TAKE;
+            if let Event::Row { words: held, .. } = &mut self.events[index] {
+                *held = words;
+            }
+            rewritten += 1;
+        }
+        rewritten
+    }
+
+    /// A `Scatter` whose source is a broadcast constant of another encoding
+    /// reads that constant in the table's encoding, where it holds it
+    /// exactly. Answers the sources rewritten.
+    fn scatter_constants(&mut self) -> usize {
+        let mut rewritten = 0;
+        for index in 0..self.events.len() {
+            let Some((Opcode::Scatter, words, _)) = self.row(index) else {
+                continue;
+            };
+            let words = words.clone();
+            let (Some(table), Some(mut source), Some(at)) = (
+                operand(&words, 0),
+                operand(&words, 2),
+                self.address(index, 2),
+            ) else {
+                continue;
+            };
+            if source.encoding & 0xff == table.encoding & 0xff {
+                continue;
+            }
+            let Some(bytes) = self
+                .constant_value(at, &source)
+                .and_then(|value| encoded(value, table.encoding))
+            else {
+                continue;
+            };
+            let place = self.constant_at(bytes);
+            source.encoding =
+                (source.encoding & !0xff) | (table.encoding & 0xff);
+            if let Event::Row {
+                words: held,
+                relocations,
+                ..
+            } = &mut self.events[index]
+            {
+                put(held, 2, &source);
+                let word = (1 + 2 * OPERAND_WORDS) as u32;
+                for (slot, address) in relocations.iter_mut() {
+                    if *slot == word {
+                        *address = place;
+                    }
+                }
+            }
+            rewritten += 1;
+        }
+        rewritten
+    }
+
+    /// A `Gemm` of 16-bit factors whose depth K stops inside a flit (16
+    /// elements) reads both factors out to whole flits: zero columns of A
+    /// and zero rows of B past K (`Fill`, factor `Convert`), each copy one
+    /// element per point its source names (axes a factor broadcasts stay
+    /// broadcast). Zero products leave every FP32 sum as it stands. Answers
+    /// the products padded.
+    fn padded_depths(&mut self) -> usize {
+        let mut replacements = Vec::new();
+        for index in 0..self.events.len() {
+            let Some((Opcode::Gemm, words, _)) = self.row(index) else {
+                continue;
+            };
+            let (Some(a), Some(b)) = (operand(words, 0), operand(words, 1))
+            else {
+                continue;
+            };
+            let (Some(a_at), Some(b_at)) =
+                (self.address(index, 0), self.address(index, 1))
+            else {
+                continue;
+            };
+            let rank = a.rank;
+            if rank < 2
+                || b.rank != rank
+                || element(a.encoding) != Some(2)
+                || element(b.encoding) != Some(2)
+            {
+                continue;
+            }
+            let depth = a.extents[rank - 1];
+            if depth <= 1
+                || depth.is_multiple_of(16)
+                || b.extents[rank - 2] != depth
+            {
+                continue;
+            }
+            let wide = depth.next_multiple_of(16);
+            let Some(Event::Row {
+                row,
+                mut words,
+                mut relocations,
+                scale,
+            }) = self.events.get(index).cloned()
+            else {
+                continue;
+            };
+            let mut built = Vec::new();
+            for (slot, factor, at, axis) in
+                [(0, a, a_at, rank - 1), (1, b, b_at, rank - 2)]
+            {
+                // The padded factor: dense over the axes the factor walks,
+                // stride zero where it broadcasts.
+                let mut extents = factor.extents[..rank].to_vec();
+                extents[axis] = wide;
+                let walked = (0..rank)
+                    .map(|held| {
+                        held == axis
+                            || (factor.extents[held] > 1
+                                && factor.strides[held] != 0)
+                    })
+                    .collect::<Vec<_>>();
+                let mut strides = vec![0_i64; rank];
+                let mut step = 1_i64;
+                for held in (0..rank).rev() {
+                    if walked[held] {
+                        strides[held] = step;
+                        step *= extents[held] as i64;
+                    }
+                }
+                let padded = self.arena(step as u64 * 2);
+                let mut points = extents.clone();
+                for held in 0..rank {
+                    if !walked[held] {
+                        points[held] = 1;
+                    }
+                }
+                built.push(row_event(
+                    Opcode::Fill,
+                    &[(
+                        0,
+                        record(factor.encoding, &points, &strides, ROLE_WRITE),
+                        padded,
+                    )],
+                    &[FILL_CONSTANT, 0.0_f64.to_bits(), 0],
+                ));
+                let mut part = points.clone();
+                part[axis] = factor.extents[axis];
+                let mut source = factor;
+                source.role = ROLE_READ;
+                for (held, &extent) in part.iter().enumerate() {
+                    source.extents[held] = extent;
+                }
+                built.push(row_event(
+                    Opcode::Convert,
+                    &[
+                        (0, source, at),
+                        (
+                            1,
+                            record(
+                                factor.encoding,
+                                &part,
+                                &strides,
+                                ROLE_WRITE,
+                            ),
+                            padded,
+                        ),
+                    ],
+                    &[0],
+                ));
+                let read =
+                    record(factor.encoding, &extents, &strides, ROLE_READ);
+                put(&mut words, slot, &read);
+                let word = (1 + slot * OPERAND_WORDS) as u32;
+                for (held, address) in relocations.iter_mut() {
+                    if *held == word {
+                        *address = padded;
+                    }
+                }
+            }
+            built.push(Event::Row {
+                row,
+                words,
+                relocations,
+                scale,
+            });
+            replacements.push((index, built));
+        }
+        let padded = replacements.len();
+        self.splice(replacements);
+        padded
+    }
+
+    /// A position `Reduce` (ArgMax, ArgMin) over one row wider than
+    /// [`POSITION_SPAN`] runs in two levels: the row, padded with the fold's
+    /// extreme finite value out to `spans · POSITION_SPAN` (`spans` a
+    /// multiple of eight), folds each span to its position and its extreme;
+    /// the extremes fold to the winning span; the answer is the winning
+    /// span's first position plus its inner position (two takes and an I32
+    /// add). The first of equal elements wins at both levels, so the answer
+    /// is the row's first extreme. An I64 answer takes the I32 sum in its
+    /// low word and zero in its high word. Answers the rows split.
+    fn split_positions(&mut self) -> usize {
+        let mut replacements = Vec::new();
+        for index in 0..self.events.len() {
+            let Some((Opcode::Reduce, words, _)) = self.row(index) else {
+                continue;
+            };
+            let (position, fold) = match attribute(words, 0) {
+                8 => (8, 2),
+                9 => (9, 3),
+                _ => continue,
+            };
+            let (Some(x), Some(y)) = (operand(words, 0), operand(words, 1))
+            else {
+                continue;
+            };
+            let (Some(x_at), Some(y_at)) =
+                (self.address(index, 0), self.address(index, 1))
+            else {
+                continue;
+            };
+            let rank = x.rank;
+            if rank == 0
+                || y.rank != rank
+                || attribute(words, 1) != 1 << (rank - 1)
+                || (0..rank).any(|axis| y.extents[axis] != 1)
+                || (0..rank - 1).any(|axis| x.extents[axis] != 1)
+            {
+                continue;
+            }
+            let width = x.extents[rank - 1];
+            if width <= POSITION_SPAN {
+                continue;
+            }
+            let largest = match x.encoding & 0xff {
+                BF16 => 3.389_531_389_251_535_5e38,
+                F32 => f64::from(f32::MAX),
+                _ => continue,
+            };
+            let extreme = if position == 8 { -largest } else { largest };
+            let wide64 = match y.encoding & 0xff {
+                I32 => false,
+                I64 => true,
+                _ => continue,
+            };
+            let Some(bytes) = element(x.encoding) else {
+                continue;
+            };
+            let bytes = bytes as u64;
+            let span = POSITION_SPAN;
+            let spans = width.div_ceil(span).next_multiple_of(8);
+            let padded = self.arena(spans * span * bytes);
+            let inner = self.arena(spans * 4);
+            let best = self.arena(spans * bytes);
+            let winner = self.arena(4);
+            let within = self.arena(4);
+            let first = self.arena(4);
+            let summed = self.arena(4);
+            let offsets = (0..spans)
+                .flat_map(|at| ((at * span) as i32).to_le_bytes())
+                .collect::<Vec<_>>();
+            let offsets_at = self.constant_at(offsets);
+            let code = x.encoding;
+            let mut source = x;
+            source.role = ROLE_READ;
+            let one = |at: At, role: u64| (record(I32, &[1], &[1], role), at);
+            let mut built = vec![
+                row_event(
+                    Opcode::Fill,
+                    &[(
+                        0,
+                        record(code, &[spans * span], &[1], ROLE_WRITE),
+                        padded,
+                    )],
+                    &[FILL_CONSTANT, extreme.to_bits(), 0],
+                ),
+                row_event(
+                    Opcode::Convert,
+                    &[
+                        (0, source, x_at),
+                        (
+                            1,
+                            record(
+                                code,
+                                &x.extents[..rank],
+                                &dense_strides(&x.extents[..rank]),
+                                ROLE_WRITE,
+                            ),
+                            padded,
+                        ),
+                    ],
+                    &[0],
+                ),
+                row_event(
+                    Opcode::Reduce,
+                    &[
+                        (
+                            0,
+                            record(
+                                code,
+                                &[spans, span],
+                                &[span as i64, 1],
+                                ROLE_READ,
+                            ),
+                            padded,
+                        ),
+                        (
+                            1,
+                            record(I32, &[spans, 1], &[1, 1], ROLE_WRITE),
+                            inner,
+                        ),
+                    ],
+                    &[position, 2],
+                ),
+                row_event(
+                    Opcode::Reduce,
+                    &[
+                        (
+                            0,
+                            record(
+                                code,
+                                &[spans, span],
+                                &[span as i64, 1],
+                                ROLE_READ,
+                            ),
+                            padded,
+                        ),
+                        (
+                            1,
+                            record(code, &[spans, 1], &[1, 1], ROLE_WRITE),
+                            best,
+                        ),
+                    ],
+                    &[fold, 2],
+                ),
+                row_event(
+                    Opcode::Reduce,
+                    &[
+                        (
+                            0,
+                            record(code, &[1, spans], &[0, 1], ROLE_READ),
+                            best,
+                        ),
+                        (1, record(I32, &[1, 1], &[1, 1], ROLE_WRITE), winner),
+                    ],
+                    &[position, 2],
+                ),
+            ];
+            for (table, taken) in [(inner, within), (offsets_at, first)] {
+                let (list, list_at) = one(winner, ROLE_READ);
+                let (data, data_at) = one(taken, ROLE_WRITE);
+                built.push(row_event(
+                    Opcode::Gather,
+                    &[
+                        (0, record(I32, &[spans], &[1], ROLE_READ), table),
+                        (1, list, list_at),
+                        (2, data, data_at),
+                    ],
+                    &[0, OUTSIDE_FAULT, INDEXING_TAKE],
+                ));
+            }
+            let answer = if wide64 { summed } else { y_at };
+            built.push(row_event(
+                Opcode::MapBinary,
+                &[
+                    (0, record(I32, &[1], &[1], ROLE_READ), first),
+                    (1, record(I32, &[1], &[1], ROLE_READ), within),
+                    (2, record(I32, &[1], &[1], ROLE_WRITE), answer),
+                ],
+                &[BINARY_ADD, 0, 0],
+            ));
+            if wide64 {
+                let high = At {
+                    offset: y_at.offset + 4,
+                    ..y_at
+                };
+                built.push(row_event(
+                    Opcode::Convert,
+                    &[
+                        (0, record(I32, &[1], &[1], ROLE_READ), summed),
+                        (1, record(I32, &[1], &[1], ROLE_WRITE), y_at),
+                    ],
+                    &[0],
+                ));
+                built.push(row_event(
+                    Opcode::Fill,
+                    &[(0, record(I32, &[1], &[1], ROLE_WRITE), high)],
+                    &[FILL_CONSTANT, 0.0_f64.to_bits(), 0],
+                ));
+            }
+            replacements.push((index, built));
+        }
+        let split = replacements.len();
+        self.splice(replacements);
+        split
+    }
+
+    /// A `Reduce` over a run of trailing axes that X steps through as one
+    /// (each axis's stride the product of the next axis's stride and
+    /// extent) reduces one innermost axis of their product: the same
+    /// elements in the same order. Answers the reductions merged.
+    fn merged_reductions(&mut self) -> usize {
+        let mut merged = 0;
+        for index in 0..self.events.len() {
+            let Some((Opcode::Reduce, words, _)) = self.row(index) else {
+                continue;
+            };
+            let mask = attribute(words, 1);
+            let (Some(mut x), Some(mut y)) =
+                (operand(words, 0), operand(words, 1))
+            else {
+                continue;
+            };
+            let rank = x.rank;
+            if rank < 2 || y.rank != rank || mask.count_ones() < 2 {
+                continue;
+            }
+            let first = mask.trailing_zeros() as usize;
+            if mask != ((1_u64 << rank) - 1) & !((1_u64 << first) - 1) {
+                continue;
+            }
+            let joined = (first..rank - 1).all(|axis| {
+                x.strides[axis]
+                    == x.strides[axis + 1] * x.extents[axis + 1] as i64
+            });
+            if !joined || (first..rank).any(|axis| y.extents[axis] != 1) {
+                continue;
+            }
+            let extent = x.extents[first..rank].iter().product::<u64>();
+            let (x_stride, y_stride) =
+                (x.strides[rank - 1], y.strides[rank - 1]);
+            for axis in first..rank {
+                x.extents[axis] = 1;
+                x.strides[axis] = 0;
+                y.extents[axis] = 1;
+                y.strides[axis] = 0;
+            }
+            x.rank = first + 1;
+            y.rank = first + 1;
+            x.extents[first] = extent;
+            x.strides[first] = x_stride;
+            y.strides[first] = y_stride;
+            let mut words = words.clone();
+            put(&mut words, 0, &x);
+            put(&mut words, 1, &y);
+            let (operands, _) = head(&words);
+            words[1 + operands * OPERAND_WORDS + 1] = 1 << first;
+            if let Event::Row { words: held, .. } = &mut self.events[index] {
+                *held = words;
+            }
+            merged += 1;
+        }
+        merged
+    }
+
+    /// An elementwise `Gather` or assigning `Scatter` along the last axis
+    /// with one index per row runs as a selection over that axis: the
+    /// `MapBinary` Eq of the axis's positions with the index's low word
+    /// marks each row's element. A gather of a float table selects the
+    /// marked element and zero elsewhere and sums the row (one term past
+    /// zeros, its own value); a scatter of a constant selects the constant
+    /// at the mark and the table elsewhere, in place, over the table's
+    /// 32-bit words. Answers the rows rewritten.
+    fn elementwise_takes(&mut self) -> usize {
+        let mut replacements = Vec::new();
+        for index in 0..self.events.len() {
+            let Some((row, words, _)) = self.row(index) else {
+                continue;
+            };
+            let gather = match row {
+                Opcode::Gather => true,
+                Opcode::Scatter if attribute(words, 1) == COMBINE_ASSIGN => {
+                    false
+                }
+                _ => continue,
+            };
+            if attribute(words, 2) != INDEXING_ELEMENTWISE {
+                continue;
+            }
+            let (Some(table), Some(list), Some(other)) =
+                (operand(words, 0), operand(words, 1), operand(words, 2))
+            else {
+                continue;
+            };
+            let (Some(table_at), Some(list_at), Some(other_at)) = (
+                self.address(index, 0),
+                self.address(index, 1),
+                self.address(index, 2),
+            ) else {
+                continue;
+            };
+            let rank = table.rank;
+            let axis = attribute(words, 0) as usize;
+            if rank == 0
+                || axis != rank - 1
+                || list.rank != rank
+                || other.rank != rank
+                || list.extents[axis] != 1
+                || other.extents[axis] != 1
+                || (0..axis).any(|held| {
+                    list.extents[held] != table.extents[held]
+                        || other.extents[held] != table.extents[held]
+                })
+            {
+                continue;
+            }
+            let words_per = match list.encoding & 0xff {
+                I32 => 1,
+                I64 => 2,
+                _ => continue,
+            };
+            let width = table.extents[axis];
+            let mut shape = table.extents[..rank].to_vec();
+            let lead = shape[..axis].to_vec();
+            let points = lead.iter().product::<u64>();
+            let dense = dense_strides(&shape);
+            let positions = (0..width)
+                .flat_map(|at| (at as i32).to_le_bytes())
+                .collect::<Vec<_>>();
+            let positions_at = self.constant_at(positions);
+            let mut along = vec![0_i64; rank];
+            along[axis] = 1;
+            let mut lows = list.strides[..rank]
+                .iter()
+                .map(|&stride| stride * words_per)
+                .collect::<Vec<_>>();
+            lows[axis] = 0;
+            let hits = self.arena(points * width);
+            let mut built = vec![row_event(
+                Opcode::MapBinary,
+                &[
+                    (0, record(I32, &shape, &along, ROLE_READ), positions_at),
+                    (1, record(I32, &shape, &lows, ROLE_READ), list_at),
+                    (2, record(BOOL8, &shape, &dense, ROLE_WRITE), hits),
+                ],
+                &[BINARY_EQ, 0, 0],
+            )];
+            if gather {
+                let zero = match table.encoding & 0xff {
+                    BF16 => vec![0_u8; 2],
+                    F32 => vec![0_u8; 4],
+                    _ => continue,
+                };
+                let zero_at = self.constant_at(zero);
+                let Some(element) = element(table.encoding) else {
+                    continue;
+                };
+                let picked = self.arena(points * width * element as u64);
+                let mut read_table = table;
+                read_table.role = ROLE_READ;
+                built.push(row_event(
+                    Opcode::Select,
+                    &[
+                        (0, record(BOOL8, &shape, &dense, ROLE_READ), hits),
+                        (1, read_table, table_at),
+                        (
+                            2,
+                            record(
+                                table.encoding,
+                                &shape,
+                                &vec![0; rank],
+                                ROLE_READ,
+                            ),
+                            zero_at,
+                        ),
+                        (
+                            3,
+                            record(table.encoding, &shape, &dense, ROLE_WRITE),
+                            picked,
+                        ),
+                    ],
+                    &[],
+                ));
+                built.push(row_event(
+                    Opcode::Reduce,
+                    &[
+                        (
+                            0,
+                            record(table.encoding, &shape, &dense, ROLE_READ),
+                            picked,
+                        ),
+                        (1, other, other_at),
+                    ],
+                    &[FOLD_SUM, 1 << axis],
+                ));
+            } else {
+                let Some(constant) = self
+                    .constant_value(other_at, &other)
+                    .and_then(|value| encoded(value, table.encoding))
+                else {
+                    continue;
+                };
+                // The table's elements as 32-bit words: one more axis of
+                // the words of one element.
+                let parts = constant.len() / 4;
+                if parts == 0 || constant.len() % 4 != 0 {
+                    continue;
+                }
+                let constant_at = self.constant_at(constant);
+                shape.push(parts as u64);
+                let mut table_words = table.strides[..rank]
+                    .iter()
+                    .map(|&stride| stride * parts as i64)
+                    .collect::<Vec<_>>();
+                table_words.push(1);
+                let mut marks = dense.clone();
+                marks.push(0);
+                let mut word = vec![0_i64; rank];
+                word.push(1);
+                built.push(row_event(
+                    Opcode::Select,
+                    &[
+                        (0, record(BOOL8, &shape, &marks, ROLE_READ), hits),
+                        (1, record(I32, &shape, &word, ROLE_READ), constant_at),
+                        (
+                            2,
+                            record(I32, &shape, &table_words, ROLE_READ),
+                            table_at,
+                        ),
+                        (
+                            3,
+                            record(I32, &shape, &table_words, ROLE_WRITE),
+                            table_at,
+                        ),
+                    ],
+                    &[],
+                ));
+            }
+            replacements.push((index, built));
+        }
+        let rewritten = replacements.len();
+        self.splice(replacements);
+        rewritten
+    }
+
+    /// A take whose index list steps past its elements (one column of a
+    /// table of index tuples) reads a dense copy of the list: one `Convert`
+    /// in the list's encoding stands ahead of the take, into an arena
+    /// place of its own. A list of one index stays: its take reads the
+    /// index in place. Answers the lists copied.
+    fn dense_lists(&mut self) -> usize {
+        let mut replacements = Vec::new();
+        for index in 0..self.events.len() {
+            let Some((row, words, _)) = self.row(index) else {
+                continue;
+            };
+            if !matches!(row, Opcode::Gather | Opcode::Scatter)
+                || attribute(words, 2) != INDEXING_TAKE
+            {
+                continue;
+            }
+            let (Some(list), Some(list_at)) =
+                (operand(words, 1), self.address(index, 1))
+            else {
+                continue;
+            };
+            let extents = list.extents[..list.rank].to_vec();
+            let strides = dense_strides(&extents);
+            let dense = (0..list.rank).all(|axis| {
+                extents[axis] == 1 || list.strides[axis] == strides[axis]
+            });
+            if dense || count(&list) <= 1 {
+                continue;
+            }
+            let Some(width) = element(list.encoding) else {
+                continue;
+            };
+            let Some(Event::Row {
+                row,
+                mut words,
+                mut relocations,
+                scale,
+            }) = self.events.get(index).cloned()
+            else {
+                continue;
+            };
+            let copied = self.arena(count(&list) * width as u64);
+            let record_of =
+                |role: u64| record(list.encoding, &extents, &strides, role);
+            let mut read = list;
+            read.role = ROLE_READ;
+            put(&mut words, 1, &record_of(ROLE_READ));
+            let word = (1 + OPERAND_WORDS) as u32;
+            for (slot, address) in relocations.iter_mut() {
+                if *slot == word {
+                    *address = copied;
+                }
+            }
+            replacements.push((
+                index,
+                vec![
+                    row_event(
+                        Opcode::Convert,
+                        &[
+                            (0, read, list_at),
+                            (1, record_of(ROLE_WRITE), copied),
+                        ],
+                        &[0],
+                    ),
+                    Event::Row {
+                        row,
+                        words,
+                        relocations,
+                        scale,
+                    },
+                ],
+            ));
+        }
+        let rewritten = replacements.len();
+        self.splice(replacements);
+        rewritten
+    }
+
+    /// An adding `Scatter` along one index takes the table's row, adds the
+    /// source in the table's encoding and writes the row back: one index
+    /// names one row, so the sum is the row the adding scatter leaves.
+    /// Answers the scatters rewritten.
+    fn single_adds(&mut self) -> usize {
+        let mut replacements = Vec::new();
+        for index in 0..self.events.len() {
+            let Some((Opcode::Scatter, words, _)) = self.row(index) else {
+                continue;
+            };
+            if attribute(words, 1) != COMBINE_ADD
+                || attribute(words, 2) != INDEXING_TAKE
+            {
+                continue;
+            }
+            let axis = attribute(words, 0);
+            let (Some(table), Some(list), Some(source)) =
+                (operand(words, 0), operand(words, 1), operand(words, 2))
+            else {
+                continue;
+            };
+            let (Some(table_at), Some(list_at), Some(source_at)) = (
+                self.address(index, 0),
+                self.address(index, 1),
+                self.address(index, 2),
+            ) else {
+                continue;
+            };
+            let Some(width) = element(table.encoding) else {
+                continue;
+            };
+            if count(&list) != 1 || !integral(list.encoding) {
+                continue;
+            }
+            let extents = source.extents[..source.rank].to_vec();
+            let strides = dense_strides(&extents);
+            let bytes = count(&source) * width as u64;
+            let taken = self.arena(bytes);
+            let summed = self.arena(bytes);
+            let dense =
+                |role: u64| record(table.encoding, &extents, &strides, role);
+            let mut read_table = table;
+            read_table.role = ROLE_READ;
+            let mut write_table = table;
+            write_table.role = 3;
+            replacements.push((
+                index,
+                vec![
+                    row_event(
+                        Opcode::Gather,
+                        &[
+                            (0, read_table, table_at),
+                            (1, list, list_at),
+                            (2, dense(ROLE_WRITE), taken),
+                        ],
+                        &[axis, OUTSIDE_FAULT, INDEXING_TAKE],
+                    ),
+                    row_event(
+                        Opcode::MapBinary,
+                        &[
+                            (0, dense(ROLE_READ), taken),
+                            (1, source, source_at),
+                            (2, dense(ROLE_WRITE), summed),
+                        ],
+                        &[BINARY_ADD, 0, 0],
+                    ),
+                    row_event(
+                        Opcode::Scatter,
+                        &[
+                            (0, write_table, table_at),
+                            (1, list, list_at),
+                            (2, dense(ROLE_READ), summed),
+                        ],
+                        &[axis, COMBINE_ASSIGN, INDEXING_TAKE],
+                    ),
+                ],
+            ));
+        }
+        let rewritten = replacements.len();
+        self.splice(replacements);
+        rewritten
+    }
+
+    /// A `Gather` take (fault policy) or an assigning `Scatter` take of one
+    /// index becomes a copy at that index: the table's view narrows to one
+    /// element along the take's axis and its address counts the index
+    /// integer by the axis's byte stride (a late `rows::Index`), so the copy
+    /// moves the row in one direct transfer behind the gate that reads the
+    /// integer, in place of the staged, shifted and scaled deltas of a take.
+    /// Answers the takes rewritten.
+    fn single_takes(&mut self) -> usize {
+        let mut rewritten = 0;
+        for index in 0..self.events.len() {
+            let Some((row, words, _)) = self.row(index) else {
+                continue;
+            };
+            let gather = match row {
+                Opcode::Gather => true,
+                Opcode::Scatter => false,
+                _ => continue,
+            };
+            let policy = if gather {
+                OUTSIDE_FAULT
+            } else {
+                COMBINE_ASSIGN
+            };
+            if attribute(words, 2) != INDEXING_TAKE
+                || attribute(words, 1) != policy
+            {
+                continue;
+            }
+            let axis = attribute(words, 0) as usize;
+            let (Some(table), Some(list), Some(other)) =
+                (operand(words, 0), operand(words, 1), operand(words, 2))
+            else {
+                continue;
+            };
+            let (Some(table_at), Some(list_at), Some(other_at)) = (
+                self.address(index, 0),
+                self.address(index, 1),
+                self.address(index, 2),
+            ) else {
+                continue;
+            };
+            let (Some(width), bytes) = (
+                element(table.encoding),
+                match list.encoding & 0xff {
+                    I32 => 4,
+                    I64 => 8,
+                    _ => continue,
+                },
+            ) else {
+                continue;
+            };
+            if count(&list) != 1
+                || axis >= table.rank
+                || table_at.index.is_some()
+                || list_at.index.is_some()
+                || other_at.index.is_some()
+                || other.encoding & 0xff != table.encoding & 0xff
+            {
+                continue;
+            }
+            let mut narrowed = table;
+            narrowed.extents[axis] = 1;
+            let at = At {
+                index: Some(Count {
+                    place: list_at.place,
+                    offset: list_at.offset,
+                    bytes,
+                    signed: true,
+                    scale: table.strides[axis] * width,
+                }),
+                ..table_at
+            };
+            let mut moved = other;
+            let (x, x_at, y, y_at) = if gather {
+                narrowed.role = ROLE_READ;
+                moved.role = ROLE_WRITE;
+                (narrowed, at, moved, other_at)
+            } else {
+                narrowed.role = ROLE_WRITE;
+                moved.role = ROLE_READ;
+                (moved, other_at, narrowed, at)
+            };
+            if x.rank != y.rank || x.extents[..x.rank] != y.extents[..y.rank] {
+                continue;
+            }
+            self.counted.insert(list_at.place);
+            self.events[index] =
+                row_event(Opcode::Convert, &[(0, x, x_at), (1, y, y_at)], &[0]);
+            rewritten += 1;
+        }
+        rewritten
+    }
+
+    /// A `Reduce` sum of integers that `Fill` and `Scatter` rows of
+    /// constants alone write, every sum below the integers FP32 holds
+    /// exactly, runs on FP32 lanes: the integers in FP32, the FP32 sum, and
+    /// the sum's low word with its sign word into the integer output.
+    /// Answers the sums rewritten.
+    fn integer_sums(&mut self) -> usize {
+        let mut replacements = Vec::new();
+        for index in 0..self.events.len() {
+            let Some((Opcode::Reduce, words, _)) = self.row(index) else {
+                continue;
+            };
+            if attribute(words, 0) != FOLD_SUM {
+                continue;
+            }
+            let mask = attribute(words, 1);
+            let (Some(x), Some(y)) = (operand(words, 0), operand(words, 1))
+            else {
+                continue;
+            };
+            let (Some(x_at), Some(y_at)) =
+                (self.address(index, 0), self.address(index, 1))
+            else {
+                continue;
+            };
+            if !integral(x.encoding)
+                || !matches!(y.encoding & 0xff, I32 | I64)
+                || y.rank != x.rank
+                || x_at.index.is_some()
+                || y_at.index.is_some()
+            {
+                continue;
+            }
+            let Some((low, high)) = self.integer_range(x_at.place) else {
+                continue;
+            };
+            let summed = (0..x.rank)
+                .filter(|&axis| mask >> axis & 1 == 1)
+                .map(|axis| x.extents[axis])
+                .product::<u64>();
+            if summed as f64 * low.abs().max(high.abs()) >= EXACT_INTEGERS {
+                continue;
+            }
+            // The sign word every sum takes: zero for sums of non-negative
+            // integers, all ones for sums of negative ones.
+            let sign = match (low >= 0.0, high <= 0.0) {
+                (true, _) => 0_f64,
+                (false, true) => -1_f64,
+                _ => continue,
+            };
+            let x_extents = x.extents[..x.rank].to_vec();
+            let y_extents = y.extents[..y.rank].to_vec();
+            let widened = self.arena(count(&x) * 4);
+            let sums = self.arena(count(&y) * 4);
+            let mut rows = vec![
+                row_event(
+                    Opcode::Convert,
+                    &[
+                        (0, x, x_at),
+                        (
+                            1,
+                            record(
+                                F32,
+                                &x_extents,
+                                &dense_strides(&x_extents),
+                                ROLE_WRITE,
+                            ),
+                            widened,
+                        ),
+                    ],
+                    &[0],
+                ),
+                row_event(
+                    Opcode::Reduce,
+                    &[
+                        (
+                            0,
+                            record(
+                                F32,
+                                &x_extents,
+                                &dense_strides(&x_extents),
+                                ROLE_READ,
+                            ),
+                            widened,
+                        ),
+                        (
+                            1,
+                            record(
+                                F32,
+                                &y_extents,
+                                &dense_strides(&y_extents),
+                                ROLE_WRITE,
+                            ),
+                            sums,
+                        ),
+                    ],
+                    &[FOLD_SUM, mask],
+                ),
+            ];
+            let read_sums =
+                record(F32, &y_extents, &dense_strides(&y_extents), ROLE_READ);
+            if y.encoding & 0xff == I32 {
+                rows.push(row_event(
+                    Opcode::Convert,
+                    &[(0, read_sums, sums), (1, y, y_at)],
+                    &[0],
+                ));
+            } else {
+                rows.extend(Self::wide_integers(
+                    read_sums, sums, y, y_at, sign,
+                ));
+            }
+            replacements.push((index, rows));
+        }
+        let rewritten = replacements.len();
+        self.splice(replacements);
+        rewritten
+    }
+
+    /// The rows writing the FP32 integers `values` at `values_at` into the
+    /// I64 view `y` at `y_at`: each value's low word, then its sign word
+    /// `sign` (0 or -1).
+    fn wide_integers(
+        values: Operand,
+        values_at: At,
+        y: Operand,
+        y_at: At,
+        sign: f64,
+    ) -> Vec<Event> {
+        let mut words = y;
+        words.encoding = I32;
+        for axis in 0..y.rank {
+            words.strides[axis] = 2 * y.strides[axis];
+        }
+        let mut upper = words;
+        upper.role = ROLE_WRITE;
+        let upper_at = At {
+            offset: y_at.offset + 4,
+            ..y_at
+        };
+        vec![
+            row_event(
+                Opcode::Convert,
+                &[(0, values, values_at), (1, words, y_at)],
+                &[0],
+            ),
+            row_event(
+                Opcode::Fill,
+                &[(0, upper, upper_at)],
+                &[FILL_CONSTANT, sign.to_bits(), 0],
+            ),
+        ]
+    }
+
+    /// `Compact` rows of coordinates or positions rank their selected
+    /// elements by an FP32 running count: the truth of each element, its
+    /// running count, the place `count − 1` (past the capacity, the spare
+    /// row) of a selected element and the spare row of every other, one
+    /// take of the constant coordinates into a table of capacity + 1 rows,
+    /// the table's rows into the output and the last count into the count.
+    /// Answers the rows rewritten.
+    fn compactions(&mut self) -> usize {
+        let mut replacements = Vec::new();
+        for index in 0..self.events.len() {
+            let Some((Opcode::Compact, words, _)) = self.row(index) else {
+                continue;
+            };
+            let selecting = attribute(words, 0);
+            if !matches!(selecting, SELECTING_COORDINATES | SELECTING_POSITIONS)
+            {
+                continue;
+            }
+            let (Some(mask), Some(out)) =
+                (operand(words, 1), operand(words, 2))
+            else {
+                continue;
+            };
+            let total = operand(words, 3);
+            let (Some(mask_at), Some(out_at)) =
+                (self.address(index, 1), self.address(index, 2))
+            else {
+                continue;
+            };
+            let total_at = self.address(index, 3);
+            let n = count(&mask);
+            let width = if selecting == SELECTING_COORDINATES {
+                mask.rank as u64
+            } else {
+                1
+            };
+            let capacity = out.extents[0];
+            let Some(out_bytes) = element(out.encoding) else {
+                continue;
+            };
+            if n == 0
+                || n > COMPACT_ELEMENTS
+                || !matches!(out.encoding & 0xff, I32 | I64)
+                || out_at.index.is_some()
+                || (selecting == SELECTING_COORDINATES
+                    && (out.rank != 2 || out.extents[1] != width))
+                || (selecting == SELECTING_POSITIONS && out.rank != 1)
+                || total.is_some_and(|total| {
+                    !matches!(total.encoding & 0xff, I32 | I64)
+                        || count(&total) != 1
+                })
+            {
+                continue;
+            }
+            // The coordinates of every element in row-major order.
+            let extents = mask.extents[..mask.rank].to_vec();
+            let mut coordinates = Vec::with_capacity((n * width * 8) as usize);
+            for position in 0..n {
+                let mut rest = position;
+                let mut point = vec![0_u64; mask.rank];
+                for axis in (0..mask.rank).rev() {
+                    point[axis] = rest % extents[axis];
+                    rest /= extents[axis];
+                }
+                let values = if selecting == SELECTING_COORDINATES {
+                    point
+                } else {
+                    vec![position]
+                };
+                for value in values {
+                    let Some(bytes) = encoded(value as f64, out.encoding)
+                    else {
+                        continue;
+                    };
+                    coordinates.extend(bytes);
+                }
+            }
+            let spare = capacity as f64;
+            let Some(spare_bytes) = encoded(spare, F32) else {
+                continue;
+            };
+            let flat = |code: u64, role: u64| record(code, &[n], &[1], role);
+            let truth = self.arena(n);
+            let ones = self.arena(n * 4);
+            let running = self.arena(n * 4);
+            let lowered = self.arena(n * 4);
+            let bounded = self.arena(n * 4);
+            let places = self.arena(n * 4);
+            let rows_at = self.arena(n * 4);
+            let table = self.arena((capacity + 1) * width * out_bytes as u64);
+            let coordinates_at = self.constant_at(coordinates);
+            let spare_at = self.constant_at(spare_bytes);
+            let table_extents = [capacity + 1, width];
+            let table_view = |role: u64| {
+                record(
+                    out.encoding,
+                    &table_extents,
+                    &dense_strides(&table_extents),
+                    role,
+                )
+            };
+            let mut truth_written = mask;
+            truth_written.encoding = BOOL8;
+            truth_written.role = ROLE_WRITE;
+            truth_written.strides[..mask.rank]
+                .copy_from_slice(&dense_strides(&extents));
+            let mut rows = vec![
+                row_event(
+                    Opcode::MapBinary,
+                    &[(0, mask, mask_at), (2, truth_written, truth)],
+                    &[BINARY_NE, 0, 0],
+                ),
+                row_event(
+                    Opcode::Convert,
+                    &[
+                        (0, flat(BOOL8, ROLE_READ), truth),
+                        (1, flat(F32, ROLE_WRITE), ones),
+                    ],
+                    &[0],
+                ),
+                row_event(
+                    Opcode::Scan,
+                    &[
+                        (0, flat(F32, ROLE_READ), ones),
+                        (5, flat(F32, ROLE_WRITE), running),
+                    ],
+                    &[RUNNING_SUM, 0, 0],
+                ),
+                row_event(
+                    Opcode::MapBinary,
+                    &[
+                        (0, flat(F32, ROLE_READ), running),
+                        (2, flat(F32, ROLE_WRITE), lowered),
+                    ],
+                    &[BINARY_SUB, 1.0_f64.to_bits(), 0],
+                ),
+                row_event(
+                    Opcode::MapBinary,
+                    &[
+                        (0, flat(F32, ROLE_READ), lowered),
+                        (2, flat(F32, ROLE_WRITE), bounded),
+                    ],
+                    &[BINARY_MIN, spare.to_bits(), 0],
+                ),
+                row_event(
+                    Opcode::Select,
+                    &[
+                        (0, flat(BOOL8, ROLE_READ), truth),
+                        (1, flat(F32, ROLE_READ), bounded),
+                        (2, record(F32, &[n], &[0], ROLE_READ), spare_at),
+                        (3, flat(F32, ROLE_WRITE), places),
+                    ],
+                    &[],
+                ),
+                row_event(
+                    Opcode::Convert,
+                    &[
+                        (0, flat(F32, ROLE_READ), places),
+                        (1, flat(I32, ROLE_WRITE), rows_at),
+                    ],
+                    &[0],
+                ),
+                row_event(
+                    Opcode::Scatter,
+                    &[
+                        (0, table_view(3), table),
+                        (1, flat(I32, ROLE_READ), rows_at),
+                        (
+                            2,
+                            record(
+                                out.encoding,
+                                &[n, width],
+                                &[width as i64, 1],
+                                ROLE_READ,
+                            ),
+                            coordinates_at,
+                        ),
+                    ],
+                    &[0, COMBINE_ASSIGN, INDEXING_TAKE],
+                ),
+            ];
+            // The table's first rows into the output.
+            let mut kept = table_view(ROLE_READ);
+            kept.extents[0] = capacity;
+            let mut written = out;
+            written.role = ROLE_WRITE;
+            if out.rank == 1 {
+                kept.rank = 1;
+                kept.strides[0] = 1;
+            }
+            rows.push(row_event(
+                Opcode::Convert,
+                &[(0, kept, table), (1, written, out_at)],
+                &[0],
+            ));
+            // The count: the running count's last element.
+            if let (Some(mut total), Some(total_at)) = (total, total_at) {
+                total.role = ROLE_WRITE;
+                let last = record(F32, &[], &[], ROLE_READ);
+                let last_at = At {
+                    offset: running.offset + 4 * (n as i64 - 1),
+                    ..running
+                };
+                if total.encoding & 0xff == I32 {
+                    rows.push(row_event(
+                        Opcode::Convert,
+                        &[(0, last, last_at), (1, total, total_at)],
+                        &[0],
+                    ));
+                } else {
+                    rows.extend(Self::wide_integers(
+                        last, last_at, total, total_at, 0.0,
+                    ));
+                }
+            }
+            replacements.push((index, rows));
+        }
+        let rewritten = replacements.len();
+        self.splice(replacements);
+        rewritten
+    }
+
+    /// `Softmax` rows (no mask, no sinks) and `Reduce` maxima, minima and
+    /// sums along the innermost axis whose rows hold a width off the eight
+    /// lanes of a vector flit read their rows padded to the next multiple of
+    /// eight with the operation's identity (the lowest finite value for a
+    /// softmax and a maximum, the highest for a minimum, zero for a sum):
+    /// every answer stays the unpadded row's. Answers the rows padded.
+    fn padded_rows(&mut self) -> usize {
+        let mut replacements = Vec::new();
+        for index in 0..self.events.len() {
+            let Some((row, words, _)) = self.row(index) else {
+                continue;
+            };
+            let row = *row;
+            let (output, identity) = match row {
+                Opcode::Softmax
+                    if operand(words, 1).is_none()
+                        && operand(words, 2).is_none() =>
+                {
+                    (3, f64::NEG_INFINITY)
+                }
+                Opcode::Reduce => {
+                    let Some(x) = operand(words, 0) else { continue };
+                    if x.rank == 0 || attribute(words, 1) != 1 << (x.rank - 1) {
+                        continue;
+                    }
+                    // ArgMax and ArgMin keep the first of equal elements, so
+                    // padding past the row's last element stays unpicked.
+                    match attribute(words, 0) {
+                        0 => (1, 0.0),
+                        2 | 8 => (1, f64::NEG_INFINITY),
+                        3 | 9 => (1, f64::INFINITY),
+                        _ => continue,
+                    }
+                }
+                // A running fold along the last axis: the identity past the
+                // row leaves every earlier answer as it stands, both ways.
+                Opcode::Scan => {
+                    let Some(x) = operand(words, 0) else { continue };
+                    if x.rank == 0 || attribute(words, 1) + 1 != x.rank as u64 {
+                        continue;
+                    }
+                    match attribute(words, 0) {
+                        0 => (5, 0.0),
+                        1 => (5, 1.0),
+                        2 => (5, f64::NEG_INFINITY),
+                        3 => (5, f64::INFINITY),
+                        _ => continue,
+                    }
+                }
+                _ => continue,
+            };
+            let words = words.clone();
+            let (Some(x), Some(y)) =
+                (operand(&words, 0), operand(&words, output))
+            else {
+                continue;
+            };
+            let (Some(x_at), Some(y_at)) =
+                (self.address(index, 0), self.address(index, output))
+            else {
+                continue;
+            };
+            let Some(width) = element(x.encoding) else {
+                continue;
+            };
+            if x.rank == 0 || integral(x.encoding) {
+                continue;
+            }
+            let last = x.rank - 1;
+            let columns = x.extents[last];
+            if columns.is_multiple_of(8) {
+                continue;
+            }
+            // The identity as the encoding's own extreme finite value.
+            let largest = match x.encoding & 0xff {
+                BF16 => 3.389_531_389_251_535_5e38,
+                F16 => 65504.0,
+                F32 => f64::from(f32::MAX),
+                F64 => f64::MAX,
+                _ => continue,
+            };
+            let extreme = if identity.is_infinite() {
+                identity.signum() * largest
+            } else {
+                identity
+            };
+            let wide = columns.next_multiple_of(8);
+            let mut extents = x.extents[..x.rank].to_vec();
+            extents[last] = wide;
+            let strides = dense_strides(&extents);
+            let bytes = extents.iter().product::<u64>() * width as u64;
+            let padded = self.arena(bytes);
+            let full = record(x.encoding, &extents, &strides, ROLE_WRITE);
+            let mut part = full;
+            part.extents[last] = columns;
+            let mut rows = vec![
+                row_event(
+                    Opcode::Fill,
+                    &[(0, full, padded)],
+                    &[FILL_CONSTANT, extreme.to_bits(), 0],
+                ),
+                row_event(
+                    Opcode::Convert,
+                    &[(0, x, x_at), (1, part, padded)],
+                    &[0],
+                ),
+            ];
+            let mut read = full;
+            read.role = ROLE_READ;
+            let mut held = words.clone();
+            put(&mut held, 0, &read);
+            let mut relocations = vec![(1_u32, padded)];
+            // A row whose answer has X's shape writes the padded rows and
+            // its leading columns move to Y.
+            if matches!(row, Opcode::Softmax | Opcode::Scan) {
+                let Some(y_width) = element(y.encoding) else {
+                    continue;
+                };
+                let answers = self
+                    .arena(extents.iter().product::<u64>() * y_width as u64);
+                let mut written =
+                    record(y.encoding, &extents, &strides, ROLE_WRITE);
+                put(&mut held, output, &written);
+                relocations
+                    .push(((1 + output * OPERAND_WORDS) as u32, answers));
+                rows.push(Event::Row {
+                    row,
+                    words: held,
+                    relocations,
+                    scale: 1.0,
+                });
+                written.role = ROLE_READ;
+                written.extents[last] = columns;
+                rows.push(row_event(
+                    Opcode::Convert,
+                    &[(0, written, answers), (1, y, y_at)],
+                    &[0],
+                ));
+            } else {
+                relocations.push(((1 + OPERAND_WORDS) as u32, y_at));
+                rows.push(Event::Row {
+                    row,
+                    words: held,
+                    relocations,
+                    scale: 1.0,
+                });
+            }
+            replacements.push((index, rows));
+        }
+        let padded = replacements.len();
+        self.splice(replacements);
+        padded
+    }
+
+    /// The stage as unit-command steps; the arena and the rewrites'
+    /// constants take linear memory from `offset` on.
+    pub(crate) fn schedule(
+        &mut self,
+        offset: u64,
+    ) -> Result<Scheduled, String> {
+        self.single_lists();
+        self.scatter_constants();
+        self.onehot_adds();
+        self.single_adds();
+        self.integer_sums();
+        self.compactions();
+        self.elementwise_takes();
+        self.split_positions();
+        self.merged_reductions();
+        self.padded_rows();
+        self.padded_depths();
+        self.outer_products();
+        self.narrow_constants();
+        let narrowed = self.narrow_reductions();
+        self.normalize_chains();
+        self.gated_chains();
+        self.residual_bias();
+        self.narrow_products();
+        self.narrow_probabilities();
+        let indexed_rows = self.entry_indices();
+        self.single_takes();
+        // The copies at entry indices keep their indices through the rows
+        // the dense copies add ahead of them: each copy is found again by
+        // its descriptor words and relocations.
+        let marked = indexed_rows
+            .into_iter()
+            .filter_map(|((index, word), held)| {
+                let (row, words, relocations) = self.row(index)?;
+                Some((
+                    index,
+                    word,
+                    held,
+                    (*row, words.clone(), relocations.clone()),
+                ))
+            })
+            .collect::<Vec<_>>();
+        self.dense_lists();
+        self.dense_broadcasts();
+        let mut indexed_rows = std::collections::BTreeMap::new();
+        for (index, word, held, (row, words, relocations)) in marked {
+            let found = (index..self.events.len()).find(|&at| {
+                self.row(at).is_some_and(
+                    |(held_row, held_words, held_relocations)| {
+                        *held_row == row
+                            && *held_words == words
+                            && *held_relocations == relocations
+                            && !indexed_rows.contains_key(&(at, word))
+                    },
+                )
+            });
+            if let Some(at) = found {
+                indexed_rows.insert((at, word), held);
+            }
+        }
+        self.shared_rows();
+        while self.dead_rows() > 0 {}
+        self.whole_writes();
+        // Arena places by use: an allocation takes bytes that no allocation
+        // whose events overlap its own holds, and one no event names takes
+        // none.
+        let start = offset.next_multiple_of(ALIGNMENT);
+        let uses = self.uses();
+        let mut places = self
+            .slots
+            .iter()
+            .map(|slot| match *slot {
+                Slot::Port(word) => (Some(word), 0),
+                Slot::Arena(_) => (None, start),
+            })
+            .collect::<Vec<_>>();
+        let mut order = self
+            .slots
+            .iter()
+            .enumerate()
+            .filter_map(|(fresh, slot)| match *slot {
+                Slot::Arena(bytes) => uses
+                    .get(&Place::Fresh(fresh as u64))
+                    .map(|&(first, last)| (first, last, fresh, bytes)),
+                Slot::Port(_) => None,
+            })
+            .collect::<Vec<_>>();
+        order.sort_unstable();
+        let mut held = Vec::<(usize, u64, u64)>::new();
+        let mut cursor = start;
+        for (first, last, fresh, bytes) in order {
+            held.retain(|&(until, _, _)| until >= first);
+            held.sort_unstable_by_key(|&(_, from, _)| from);
+            let size = bytes.max(1).next_multiple_of(ALIGNMENT);
+            let mut at = start;
+            for &(_, from, to) in &held {
+                if at + size <= from {
+                    break;
+                }
+                at = at.max(to);
+            }
+            places[fresh].1 = at;
+            held.push((last, at, at + size));
+            cursor = cursor.max(at + size);
         }
         let constants_start = cursor.next_multiple_of(ALIGNMENT);
         let mut constant_places = Vec::with_capacity(self.constants.len());
@@ -3167,23 +6898,23 @@ impl Planned {
         let end = (constants_start + constant_bytes.len() as u64)
             .next_multiple_of(ALIGNMENT);
         // Device addresses of guest places, and the guest values of pointers.
-        let address = |at: At| -> Result<rows::Address, String> {
-            Ok(match at.place {
-                Place::Word(word) => {
-                    rows::Address::word(word as u32, at.offset)
-                }
+        let placed = |place: Place,
+                      offset: i64|
+         -> Result<rows::Address, String> {
+            Ok(match place {
+                Place::Word(word) => rows::Address::word(word as u32, offset),
                 Place::Constant(index) => rows::Address::linear(
                     *constant_places
                         .get(index as usize)
                         .ok_or_else(|| format!("replay constant {index}"))?,
                 )
-                .offset(at.offset),
+                .offset(offset),
                 Place::Fresh(fresh) => match places.get(fresh as usize) {
                     Some(&(Some(word), _)) => {
-                        rows::Address::word(word as u32, at.offset)
+                        rows::Address::word(word as u32, offset)
                     }
                     Some(&(None, place)) => {
-                        rows::Address::linear(place).offset(at.offset)
+                        rows::Address::linear(place).offset(offset)
                     }
                     None => {
                         return Err(format!(
@@ -3193,6 +6924,53 @@ impl Planned {
                     }
                 },
             })
+        };
+        // A row-written integer an address counts: the stage reads it once
+        // the steps before have retired.
+        let address = |at: At| -> Result<rows::Address, String> {
+            let mut resolved = placed(at.place, at.offset)?;
+            if let Some(count) = at.index {
+                let integer = placed(count.place, count.offset)?;
+                // An arena allocation or a stage constant holds every
+                // address it indexes.
+                let bounds = match (at.place, resolved.base) {
+                    (Place::Fresh(fresh), rows::Base::Linear) => {
+                        match self.slots.get(fresh as usize) {
+                            Some(&Slot::Arena(bytes)) => {
+                                let start = places[fresh as usize].1 as i64;
+                                Some((start, start + bytes as i64))
+                            }
+                            _ => None,
+                        }
+                    }
+                    (Place::Constant(held), rows::Base::Linear) => {
+                        let held = held as usize;
+                        match (
+                            constant_places.get(held),
+                            self.constants.get(held),
+                        ) {
+                            (Some(&start), Some(bytes)) => Some((
+                                start as i64,
+                                start as i64 + bytes.len() as i64,
+                            )),
+                            _ => None,
+                        }
+                    }
+                    _ => None,
+                };
+                resolved.index = Some(rows::Index {
+                    word: match integer.base {
+                        rows::Base::Word(word) => Some(word),
+                        _ => None,
+                    },
+                    offset: integer.addend,
+                    bytes: count.bytes,
+                    scale: count.scale,
+                    late: true,
+                    bounds,
+                });
+            }
+            Ok(resolved)
         };
         let value = |at: At| -> Result<rows::Address, String> {
             Ok(match address(at)?.base {
@@ -3252,8 +7030,11 @@ impl Planned {
                         .iter()
                         .map(|&(word, at)| {
                             let mut resolved = address(at)?;
-                            resolved.index =
-                                indexed_rows.get(&(index, word)).copied();
+                            if let Some(&entry) =
+                                indexed_rows.get(&(index, word))
+                            {
+                                resolved.index = Some(entry);
+                            }
                             Ok((word, resolved))
                         })
                         .collect::<Result<Vec<_>, String>>()?;
@@ -3375,6 +7156,7 @@ impl Planned {
                     let base = address(At {
                         place: Place::Fresh(*fresh),
                         offset: 0,
+                        index: None,
                     })?;
                     steps.push(rows::Step::Row(form(
                         Opcode::Fill,
@@ -3382,7 +7164,59 @@ impl Planned {
                         &[(1, base)],
                     )?));
                 }
-                Event::Allocate { .. } | Event::Removed => {}
+                Event::Guard {
+                    at,
+                    low,
+                    high,
+                    except,
+                } => {
+                    steps.push(rows::Step::Guard(rows::Guard {
+                        at: placed(at.place, at.offset)?,
+                        bytes: at.bytes,
+                        low: *low,
+                        high: *high,
+                        except: except.clone(),
+                    }));
+                }
+                Event::Skip {
+                    at,
+                    low,
+                    high,
+                    except,
+                    to,
+                } => steps.push(rows::Step::Skip {
+                    guard: rows::Guard {
+                        at: placed(at.place, at.offset)?,
+                        bytes: at.bytes,
+                        low: *low,
+                        high: *high,
+                        except: except.clone(),
+                    },
+                    to: *to as u32,
+                }),
+                Event::Land { id } | Event::Repeat { id, .. } => {
+                    steps.push(rows::Step::Land(*id as u32))
+                }
+                Event::Again {
+                    at,
+                    low,
+                    high,
+                    except,
+                    to,
+                    ..
+                } => steps.push(rows::Step::Again {
+                    guard: rows::Guard {
+                        at: placed(at.place, at.offset)?,
+                        bytes: at.bytes,
+                        low: *low,
+                        high: *high,
+                        except: except.clone(),
+                    },
+                    to: *to as u32,
+                }),
+                Event::Allocate { .. }
+                | Event::Live { .. }
+                | Event::Removed => {}
             }
         }
         Ok(Scheduled {
@@ -3391,20 +7225,821 @@ impl Planned {
             end,
             indexed: indexed_rows.len(),
             narrowed,
-            normalized,
-            gated,
-            cleared,
-            biased,
-            narrowed_products,
-            outer,
         })
     }
 }
 
-/// Whether `stage` compiles to a command schedule over `pes` fused PEs: the
-/// traced plan or the matrix-body rewrites with every row a unit program
-/// takes. Answers the reason of the last plan tried otherwise.
-pub fn schedulable(stage: &Value, pes: u8) -> Result<(), String> {
+impl Planned {
+    /// Every loop pass ([`Event::Repeat`] to its [`Event::Again`]) as rows
+    /// the stage runs again. Ahead of the loop the pass word (I32, the
+    /// pass's number) takes zero and the trip word the trip integer's low
+    /// word. A relocation or a store that moves with the pass counts the
+    /// pass word by its step; an integer whose place moves with the pass is
+    /// copied at the top of the pass to a place of its own, which the
+    /// fields that read it read in its stead. Past the pass the pass word
+    /// takes one more and the trip word one step less, and the stage lands
+    /// back at the top where the trip word lies in the continuation's range
+    /// moved by one step. Answers the loops.
+    fn passes(&mut self) -> Result<usize, String> {
+        let tops = self
+            .events
+            .iter()
+            .enumerate()
+            .filter_map(|(index, event)| match event {
+                Event::Repeat { id, slopes, .. } => {
+                    Some((index, *id, slopes.clone()))
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        let mut replacements = Vec::with_capacity(2 * tops.len());
+        for (top, id, slopes) in &tops {
+            let (top, id) = (*top, *id);
+            let end = (top + 1..self.events.len())
+                .find(|&index| {
+                    matches!(&self.events[index],
+                        Event::Again { to, .. } if *to == id)
+                })
+                .ok_or("a loop pass without its end")?;
+            let Event::Again {
+                at: trip,
+                low,
+                high,
+                except,
+                step,
+                ..
+            } = self.events[end].clone()
+            else {
+                return Err(String::from("a loop pass without its end"));
+            };
+            let pass = self.arena(4);
+            let left = self.arena(4);
+            self.counted.insert(pass.place);
+            self.counted.insert(left.place);
+            let by_pass = |scale: i64| Count {
+                place: pass.place,
+                offset: pass.offset,
+                bytes: 4,
+                signed: true,
+                scale,
+            };
+            // Integers whose place moves with the pass, each copied once at
+            // the top of the pass.
+            let mut copied = Vec::<((Place, i64, u8, i64), At)>::new();
+            let mut head = Vec::<Event>::new();
+            let mut moved = |planned: &mut Self,
+                             count: Count,
+                             slope: i64|
+             -> Result<Count, String> {
+                let key = (count.place, count.offset, count.bytes, slope);
+                if let Some((_, slot)) =
+                    copied.iter().find(|(held, _)| *held == key)
+                {
+                    return Ok(Count {
+                        place: slot.place,
+                        offset: slot.offset,
+                        ..count
+                    });
+                }
+                let written =
+                    planned.touching(count.place, usize::MAX).iter().any(
+                        |(at, _, writes)| *writes && (top..=end).contains(at),
+                    ) || planned.events[top..=end].iter().any(|event| {
+                        matches!(event, Event::Store { at, .. }
+                            if at.place == count.place)
+                    });
+                if written {
+                    return Err(String::from(
+                        "a pass writes an integer whose place moves with the pass",
+                    ));
+                }
+                let slot = planned.arena(8);
+                planned.counted.insert(slot.place);
+                let code = if count.bytes == 8 { I64 } else { I32 };
+                head.push(row_event(
+                    Opcode::Convert,
+                    &[
+                        (
+                            0,
+                            record(code, &[1], &[1], ROLE_READ),
+                            At {
+                                place: count.place,
+                                offset: count.offset,
+                                index: Some(by_pass(slope)),
+                            },
+                        ),
+                        (1, record(code, &[1], &[1], ROLE_WRITE), slot),
+                    ],
+                    &[0],
+                ));
+                copied.push((key, slot));
+                Ok(Count {
+                    place: slot.place,
+                    offset: slot.offset,
+                    ..count
+                })
+            };
+            for &(offset, field, slope) in slopes {
+                let index = top + 1 + offset;
+                if slope == 0 {
+                    continue;
+                }
+                if index >= end {
+                    return Err(String::from("a moving field past its pass"));
+                }
+                match field {
+                    Slope::Relocation(word) => {
+                        let Event::Row { relocations, .. } =
+                            &mut self.events[index]
+                        else {
+                            return Err(String::from(
+                                "a moving relocation of no row",
+                            ));
+                        };
+                        let (_, at) = relocations
+                            .iter_mut()
+                            .find(|(held, _)| *held == word)
+                            .ok_or("a moving relocation of no word")?;
+                        if at.index.is_some() {
+                            return Err(String::from(
+                                "a moving relocation that counts an integer",
+                            ));
+                        }
+                        at.index = Some(by_pass(slope));
+                    }
+                    Slope::Index(word) => {
+                        let count = match &self.events[index] {
+                            Event::Row { relocations, .. } => relocations
+                                .iter()
+                                .find(|(held, _)| *held == word)
+                                .and_then(|(_, at)| at.index),
+                            _ => None,
+                        }
+                        .ok_or("a moving index of no word")?;
+                        let count = moved(self, count, slope)?;
+                        if let Event::Row { relocations, .. } =
+                            &mut self.events[index]
+                            && let Some((_, at)) = relocations
+                                .iter_mut()
+                                .find(|(held, _)| *held == word)
+                        {
+                            at.index = Some(count);
+                        }
+                    }
+                    Slope::At => match self.events[index].clone() {
+                        Event::Guard { at, .. } | Event::Live { at, .. } => {
+                            let count =
+                                moved(self, Count { scale: 0, ..at }, slope)?;
+                            if let Event::Guard { at, .. }
+                            | Event::Live { at, .. } =
+                                &mut self.events[index]
+                            {
+                                *at = count;
+                            }
+                        }
+                        Event::Store { at, .. } if at.index.is_none() => {
+                            if let Event::Store { at, .. } =
+                                &mut self.events[index]
+                            {
+                                at.index = Some(by_pass(slope));
+                            }
+                        }
+                        _ => {
+                            return Err(String::from(
+                                "a moving place of no guard, store or live iteration",
+                            ));
+                        }
+                    },
+                    Slope::Pointer => {
+                        return Err(String::from(
+                            "a stored pointer that moves with the pass",
+                        ));
+                    }
+                }
+            }
+            let narrow = i32::try_from(step)
+                .map_err(|_| String::from("a trip step past 32 bits"))?;
+            let zero = self.constant_at(0_i32.to_le_bytes().to_vec());
+            let one = self.constant_at(1_i32.to_le_bytes().to_vec());
+            let stride = self.constant_at(narrow.to_le_bytes().to_vec());
+            let word =
+                |role: u64, stride: i64| record(I32, &[1], &[stride], role);
+            let trip_word = At {
+                place: trip.place,
+                offset: trip.offset,
+                index: None,
+            };
+            let mut ahead = vec![
+                row_event(
+                    Opcode::Convert,
+                    &[
+                        (0, word(ROLE_READ, 1), zero),
+                        (1, word(ROLE_WRITE, 1), pass),
+                    ],
+                    &[0],
+                ),
+                row_event(
+                    Opcode::Convert,
+                    &[
+                        (0, word(ROLE_READ, 1), trip_word),
+                        (1, word(ROLE_WRITE, 1), left),
+                    ],
+                    &[0],
+                ),
+            ];
+            let Event::Repeat { copies, .. } = self.events[top].clone() else {
+                return Err(String::from("a loop pass without its top"));
+            };
+            ahead.push(Event::Repeat {
+                id,
+                copies,
+                slopes: Vec::new(),
+            });
+            ahead.extend(head);
+            let mut behind = vec![row_event(
+                Opcode::MapBinary,
+                &[
+                    (0, word(ROLE_READ, 1), pass),
+                    (1, word(ROLE_READ, 0), one),
+                    (2, word(ROLE_WRITE, 1), pass),
+                ],
+                &[BINARY_ADD, 0, 0],
+            )];
+            if step != 0 {
+                behind.push(row_event(
+                    Opcode::MapBinary,
+                    &[
+                        (0, word(ROLE_READ, 1), left),
+                        (1, word(ROLE_READ, 0), stride),
+                        (2, word(ROLE_WRITE, 1), left),
+                    ],
+                    &[BINARY_SUB, 0, 0],
+                ));
+            }
+            // The trip word after pass `k` is the trip integer less
+            // `step · (k + 1)`: the continuation's range moves one step.
+            let shifted = |value: i64| match value {
+                i64::MIN | i64::MAX => value,
+                _ => value.saturating_sub(step),
+            };
+            behind.push(Event::Again {
+                at: Count {
+                    place: left.place,
+                    offset: left.offset,
+                    bytes: 4,
+                    signed: true,
+                    scale: 0,
+                },
+                low: shifted(low),
+                high: shifted(high),
+                except: except.iter().map(|&value| shifted(value)).collect(),
+                step: 0,
+                to: id,
+            });
+            replacements.push((top, ahead));
+            replacements.push((end, behind));
+        }
+        let loops = tops.len();
+        self.splice(replacements);
+        Ok(loops)
+    }
+
+    /// Every loop iteration at capacity ([`Event::Live`]) runs its rows of
+    /// the extent in blocks: its allocations, guards, stores and rows of a
+    /// fixed shape first, then per block (`LIVE_BLOCK` rows twice, then
+    /// twice the rows before it) a skip past the iteration where the extent
+    /// ends before the block, the block's mask where a gather's index or a
+    /// scatter's source follows the extent, and every row of the extent
+    /// narrowed to the block. A gather's index past the extent reads row
+    /// zero of its table; a scatter's source rows past it add zeros.
+    /// Answers the iterations.
+    fn live(&mut self) -> Result<usize, String> {
+        let regions = self
+            .events
+            .iter()
+            .enumerate()
+            .filter_map(|(index, event)| match event {
+                Event::Live {
+                    at,
+                    capacity,
+                    events,
+                    fields,
+                } => Some((index, *at, *capacity, *events, fields.clone())),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        if regions.is_empty() {
+            return Ok(0);
+        }
+        let landing = self
+            .events
+            .iter()
+            .filter_map(|event| match event {
+                Event::Land { id }
+                | Event::Skip { to: id, .. }
+                | Event::Repeat { id, .. }
+                | Event::Again { to: id, .. } => Some(*id + 1),
+                _ => None,
+            })
+            .max()
+            .unwrap_or(0);
+        let mut replacements = Vec::with_capacity(regions.len());
+        for (land, (index, extent, capacity, length, fields)) in
+            (landing..).zip(&regions)
+        {
+            let region = index + 1..index + 1 + length;
+            if region.end > self.events.len() || *capacity == 0 {
+                return Err(String::from("a live iteration past the replay"));
+            }
+            let mut following =
+                std::collections::BTreeMap::<usize, Vec<usize>>::new();
+            for &(offset, word) in fields {
+                following.entry(offset).or_default().push(word);
+            }
+            // The events ahead of the blocks, and the rows of the extent with
+            // each operand's axis along it.
+            let mut fixed = Vec::new();
+            let mut rows = Vec::new();
+            for (offset, event) in
+                self.events[region.clone()].iter().enumerate()
+            {
+                match (event, following.get(&offset)) {
+                    (
+                        Event::Row {
+                            row,
+                            words,
+                            relocations,
+                            scale,
+                        },
+                        Some(own),
+                    ) => {
+                        let mut axes = std::collections::BTreeMap::new();
+                        for &word in own {
+                            let inside = word
+                                .checked_sub(1)
+                                .ok_or("a live field outside every operand")?;
+                            let part = inside % OPERAND_WORDS;
+                            if !(field::EXTENTS..field::EXTENTS + RANK)
+                                .contains(&part)
+                            {
+                                return Err(String::from(
+                                    "a live field outside every extent",
+                                ));
+                            }
+                            axes.insert(
+                                inside / OPERAND_WORDS,
+                                part - field::EXTENTS,
+                            );
+                        }
+                        rows.push((
+                            *row,
+                            words.clone(),
+                            relocations.clone(),
+                            *scale,
+                            axes,
+                        ));
+                    }
+                    (Event::Allocate { .. }, None) => fixed.push(event.clone()),
+                    (Event::Removed, None) => {}
+                    (_, None) if rows.is_empty() => fixed.push(event.clone()),
+                    _ => {
+                        return Err(format!(
+                            "event {offset} of a live iteration follows its rows of the extent"
+                        ));
+                    }
+                }
+            }
+            let mut built = fixed;
+            let iota = (0..*capacity)
+                .flat_map(|position| (position as i32).to_le_bytes())
+                .collect::<Vec<_>>();
+            let iota_at = self.constant_at(iota);
+            // The operand a block masks: a gather's index, a scatter's source.
+            let masked_slot = |row: Opcode| match row {
+                Opcode::Gather => Some(1),
+                Opcode::Scatter => Some(2),
+                _ => None,
+            };
+            let needs_mask = rows.iter().any(|(row, _, _, _, axes)| {
+                masked_slot(*row).is_some_and(|slot| axes.contains_key(&slot))
+            });
+            // A matrix row over a block-encoded factor runs the fused GEMV
+            // once per block: its blocks hold `LIVE_BLOCK` rows for
+            // `LIVE_FUSED_BLOCKS` blocks before they double, any other
+            // iteration's for two.
+            let fused = rows.iter().any(|(row, words, _, _, _)| {
+                *row == Opcode::Gemm
+                    && operand(words, 1).is_some_and(|factor| {
+                        element(factor.encoding).is_none()
+                    })
+            });
+            let even = if fused { LIVE_FUSED_BLOCKS } else { 2 };
+            let mut first = 0_u64;
+            let mut block = 0_u32;
+            while first < *capacity {
+                let widened = if block < even {
+                    LIVE_BLOCK
+                } else {
+                    LIVE_BLOCK << (block - even + 1)
+                };
+                let size = widened.min(capacity - first);
+                block += 1;
+                built.push(Event::Skip {
+                    at: *extent,
+                    low: first as i64 + 1,
+                    high: i64::MAX,
+                    except: Vec::new(),
+                    to: land,
+                });
+                // Kept where the position lies below the extent.
+                let mask = if needs_mask {
+                    let mask = self.arena(size);
+                    built.push(row_event(
+                        Opcode::MapBinary,
+                        &[
+                            (
+                                0,
+                                record(I32, &[size], &[1], ROLE_READ),
+                                At {
+                                    offset: iota_at.offset + 4 * first as i64,
+                                    ..iota_at
+                                },
+                            ),
+                            (
+                                1,
+                                record(I32, &[size], &[0], ROLE_READ),
+                                At {
+                                    place: extent.place,
+                                    offset: extent.offset,
+                                    index: None,
+                                },
+                            ),
+                            (2, record(BOOL8, &[size], &[1], ROLE_WRITE), mask),
+                        ],
+                        &[CLASS_BINARY_LT, 0, 0],
+                    ));
+                    Some(mask)
+                } else {
+                    None
+                };
+                for (row, words, relocations, scale, axes) in &rows {
+                    let mut words = words.clone();
+                    let mut relocations = relocations.clone();
+                    for (&slot, &axis) in axes {
+                        let mut held = operand(&words, slot)
+                            .ok_or("a live operand outside the row")?;
+                        let width = element(held.encoding)
+                            .ok_or("a block encoding along the extent")?;
+                        let stride = held.strides[axis];
+                        held.extents[axis] = size;
+                        put(&mut words, slot, &held);
+                        let word = (1 + slot * OPERAND_WORDS) as u32;
+                        let (_, at) = relocations
+                            .iter_mut()
+                            .find(|(held, _)| *held == word)
+                            .ok_or(
+                                "a live operand at an unrelocated address",
+                            )?;
+                        at.offset += first as i64 * stride * width;
+                    }
+                    if let (Some(mask), Some(slot)) = (mask, masked_slot(*row))
+                        && let Some(&axis) = axes.get(&slot)
+                    {
+                        let held = operand(&words, slot)
+                            .ok_or("a take without its masked operand")?;
+                        let word = (1 + slot * OPERAND_WORDS) as u32;
+                        let held_at = relocations
+                            .iter()
+                            .find(|(other, _)| *other == word)
+                            .map(|(_, at)| *at)
+                            .ok_or(
+                                "a take's operand at an unrelocated address",
+                            )?;
+                        let rank = held.rank;
+                        let extents = &held.extents[..rank];
+                        let fill = encoded(0.0, held.encoding)
+                            .ok_or("a masked operand of a block encoding")?;
+                        let fill_at = self.constant_at(fill);
+                        let mut condition = record(
+                            BOOL8,
+                            extents,
+                            &[0; RANK][..rank],
+                            ROLE_READ,
+                        );
+                        condition.strides[axis] = 1;
+                        let dense = dense_strides(extents);
+                        let width = element(held.encoding).unwrap_or(8) as u64;
+                        let chosen = self.arena(count(&held) * width);
+                        let mut read = held;
+                        read.role = ROLE_READ;
+                        built.push(row_event(
+                            Opcode::Select,
+                            &[
+                                (0, condition, mask),
+                                (1, read, held_at),
+                                (
+                                    2,
+                                    record(
+                                        held.encoding,
+                                        extents,
+                                        &[0; RANK][..rank],
+                                        ROLE_READ,
+                                    ),
+                                    fill_at,
+                                ),
+                                (
+                                    3,
+                                    record(
+                                        held.encoding,
+                                        extents,
+                                        &dense,
+                                        ROLE_WRITE,
+                                    ),
+                                    chosen,
+                                ),
+                            ],
+                            &[],
+                        ));
+                        put(
+                            &mut words,
+                            slot,
+                            &record(held.encoding, extents, &dense, ROLE_READ),
+                        );
+                        for (other, at) in &mut relocations {
+                            if *other == word {
+                                *at = chosen;
+                            }
+                        }
+                    }
+                    built.push(Event::Row {
+                        row: *row,
+                        words,
+                        relocations,
+                        scale: *scale,
+                    });
+                }
+                first += size;
+            }
+            built.push(Event::Land { id: land });
+            replacements.push((*index, built, region));
+        }
+        let iterations = replacements.len();
+        let mut spliced = Vec::with_capacity(iterations);
+        for (index, built, region) in replacements {
+            for held in &mut self.events[region] {
+                *held = Event::Removed;
+            }
+            spliced.push((index, built));
+        }
+        self.splice(spliced);
+        Ok(iterations)
+    }
+
+    /// An adding `Scatter` of a list of indices along the rows of a BF16
+    /// matrix runs as a contraction: the one-hot matrix of the list
+    /// (`MapBinary` Eq of the table's row numbers with the list's low words,
+    /// a `Select` of one and zero) times the source rows, added to the table.
+    /// A row the list names once takes its source row in one rounding, the
+    /// rounding the adding scatter leaves; a row it names several times
+    /// takes their FP32 sum. Answers the scatters rewritten.
+    fn onehot_adds(&mut self) -> usize {
+        let mut replacements = Vec::new();
+        for index in 0..self.events.len() {
+            let Some((Opcode::Scatter, words, _)) = self.row(index) else {
+                continue;
+            };
+            if attribute(words, 0) != 0
+                || attribute(words, 1) != COMBINE_ADD
+                || attribute(words, 2) != INDEXING_TAKE
+            {
+                continue;
+            }
+            let (Some(table), Some(list), Some(source)) =
+                (operand(words, 0), operand(words, 1), operand(words, 2))
+            else {
+                continue;
+            };
+            let (Some(table_at), Some(list_at), Some(source_at)) = (
+                self.address(index, 0),
+                self.address(index, 1),
+                self.address(index, 2),
+            ) else {
+                continue;
+            };
+            let length = count(&list);
+            let words_per = match list.encoding & 0xff {
+                I32 => 1,
+                I64 => 2,
+                _ => continue,
+            };
+            if table.rank != 2
+                || source.rank != 2
+                || list.rank != 1
+                || length < 2
+                || source.extents[0] != length
+                || source.extents[1] != table.extents[1]
+                || table.encoding & 0xff != BF16
+                || source.encoding & 0xff != BF16
+            {
+                continue;
+            }
+            // The contraction's depth: the list, out to whole
+            // `ONEHOT_DEPTH` runs of zero columns and zero source rows.
+            let depth = length.next_multiple_of(ONEHOT_DEPTH);
+            let (rows, width) = (table.extents[0], table.extents[1]);
+            let numbers = (0..rows)
+                .flat_map(|row| (row as i32).to_le_bytes())
+                .collect::<Vec<_>>();
+            let numbers_at = self.constant_at(numbers);
+            let one_at = self.constant_at(vec![0x80, 0x3f]);
+            let zero_at = self.constant_at(vec![0, 0]);
+            let hits = self.arena(rows * length);
+            let onehot = self.arena(rows * depth * 2);
+            let summed = self.arena(rows * width * 2);
+            let square = |code: u64, strides: [i64; 2], role: u64| {
+                record(code, &[rows, length], &strides, role)
+            };
+            let dense = [length as i64, 1];
+            let wide = [depth as i64, 1];
+            let mut read_table = table;
+            read_table.role = ROLE_READ;
+            let mut write_table = table;
+            write_table.role = ROLE_WRITE;
+            let mut built = Vec::new();
+            let (factor, factor_at) = if depth == length {
+                (source, source_at)
+            } else {
+                let padded = self.arena(depth * width * 2);
+                let full = |extent: u64, role: u64| {
+                    record(BF16, &[extent, width], &[width as i64, 1], role)
+                };
+                built.push(row_event(
+                    Opcode::Fill,
+                    &[(
+                        0,
+                        record(BF16, &[rows, depth], &wide, ROLE_WRITE),
+                        onehot,
+                    )],
+                    &[FILL_CONSTANT, 0.0_f64.to_bits(), 0],
+                ));
+                built.push(row_event(
+                    Opcode::Fill,
+                    &[(0, full(depth, ROLE_WRITE), padded)],
+                    &[FILL_CONSTANT, 0.0_f64.to_bits(), 0],
+                ));
+                built.push(row_event(
+                    Opcode::Convert,
+                    &[
+                        (0, source, source_at),
+                        (1, full(length, ROLE_WRITE), padded),
+                    ],
+                    &[0],
+                ));
+                (full(depth, ROLE_READ), padded)
+            };
+            built.push(row_event(
+                Opcode::MapBinary,
+                &[
+                    (
+                        0,
+                        record(I32, &[rows, 1], &[1, 0], ROLE_READ),
+                        numbers_at,
+                    ),
+                    (
+                        1,
+                        record(
+                            I32,
+                            &[1, length],
+                            &[0, list.strides[0] * words_per],
+                            ROLE_READ,
+                        ),
+                        list_at,
+                    ),
+                    (2, square(BOOL8, dense, ROLE_WRITE), hits),
+                ],
+                &[BINARY_EQ, 0, 0],
+            ));
+            built.push(row_event(
+                Opcode::Select,
+                &[
+                    (0, square(BOOL8, dense, ROLE_READ), hits),
+                    (1, square(BF16, [0, 0], ROLE_READ), one_at),
+                    (2, square(BF16, [0, 0], ROLE_READ), zero_at),
+                    (3, square(BF16, wide, ROLE_WRITE), onehot),
+                ],
+                &[],
+            ));
+            built.push(row_event(
+                Opcode::Gemm,
+                &[
+                    (0, record(BF16, &[rows, depth], &wide, ROLE_READ), onehot),
+                    (1, factor, factor_at),
+                    (
+                        2,
+                        record(
+                            BF16,
+                            &[rows, width],
+                            &[width as i64, 1],
+                            ROLE_WRITE,
+                        ),
+                        summed,
+                    ),
+                ],
+                &[],
+            ));
+            built.push(row_event(
+                Opcode::MapBinary,
+                &[
+                    (0, read_table, table_at),
+                    (
+                        1,
+                        record(
+                            BF16,
+                            &[rows, width],
+                            &[width as i64, 1],
+                            ROLE_READ,
+                        ),
+                        summed,
+                    ),
+                    (2, write_table, table_at),
+                ],
+                &[BINARY_ADD, 0, 0],
+            ));
+            replacements.push((index, built));
+        }
+        let rewritten = replacements.len();
+        self.splice(replacements);
+        rewritten
+    }
+
+    /// Each place's first and last event: the bytes it holds stay its own
+    /// from the one to the other.
+    fn uses(&self) -> std::collections::BTreeMap<Place, (usize, usize)> {
+        let mut uses =
+            std::collections::BTreeMap::<Place, (usize, usize)>::new();
+        let mut touch = |place: Place, index: usize| {
+            let held = uses.entry(place).or_insert((index, index));
+            held.0 = held.0.min(index);
+            held.1 = held.1.max(index);
+        };
+        for (index, event) in self.events.iter().enumerate() {
+            match event {
+                Event::Row { relocations, .. } => {
+                    for (_, at) in relocations {
+                        touch(at.place, index);
+                        if let Some(count) = at.index {
+                            touch(count.place, index);
+                        }
+                    }
+                }
+                Event::Store { at, pointer, .. } => {
+                    touch(at.place, index);
+                    if let Some(pointer) = pointer {
+                        touch(pointer.place, index);
+                    }
+                }
+                Event::Allocate {
+                    fresh,
+                    zeroed: true,
+                } => touch(Place::Fresh(*fresh), index),
+                Event::Guard { at, .. }
+                | Event::Skip { at, .. }
+                | Event::Live { at, .. }
+                | Event::Again { at, .. } => touch(at.place, index),
+                Event::Allocate { .. }
+                | Event::Land { .. }
+                | Event::Repeat { .. }
+                | Event::Removed => {}
+            }
+        }
+        // A place a loop pass touches holds its bytes over the whole loop:
+        // a later pass reads what an earlier one left.
+        for (top, event) in self.events.iter().enumerate() {
+            let Event::Repeat { id, .. } = event else {
+                continue;
+            };
+            let Some(end) = self.events.iter().skip(top).position(
+                |held| matches!(held, Event::Again { to, .. } if to == id),
+            ) else {
+                continue;
+            };
+            let end = top + end;
+            for (first, last) in uses.values_mut() {
+                if *first <= end && *last >= top {
+                    *first = (*first).min(top);
+                    *last = (*last).max(end);
+                }
+            }
+        }
+        uses
+    }
+}
+
+/// Whether `stage` compiles to a command schedule over `pes` fused PEs: one
+/// of [`plans`] with every row a unit program takes. Answers the reason of
+/// the last plan tried otherwise.
+#[cfg(all(feature = "linux", target_os = "linux"))]
+pub(crate) fn schedulable(stage: &Value, pes: u8) -> Result<(), String> {
     if stage.get("replay").is_none() {
         return Err(String::from(
             stage
@@ -3414,8 +8049,7 @@ pub fn schedulable(stage: &Value, pes: u8) -> Result<(), String> {
         ));
     }
     let mut reason = String::new();
-    for matrix in [false, true] {
-        let mut planned = plan_rows(stage, true, matrix)?;
+    for (_, mut planned) in plans(stage, true)? {
         match planned
             .schedule(0)
             .map_err(|error| (usize::MAX, error))
@@ -3438,6 +8072,7 @@ pub fn schedulable(stage: &Value, pes: u8) -> Result<(), String> {
                 words: 0,
                 offset: scheduled.end,
                 profile: None,
+                by_kind: false,
             }) {
                 Ok(text) if text.text.len() <= rows::TEXT_BYTES => {
                     return Ok(());
@@ -3457,4 +8092,1416 @@ pub fn schedulable(stage: &Value, pes: u8) -> Result<(), String> {
         }
     }
     Err(reason)
+}
+
+// ---------------------------------------------------------------------------
+// Class stages: one replay at the class's capacity for every value of its
+// runtime word.
+
+/// A class stage: its runtime word lies in `low..=high`, the argument word
+/// `reader` holds the address of the runtime port the word reaches the stage
+/// through, and `laws` names every replay field that follows the word
+/// (`trace::replay_laws`). The stage's replay is the call at `high`, the
+/// class's capacity.
+struct Class {
+    reader: u64,
+    low: u64,
+    high: u64,
+    laws: ReplayLaws,
+}
+
+impl Class {
+    fn read(value: &Value) -> Result<Self, String> {
+        let number = |name: &str| {
+            value
+                .get(name)
+                .and_then(Value::as_u64)
+                .ok_or_else(|| format!("class replay {name}"))
+        };
+        let class = Self {
+            reader: number("reader")?,
+            low: number("low")?,
+            high: number("high")?,
+            laws: ReplayLaws::read(
+                value.get("laws").ok_or("class replay laws")?,
+            )?,
+        };
+        if class.low > class.high || class.high - class.low >= CLASS_VALUES {
+            return Err(format!(
+                "the class {}..={} spans more values than the pass walks ({CLASS_VALUES})",
+                class.low, class.high
+            ));
+        }
+        Ok(class)
+    }
+
+    /// The law of descriptor word `word` of event `event`, if one.
+    fn word(&self, event: usize, word: usize) -> Option<&ExtentLaw> {
+        self.laws
+            .words
+            .iter()
+            .find(|(held, index, _)| *held == event && *index == word)
+            .map(|(_, _, law)| law)
+    }
+
+    /// The law of the offset of relocated descriptor word `word` of event
+    /// `event`, if one.
+    fn offset(&self, event: usize, word: u32) -> Option<&ExtentLaw> {
+        self.laws
+            .offsets
+            .iter()
+            .find(|(held, index, _)| *held == event && *index == word)
+            .map(|(_, _, law)| law)
+    }
+}
+
+/// One field of the class replay: one value, or a law of the word.
+#[derive(Clone, Debug)]
+enum Term {
+    Fixed(i64),
+    Law(ExtentLaw),
+}
+
+impl Term {
+    fn of(law: Option<&ExtentLaw>, fixed: i64) -> Self {
+        law.map_or(Self::Fixed(fixed), |law| Self::Law(law.clone()))
+    }
+
+    fn at(&self, value: u64) -> Option<i64> {
+        match self {
+            Self::Fixed(fixed) => Some(*fixed),
+            Self::Law(law) => law.at(value),
+        }
+    }
+
+    fn varies(&self) -> bool {
+        matches!(self, Self::Law(_))
+    }
+}
+
+/// One operand of a class row: its place, its record at the capacity and
+/// the terms of its extents, strides and offset, and the one axis whose
+/// extent follows the word.
+#[derive(Clone, Debug)]
+struct Viewed {
+    slot: usize,
+    at: At,
+    held: Operand,
+    extents: Vec<Term>,
+    strides: Vec<Term>,
+    offset: Term,
+    axis: Option<usize>,
+}
+
+impl Viewed {
+    fn writes(&self) -> bool {
+        self.held.role != ROLE_READ
+    }
+
+    fn reads(&self) -> bool {
+        self.held.role != ROLE_WRITE
+    }
+
+    /// The bytes of one element.
+    fn element(&self) -> Option<i64> {
+        element(self.held.encoding)
+    }
+
+    /// The extent of `axis` at the capacity.
+    fn capacity(&self, axis: usize) -> i64 {
+        self.held.extents[axis] as i64
+    }
+}
+
+/// `length` positions of a buffer's runtime axis from capacity position
+/// `capacity` on hold the call's positions from `call` on.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+struct Run {
+    capacity: i64,
+    call: i64,
+    length: i64,
+}
+
+/// The runs sorted by capacity position, adjacent runs of one shift joined.
+fn runs_normal(mut runs: Vec<Run>) -> Vec<Run> {
+    runs.retain(|run| run.length > 0);
+    runs.sort_by_key(|run| run.capacity);
+    let mut joined: Vec<Run> = Vec::with_capacity(runs.len());
+    for run in runs {
+        if let Some(last) = joined.last_mut()
+            && last.capacity + last.length == run.capacity
+            && last.call + last.length == run.call
+        {
+            last.length += run.length;
+            continue;
+        }
+        joined.push(run);
+    }
+    joined
+}
+
+/// The runs moved by `capacity` and `call` positions.
+fn runs_shift(runs: &[Run], capacity: i64, call: i64) -> Vec<Run> {
+    runs.iter()
+        .map(|run| Run {
+            capacity: run.capacity + capacity,
+            call: run.call + call,
+            length: run.length,
+        })
+        .collect()
+}
+
+/// The positions of `runs` inside capacity positions `capacity` and call
+/// positions `call`.
+fn runs_clip(runs: &[Run], capacity: (i64, i64), call: (i64, i64)) -> Vec<Run> {
+    let mut clipped = Vec::with_capacity(runs.len());
+    for run in runs {
+        let low = (capacity.0 - run.capacity).max(call.0 - run.call).max(0);
+        let high = (capacity.1 - run.capacity)
+            .min(call.1 - run.call)
+            .min(run.length);
+        if low < high {
+            clipped.push(Run {
+                capacity: run.capacity + low,
+                call: run.call + low,
+                length: high - low,
+            });
+        }
+    }
+    runs_normal(clipped)
+}
+
+/// The capacity positions both `left` and `right` hold with one call
+/// position.
+fn runs_meet(left: &[Run], right: &[Run]) -> Vec<Run> {
+    let mut met = Vec::new();
+    for a in left {
+        for b in right {
+            if a.capacity - a.call != b.capacity - b.call {
+                continue;
+            }
+            let low = a.capacity.max(b.capacity);
+            let high = (a.capacity + a.length).min(b.capacity + b.length);
+            if low < high {
+                met.push(Run {
+                    capacity: low,
+                    call: a.call + (low - a.capacity),
+                    length: high - low,
+                });
+            }
+        }
+    }
+    runs_normal(met)
+}
+
+/// `runs` without capacity positions `low..high`.
+fn runs_cut(runs: &[Run], low: i64, high: i64) -> Vec<Run> {
+    let mut kept = Vec::with_capacity(runs.len() + 1);
+    for run in runs {
+        let end = run.capacity + run.length;
+        if end <= low || run.capacity >= high {
+            kept.push(*run);
+            continue;
+        }
+        if run.capacity < low {
+            kept.push(Run {
+                length: low - run.capacity,
+                ..*run
+            });
+        }
+        if end > high {
+            kept.push(Run {
+                capacity: high,
+                call: run.call + (high - run.capacity),
+                length: end - high,
+            });
+        }
+    }
+    kept
+}
+
+/// Whether the call positions of `runs` cover `0..count` once each.
+fn runs_onto(runs: &[Run], count: i64) -> bool {
+    let mut calls = runs
+        .iter()
+        .map(|run| (run.call, run.length))
+        .collect::<Vec<_>>();
+    calls.sort_unstable();
+    let mut next = 0;
+    for (call, length) in calls {
+        if call != next {
+            return false;
+        }
+        next += length;
+    }
+    next == count
+}
+
+/// The runtime axis of one allocation, from the first row that writes it
+/// along an axis whose extent follows the word: the bytes one position
+/// steps, the positions it holds and the byte offset of position 0, as
+/// terms of the word.
+#[derive(Clone, Debug)]
+struct Geometry {
+    writer: Viewed,
+    bytes: Term,
+}
+
+impl Geometry {
+    /// The stride, the positions and the origin at `value`.
+    fn at(&self, value: u64) -> Option<(i64, i64, i64)> {
+        let view = &self.writer;
+        let axis = view.axis?;
+        let element = view.element()?;
+        let stride = view.strides[axis].at(value)?;
+        if stride <= 0 {
+            return None;
+        }
+        let mut positions = None::<i64>;
+        for other in 0..view.held.rank {
+            if other == axis || view.extents[other].at(value)? <= 1 {
+                continue;
+            }
+            let outer = view.strides[other].at(value)?.abs();
+            if outer > stride {
+                positions =
+                    Some(positions.map_or(outer / stride, |held| {
+                        held.min(outer / stride)
+                    }));
+            }
+        }
+        let positions = match positions {
+            Some(positions) => positions,
+            None => self.bytes.at(value)? / (stride * element),
+        };
+        (positions > 0).then_some((
+            stride * element,
+            positions,
+            view.offset.at(value)?,
+        ))
+    }
+}
+
+/// One reduction a mask readies: its row, its operand and the value the
+/// row's fold leaves unchanged.
+#[derive(Clone, Debug)]
+struct Site {
+    event: usize,
+    viewed: Viewed,
+    identity: f64,
+}
+
+/// Per capacity position, the first value of the word (the last, where
+/// `last`) whose ranges in `ranges` (one list per value from `low` on) hold
+/// it: `u64::MAX` for a position no value holds where `last` is false, 0
+/// where it is true. Each position takes its value once.
+fn first_values(
+    ranges: &[Vec<(i64, i64)>],
+    positions: i64,
+    low: u64,
+    last: bool,
+) -> Vec<u64> {
+    let count = positions.max(0) as usize;
+    let mut values = vec![if last { 0 } else { u64::MAX }; count];
+    // The next position at or past each that holds no value yet.
+    let mut next = (0..=count).collect::<Vec<_>>();
+    fn find(next: &mut [usize], mut at: usize) -> usize {
+        let mut root = at;
+        while next[root] != root {
+            root = next[root];
+        }
+        while next[at] != root {
+            let step = next[at];
+            next[at] = root;
+            at = step;
+        }
+        root
+    }
+    let order: Box<dyn Iterator<Item = usize>> = if last {
+        Box::new((0..ranges.len()).rev())
+    } else {
+        Box::new(0..ranges.len())
+    };
+    for offset in order {
+        let value = low + offset as u64;
+        for &(start, end) in &ranges[offset] {
+            let end = end.min(positions).max(0) as usize;
+            let mut at = find(&mut next, start.max(0) as usize);
+            while at < end {
+                values[at] = value;
+                next[at] = at + 1;
+                at = find(&mut next, at + 1);
+            }
+        }
+    }
+    values
+}
+
+/// The identity of `Reduce` fold `fold`; nothing for a fold that counts its
+/// elements.
+fn fold_identity(fold: u64) -> Option<f64> {
+    Some(match fold {
+        CLASS_FOLD_SUM | CLASS_FOLD_SUM_SQUARES | CLASS_FOLD_ANY => 0.0,
+        CLASS_FOLD_MAX | CLASS_FOLD_ARG_MAX | CLASS_FOLD_LOG_SUM_EXP => {
+            f64::NEG_INFINITY
+        }
+        CLASS_FOLD_MIN | CLASS_FOLD_ARG_MIN => f64::INFINITY,
+        CLASS_FOLD_PROD | CLASS_FOLD_ALL => 1.0,
+        _ => return None,
+    })
+}
+
+/// The bytes of `value` in encoding `code`, infinities as the encoding's
+/// infinities or its extreme integers.
+fn identity_bytes(value: f64, code: u64) -> Option<Vec<u8>> {
+    Some(match code & 0xff {
+        F32 => (value as f32).to_le_bytes().to_vec(),
+        F64 => value.to_le_bytes().to_vec(),
+        BF16 => (((value as f32).to_bits() >> 16) as u16)
+            .to_le_bytes()
+            .to_vec(),
+        F16 => {
+            let bits: u16 = if value == f64::INFINITY {
+                0x7c00
+            } else if value == f64::NEG_INFINITY {
+                0xfc00
+            } else if value == 1.0 {
+                0x3c00
+            } else if value == 0.0 {
+                0
+            } else {
+                return None;
+            };
+            bits.to_le_bytes().to_vec()
+        }
+        I32 => (if value == f64::INFINITY {
+            i32::MAX
+        } else if value == f64::NEG_INFINITY {
+            i32::MIN
+        } else {
+            value as i32
+        })
+        .to_le_bytes()
+        .to_vec(),
+        I64 => (if value == f64::INFINITY {
+            i64::MAX
+        } else if value == f64::NEG_INFINITY {
+            i64::MIN
+        } else {
+            value as i64
+        })
+        .to_le_bytes()
+        .to_vec(),
+        BOOL8 => vec![u8::from(value != 0.0)],
+        _ => return None,
+    })
+}
+
+impl Planned {
+    /// The operands of row `event` as the class reads them.
+    fn viewed(
+        &self,
+        class: &Class,
+        event: usize,
+    ) -> Result<Vec<Viewed>, String> {
+        let Some((row, words, _)) = self.row(event) else {
+            return Ok(Vec::new());
+        };
+        let (operands, attributes) = head(words);
+        for index in (1 + operands * OPERAND_WORDS)
+            ..(1 + operands * OPERAND_WORDS + attributes)
+        {
+            if class.word(event, index).is_some() {
+                return Err(format!(
+                    "attribute word {index} of row {event} ({row:?}) follows the runtime word"
+                ));
+            }
+        }
+        if class.word(event, 0).is_some() {
+            return Err(format!(
+                "the head of row {event} follows the runtime word"
+            ));
+        }
+        let mut viewed = Vec::new();
+        for slot in 0..operands {
+            let Some(held) = operand(words, slot) else {
+                continue;
+            };
+            let base = 1 + slot * OPERAND_WORDS;
+            for field in [field::ENCODING, field::RANK, field::ROLE] {
+                if class.word(event, base + field).is_some() {
+                    return Err(format!(
+                        "the encoding, rank or role of operand {slot} of row {event} \
+                         follows the runtime word"
+                    ));
+                }
+            }
+            let Some(at) = self.address(event, slot) else {
+                if (0..held.rank).any(|axis| {
+                    class.word(event, base + field::EXTENTS + axis).is_some()
+                }) {
+                    return Err(format!(
+                        "operand {slot} of row {event} lies at a fixed address and \
+                         follows the runtime word"
+                    ));
+                }
+                continue;
+            };
+            let extents = (0..held.rank)
+                .map(|axis| {
+                    Term::of(
+                        class.word(event, base + field::EXTENTS + axis),
+                        held.extents[axis] as i64,
+                    )
+                })
+                .collect::<Vec<_>>();
+            // An axis of one element at every value of the word steps
+            // nowhere: its stride, such as a decode step's one query row
+            // over a key extent that follows the word, names no byte.
+            let strides = (0..held.rank)
+                .map(|axis| {
+                    let single =
+                        held.extents[axis] == 1 && !extents[axis].varies();
+                    Term::of(
+                        class
+                            .word(event, base + field::STRIDES + axis)
+                            .filter(|_| !single),
+                        held.strides[axis],
+                    )
+                })
+                .collect::<Vec<_>>();
+            let offset = Term::of(class.offset(event, base as u32), at.offset);
+            let varying = (0..held.rank)
+                .filter(|&axis| extents[axis].varies())
+                .collect::<Vec<_>>();
+            if varying.len() > 1 {
+                return Err(format!(
+                    "operand {slot} of row {event} ({row:?}) follows the runtime word \
+                     along {} axes",
+                    varying.len()
+                ));
+            }
+            let axis = varying.first().copied();
+            match at.place {
+                Place::Word(_) => {
+                    if strides.iter().any(Term::varies) || offset.varies() {
+                        return Err(format!(
+                            "operand {slot} of row {event} ({row:?}) reads an argument \
+                             buffer whose layout follows the runtime word"
+                        ));
+                    }
+                    if axis.is_some() && held.role != ROLE_READ {
+                        return Err(format!(
+                            "row {event} ({row:?}) writes an argument buffer along an \
+                             axis that follows the runtime word"
+                        ));
+                    }
+                }
+                Place::Constant(_) if axis.is_some() => {
+                    return Err(format!(
+                        "operand {slot} of row {event} reads a constant along an axis \
+                         that follows the runtime word"
+                    ));
+                }
+                _ => {}
+            }
+            if at.index.is_some() && axis.is_some() {
+                return Err(format!(
+                    "operand {slot} of row {event} counts a row-written integer and \
+                     follows the runtime word"
+                ));
+            }
+            viewed.push(Viewed {
+                slot,
+                at,
+                held,
+                extents,
+                strides,
+                offset,
+                axis,
+            });
+        }
+        Ok(viewed)
+    }
+
+    /// A `Fill` row whose start follows the runtime word as the word itself
+    /// becomes a copy of the runtime port: one integer element, the value
+    /// the stage reads at run time.
+    fn runtime_starts(&mut self, class: &Class) -> Result<(), String> {
+        for (event, index, law) in &class.laws.floats {
+            let Some((row, words, _)) = self.row(*event) else {
+                return Err(format!(
+                    "event {event} carries a value law and no row"
+                ));
+            };
+            let (operands, _) = head(words);
+            let start = 1 + operands * OPERAND_WORDS + 1;
+            let out = operand(words, 0);
+            let identity = law.period == 1
+                && law.table == [0]
+                && law.linear == 1
+                && law.square == 0
+                && law.denominator == 1;
+            let (Some(out), Some(out_at), true, true, true) = (
+                out,
+                self.address(*event, 0),
+                *row == Opcode::Fill,
+                *index == start && identity,
+                out.is_some_and(|out| {
+                    count(&out) == 1 && out.encoding & 0xff == I64
+                }),
+            ) else {
+                return Err(format!(
+                    "word {index} of row {event} ({row:?}) holds a value that follows the \
+                     runtime word as {}",
+                    law.describe()
+                ));
+            };
+            let source = At {
+                place: Place::Word(class.reader),
+                offset: 0,
+                index: None,
+            };
+            let mut written = out;
+            written.role = ROLE_WRITE;
+            self.events[*event] = row_event(
+                Opcode::Convert,
+                &[
+                    (
+                        0,
+                        record(
+                            I64,
+                            &out.extents[..out.rank],
+                            &out.strides[..out.rank],
+                            ROLE_READ,
+                        ),
+                        source,
+                    ),
+                    (1, written, out_at),
+                ],
+                &[0],
+            );
+        }
+        Ok(())
+    }
+
+    /// Readies every reduction of a class stage over an axis that follows
+    /// the runtime word: the capacity replay computes every position of the
+    /// class's widest call, and a reduction folds the positions the call
+    /// holds alone. For every value of the class the pass follows which
+    /// capacity positions hold which of the call's positions (copies,
+    /// concatenations and elementwise rows keep them, products keep their
+    /// outer axes), and before each reduction it writes the fold's identity
+    /// into the positions the call leaves out, by a mask the stage computes
+    /// from the runtime word at entry: per position, the values of the word
+    /// that keep it. Answers the reductions it readied.
+    fn pad(&mut self, class: &Class) -> Result<usize, String> {
+        self.runtime_starts(class)?;
+        // A live iteration holds its extent's own blocks and masks
+        // (`Planned::live`): the class pass leaves its events, which read
+        // the rows the call holds through indices the call's data names.
+        let mut inside = vec![false; self.events.len()];
+        for (index, event) in self.events.iter().enumerate() {
+            if let Event::Live { events, .. } = event {
+                for held in inside.iter_mut().skip(index + 1).take(*events) {
+                    *held = true;
+                }
+            }
+        }
+        let mut rows = Vec::new();
+        for (event, &held) in inside.iter().enumerate() {
+            if held {
+                continue;
+            }
+            let viewed = self.viewed(class, event)?;
+            if !viewed.is_empty() {
+                rows.push((event, viewed));
+            }
+        }
+        // The runtime axis of every allocation a row writes along an axis
+        // that follows the word, from its first such writer.
+        let mut geometry = std::collections::BTreeMap::<u64, Geometry>::new();
+        for (_, viewed) in &rows {
+            for held in viewed {
+                if let (Place::Fresh(fresh), Some(_), true) =
+                    (held.at.place, held.axis, held.writes())
+                {
+                    let bytes = Term::of(
+                        class
+                            .laws
+                            .fresh
+                            .iter()
+                            .find(|(allocation, _)| *allocation as u64 == fresh)
+                            .map(|(_, law)| law),
+                        self.bytes.get(fresh as usize).copied().unwrap_or(0)
+                            as i64,
+                    );
+                    geometry.entry(fresh).or_insert(Geometry {
+                        writer: held.clone(),
+                        bytes,
+                    });
+                }
+            }
+        }
+        // Allocations every writer of which copies argument buffers: their
+        // positions past the call hold the argument buffers' finite bytes.
+        let copies = rows
+            .iter()
+            .map(|(event, viewed)| {
+                (
+                    viewed
+                        .iter()
+                        .filter(|held| held.writes())
+                        .filter_map(|held| match held.at.place {
+                            Place::Fresh(fresh) => Some(fresh),
+                            _ => None,
+                        })
+                        .collect::<Vec<_>>(),
+                    self.row(*event)
+                        .is_some_and(|(row, _, _)| *row == Opcode::Convert)
+                        && viewed.iter().filter(|held| held.reads()).all(
+                            |held| {
+                                matches!(
+                                    held.at.place,
+                                    Place::Word(_) | Place::Constant(_)
+                                )
+                            },
+                        ),
+                )
+            })
+            .collect::<Vec<_>>();
+        let copied = |fresh: u64| {
+            copies
+                .iter()
+                .all(|(written, copy)| !written.contains(&fresh) || *copy)
+        };
+        let relevant = rows
+            .into_iter()
+            .filter(|(_, viewed)| {
+                viewed.iter().any(|held| {
+                    held.axis.is_some()
+                        || matches!(held.at.place, Place::Fresh(fresh) if geometry.contains_key(&fresh))
+                })
+            })
+            .collect::<Vec<_>>();
+        if relevant.is_empty() {
+            return Ok(0);
+        }
+        // Per reduction, per value of the word, the capacity positions the
+        // call holds.
+        let mut sites = std::collections::BTreeMap::<
+            (usize, usize),
+            (Site, Vec<Vec<(i64, i64)>>),
+        >::new();
+        for value in class.low..=class.high {
+            let mut state = std::collections::BTreeMap::<u64, Vec<Run>>::new();
+            for (event, viewed) in &relevant {
+                let (row, words, _) = self.row(*event).ok_or("a class row")?;
+                let fail = |why: &str| {
+                    format!(
+                        "row {event} ({row:?}) at word value {value}: {why}"
+                    )
+                };
+                // The position of a view's first element along its buffer's
+                // runtime axis, at the capacity and in the call.
+                let origin =
+                    |held: &Viewed,
+                     fresh: u64|
+                     -> Result<(i64, i64, i64), String> {
+                        let geometry = geometry.get(&fresh).ok_or_else(|| fail("a buffer read before any row writes it along the word"))?;
+                        let (stride, positions, start) = geometry
+                            .at(class.high)
+                            .ok_or_else(|| fail("the capacity geometry"))?;
+                        let (call_stride, call_positions, call_start) =
+                            geometry
+                                .at(value)
+                                .ok_or_else(|| fail("the call's geometry"))?;
+                        let capacity = (held
+                            .offset
+                            .at(class.high)
+                            .ok_or_else(|| fail("an offset"))?
+                            - start)
+                            .div_euclid(stride)
+                            .rem_euclid(positions);
+                        let call = (held
+                            .offset
+                            .at(value)
+                            .ok_or_else(|| fail("an offset"))?
+                            - call_start)
+                            .div_euclid(call_stride)
+                            .rem_euclid(call_positions);
+                        Ok((capacity, call, stride))
+                    };
+                // The runs of a view along its runtime axis, in the view's
+                // own positions.
+                let runs_of = |held: &Viewed| -> Result<Vec<Run>, String> {
+                    let axis = held
+                        .axis
+                        .ok_or_else(|| fail("a view without a runtime axis"))?;
+                    let extent = held.extents[axis]
+                        .at(value)
+                        .ok_or_else(|| fail("an extent"))?;
+                    let capacity = held.capacity(axis);
+                    match held.at.place {
+                        Place::Word(_) => Ok(runs_clip(
+                            &[Run {
+                                capacity: 0,
+                                call: 0,
+                                length: extent,
+                            }],
+                            (0, capacity),
+                            (0, extent),
+                        )),
+                        Place::Fresh(fresh) => {
+                            let element = held
+                                .element()
+                                .ok_or_else(|| fail("a block encoding"))?;
+                            let (start, call, stride) = origin(held, fresh)?;
+                            let lines = geometry
+                                .get(&fresh)
+                                .and_then(|geometry| geometry.at(class.high))
+                                .map_or(0, |(_, positions, _)| positions);
+                            if start + capacity > lines {
+                                return Err(fail(
+                                    "a view spans several lines of its buffer's runtime axis",
+                                ));
+                            }
+                            let step = held.strides[axis]
+                                .at(class.high)
+                                .ok_or_else(|| fail("a stride"))?
+                                * element;
+                            if step != stride {
+                                return Err(fail(
+                                    "a view steps its buffer's runtime axis by another stride",
+                                ));
+                            }
+                            let runs =
+                                state.get(&fresh).cloned().unwrap_or_default();
+                            Ok(runs_clip(
+                                &runs_shift(&runs, -start, -call),
+                                (0, capacity),
+                                (0, extent),
+                            ))
+                        }
+                        _ => Err(fail("a constant along the word")),
+                    }
+                };
+                // A view without a runtime axis over a buffer with one: the
+                // positions it covers, and that the call holds them.
+                let covered = |held: &Viewed| -> Result<
+                    Option<(u64, i64, i64, i64)>,
+                    String,
+                > {
+                    let Place::Fresh(fresh) = held.at.place else {
+                        return Ok(None);
+                    };
+                    let Some(geometry) = geometry.get(&fresh) else {
+                        return Ok(None);
+                    };
+                    let (stride, _, _) = geometry
+                        .at(class.high)
+                        .ok_or_else(|| fail("the capacity geometry"))?;
+                    let element = held
+                        .element()
+                        .ok_or_else(|| fail("a block encoding"))?;
+                    let count = (0..held.held.rank)
+                        .find(|&axis| {
+                            held.held.strides[axis] * element == stride
+                                && held.held.extents[axis] > 1
+                        })
+                        .map_or(1, |axis| held.held.extents[axis] as i64);
+                    let (start, call, _) = origin(held, fresh)?;
+                    Ok(Some((fresh, start, call, count)))
+                };
+                for held in viewed
+                    .iter()
+                    .filter(|held| held.reads() && held.axis.is_none())
+                {
+                    if let Some((fresh, start, call, count)) = covered(held)? {
+                        let runs =
+                            state.get(&fresh).cloned().unwrap_or_default();
+                        let met = runs_clip(
+                            &runs,
+                            (start, start + count),
+                            (call, call + count),
+                        );
+                        if met
+                            != [Run {
+                                capacity: start,
+                                call,
+                                length: count,
+                            }]
+                        {
+                            return Err(fail(
+                                "it reads positions the call leaves out",
+                            ));
+                        }
+                    }
+                }
+                let slot = |index: usize| {
+                    viewed.iter().find(|held| held.slot == index)
+                };
+                let mut written = Vec::<(usize, Vec<Run>)>::new();
+                let mut site = |held: &Viewed,
+                                identity: f64,
+                                runs: &[Run]|
+                 -> Result<(), String> {
+                    let axis = held.axis.ok_or_else(|| {
+                        fail("a reduction without a runtime axis")
+                    })?;
+                    let extent = held.extents[axis]
+                        .at(value)
+                        .ok_or_else(|| fail("an extent"))?;
+                    if !runs_onto(runs, extent) {
+                        return Err(fail(
+                            "the positions it folds hold the call's positions other than once each",
+                        ));
+                    }
+                    if matches!(held.at.place, Place::Word(_)) {
+                        return Err(fail(
+                            "it folds an argument buffer along the word",
+                        ));
+                    }
+                    let entry =
+                        sites.entry((*event, held.slot)).or_insert_with(|| {
+                            (
+                                Site {
+                                    event: *event,
+                                    viewed: held.clone(),
+                                    identity,
+                                },
+                                Vec::new(),
+                            )
+                        });
+                    entry.1.push(
+                        runs.iter()
+                            .map(|run| {
+                                (run.capacity, run.capacity + run.length)
+                            })
+                            .collect(),
+                    );
+                    Ok(())
+                };
+                match row {
+                    Opcode::MapUnary
+                    | Opcode::MapBinary
+                    | Opcode::MapTernary
+                    | Opcode::Select
+                    | Opcode::Gated
+                    | Opcode::Convert
+                    | Opcode::Fill => {
+                        if viewed
+                            .iter()
+                            .any(|held| held.reads() && held.axis.is_some())
+                            && !viewed.iter().any(|held| {
+                                held.writes() && held.axis.is_some()
+                            })
+                        {
+                            return Err(fail(
+                                "it folds an axis that follows the word into a fixed result",
+                            ));
+                        }
+                        for out in viewed.iter().filter(|held| held.writes()) {
+                            let Some(axis) = out.axis else { continue };
+                            let mut runs = None::<Vec<Run>>;
+                            for input in viewed.iter().filter(|held| {
+                                held.reads() && held.slot != out.slot
+                            }) {
+                                match input.axis {
+                                    Some(held) if held == axis => {
+                                        let own = runs_of(input)?;
+                                        runs = Some(match runs {
+                                            Some(runs) => {
+                                                runs_meet(&runs, &own)
+                                            }
+                                            None => own,
+                                        });
+                                    }
+                                    Some(_) => {
+                                        return Err(fail(
+                                            "its operands follow the word along different axes",
+                                        ));
+                                    }
+                                    None if input.held.rank > axis
+                                        && input.held.extents[axis] > 1
+                                        && input.held.strides[axis] != 0 =>
+                                    {
+                                        return Err(fail(
+                                            "an operand walks the runtime axis at a fixed extent",
+                                        ));
+                                    }
+                                    None => {}
+                                }
+                            }
+                            let extent = out.extents[axis]
+                                .at(value)
+                                .ok_or_else(|| fail("an extent"))?;
+                            let runs = runs.unwrap_or_else(|| {
+                                vec![Run {
+                                    capacity: 0,
+                                    call: 0,
+                                    length: extent,
+                                }]
+                            });
+                            written.push((
+                                out.slot,
+                                runs_clip(
+                                    &runs,
+                                    (0, out.capacity(axis)),
+                                    (0, extent),
+                                ),
+                            ));
+                        }
+                    }
+                    Opcode::Reduce => {
+                        let (Some(x), Some(y)) = (slot(0), slot(1)) else {
+                            return Err(fail(
+                                "a reduction without its operands",
+                            ));
+                        };
+                        if let Some(axis) = x.axis {
+                            let runs = runs_of(x)?;
+                            if attribute(words, 1) >> axis & 1 == 1 {
+                                let identity = fold_identity(attribute(words, 0))
+                                    .ok_or_else(|| fail("its fold counts the positions it folds"))?;
+                                site(x, identity, &runs)?;
+                                if y.axis.is_some() {
+                                    return Err(fail(
+                                        "its result follows the word along a folded axis",
+                                    ));
+                                }
+                            } else if y.axis == Some(axis) {
+                                written.push((y.slot, runs));
+                            } else {
+                                return Err(fail(
+                                    "its result leaves the runtime axis",
+                                ));
+                            }
+                        }
+                    }
+                    Opcode::Softmax | Opcode::TopK => {
+                        let Some(x) = slot(0) else {
+                            return Err(fail("a row without its input"));
+                        };
+                        if let Some(axis) = x.axis {
+                            let runs = runs_of(x)?;
+                            let innermost = axis + 1 == x.held.rank;
+                            if innermost {
+                                let identity = if *row == Opcode::TopK
+                                    && attribute(words, 1) == 0
+                                {
+                                    f64::INFINITY
+                                } else {
+                                    f64::NEG_INFINITY
+                                };
+                                site(x, identity, &runs)?;
+                            }
+                            for out in
+                                viewed.iter().filter(|held| held.writes())
+                            {
+                                match out.axis {
+                                    Some(held) if held == axis => {
+                                        written.push((out.slot, runs.clone()))
+                                    }
+                                    None if innermost => {}
+                                    _ => {
+                                        return Err(fail(
+                                            "its results leave the runtime axis",
+                                        ));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Opcode::Scan => {
+                        let (Some(x), Some(y)) = (slot(0), slot(5)) else {
+                            return Err(fail("a scan without its operands"));
+                        };
+                        if let Some(axis) = x.axis {
+                            let runs = runs_of(x)?;
+                            let extent = x.extents[axis]
+                                .at(value)
+                                .ok_or_else(|| fail("an extent"))?;
+                            if attribute(words, 1) == axis as u64
+                                && runs
+                                    != [Run {
+                                        capacity: 0,
+                                        call: 0,
+                                        length: extent,
+                                    }]
+                            {
+                                return Err(fail(
+                                    "it runs along positions the call leaves out",
+                                ));
+                            }
+                            if y.axis != Some(axis) {
+                                return Err(fail(
+                                    "its result leaves the runtime axis",
+                                ));
+                            }
+                            written.push((y.slot, runs));
+                        }
+                    }
+                    Opcode::Gemm => {
+                        let (Some(a), Some(b), Some(y)) =
+                            (slot(0), slot(1), slot(2))
+                        else {
+                            return Err(fail("a product without its operands"));
+                        };
+                        let rank = y.held.rank;
+                        if rank < 2
+                            || viewed.iter().any(|held| {
+                                matches!(held.slot, 4 | 5)
+                                    && held.axis.is_some()
+                            })
+                        {
+                            return Err(fail(
+                                "a product of its form follows the word",
+                            ));
+                        }
+                        let a_runs = a.axis.map(|_| runs_of(a)).transpose()?;
+                        let b_runs = b.axis.map(|_| runs_of(b)).transpose()?;
+                        let depth_a = a.axis == Some(rank - 1);
+                        let depth_b = b.axis == Some(rank - 2);
+                        if depth_a || depth_b {
+                            let depth = (if depth_a { a } else { b }).extents
+                                [if depth_a { rank - 1 } else { rank - 2 }]
+                            .at(value)
+                            .ok_or_else(|| fail("an extent"))?;
+                            let full = vec![Run {
+                                capacity: 0,
+                                call: 0,
+                                length: depth,
+                            }];
+                            let left = if depth_a {
+                                a_runs.clone().unwrap_or_default()
+                            } else {
+                                full.clone()
+                            };
+                            let right = if depth_b {
+                                b_runs.clone().unwrap_or_default()
+                            } else {
+                                full
+                            };
+                            let met = runs_meet(&left, &right);
+                            if met != left || met != right {
+                                return Err(fail(
+                                    "its factors hold different positions along the depth",
+                                ));
+                            }
+                            let mut masked = 0;
+                            if let (true, Place::Fresh(_)) =
+                                (depth_a, a.at.place)
+                            {
+                                site(a, 0.0, &met)?;
+                                masked += 1;
+                            }
+                            if let (true, Place::Fresh(fresh)) =
+                                (depth_b, b.at.place)
+                                && (masked == 0 || !copied(fresh))
+                            {
+                                site(b, 0.0, &met)?;
+                                masked += 1;
+                            }
+                            if masked == 0 {
+                                return Err(fail(
+                                    "both factors read argument buffers along the depth",
+                                ));
+                            }
+                        }
+                        if let Some(axis) = y.axis {
+                            let runs = if axis == rank - 2 {
+                                a_runs.filter(|_| a.axis == Some(axis))
+                            } else if axis == rank - 1 {
+                                b_runs.filter(|_| b.axis == Some(axis))
+                            } else {
+                                match (a.axis == Some(axis), b.axis == Some(axis)) {
+                                    (true, true) => a_runs.zip(b_runs).map(|(a, b)| runs_meet(&a, &b)),
+                                    (true, false) => a_runs,
+                                    (false, true) => b_runs,
+                                    (false, false) => None,
+                                }
+                            }
+                            .ok_or_else(|| fail("its result follows the word along an axis no factor does"))?;
+                            written.push((y.slot, runs));
+                        }
+                    }
+                    _ => {
+                        return Err(fail(
+                            "a row of its kind over an axis that follows the word",
+                        ));
+                    }
+                }
+                // The writes: each written buffer's runs at the positions
+                // the row writes.
+                for out in viewed.iter().filter(|held| held.writes()) {
+                    let Place::Fresh(fresh) = out.at.place else {
+                        continue;
+                    };
+                    if !geometry.contains_key(&fresh) {
+                        continue;
+                    }
+                    let (start, call, _) = origin(out, fresh)?;
+                    let (cut, runs) = match out.axis {
+                        Some(axis) => {
+                            let runs = written
+                                .iter()
+                                .find(|(slot, _)| *slot == out.slot)
+                                .map(|(_, runs)| runs.clone())
+                                .unwrap_or_default();
+                            (out.capacity(axis), runs_shift(&runs, start, call))
+                        }
+                        None => {
+                            let (_, _, _, count) = covered(out)?
+                                .ok_or_else(|| fail("a covered write"))?;
+                            (
+                                count,
+                                vec![Run {
+                                    capacity: start,
+                                    call,
+                                    length: count,
+                                }],
+                            )
+                        }
+                    };
+                    let held = state.entry(fresh).or_default();
+                    let mut kept = runs_cut(held, start, start + cut);
+                    kept.extend(runs);
+                    *held = runs_normal(kept);
+                }
+            }
+        }
+        // Per reduction: the values of the word that keep each capacity
+        // position, one span each.
+        let mut readied = Vec::new();
+        for (_, (site, ranges)) in sites {
+            let axis = site.viewed.axis.ok_or("a site without its axis")?;
+            let positions = site.viewed.capacity(axis);
+            let span = (class.high - class.low + 1) as usize;
+            if ranges.len() != span {
+                return Err(format!(
+                    "row {} folds along the word at {} of the class's {span} values",
+                    site.event,
+                    ranges.len()
+                ));
+            }
+            let counts = ranges
+                .iter()
+                .map(|held| {
+                    held.iter()
+                        .map(|&(low, high)| {
+                            (high.min(positions) - low.max(0)).max(0)
+                        })
+                        .sum::<i64>()
+                })
+                .collect::<Vec<_>>();
+            let first = first_values(&ranges, positions, class.low, false);
+            let last = first_values(&ranges, positions, class.low, true);
+            // Each position's values form one span: the positions its spans
+            // name at a value are the positions the call holds there.
+            let mut opened = vec![0_i64; span + 1];
+            for position in 0..positions as usize {
+                if first[position] <= last[position] {
+                    opened[(first[position] - class.low) as usize] += 1;
+                    opened[(last[position] - class.low) as usize + 1] -= 1;
+                }
+            }
+            let mut held = 0;
+            for offset in 0..span {
+                held += opened[offset];
+                if held != counts[offset] {
+                    return Err(format!(
+                        "row {} keeps capacity positions over several spans of the word",
+                        site.event
+                    ));
+                }
+            }
+            if (0..positions as usize).all(|position| {
+                first[position] <= class.low && last[position] >= class.high
+            }) {
+                continue;
+            }
+            readied.push((site, first, last));
+        }
+        let count = readied.len();
+        self.mask(class, readied)?;
+        Ok(count)
+    }
+
+    /// The masks of `readied` computed at entry from the runtime word, and
+    /// before each reduction the fold's identity written in place into the
+    /// positions the mask leaves out.
+    fn mask(
+        &mut self,
+        class: &Class,
+        readied: Vec<(Site, Vec<u64>, Vec<u64>)>,
+    ) -> Result<(), String> {
+        if readied.is_empty() {
+            return Ok(());
+        }
+        let word = At {
+            place: Place::Word(class.reader),
+            offset: 0,
+            index: None,
+        };
+        let mut computed = Vec::<(Vec<u64>, Vec<u64>, At)>::new();
+        let mut entry = Vec::new();
+        let mut before = std::collections::BTreeMap::<usize, Vec<Event>>::new();
+        for (site, first, last) in readied {
+            let positions = first.len() as u64;
+            let mask =
+                match computed.iter().find(|(held_first, held_last, _)| {
+                    *held_first == first && *held_last == last
+                }) {
+                    Some((_, _, mask)) => *mask,
+                    None => {
+                        let table = |values: &[i64]| -> Vec<u8> {
+                            values
+                                .iter()
+                                .flat_map(|&value| {
+                                    (value.clamp(
+                                        i64::from(i32::MIN),
+                                        i64::from(i32::MAX),
+                                    )
+                                        as i32)
+                                        .to_le_bytes()
+                                })
+                                .collect()
+                        };
+                        let flat = |code: u64, role: u64| {
+                            record(code, &[positions], &[1], role)
+                        };
+                        let runtime =
+                            record(I32, &[positions], &[0], ROLE_READ);
+                        // Kept where first − 1 < word.
+                        let below = first
+                            .iter()
+                            .map(|&value| {
+                                if value == u64::MAX {
+                                    i64::MAX
+                                } else {
+                                    value as i64 - 1
+                                }
+                            })
+                            .collect::<Vec<_>>();
+                        let below_at = self.constant_at(table(&below));
+                        let opened = self.arena(positions);
+                        entry.push(row_event(
+                            Opcode::MapBinary,
+                            &[
+                                (0, flat(I32, ROLE_READ), below_at),
+                                (1, runtime, word),
+                                (2, flat(BOOL8, ROLE_WRITE), opened),
+                            ],
+                            &[CLASS_BINARY_LT, 0, 0],
+                        ));
+                        let mask =
+                            if last.iter().any(|&value| value < class.high) {
+                                // And where last + 1 > word.
+                                let above = last
+                                    .iter()
+                                    .zip(&first)
+                                    .map(|(&value, &start)| {
+                                        if start == u64::MAX {
+                                            i64::MIN
+                                        } else {
+                                            value as i64 + 1
+                                        }
+                                    })
+                                    .collect::<Vec<_>>();
+                                let above_at = self.constant_at(table(&above));
+                                let closed = self.arena(positions);
+                                entry.push(row_event(
+                                    Opcode::MapBinary,
+                                    &[
+                                        (0, flat(I32, ROLE_READ), above_at),
+                                        (1, runtime, word),
+                                        (2, flat(BOOL8, ROLE_WRITE), closed),
+                                    ],
+                                    &[CLASS_BINARY_GT, 0, 0],
+                                ));
+                                let both = self.arena(positions);
+                                entry.push(row_event(
+                                    Opcode::MapBinary,
+                                    &[
+                                        (0, flat(BOOL8, ROLE_READ), opened),
+                                        (1, flat(BOOL8, ROLE_READ), closed),
+                                        (2, flat(BOOL8, ROLE_WRITE), both),
+                                    ],
+                                    &[CLASS_BINARY_AND, 0, 0],
+                                ));
+                                both
+                            } else {
+                                opened
+                            };
+                        computed.push((first.clone(), last.clone(), mask));
+                        self.classed.push((mask, first.clone(), last.clone()));
+                        mask
+                    }
+                };
+            let viewed = &site.viewed;
+            let axis = viewed.axis.ok_or("a site without its axis")?;
+            let held = viewed.held;
+            let rank = held.rank;
+            let mut condition = record(
+                BOOL8,
+                &held.extents[..rank],
+                &[0; RANK][..rank],
+                ROLE_READ,
+            );
+            condition.strides[axis] = 1;
+            let identity = identity_bytes(site.identity, held.encoding)
+                .ok_or_else(|| {
+                    format!(
+                        "row {}: no identity in encoding {}",
+                        site.event,
+                        held.encoding & 0xff
+                    )
+                })?;
+            let identity_at = self.constant_at(identity);
+            let mut input = held;
+            input.role = ROLE_READ;
+            let mut output = held;
+            output.role = ROLE_WRITE;
+            before.entry(site.event).or_default().push(row_event(
+                Opcode::Select,
+                &[
+                    (0, condition, mask),
+                    (1, input, viewed.at),
+                    (
+                        2,
+                        record(
+                            held.encoding,
+                            &held.extents[..rank],
+                            &[0; RANK][..rank],
+                            ROLE_READ,
+                        ),
+                        identity_at,
+                    ),
+                    (3, output, viewed.at),
+                ],
+                &[],
+            ));
+        }
+        let mut replacements = before
+            .into_iter()
+            .map(|(event, mut selects)| {
+                selects.push(self.events[event].clone());
+                (event, selects)
+            })
+            .collect::<Vec<_>>();
+        if let Some(first) =
+            replacements.iter_mut().find(|(event, _)| *event == 0)
+        {
+            let mut held = entry;
+            held.append(&mut first.1);
+            first.1 = held;
+        } else {
+            let mut held = entry;
+            held.push(self.events[0].clone());
+            replacements.push((0, held));
+        }
+        self.splice(replacements);
+        Ok(())
+    }
 }

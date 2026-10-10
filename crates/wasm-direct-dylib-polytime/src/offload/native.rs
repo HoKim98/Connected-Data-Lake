@@ -8,21 +8,31 @@
 //! when every kernel disagrees, a bound call declines and runs the callee
 //! body; an admitted callee's calls run the kernel over guest memory in place.
 
-use alloc::{borrow::ToOwned, string::String, sync::Arc, vec, vec::Vec};
+use alloc::{
+    borrow::ToOwned, collections::BTreeSet, string::String, sync::Arc, vec,
+    vec::Vec,
+};
 use std::sync::atomic::{AtomicU8, Ordering};
 
-use polyasm_format::{ir::Architecture, syscall::PointerWidth};
+use polyasm_format::{
+    executable::Opcode,
+    ir::{Architecture, Program as _, Site},
+    syscall::PointerWidth,
+};
 use polytime_machine_host::consts::HOST_CALL_WIDTH;
-use polytime_machine_npu::compiler::{
-    native_scan::q6::{
-        self, BOUNDS_BYTES as Q6_BOUNDS, Bounds as Q6Bounds,
-        TOTAL_BYTES as Q6_TOTAL,
-    },
-    source::{SourcePlan, differential::CpuReference},
+use wasm_direct_core::primitive::{
+    ShortPrimitive, SplitPrimitive, U64Primitive,
 };
 
 use crate::consts::offload::native::{PENDING, SHA256_PROBES, STOPPED};
 use crate::object::OffloadBinding;
+use q6::{
+    BOUNDS_BYTES as Q6_BOUNDS, Bounds as Q6Bounds, TOTAL_BYTES as Q6_TOTAL,
+};
+use reference::CpuReference;
+
+pub(crate) mod q6;
+mod reference;
 /// The TPC-H Q6 scan over little-endian PLAIN columns: the sum of
 /// `price × discount` (`i128` products, wrapping sum) over the rows whose
 /// ship date lies in `[start_day, end_day)`, whose discount lies in
@@ -97,23 +107,25 @@ fn q6_rows(
         let count = (rows - first).min(64);
         let mut inside = 0_u64;
         for (index, date) in dates[first * 4..(first + count) * 4]
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .enumerate()
         {
-            let date = i32::from_le_bytes([date[0], date[1], date[2], date[3]]);
+            let date = i32::from_le_bytes(*date);
             inside |= u64::from(
                 date.wrapping_sub(bounds.start_day).cast_unsigned() < days,
             ) << index;
         }
         while inside != 0 {
-            let at = (first + inside.trailing_zeros() as usize) * 8;
+            let at = (first + inside.trailing_zeros().to_usize()) * 8;
             inside &= inside - 1;
             let discount = word(discounts, at);
             let kept =
                 (discount.wrapping_sub(bounds.discount_low).cast_unsigned()
                     <= span)
                     & (word(quantities, at) < bounds.quantity_limit);
-            let product = i128::from(word(prices, at)) * i128::from(discount)
+            let product = (i128::from(word(prices, at)) * i128::from(discount))
                 & -i128::from(kept);
             let (sum, carried) = revenue.overflowing_add(product);
             revenue = sum;
@@ -124,13 +136,13 @@ fn q6_rows(
     (revenue, overflow)
 }
 
-/// A native kernel a host-hinted callee may stand for.
+/// A native kernel a host-hinted callee stands for once admitted.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 enum Kernel {
     /// The SHA-256 compression function over whole blocks
     /// (`sha2::compress256`): words `state` (eight `u32`), `blocks`, block
-    /// count. The host build of `sha2` takes the SHA extensions when the CPU
-    /// has them.
+    /// count. The host build of `sha2` takes the CPU's SHA-256 extensions
+    /// when present.
     Sha256,
     /// The TPC-H Q6 scan ([`q6_scan`]): words ship dates, their count,
     /// discounts, their count, quantities, their count, prices, their count
@@ -147,18 +159,6 @@ impl Kernel {
         match self {
             Self::Sha256 => 3,
             Self::Q6Scan => q6::WORDS,
-        }
-    }
-
-    /// Guest bytes one call reads.
-    fn operand_bytes(self, words: &[u64]) -> u64 {
-        match self {
-            Self::Sha256 => 32 + words[2].saturating_mul(64),
-            Self::Q6Scan => words[1]
-                .min(words[3])
-                .min(words[5])
-                .min(words[7])
-                .saturating_mul(4 + 3 * 8),
         }
     }
 
@@ -184,17 +184,23 @@ impl Kernel {
                 {
                     return Err("SHA-256 arguments leave guest memory");
                 }
+                let place = |word: u64| {
+                    usize::try_from(word)
+                        .map_err(|_| "SHA-256 arguments pass this host's reach")
+                };
+                let (state, blocks, count) =
+                    (place(state)?, place(blocks)?, place(count)?);
                 // SAFETY: both ranges lie inside the mapped guest memory, and
                 // the block type `compress256` names holds `[u8; 64]` with
                 // alignment 1.
                 unsafe {
-                    let at = memory.add(state as usize).cast::<[u32; 8]>();
+                    let at = memory.add(state).cast::<[u32; 8]>();
                     let mut held = at.read_unaligned();
                     sha2::compress256(
                         &mut held,
                         core::slice::from_raw_parts(
-                            memory.add(blocks as usize).cast(),
-                            count as usize,
+                            memory.add(blocks).cast(),
+                            count,
                         ),
                     );
                     at.write_unaligned(held);
@@ -214,35 +220,42 @@ impl Kernel {
                 ];
                 if columns.iter().any(|&(at, width)| {
                     rows.checked_mul(width).is_none_or(|bytes| !span(at, bytes))
-                }) || !span(words[8], Q6_BOUNDS as u64)
-                    || !span(words[9], Q6_TOTAL as u64)
+                }) || !span(words[8], Q6_BOUNDS.to_u64())
+                    || !span(words[9], Q6_TOTAL.to_u64())
                 {
                     return Err("Q6 scan arguments leave guest memory");
                 }
+                let place = |word: u64| {
+                    usize::try_from(word)
+                        .map_err(|_| "Q6 scan arguments pass this host's reach")
+                };
+                let mut placed = [(0, 0); 4];
+                for (slot, &(at, width)) in placed.iter_mut().zip(&columns) {
+                    *slot = (place(at)?, place(rows * width)?);
+                }
+                let (bounds_at, total_at) =
+                    (place(words[8])?, place(words[9])?);
                 // SAFETY: every column, the bounds and the total lie inside
                 // the mapped guest memory; the columns and the bounds are
                 // read before the total is written.
                 unsafe {
-                    let column = |(at, width): (u64, u64)| {
+                    let column = |(at, bytes): (usize, usize)| {
                         core::slice::from_raw_parts(
-                            memory.add(at as usize).cast_const(),
-                            (rows * width) as usize,
+                            memory.add(at).cast_const(),
+                            bytes,
                         )
                     };
                     let bounds = Q6Bounds::decode(
-                        &memory
-                            .add(words[8] as usize)
-                            .cast::<[u8; Q6_BOUNDS]>()
-                            .read(),
+                        &memory.add(bounds_at).cast::<[u8; Q6_BOUNDS]>().read(),
                     );
                     let (revenue, overflow) = q6_scan(
-                        column(columns[0]),
-                        column(columns[1]),
-                        column(columns[2]),
-                        column(columns[3]),
+                        column(placed[0]),
+                        column(placed[1]),
+                        column(placed[2]),
+                        column(placed[3]),
                         bounds,
                     );
-                    let total = memory.add(words[9] as usize);
+                    let total = memory.add(total_at);
                     core::ptr::copy_nonoverlapping(
                         revenue.to_le_bytes().as_ptr(),
                         total,
@@ -276,9 +289,9 @@ impl Kernel {
                 };
                 for count in SHA256_PROBES {
                     let mut state: [u32; 8] =
-                        core::array::from_fn(|_| next() as u32);
+                        core::array::from_fn(|_| next().low_half());
                     let blocks = (0..64 * count)
-                        .map(|_| next() as u8)
+                        .map(|_| next().to_le_bytes()[0])
                         .collect::<Vec<_>>();
                     let state_bytes = state
                         .iter()
@@ -288,7 +301,7 @@ impl Kernel {
                     reference.write(blocks_at, &blocks)?;
                     reference.call_with(
                         record,
-                        &[state_at, blocks_at, count as u64],
+                        &[state_at, blocks_at, count.to_u64()],
                     )?;
                     let after = reference.read(state_at, 32)?;
                     if reference.read(blocks_at, blocks.len())? != blocks {
@@ -344,19 +357,60 @@ impl NativeModule {
     }
 }
 
+/// Every direct call site whose placement hint names `architecture`, as
+/// (caller record, call PC, callee record) in that order.
+fn hinted_calls(
+    image: &polytime::core::ir::Image,
+    architecture: Architecture,
+) -> Result<BTreeSet<(u32, u32, u32)>, String> {
+    let program = image.program();
+    let mut hinted = BTreeSet::new();
+    for record in program.records() {
+        let function = program.function_by_record(record).ok_or_else(|| {
+            alloc::format!("PolyASM record {record} is absent")
+        })?;
+        for index in 0..function.count {
+            let step = function
+                .first
+                .checked_add(index)
+                .and_then(|at| program.at(at))
+                .ok_or_else(|| {
+                    alloc::format!(
+                        "PolyASM record {record} instruction {index} is absent"
+                    )
+                })?;
+            if step.requested.architecture() != Some(architecture)
+                || !matches!(
+                    step.opcode,
+                    Opcode::Call
+                        | Opcode::Call1
+                        | Opcode::Call2
+                        | Opcode::Call3
+                        | Opcode::Call4
+                )
+            {
+                continue;
+            }
+            let callee_record =
+                program.callee(Site { record, index }).ok_or_else(|| {
+                    alloc::format!(
+                        "PolyASM call {record}:{} has no callee",
+                        step.pc
+                    )
+                })?;
+            hinted.insert((record, step.pc, callee_record));
+        }
+    }
+    Ok(hinted)
+}
+
 /// Bind the host-hinted call sites of one image and start the admission of
 /// their callees; an image whose calls carry host hints answers a module.
 pub(crate) fn open(
     bytes: &[u8],
-    image: &polytime::RuntimeImage,
+    image: &polytime::core::ir::Image,
 ) -> Option<NativeModule> {
-    if !polytime_machine_npu::compiler::trace::carries_hint(
-        image,
-        Architecture::Host,
-    ) {
-        return None;
-    }
-    let plan = SourcePlan::discover_for(image, Architecture::Host)
+    let hinted = hinted_calls(image, Architecture::Host)
         .inspect_err(|error| {
             ::wasm_direct_core::tracing::warn!("Polytime host hints: {error}");
         })
@@ -368,24 +422,27 @@ pub(crate) fn open(
     let mut contexts = Vec::new();
     let mut callees = Vec::new();
     let mut bindings = Vec::new();
-    for root in plan.roots() {
-        let record = root.root_record;
+    let roots = hinted
+        .iter()
+        .map(|&(_, _, callee_record)| callee_record)
+        .collect::<BTreeSet<_>>();
+    for record in roots {
         let context = Arc::new(NativeContext {
             kernel: AtomicU8::new(PENDING),
             mask,
         });
-        for site in plan
-            .hint_calls()
-            .filter(|call| call.callee_record == record)
+        for &(caller_record, call_pc, callee_record) in hinted
+            .iter()
+            .filter(|&&(_, _, callee_record)| callee_record == record)
         {
             // The linear call protocol hands every argument register the
             // callee reads to the entry.
             bindings.push(OffloadBinding {
-                caller_record: site.caller_record,
-                call_pc: site.call_pc,
-                callee_record: site.callee_record,
-                entry: native_call as *const () as usize as u64,
-                context: Arc::as_ptr(&context) as usize as u64,
+                caller_record,
+                call_pc,
+                callee_record,
+                entry: self::entry_word(),
+                context: Arc::as_ptr(&context).expose_provenance().to_u64(),
                 host_access_entry: 0,
                 host_access_pages: 0,
                 host_access_base: 0,
@@ -395,7 +452,7 @@ pub(crate) fn open(
         }
         callees.push((
             record,
-            image.record_name(record).unwrap_or("").to_owned(),
+            polyasm_format::ir::Program::record_name(image, record).to_owned(),
             context.clone(),
         ));
         contexts.push(context);
@@ -455,7 +512,10 @@ fn admit(bytes: &[u8], callees: &[(u32, String, Arc<NativeContext>)]) {
             });
         match agreed {
             Some((index, kernel, probes)) => {
-                context.kernel.store(index as u8 + 1, Ordering::Release);
+                context.kernel.store(
+                    u8::try_from(index + 1).unwrap_or(STOPPED),
+                    Ordering::Release,
+                );
                 ::wasm_direct_core::tracing::info!(
                     "Polytime host-hinted callee {record} ({name}) agrees with \
                      the native {kernel:?} kernel on {probes} interpreter \
@@ -472,6 +532,17 @@ fn admit(bytes: &[u8], callees: &[(u32, String, Arc<NativeContext>)]) {
             }
         }
     }
+}
+
+/// The address of [`native_call`], as the word a binding hands the emitted
+/// image.
+#[expect(
+    clippy::as_conversions,
+    reason = "a function item reaches its entry address through a pointer \
+              cast alone"
+)]
+fn entry_word() -> u64 {
+    (native_call as *const ()).addr().to_u64()
 }
 
 /// The entry a bound call site enters in place of its callee: the register
@@ -493,7 +564,7 @@ unsafe extern "C" fn native_call(
     // SAFETY: the context outlives the emitted image that enters it, and the
     // emitted call site enters with the register file and the guest memory
     // it runs on.
-    match unsafe { (*context).serve(file, memory, capacity as u64) } {
+    match unsafe { (*context).serve(file, memory, capacity.to_u64()) } {
         None => polytime_machine_host::library::OFFLOAD_DECLINED,
         Some(Ok(())) => u64::from(options.status_returned),
         Some(Err(_)) => u64::from(options.status_trapped),
@@ -547,93 +618,5 @@ impl NativeContext {
                 );
             },
         ))
-    }
-}
-
-/// The native kernels that stand beside the NPU for NPU-hinted callees: a
-/// placement may serve a call on the host kernel that agrees with the
-/// callee.
-pub(crate) struct Standby {
-    contexts: alloc::collections::BTreeMap<u32, Arc<NativeContext>>,
-}
-
-/// Start the admission of `callees` (record, name) against the native
-/// kernels on a thread of its own.
-pub(crate) fn standby(
-    bytes: &[u8],
-    image: &polytime::RuntimeImage,
-    callees: &[(u32, String)],
-) -> Arc<Standby> {
-    let mask = match image.pointer_width() {
-        PointerWidth::Bits32 => u64::from(u32::MAX),
-        PointerWidth::Bits64 => u64::MAX,
-    };
-    let held = callees
-        .iter()
-        .map(|(record, name)| {
-            (
-                *record,
-                name.clone(),
-                Arc::new(NativeContext {
-                    kernel: AtomicU8::new(PENDING),
-                    mask,
-                }),
-            )
-        })
-        .collect::<Vec<_>>();
-    let standby = Arc::new(Standby {
-        contexts: held
-            .iter()
-            .map(|(record, _, context)| (*record, context.clone()))
-            .collect(),
-    });
-    let bytes = bytes.to_vec();
-    if let Err(error) = std::thread::Builder::new()
-        .name("polytime-standby-admission".into())
-        .spawn(move || admit(&bytes, &held))
-    {
-        ::wasm_direct_core::tracing::warn!(
-            "Polytime standby admission thread: {error}; NPU-hinted calls keep \
-             the host kernels off"
-        );
-    }
-    standby
-}
-
-impl Standby {
-    /// Whether a kernel agrees with `record`.
-    pub fn admitted(&self, record: u32) -> bool {
-        self.contexts
-            .get(&record)
-            .is_some_and(|context| context.kernel().is_some())
-    }
-
-    /// Guest bytes one call of `record` reads.
-    ///
-    /// # Safety
-    /// `file` holds every argument register of the call.
-    pub unsafe fn operand_bytes(
-        &self,
-        record: u32,
-        file: *const u64,
-    ) -> Option<u64> {
-        let context = self.contexts.get(&record)?;
-        let kernel = context.kernel()?;
-        Some(kernel.operand_bytes(&unsafe { context.words(kernel, file) }))
-    }
-
-    /// Serve one call of `record` on its kernel: `None` while no kernel
-    /// agrees with it.
-    ///
-    /// # Safety
-    /// As [`NativeContext::serve`].
-    pub unsafe fn serve(
-        &self,
-        record: u32,
-        file: *const u64,
-        memory: *mut u8,
-        capacity: u64,
-    ) -> Option<Result<(), &'static str>> {
-        unsafe { self.contexts.get(&record)?.serve(file, memory, capacity) }
     }
 }

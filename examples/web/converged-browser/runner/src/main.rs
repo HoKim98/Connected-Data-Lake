@@ -25,6 +25,11 @@ struct Args {
     /// directory stands in when it is absent.
     #[arg(long, env = "EXAMPLE_DATA_ROOT")]
     data_root: Option<PathBuf>,
+
+    /// Log level and export of every event the server records.
+    #[cfg(feature = "tracing")]
+    #[command(flatten)]
+    runtime: ::wasm_direct_core::RuntimeBuilder,
 }
 
 /// Answers one browser request: the page with its endpoint or a static asset.
@@ -56,7 +61,7 @@ fn serve(stream: &mut TcpStream, root: &Path, index: &str) -> io::Result<()> {
             stream,
             404,
             "text/plain",
-            b"not found",
+            b"unknown route",
         )?;
     }
     Ok(())
@@ -64,10 +69,12 @@ fn serve(stream: &mut TcpStream, root: &Path, index: &str) -> io::Result<()> {
 
 /// Starts the backend, reports the page URL and serves the page.
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    // Print every event to the terminal
-    ::wasm_direct_example_web::init();
-
     let args = Args::parse();
+
+    // Print every event to the terminal
+    #[cfg(feature = "tracing")]
+    ::wasm_direct_core::edma::EDMABuilder::observe(args.runtime.edma.openark);
+
     let workspace = wasm_direct_example_web::workspace::Workspace::new(
         args.cargo,
         &args.target_dir,

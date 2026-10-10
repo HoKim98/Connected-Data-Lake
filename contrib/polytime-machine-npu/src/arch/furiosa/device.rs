@@ -78,7 +78,7 @@ impl Device {
             ));
         }
         // A physfn link names the physical function of a VF; a VF passed
-        // through to a guest may lack the link, so `None` covers both kinds.
+        // through to a guest lacks the link, so `None` covers both kinds.
         let physfn = pci.join("physfn");
         let physical_function = match fs::read_link(&physfn) {
             Ok(path) => Some(
@@ -167,10 +167,7 @@ pub fn discover(sysfs: &Path) -> Result<Vec<Device>> {
 
 /// The device node directory of the driver, read only: VFIO binding and PCI
 /// state stay with their owners.
-pub(crate) fn device_directory(
-    devfs: &Path,
-    architecture: Architecture,
-) -> PathBuf {
+pub fn device_directory(devfs: &Path, architecture: Architecture) -> PathBuf {
     match architecture {
         Architecture::Warboy => devfs.into(),
         Architecture::Rngd => devfs.join("rngd"),

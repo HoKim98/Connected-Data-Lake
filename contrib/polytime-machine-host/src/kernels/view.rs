@@ -6,7 +6,7 @@ use ::wasm_direct_core::math::kernel::{
 use std::prelude::rust_2024::*;
 
 /// One operand of a descriptor.
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 pub(crate) struct View {
     /// The host address of element `(0, .., 0)`.
     pub base: *mut u8,

@@ -1,66 +1,67 @@
-//! The measurement through `wasm-direct bench`: the native guest library
-//! runs `placement/online` once, with its settings on standard input, and
-//! writes its observations into a fresh directory.
+//! The guest work run through `wasm-direct`: the runtime builds the guest
+//! package, runs `placement/online` once with the request on its standard
+//! input and hands back its standard output.
 
-use std::{io::Write, path::PathBuf};
-
-use clap::Args;
-use wasm_direct_core::result::Result;
-use wasm_direct_example_placement_cost_guest::{benchmarker, files};
-
-use crate::{
-    Measurement,
-    consts::{DEFAULT_GUEST, DEFAULT_WASM_DIRECT, WORK},
+use std::{
+    io::Write,
+    path::Path,
+    process::{Command, Stdio},
 };
 
-/// The options of `bench`.
-#[derive(Clone, Debug, Args)]
-pub(crate) struct Bench {
-    /// The measurement.
-    #[command(flatten)]
-    measurement: Measurement,
+use wasm_direct_core::{error::bail, result::Result};
 
-    /// The benchmarker built with its `bench` feature.
-    #[arg(
-        long,
-        env = "EXAMPLE_WASM_DIRECT",
-        default_value = DEFAULT_WASM_DIRECT
-    )]
-    wasm_direct: PathBuf,
+use crate::consts::{
+    EDMA_KIND, GUEST_FEATURES, GUEST_PACKAGE, NAMESPACE, PROFILE,
+    WASM_DIRECT_MANIFEST, WORK,
+};
 
-    /// The native guest library built with its `works` feature.
-    #[arg(
-        long,
-        env = "EXAMPLE_PLACEMENT_ONLINE_GUEST",
-        default_value = DEFAULT_GUEST
-    )]
-    guest: PathBuf,
-
-    /// Observation file; its absence writes to the report.
-    #[arg(long)]
-    output: Option<PathBuf>,
+/// The programs that run the guest.
+#[derive(Copy, Clone, Debug)]
+pub(crate) struct Launcher<'a> {
+    /// Cargo program that builds `wasm-direct` and the guest.
+    pub(crate) cargo: &'a Path,
+    /// Cargo target directory of `wasm-direct`, from the repository root.
+    pub(crate) target_dir: &'a Path,
+    /// A `wasm-direct` binary in place of the build.
+    pub(crate) wasm_direct: Option<&'a Path>,
 }
 
-impl Bench {
-    /// Runs `placement/online` once in a fresh directory, then copies its
-    /// observations to the output.
-    pub(crate) fn run(&self, report: &mut dyn Write) -> Result<()> {
-        let directory = benchmarker::run(
-            &self.wasm_direct,
-            &self.guest,
-            WORK,
-            &self.measurement.root,
-            |directory, observations| {
-                let settings =
-                    self.measurement.settings(directory, Some(observations));
-                Ok(::serde_json::to_vec(&settings)?)
-            },
-            &mut files::observations(self.output.as_deref(), report)?,
-        )?;
-        ::wasm_direct_core::tracing::info!(
-            directory = %directory.display(),
-            "the online placement benchmark completed",
-        );
-        Ok(())
+impl Launcher<'_> {
+    /// Runs the work with `request` on its standard input and answers its
+    /// standard output.
+    pub(crate) fn run(&self, request: &[u8]) -> Result<Vec<u8>> {
+        let repository = wasm_direct_example_base::repository();
+        let mut command = match self.wasm_direct {
+            Some(binary) => Command::new(binary),
+            None => {
+                let mut command = Command::new(self.cargo);
+                command
+                    .args(["run", "--release", "--manifest-path"])
+                    .arg(repository.join(WASM_DIRECT_MANIFEST))
+                    .arg("--target-dir")
+                    .arg(repository.join(self.target_dir))
+                    .args(["--no-default-features", "--"]);
+                command
+            }
+        };
+        command
+            .current_dir(&repository)
+            .args(["--edma-kind", EDMA_KIND, "run"])
+            .args(["--namespace", NAMESPACE, "--name", WORK])
+            .args(["--profile", PROFILE, "--package", GUEST_PACKAGE])
+            .args(["--features", GUEST_FEATURES])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit());
+        ::wasm_direct_core::tracing::info!(?command, "running the guest");
+        let mut child = command.spawn()?;
+        if let Some(mut input) = child.stdin.take() {
+            input.write_all(request)?;
+        }
+        let output = child.wait_with_output()?;
+        if !output.status.success() {
+            bail!(Other, "wasm-direct ends with {}", output.status)
+        }
+        Ok(output.stdout)
     }
 }

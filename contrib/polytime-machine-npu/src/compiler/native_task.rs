@@ -13,7 +13,7 @@ use crate::consts::compiler::native_task::{
 
 /// One word of the portable function's invocation structure.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub enum InvocationValue {
+pub(crate) enum InvocationValue {
     Immediate(u64),
     /// Translate an stage tensor address into the function's linear address
     /// space.
@@ -33,49 +33,46 @@ pub enum InvocationValue {
 /// `invalidate` contains tensor spans updated by the loader before entry.
 /// `dirty` contains writable tensor spans, including mutable inputs.
 #[derive(Clone, Debug)]
-pub struct NativeTaskLayout {
-    pub registers: TensorSlot,
-    pub linear_memory: TensorSlot,
-    pub native_stack: TensorSlot,
-    pub invocation_offset: u64,
-    pub arguments: Vec<InvocationValue>,
-    pub invalidate: Vec<TensorSlot>,
-    pub dirty: Vec<TensorSlot>,
+pub(crate) struct NativeTaskLayout {
+    pub(crate) linear_memory: TensorSlot,
+    pub(crate) native_stack: TensorSlot,
+    pub(crate) invocation_offset: u64,
+    pub(crate) arguments: Vec<InvocationValue>,
     /// SPM address of this stage's `{count, ticks}` pair; the lowering
     /// accumulates the callable's CNTVCT ticks there.
-    pub profile: Option<u64>,
+    pub(crate) profile: Option<u64>,
     /// With `profile`: time the memory and copy probes after the callable.
-    pub probes: bool,
+    pub(crate) probes: bool,
     /// Bodies read invocation words at `invocation_offset` in linear memory.
-    pub linear_words: bool,
+    pub(crate) linear_words: bool,
     /// Stage-profiled tasks record the device address of each of their first
     /// fourteen tensor arguments in the `{count}` word of the pairs here.
-    pub port_records: Option<u64>,
+    pub(crate) port_records: Option<u64>,
     /// stage allocations whose device address the task stores at entry into
     /// the linear-memory byte offset paired with each.
-    pub entry_addresses: Vec<(TensorSlot, u64)>,
+    pub(crate) entry_addresses: Vec<(TensorSlot, u64)>,
     /// The argument structures the entry builds from the invocation words,
     /// and the argument registers of a register-protocol callee.
-    pub arguments_entry: ArgumentsEntry,
+    pub(crate) arguments_entry: ArgumentsEntry,
 }
 
 /// How a callee enters from the invocation words. Word `w` is invocation
 /// word `w`; every guest address is a linear-memory offset.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct ArgumentsEntry {
+pub(crate) struct ArgumentsEntry {
     /// Argument structures: the word and the linear-memory offset of the
     /// image the entry builds for it.
-    pub structs: Vec<(usize, u64)>,
+    pub(crate) structs: Vec<(usize, u64)>,
     /// Fields in breadth-first order: the word, its parent word, the byte
     /// offset in the parent and the field bytes (1, 2, 4 or 8).
-    pub fields: Vec<(usize, usize, u64, u8)>,
+    pub(crate) fields: Vec<(usize, usize, u64, u8)>,
     /// A register-protocol callee: each argument register and its word. A
     /// words-protocol callee takes the word array's address in register 0.
-    pub registers: Option<Vec<(u8, usize)>>,
+    pub(crate) registers: Option<Vec<(u8, usize)>>,
 }
 
 /// Wrap one source-selected callable in the stage launch and return sequences.
-pub fn emit_callable(
+pub(crate) fn emit_callable(
     callable: &NativeCallable,
     layout: &NativeTaskLayout,
 ) -> Result<NativeDeviceTask, String> {
@@ -83,7 +80,7 @@ pub fn emit_callable(
 }
 
 /// Combine a position-independent native image with its loader bindings.
-pub fn emit_image(
+pub(crate) fn emit_image(
     image: &Aarch64Image,
     layout: &NativeTaskLayout,
 ) -> Result<NativeDeviceTask, String> {
@@ -238,7 +235,7 @@ pub fn emit_image(
         crate::compiler::native_core::append_copy(&mut a, copy_entry)?;
     }
 
-    while a.word_count() % 64 != 0 {
+    while !a.word_count().is_multiple_of(64) {
         a.emit_word(0xd503_201f); // nop
     }
     a.bind(entry)?;
@@ -257,7 +254,7 @@ pub fn emit_image(
 /// memory base (`linear_memory`'s X0 table slot) on the firmware's incoming
 /// SCM stack, FPCR round-to-nearest, and its X0 status ends the task. The
 /// body's static stack stays inside the Normal WB task window.
-pub fn emit_worker(
+pub(crate) fn emit_worker(
     body: &NativeDeviceTask,
     linear_memory: TensorSlot,
     stack_bytes: usize,
@@ -292,7 +289,7 @@ pub fn emit_worker(
     a.mov_imm64(1, 0)?;
     a.mov_imm64(2, 0)?;
     a.branch_firmware(crate::target::YIELD)?;
-    while a.word_count() % 64 != 0 {
+    while !a.word_count().is_multiple_of(64) {
         a.emit_word(0xd503_201f);
     }
     a.bind(entry)?;
@@ -395,7 +392,7 @@ fn tick_accumulate_words() -> [u32; 5] {
 /// Prefix the bulk-copy service with CNTVCT timing into the `{count, ticks}`
 /// pair at `address`. The service convention holds: X9..X11 return as the
 /// routine leaves them and every other register keeps its value.
-pub fn profiled_service(
+pub(crate) fn profiled_service(
     text: &[u8],
     alignment: usize,
     address: u64,
@@ -450,7 +447,11 @@ pub fn profiled_service(
 
 /// Prefix one replacement body with CNTVCT timing that accumulates into the
 /// `{count, ticks}` pair at `address`. The body keeps its load alignment.
-pub fn profiled_body(text: &[u8], alignment: usize, address: u64) -> Vec<u8> {
+pub(crate) fn profiled_body(
+    text: &[u8],
+    alignment: usize,
+    address: u64,
+) -> Vec<u8> {
     let mut words = vec![
         0xa9be_7bfd_u32, // stp x29, x30, [sp, #-32]!
         0xd53b_e049,     // mrs x9, cntvct_el0

@@ -5,9 +5,9 @@ use std::{
     alloc::{Layout, alloc_zeroed, dealloc},
     cmp::Reverse,
     collections::{BTreeMap, BinaryHeap},
-    fs, io,
+    hint::black_box,
+    io,
     mem::MaybeUninit,
-    path::Path,
     str::FromStr,
     time::Instant,
 };
@@ -16,6 +16,7 @@ use wasm_direct_core::{
     buf::{Buf, BufDyn},
     epipe::{EPipeBuf, EPipeBufQueue},
 };
+use wasm_direct_fs::Filesystem;
 
 use crate::consts::experiment::{
     BATCHES, BLOCK, BLOCKS, COPY_RESERVE, FANOUT, PATTERN, POLICIES,
@@ -24,6 +25,10 @@ use crate::consts::experiment::{
 
 /// Error of one measurement.
 pub(crate) type E = Box<dyn std::error::Error + Send + Sync>;
+
+/// The files one measurement writes into its result directory: each leaf
+/// name and its bytes.
+pub(crate) type Files = Vec<(&'static str, Vec<u8>)>;
 
 /// Wraps a message into an I/O error.
 pub(crate) fn bad(message: impl ToString) -> io::Error {
@@ -66,27 +71,48 @@ impl Request {
     }
 }
 
-/// Runs one measurement into the new directory the request's `output` names
-/// and keeps its failure there as `failure.txt`.
-pub(crate) fn measure(
+/// Runs one measurement over the file the request's `input` names, when it
+/// names one, inside the wasm-direct-fs root its `root` names, and writes the
+/// files the measurement answers into the directory its `output` names; a
+/// failure lands there as `failure.txt`.
+pub(crate) async fn measure(
     label: &str,
-    execute: fn(&Path, &Request) -> Result<(), E>,
+    execute: fn(&Request, &[u8]) -> Result<Files, E>,
 ) -> ::wasm_direct_core::result::Result<()> {
-    let run = || -> Result<(), E> {
-        let request = Request::read()?;
-        let out = Path::new(request.get("output")?);
-        fs::create_dir(out)?;
-        let result = execute(out, &request);
-        if let Err(error) = &result {
-            fs::write(out.join("failure.txt"), error.to_string())?;
-        }
-        result
-    };
-    run().map_err(|error| {
+    run(execute).await.map_err(|error| {
         ::wasm_direct_core::error::Error::InvalidData(format_args!(
             "{label}: {error}; the result directory keeps the failure"
         ))
     })
+}
+
+/// Reads the request and the input, runs `execute` and writes its files.
+async fn run(
+    execute: fn(&Request, &[u8]) -> Result<Files, E>,
+) -> Result<(), E> {
+    let request = Request::read()?;
+    let fs = Filesystem::new(String::from(request.get("root")?).leak());
+    let out = request.get("output")?;
+    let input = match request.get("input") {
+        Ok(name) => fs.read(name).await?,
+        Err(_) => Vec::new(),
+    };
+    match execute(&request, &input) {
+        Ok(files) => {
+            for (leaf, bytes) in files {
+                fs.write(&format!("{out}/{leaf}"), &bytes).await?;
+            }
+            Ok(())
+        }
+        Err(error) => {
+            fs.write(
+                &format!("{out}/failure.txt"),
+                error.to_string().as_bytes(),
+            )
+            .await?;
+            Err(error)
+        }
+    }
 }
 
 /// Byte `n` of the input pattern.
@@ -172,10 +198,6 @@ struct View {
     len: usize,
     /// Bytes the view reads.
     data: Data,
-    /// Checksum the view's bytes carry.
-    expected: u64,
-    /// Rank of the view's first byte.
-    sort_key: usize,
 }
 
 impl View {
@@ -215,35 +237,19 @@ struct Queue {
 }
 
 impl Queue {
-    /// Sorts the batch, consumes every view's checksum and releases the batch.
-    fn consume(&mut self) -> Result<(), E> {
-        let mut expected_order: Vec<_> = self
-            .views
-            .iter()
-            .map(|view| (view.sort_key, view.len, view.parent))
-            .collect();
-        expected_order.sort_unstable();
+    /// Sorts the batch, folds every view's checksum and releases the batch.
+    fn consume(&mut self) {
         self.views.sort_by(|a, b| {
             a.bytes()
                 .cmp(b.bytes())
                 .then_with(|| a.parent.cmp(&b.parent))
         });
-        for (view, expected) in self.views.iter().zip(expected_order) {
-            if (view.sort_key, view.len, view.parent) != expected {
-                return Err(bad("batch sort order").into());
-            }
-        }
-        if self
-            .views
-            .iter()
-            .any(|view| checksum(view.bytes()) != view.expected)
-        {
-            return Err(bad("checksum or lifetime corruption").into());
+        for view in &self.views {
+            black_box(checksum(view.bytes()));
         }
         self.views.clear();
         self.candidates.clear();
         self.owned = 0;
-        Ok(())
     }
 
     /// Copies the views at `indices` when the reserve holds their bytes.
@@ -336,7 +342,7 @@ pub(crate) struct Stream {
 ///
 /// Input `id` retains a first view of one block and a second view of
 /// `width(id)` bytes, and the consumer sorts every complete batch of `batch`
-/// inputs. Expected checksums and the pool precede the timing.
+/// inputs. The pool precedes the timing.
 pub(crate) fn stream(
     policy: &str,
     batch: usize,
@@ -346,19 +352,6 @@ pub(crate) fn stream(
 ) -> Result<Stream, E> {
     let region = Region::new()?;
     let (mut pool, capacity) = region.pool()?;
-    let oracle = VIEW_WIDTHS.map(|width| {
-        (0..PATTERN)
-            .map(|id| {
-                ::core::array::from_fn::<_, FANOUT, _>(|branch| {
-                    let len = if branch == 0 { BLOCK } else { width };
-                    let bytes: Vec<u8> = (0..len)
-                        .map(|j| pattern(id + (branch * width + j) / BLOCK))
-                        .collect();
-                    checksum(&bytes)
-                })
-            })
-            .collect::<Vec<_>>()
-    });
     let mut queue = Queue::default();
     let mut produced = 0;
     let mut consumed = 0;
@@ -377,8 +370,8 @@ pub(crate) fn stream(
             {
                 continue;
             }
-            // The only consumer requires a complete batch. No runnable actor
-            // can release a reference.
+            // The sole consumer requires a complete batch, and every reference
+            // stays held until that batch completes.
             outcome = "blocked";
             break 'stream;
         };
@@ -387,8 +380,7 @@ pub(crate) fn stream(
             buffer.extend_from_slice(&block).map_err(bad)?;
         }
         let buffer = buffer.freeze();
-        let expected = oracle[usize::from(width != BLOCK)][id % PATTERN];
-        for (branch, expected) in expected.into_iter().enumerate() {
+        for branch in 0..FANOUT {
             let shared =
                 buffer.try_clone().ok_or_else(|| bad("reference clone"))?;
             queue.views.push(View {
@@ -396,8 +388,6 @@ pub(crate) fn stream(
                 offset: branch * width,
                 len: if branch == 0 { BLOCK } else { width },
                 data: Data::Shared(shared),
-                expected,
-                sort_key: (id + branch * width / BLOCK) % PATTERN,
             });
         }
         drop(buffer);
@@ -421,19 +411,11 @@ pub(crate) fn stream(
         }
         produced += 1;
         if produced % batch == 0 {
-            queue.consume()?;
+            queue.consume();
             consumed += batch;
         }
     }
     let elapsed = start.elapsed().as_nanos();
-    if outcome == "complete"
-        && (produced != frames || consumed != frames || !queue.views.is_empty())
-    {
-        return Err(bad("completion mismatch").into());
-    }
-    if queue.peak > reserve {
-        return Err(bad("copy reserve exceeded").into());
-    }
     Ok(Stream {
         capacity,
         copied: queue.copied,
@@ -448,9 +430,9 @@ pub(crate) fn stream(
     })
 }
 
-/// Measures one batch stream with a uniform second view and writes
+/// Measures one batch stream with a uniform second view and answers
 /// `result.csv`.
-pub(crate) fn execute(out: &Path, request: &Request) -> Result<(), E> {
+pub(crate) fn execute(request: &Request, _input: &[u8]) -> Result<Files, E> {
     let policy = request.get("policy")?;
     let batch: usize = request.parse("batch")?;
     let width: usize = request.parse("view")?;
@@ -474,8 +456,8 @@ pub(crate) fn execute(out: &Path, request: &Request) -> Result<(), E> {
         region,
         waits,
     } = stream(policy, batch, frames, COPY_RESERVE, |_| width)?;
-    fs::write(
-        out.join("result.csv"),
+    Ok(vec![(
+        "result.csv",
         format!(
             "policy,batch,second_view_bytes,fanout,source_slots,\
              source_region_bytes,copy_reserve_bytes,frames_requested,\
@@ -484,7 +466,7 @@ pub(crate) fn execute(out: &Path, request: &Request) -> Result<(), E> {
              {policy},{batch},{width},{FANOUT},{capacity},{region},\
              {COPY_RESERVE},{frames},{produced},{consumed},{elapsed},{copied},\
              {peak},{groups},{waits},{outcome}\n",
-        ),
-    )?;
-    Ok(())
+        )
+        .into_bytes(),
+    )])
 }

@@ -21,13 +21,13 @@ use crate::s_sound::SoundOrigin;
 use crate::s_sound::s_start_sound;
 use crate::sounds::SfxName;
 
-#[derive(Clone, Copy, Eq, PartialEq)]
+#[derive(Copy, Clone, PartialEq, Eq)]
 pub enum BWhere {
     Top,
     Middle,
     Bottom,
 }
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 pub struct SwitchList {
     pub name1: FixedCStr<9>,
     pub name2: FixedCStr<9>,
@@ -295,20 +295,21 @@ pub fn start_button(
     texture: i32,
     time: i32,
 ) {
-    for i in 0..MAXBUTTONS {
-        if p_switch.buttonlist[i].btimer != 0
-            && p_switch.buttonlist[i].line == line
-        {
-            return;
-        }
+    if p_switch
+        .buttonlist
+        .iter()
+        .take(MAXBUTTONS)
+        .any(|button| button.btimer != 0 && button.line == line)
+    {
+        return;
     }
-    for i in 0..MAXBUTTONS {
-        if p_switch.buttonlist[i].btimer == 0 {
-            p_switch.buttonlist[i].line = line;
-            p_switch.buttonlist[i].position = w;
-            p_switch.buttonlist[i].btexture = texture;
-            p_switch.buttonlist[i].btimer = time;
-            p_switch.buttonlist[i].soundorg = p_setup.line(line).front_sector();
+    for button in p_switch.buttonlist.iter_mut().take(MAXBUTTONS) {
+        if button.btimer == 0 {
+            button.line = line;
+            button.position = w;
+            button.btexture = texture;
+            button.btimer = time;
+            button.soundorg = p_setup.line(line).front_sector();
             return;
         }
     }

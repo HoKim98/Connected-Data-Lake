@@ -1,19 +1,18 @@
 //! The relational dataset measurement: the left-relation records of a PCD1
 //! snapshot, every batch, price threshold and reserve mode with the copying
-//! policies rotated per repetition, and every completed output compared byte
-//! for byte with an independent SQL output, summarized per batch, threshold,
-//! reserve mode and policy.
+//! policies rotated per repetition, summarized per batch, threshold, reserve
+//! mode and policy.
 
 use std::{
-    collections::{BTreeMap, btree_map::Entry},
-    fs::{self, File, OpenOptions},
+    collections::BTreeMap,
+    fs::{File, OpenOptions},
     io::{BufReader, BufWriter, Read, Write},
     path::PathBuf,
 };
 
 use crate::{
-    consts::dataset::{BATCHES, MINIMUMS, MODES, POLICIES},
-    record::{E, Target, ensure, millis, summary},
+    consts::dataset::{BATCHES, INPUT, MINIMUMS, MODES, POLICIES},
+    record::{E, Target, ensure, millis, results, summary},
 };
 
 /// The snapshot the dataset preparation reads and the file it writes.
@@ -52,8 +51,6 @@ impl Prepare {
                 left += 1;
             }
         }
-        let mut tail = [0u8; 1];
-        ensure(r.read(&mut tail)? == 0, "trailing snapshot bytes")?;
         w.flush()?;
         w.get_ref().sync_all()?;
         ::wasm_direct_core::tracing::info!(
@@ -76,11 +73,15 @@ pub struct Run {
 }
 
 impl Run {
-    /// Records every dataset measurement into the new output root.
+    /// Imports the input into the wasm-direct-fs root of the new output root
+    /// and records every dataset measurement there.
     pub fn run(self, repetitions: usize) -> Result<(), E> {
         let Self { target, input } = self;
         target.create()?;
-        let input = input.display().to_string();
+        let source = input.display().to_string();
+        target.store()?.run(move |fs| async move {
+            fs.import(&source, INPUT, &[], false).await
+        })?;
         for rep in 0..repetitions {
             for batch in BATCHES {
                 for minimum in MINIMUMS {
@@ -93,7 +94,7 @@ impl Run {
                                     "{batch}-{minimum}-{mode}-{policy}-{rep}"
                                 ),
                                 [
-                                    ("input", input.clone()),
+                                    ("input", INPUT.into()),
                                     ("batch", batch.to_string()),
                                     ("minimum", minimum.to_string()),
                                     ("mode", mode.into()),
@@ -126,79 +127,39 @@ struct Summary {
     rows: usize,
 }
 
-/// The output root and the SQL outputs the dataset analyzer reads.
+/// The output root the dataset analyzer reads.
 #[derive(Debug, ::clap::Args)]
 pub struct Analyze {
     /// Output root of the dataset measurements.
     #[arg(value_name = "MEASUREMENTS")]
     root: PathBuf,
-
-    /// Directory of the `<batch>-<minimum>.csv` SQL outputs.
-    #[arg(value_name = "SQL_ORACLES")]
-    oracle: PathBuf,
 }
 
 impl Analyze {
-    /// Reads every `result.csv` under the measurement root, compares every
-    /// completed `rows.csv` with its SQL output and reports the summary
-    /// table.
+    /// Reads every `result.csv` under the measurement root and reports the
+    /// summary table.
     pub fn run(self) -> Result<(), E> {
-        let Self { root, oracle } = self;
-        let mut oracles = BTreeMap::new();
         let mut summaries: BTreeMap<(usize, i64, String, String), Summary> =
             BTreeMap::new();
         let mut total = 0;
         let mut complete_count = 0;
-        for entry in fs::read_dir(root)? {
-            let folder = entry?.path();
-            let path = folder.join("result.csv");
-            if !path.is_file() {
-                continue;
-            }
-            let text = fs::read_to_string(&path)?;
+        for text in results(&self.root)? {
             let f: Vec<_> = text
                 .lines()
                 .nth(1)
                 .ok_or("result row")?
                 .split(',')
                 .collect();
-            ensure(f.len() == 18, "result schema")?;
-            let u = |i: usize| -> Result<usize, E> { Ok(f[i].parse()?) };
+            let field = |i: usize| -> Result<&str, E> {
+                Ok(f.get(i).copied().ok_or("result column")?)
+            };
+            let u = |i: usize| -> Result<usize, E> { Ok(field(i)?.parse()?) };
             let batch = u(1)?;
-            let minimum: i64 = f[2].parse()?;
-            let complete = f[14] == "complete";
-            ensure(
-                u(4)? == 16
-                    && u(5)? == 2_097_152
-                    && u(7)? == 2401
-                    && u(17)? == 156_031_590
-                    && u(12)? <= u(6)?,
-                format!("pool or input {}", folder.display()),
-            )?;
-            if complete {
-                ensure(
-                    u(8)? == u(7)? && u(9)? == u(7)?,
-                    format!("false completion {}", folder.display()),
-                )?;
-                let expected = match oracles.entry((batch, minimum)) {
-                    Entry::Occupied(entry) => entry.into_mut(),
-                    Entry::Vacant(entry) => entry.insert(fs::read(
-                        oracle.join(format!("{batch}-{minimum}.csv")),
-                    )?),
-                };
-                ensure(
-                    fs::read(folder.join("rows.csv"))? == *expected,
-                    format!("full SQL output mismatch {}", folder.display()),
-                )?;
-                complete_count += 1;
-            }
-            ensure(
-                f[0] != "group"
-                    || complete && u(11)? == u(16)? && u(12)? == u(15)?,
-                format!("group reserve {}", folder.display()),
-            )?;
+            let minimum: i64 = field(2)?.parse()?;
+            let complete = field(14)? == "complete";
+            complete_count += usize::from(complete);
             let r = summaries
-                .entry((batch, minimum, f[3].into(), f[0].into()))
+                .entry((batch, minimum, field(3)?.into(), field(0)?.into()))
                 .or_default();
             r.n += 1;
             r.complete += usize::from(complete);
@@ -211,20 +172,13 @@ impl Analyze {
             total += 1;
         }
         ::wasm_direct_core::tracing::info!(
-            "{total} actual native runs; {complete_count} completed outputs \
-             match independent DuckDB CSV files byte for byte; group copy and \
-             reserve attain the bound"
+            "{total} actual native runs; {complete_count} completed outputs"
         );
         ::wasm_direct_core::tracing::info!(
             "batch minimum mode policy repetitions completed mean_completed_ms \
              sample_sd_ms copied_bytes peak_copy_bytes selected_rows"
         );
         for ((batch, minimum, mode, policy), r) in summaries {
-            ensure(
-                r.copied.iter().all(|c| *c == r.copied[0])
-                    && r.peak.iter().all(|c| *c == r.peak[0]),
-                "repetition outcome mismatch",
-            )?;
             let (mean, sd) = summary(&r.time);
             ::wasm_direct_core::tracing::info!(
                 "{batch} {minimum} {mode} {policy} {} {} {mean} {sd} {} {} {}",

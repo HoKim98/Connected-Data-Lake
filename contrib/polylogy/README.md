@@ -20,13 +20,13 @@ devices, as a Rust value returns its resources.
 `Namespace::plan(&PlanDemand, &dyn Costs)` places the tasks of one work over
 every class that names a runtime `target` (polylogy-graph `plan`): the host
 lane runs on this machine and the physical form on every machine with a
-gateway, and the demand's own `host` and `gateways` take precedence. `Namespace::deploy(&plan, holder, pid)`
-holds each group from the owner of its machine in its form and ring order
-and answers a `Deployment` of `Held { group, claim, endpoint }`: `InProcess`
-for a physical group on this machine, `Executor { machine, gateway, lease }`
-elsewhere. Dropping a held group returns its devices.
-`Namespace::with_classes` opens the configured namespace with a runtime's
-own classes.
+gateway, and the demand's own `host` and `gateways` take precedence.
+`Namespace::deploy(&plan, holder, pid)` holds each group from the owner of
+its machine in its form and ring order and answers a `Deployment` of
+`Held { group, claim, endpoint }`: `InProcess` for a physical group on this
+machine, `Executor { machine, gateway, lease }` elsewhere. Dropping a held
+group returns its devices. `Namespace::with_classes` opens the configured
+namespace with a runtime's own classes.
 
 ### Claim, path and drawing
 
@@ -94,21 +94,11 @@ polylogy = { workspace = true }
 | a device of a read-only cluster (every context this machine's `kubernetes.contexts` leaves at `writable: false`) | a recorded lease in this machine's ledger (`Ledger::hold`): zero hardware changes, zero cluster writes                                    | the ledger removes the record                                   |
 | a device of a context this machine's `kubernetes.contexts` marks `writable: true`                                | a holder Pod bound to the node and requesting the units (`kubectl --context <ctx> create`), plus the recorded lease                       | the holder Pod leaves (`kubectl delete pod`), the record leaves |
 
-| Build                                                              | Drop                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| ------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| host binary with feature `runtime` (NPU runtime, `polylogy-claim`) | releases before `drop` returns, on a thread of its own over a runtime with the default eDMA (io-uring)                                                                                                                                                                                                                                                                                                                                                                                              |
-| module the runtime loads (polyasm32 guest, `std` host cdylib)      | releases before `drop` returns: runs `polylogy-claim --return '<Return>'` (resolved over `toolDirs` when the claim is granted), checks its `process::status` for the first 10 ms, the span a local release takes, and then waits for its exit in the host's `process::wait` for the rest of the tool deadline, so a local release returns as the tool exits and a long release (VFIO mode) costs the waiting thread close to zero CPU; process spawn, status and wait complete inline on every eDMA |
-| holder process ends first                                          | the ledger reclaims the lease once the pid is gone and the TTL passes                                                                                                                                                                                                                                                                                                                                                                                                                               |
-
-`<Return>` is the JSON `polylogy::namespace::Return` of the claim: the lease
-and its owner (`{"ledger": <control config>}`, `{"peer": "address:port"}` or
-`{"holder": {"config", "pod"}}`) and the log file
-`<state>/proc/release-<lease>.err`. The tool releases through that owner,
-removes the log file once the release succeeds and keeps the failure there
-otherwise. A deployment of the module places `polylogy-claim` in one of the
-`toolDirs`; where they lack it, the claim prints so when it is granted,
-`Claim::release` returns the devices, and a dropped claim stays with the
-ledger's reclaim.
+| Build                                                         | Drop                                                                                                                                                                                                  |
+| ------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| host binary with feature `runtime` (NPU runtime)              | releases before `drop` returns, on a thread of its own over a runtime with the default eDMA (io-uring)                                                                                                |
+| module the runtime loads (polyasm32 guest, `std` host cdylib) | hands the release to `namespace::return_dropped`, which every work awaits before it answers: the release runs in this process on the runtime driving the work, so every eDMA completes its operations |
+| holder process ends first                                     | the ledger reclaims the lease once the pid is gone and the TTL passes                                                                                                                                 |
 
 ### Dynamic resource allocation mapping
 
@@ -193,19 +183,14 @@ echo '{"format":"dot","raw":true}' | wasm-direct run --namespace polylogy --name
 curl 'http://<gateway>/polylogy/v1/namespace?format=dot'
 curl 'http://<gateway>/polylogy/v1/path?from=<selector>&to=<selector>'
 curl -X POST http://<gateway>/polylogy/v1/claims -d '{"demand":{"class":"furiosa.ai/rngd","request":1},"holder":"me"}'
-polylogy-claim --config FILE --class NAME --count 2..=4 --numa-local [--peer-direct] [--on SEL] \
-    [--label K=V] [--vfio] [--class-file FILE] [--hold-ms N] [--release]
-polylogy-claim --return '<Return>'
 ```
 
 `POST /polylogy/v1/claims` answers `{devices, lease}` and hands the lease
 over (`Claim::into_lease`); the gateway's ledger keeps it for its TTL, and
-`/polylogy/v1/leases/<id>/renew` and `/release` act on it. `polylogy-claim`
-builds with `cargo build --release -p polylogy --no-default-features
---features runtime --bin polylogy-claim` and prints what every peer gateway
-serves, the devices, the lease state and the open, claim and return
-milliseconds; with `--return` it performs the one release a dropped claim
-hands over and prints its report.
+`/polylogy/v1/leases/<id>/renew` and `/release` act on it. A dropped `Claim`
+returns its devices in the process that holds it: a `runtime` build releases
+on a thread of its own inside `drop`, and every other build hands the release
+to `namespace::return_dropped`, which every work awaits before it answers.
 
 ## Build
 

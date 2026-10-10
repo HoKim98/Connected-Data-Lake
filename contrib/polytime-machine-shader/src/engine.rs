@@ -1,8 +1,8 @@
 //! Native and browser execution through the application's wgpu device.
 //!
-//! Pipeline compilation is asynchronous and surfaces validation errors.
-//! Encoding takes the caller's encoder, so an application can keep simulation
-//! state on the GPU and combine multiple kernels and render passes in one
+//! Pipeline compilation is asynchronous and surfaces pipeline errors.
+//! Encoding takes the caller's encoder, so an application keeps simulation
+//! state on the GPU and combines multiple kernels and render passes in one
 //! submission. Readback is optional and callback based, compatible with browser
 //! event loops.
 
@@ -14,6 +14,7 @@ use ::alloc::{
     string::{String, ToString},
     vec::Vec,
 };
+use ::wasm_direct_core::primitive::ShortPrimitive;
 
 /// A device/queue already owned by a wgpu engine.
 #[derive(Clone)]
@@ -29,7 +30,7 @@ pub enum Error {
     Device(String),
     Extent,
     Mapping(String),
-    Validation(String),
+    Pipeline(String),
 }
 
 /// Adapter selection for a standalone native or browser engine.
@@ -46,8 +47,8 @@ pub struct Kernel {
 
 /// One independent partition of invocation state.
 ///
-/// A partition can be uploaded by a browser or a server running the same
-/// artifact. Scheduling and network transport remain the application's task.
+/// A browser or a server running the same artifact uploads a partition.
+/// Scheduling and network transport remain the application's task.
 pub struct Partition {
     pub buffer: ::wgpu::Buffer,
     pub invocations: u32,
@@ -107,7 +108,7 @@ impl Engine {
         shader: &ComputeShader,
     ) -> Result<Kernel, Error> {
         let parsed = ::naga::front::wgsl::parse_str(&shader.wgsl)
-            .map_err(|error| Error::Validation(error.to_string()))?;
+            .map_err(|error| Error::Pipeline(error.to_string()))?;
         let entry = parsed
             .entry_points
             .iter()
@@ -116,18 +117,18 @@ impl Engine {
                     && entry.stage == ::naga::ShaderStage::Compute
             })
             .ok_or_else(|| {
-                Error::Validation("the compute entry is absent".into())
+                Error::Pipeline("the compute entry is absent".into())
             })?;
         if entry.workgroup_size != [shader.workgroup_size.get(), 1, 1]
             || entry.workgroup_size_overrides.is_some()
         {
-            return Err(Error::Validation(
+            return Err(Error::Pipeline(
                 "the WGSL workgroup must match the artifact's fixed width"
                     .into(),
             ));
         }
         if !invocation_layout(&parsed) {
-            return Err(Error::Validation(
+            return Err(Error::Pipeline(
                 "binding 0 must contain integer[32], floating[32], and status in each invocation"
                     .into(),
             ));
@@ -154,7 +155,7 @@ impl Engine {
             },
         );
         if let Some(error) = scope.pop().await {
-            return Err(Error::Validation(error.to_string()));
+            return Err(Error::Pipeline(error.to_string()));
         }
         Ok(Kernel {
             pipeline,
@@ -206,7 +207,7 @@ impl Engine {
             },
         );
         if let Some(error) = scope.pop().await {
-            return Err(Error::Validation(error.to_string()));
+            return Err(Error::Pipeline(error.to_string()));
         }
         Ok(pipeline)
     }
@@ -231,17 +232,18 @@ impl Engine {
         }
         let mut bytes = Vec::with_capacity(length);
         for invocation in upload.invocations {
-            for register in crate::Register::EVERY {
+            for register in crate::artifact::Register::EVERY {
                 bytes.extend_from_slice(
                     &invocation.integer[register].to_le_bytes(),
                 );
             }
-            for register in crate::Register::EVERY {
+            for register in crate::artifact::Register::EVERY {
                 bytes.extend_from_slice(
                     &invocation.floating[register].to_bits().to_le_bytes(),
                 );
             }
-            bytes.extend_from_slice(&(invocation.status as u32).to_le_bytes());
+            bytes
+                .extend_from_slice(&u32::from(invocation.status).to_le_bytes());
         }
         use ::wgpu::util::DeviceExt;
         let buffer = self.device.create_buffer_init(
@@ -291,13 +293,17 @@ impl Engine {
                                 return Err(Error::Extent);
                             }
                             for (register, encoded) in
-                                crate::Register::EVERY.into_iter().zip(integer)
+                                crate::artifact::Register::EVERY
+                                    .into_iter()
+                                    .zip(integer)
                             {
                                 invocation.integer[register] =
                                     u64::from_le_bytes(*encoded);
                             }
                             for (register, encoded) in
-                                crate::Register::EVERY.into_iter().zip(floating)
+                                crate::artifact::Register::EVERY
+                                    .into_iter()
+                                    .zip(floating)
                             {
                                 invocation.floating[register] = f32::from_bits(
                                     u32::from_le_bytes(*encoded),
@@ -369,7 +375,7 @@ impl Engine {
 }
 
 /// Checks the transport representation before accepting independently saved
-/// WGSL. Equal workgroup sizes alone do not establish a compatible buffer ABI.
+/// WGSL. A compatible buffer ABI takes more than equal workgroup sizes.
 fn invocation_layout(module: &::naga::Module) -> bool {
     use ::naga::{
         AddressSpace, ArraySize, Scalar, ScalarKind, StorageAccess, TypeInner,
@@ -398,7 +404,7 @@ fn invocation_layout(module: &::naga::Module) -> bool {
     else {
         return false;
     };
-    if *stride != Invocation::BYTES as u32 {
+    if stride.to_usize() != Invocation::BYTES {
         return false;
     }
     let TypeInner::Struct { members, span } = &module.types[*base].inner else {
@@ -407,7 +413,7 @@ fn invocation_layout(module: &::naga::Module) -> bool {
     let [integer, floating, status] = members.as_slice() else {
         return false;
     };
-    if *span != Invocation::BYTES as u32
+    if span.to_usize() != Invocation::BYTES
         || integer.offset != 0
         || floating.offset != 256
         || status.offset != 384

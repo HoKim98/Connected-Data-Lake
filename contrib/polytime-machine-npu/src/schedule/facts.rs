@@ -217,7 +217,8 @@ impl Facts {
                         && let Node::Const(ordinal) = region.node(b)
                         && let Some(&when) = exits[&a].get(ordinal as usize)
                     {
-                        // The loop never leaves through this exit.
+                        // This exit's condition is false: the loop leaves
+                        // through another exit.
                         settled.push((when, false));
                     }
                 }
@@ -263,8 +264,8 @@ impl Facts {
                     work.push(user);
                 }
             }
-            // A newly known operand can settle an already known user's
-            // other operand.
+            // A newly known operand joins an already known user on the work
+            // list, which settles the user's other operand.
             for &user in &users[value as usize] {
                 if facts.known.contains_key(&user) {
                     work.push(user);

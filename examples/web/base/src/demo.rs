@@ -95,7 +95,7 @@ impl NvmeDemo {
             }
             if demo.child.try_wait()?.is_some() || Instant::now() > deadline {
                 return Err(io::Error::other(
-                    "CNV1 demo backend did not start",
+                    "the CNV1 demo backend ended before its listening record",
                 ));
             }
             std::thread::sleep(ANNOUNCE_POLL);

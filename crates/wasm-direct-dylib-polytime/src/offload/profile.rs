@@ -25,7 +25,7 @@ use std::{
     cell::RefCell,
     collections::BTreeMap,
     sync::atomic::{AtomicBool, AtomicU64, Ordering},
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use serde_json::{Value, json};
@@ -33,16 +33,9 @@ use serde_json::{Value, json};
 use super::Execution;
 
 /// Selected candidates take at least one part in this many of the
-/// outermost candidate time; `POLYTIME_PROFILE_SHARE` sets another count.
+/// outermost candidate time (`--polytime-profile-share`).
 pub(super) fn share() -> u64 {
-    static SHARE: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
-    *SHARE.get_or_init(|| {
-        std::env::var("POLYTIME_PROFILE_SHARE")
-            .ok()
-            .and_then(|value| value.parse().ok())
-            .filter(|&share| share > 0)
-            .unwrap_or(100)
-    })
+    crate::settings::settings().profile_share
 }
 
 /// Counters of the bound candidates of one execution, by candidate ordinal.
@@ -153,7 +146,9 @@ fn returned(open: Open, outermost: bool, now: Instant) {
     let Some(execution) = open.execution.upgrade() else {
         return;
     };
-    let nanos = now.saturating_duration_since(open.started).as_nanos() as u64;
+    let nanos =
+        u64::try_from(now.saturating_duration_since(open.started).as_nanos())
+            .unwrap_or(u64::MAX);
     if let Some(total) = execution.profile.nanos.get(open.ordinal) {
         total.fetch_add(nanos, Ordering::Relaxed);
     }
@@ -228,6 +223,38 @@ pub(super) fn arrive(
     covered
 }
 
+/// The ordinals of this thread's open calls of `execution` around the latest
+/// arrived call, outermost first.
+pub(super) fn enclosing(execution: &Arc<Execution>) -> Vec<usize> {
+    let own = Arc::downgrade(execution);
+    OPEN.with(|open| {
+        open.try_borrow()
+            .map(|open| {
+                let count = open.len().saturating_sub(1);
+                open.iter()
+                    .take(count)
+                    .filter(|held| held.execution.ptr_eq(&own))
+                    .map(|held| held.ordinal)
+                    .collect()
+            })
+            .unwrap_or_default()
+    })
+}
+
+/// The observation of a bound call took `spent` on this thread: every open
+/// call's clock skips it, so a stored profile ranks by CPU-lane time alone
+/// and a later process selects the candidates the profiled work selected.
+pub(super) fn exclude(spent: Duration) {
+    OPEN.with(|open| {
+        if let Ok(mut open) = open.try_borrow_mut() {
+            for held in open.iter_mut() {
+                held.started =
+                    held.started.checked_add(spent).unwrap_or(held.started);
+            }
+        }
+    });
+}
+
 /// The latest arrived call binds a plan: it covers the calls it makes.
 pub(super) fn cover() {
     OPEN.with(|open| {
@@ -237,6 +264,33 @@ pub(super) fn cover() {
             last.covering = true;
         }
     });
+}
+
+/// An operator row runs on this thread: every innermost open call whose
+/// closure carries zero operator rows returned before it, so the row's host
+/// kernel time joins the call that computes it.
+pub(super) fn row() {
+    let now = Instant::now();
+    let (left, remaining) = OPEN.with(|open| {
+        let Ok(mut open) = open.try_borrow_mut() else {
+            return (Vec::new(), 0);
+        };
+        let mut left = Vec::new();
+        while open.last().is_some_and(|held| {
+            held.execution.upgrade().is_some_and(|owner| {
+                owner.rows.get(held.ordinal).is_some_and(|rows| !rows)
+            })
+        }) {
+            if let Some(held) = open.pop() {
+                left.push(held);
+            }
+        }
+        (left, open.len())
+    });
+    let count = left.len();
+    for (index, held) in left.into_iter().enumerate() {
+        returned(held, remaining == 0 && index + 1 == count, now);
+    }
 }
 
 /// Every open call of this thread has returned: a host call or a work

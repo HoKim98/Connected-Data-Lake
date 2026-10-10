@@ -16,7 +16,7 @@ use wasm_direct_core::{
     result::Result,
 };
 use wasm_direct_http::{HttpMethod, Url};
-use wasm_direct_s3v4::{Signer, payload_hash};
+use wasm_direct_s3v4::{Signer, content_sha256};
 
 use crate::consts::bench_http::{
     CHUNK_OVERHEAD, CHUNK_SIGNATURE, MAX_HEADERS, READ_SIZE, STREAMING_PAYLOAD,
@@ -182,7 +182,7 @@ impl Deadline {
         Ok(())
     }
 
-    /// Returns the time this request may still use.
+    /// Returns the time this request still has.
     #[inline]
     fn remaining(&self) -> Result<Duration> {
         match self.timeout.checked_sub(self.started.elapsed()) {
@@ -388,7 +388,7 @@ impl Connection {
     }
 }
 
-/// Everything one measured request verifies about its response.
+/// Everything one measured request compares in its response.
 #[derive(Debug)]
 struct Expectation {
     body: Option<Vec<u8>>,
@@ -487,7 +487,7 @@ pub(super) struct Builder {
 
     /// The x-amz-content-sha256 declaration
     #[arg(long)]
-    s3_payload_hash: Option<String>,
+    s3_content_sha256: Option<String>,
 
     /// The signing region
     #[arg(long, default_value = "us-east-1")]
@@ -525,10 +525,10 @@ impl Builder {
         signer: &Signer<'_>,
         host: &str,
         body: &[u8],
-        hash: &str,
+        declared: &str,
     ) -> Request {
         // declare the payload
-        let streaming = hash == STREAMING_PAYLOAD;
+        let streaming = declared == STREAMING_PAYLOAD;
         let content_length = match streaming {
             true => encoded_length(body, self.body_chunk_size),
             false => body.len(),
@@ -538,7 +538,7 @@ impl Builder {
         let mut headers = vec![
             ("content-length", content_length.as_str()),
             ("host", host),
-            ("x-amz-content-sha256", hash),
+            ("x-amz-content-sha256", declared),
             ("x-amz-date", self.s3_datetime.as_str()),
         ];
         if streaming {
@@ -550,7 +550,8 @@ impl Builder {
 
         // sign
         let url = Url::from_parts("http", host, &self.path);
-        let signature = signer.sign_request(&url, &self.method, &headers, hash);
+        let signature =
+            signer.sign_request(&url, &self.method, &headers, declared);
 
         // compose the head
         let mut head = format!(
@@ -590,9 +591,9 @@ impl Builder {
     }
 
     pub(super) fn handle(self, rt: RuntimeBuilder) -> Result<()> {
-        // validate
+        // bounds
         if self.samples == 0 {
-            bail!(InvalidInput, "cannot measure zero samples")
+            bail!(InvalidInput, "a measurement takes one sample or more")
         }
         // load the fixed inputs
         let body = match self.body.as_ref() {
@@ -622,8 +623,8 @@ impl Builder {
             secret_key: &secret_key,
             service: &self.s3_service,
         };
-        let hash = match self.s3_payload_hash.as_ref() {
-            Some(hash) => hash.clone(),
+        let declared = match self.s3_content_sha256.as_ref() {
+            Some(declared) => declared.clone(),
             None if !body.is_empty()
                 && (self.method == HttpMethod::PUT
                     || self.method == HttpMethod::POST
@@ -634,9 +635,9 @@ impl Builder {
             {
                 STREAMING_PAYLOAD.into()
             }
-            None => payload_hash(&body),
+            None => content_sha256(&body),
         };
-        let request = self.build(&signer, &host, &body, &hash);
+        let request = self.build(&signer, &host, &body, &declared);
 
         // measure
         let addr = self.addr;
@@ -659,7 +660,7 @@ impl Builder {
                 deadline.assert_alive()?;
                 let received = connection.recv(&expectation.method, &deadline);
 
-                // The trial ends where the gateway's work ends. Verifying the
+                // The trial ends where the gateway's work ends. Comparing the
                 // response walks the whole body, so leaving it inside the
                 // trial would charge every sample a comparison that grows
                 // with `--expected-body` and shrinks the reported gap between

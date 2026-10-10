@@ -32,18 +32,17 @@
     clippy::as_conversions,
     reason = "the engine keeps the integer arithmetic of the C source: each \
 cast is the C conversion (truncation, wrap or sign reinterpretation) that demo \
-playback, savegames and the fixed-point renderer reproduce bit for bit"
+playback, savegames and the fixed-point renderer rely on bit for bit"
 )]
 #![deny(unsafe_code)]
+#![feature(decl_macro)]
 #![no_std]
 
 #[macro_use]
 extern crate alloc;
 
 // Macros
-#[macro_use]
 mod console;
-#[macro_use]
 mod raw_enum;
 
 // Primitives

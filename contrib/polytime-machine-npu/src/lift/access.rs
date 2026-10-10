@@ -16,7 +16,7 @@ use crate::lift::ir::{Bank, Bin, Node, Region, STACK, Un, V};
 
 /// One term of an affine form.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Term {
+pub(crate) enum Term {
     /// The iteration counter of a loop, from zero.
     Counter(u32),
     /// A value the form treats as opaque.
@@ -25,27 +25,27 @@ pub enum Term {
 
 /// `constant + Σ coefficient·term`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Affine {
-    pub constant: i64,
-    pub terms: BTreeMap<Term, i64>,
+pub(crate) struct Affine {
+    pub(crate) constant: i64,
+    pub(crate) terms: BTreeMap<Term, i64>,
 }
 
 impl Affine {
-    pub fn constant(value: i64) -> Self {
+    pub(crate) fn constant(value: i64) -> Self {
         Self {
             constant: value,
             terms: BTreeMap::new(),
         }
     }
 
-    pub fn term(term: Term) -> Self {
+    pub(crate) fn term(term: Term) -> Self {
         Self {
             constant: 0,
             terms: BTreeMap::from([(term, 1)]),
         }
     }
 
-    pub fn plus(mut self, other: &Self) -> Self {
+    pub(crate) fn plus(mut self, other: &Self) -> Self {
         self.constant = self.constant.wrapping_add(other.constant);
         for (&term, &coefficient) in &other.terms {
             let entry = self.terms.entry(term).or_insert(0);
@@ -55,7 +55,7 @@ impl Affine {
         self
     }
 
-    pub fn scaled(mut self, factor: i64) -> Self {
+    pub(crate) fn scaled(mut self, factor: i64) -> Self {
         self.constant = self.constant.wrapping_mul(factor);
         for coefficient in self.terms.values_mut() {
             *coefficient = coefficient.wrapping_mul(factor);
@@ -64,17 +64,17 @@ impl Affine {
         self
     }
 
-    pub fn minus(self, other: &Self) -> Self {
+    pub(crate) fn minus(self, other: &Self) -> Self {
         self.plus(&other.clone().scaled(-1))
     }
 
     /// The coefficient of one loop's counter.
-    pub fn stride(&self, looped: u32) -> i64 {
+    pub(crate) fn stride(&self, looped: u32) -> i64 {
         self.terms.get(&Term::Counter(looped)).copied().unwrap_or(0)
     }
 
     /// The value terms, without the counters.
-    pub fn values(&self) -> impl Iterator<Item = (V, i64)> + '_ {
+    pub(crate) fn values(&self) -> impl Iterator<Item = (V, i64)> + '_ {
         self.terms
             .iter()
             .filter_map(|(term, &coefficient)| match term {
@@ -83,7 +83,7 @@ impl Affine {
             })
     }
 
-    pub fn is_constant(&self) -> bool {
+    pub(crate) fn is_constant(&self) -> bool {
         self.terms.is_empty()
     }
 }
@@ -91,26 +91,26 @@ impl Affine {
 /// One loop's carried slot read as an induction: its value entering, and
 /// the constant it advances by per iteration.
 #[derive(Clone, Debug)]
-pub struct Induction {
-    pub init: V,
-    pub step: i64,
+pub(crate) struct Induction {
+    pub(crate) init: V,
+    pub(crate) step: i64,
 }
 
 /// The affine reading of every value of one region.
-pub struct Evolution<'a> {
-    pub region: &'a Region,
+pub(crate) struct Evolution<'a> {
+    pub(crate) region: &'a Region,
     /// The inductions of each loop, by carried slot.
-    pub inductions: BTreeMap<(u32, u32), Induction>,
+    pub(crate) inductions: BTreeMap<(u32, u32), Induction>,
     /// Headers of carried slots no iteration changes, with the value they
     /// entered with.
-    pub invariant: BTreeMap<V, V>,
+    pub(crate) invariant: BTreeMap<V, V>,
     /// Every load result of the region.
-    pub loaded: std::collections::BTreeSet<V>,
+    pub(crate) loaded: std::collections::BTreeSet<V>,
     memo: BTreeMap<V, Affine>,
 }
 
 impl<'a> Evolution<'a> {
-    pub fn new(region: &'a Region) -> Self {
+    pub(crate) fn new(region: &'a Region) -> Self {
         let mut evolution = Self {
             region,
             inductions: BTreeMap::new(),
@@ -192,7 +192,7 @@ impl<'a> Evolution<'a> {
     }
 
     /// The affine form of `value` with every atom kept as a value term.
-    pub fn local(&self, value: V, depth: u32) -> Option<Affine> {
+    pub(crate) fn local(&self, value: V, depth: u32) -> Option<Affine> {
         let region = self.region;
         if depth == 0 {
             return Some(Affine::term(Term::Value(value)));
@@ -254,7 +254,7 @@ impl<'a> Evolution<'a> {
 
     /// The affine form of `value` over loop counters: every induction's
     /// header read as its entering value plus its step per iteration.
-    pub fn evolve(&mut self, value: V) -> Affine {
+    pub(crate) fn evolve(&mut self, value: V) -> Affine {
         if let Some(known) = self.memo.get(&value) {
             return known.clone();
         }
@@ -295,7 +295,7 @@ impl<'a> Evolution<'a> {
 
 /// Where the bytes one access reaches live.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Base {
+pub(crate) enum Base {
     /// A register as the record was entered.
     Argument(Bank, u8),
     /// The record's own stack.
@@ -315,16 +315,19 @@ pub enum Base {
 /// The base and the index of one address.
 #[derive(Clone, Debug)]
 pub(crate) struct Decomposed {
-    pub base: Base,
+    pub(crate) base: Base,
     /// Everything of the address beside the base.
-    pub index: Affine,
+    pub(crate) index: Affine,
 }
 
 /// Reads one address as a base and an affine index over counters and
 /// values. The base is the value term of coefficient one that names memory
 /// the record reaches; a constant address with no value term is an image
 /// address.
-pub fn decompose(evolution: &mut Evolution<'_>, address: V) -> Decomposed {
+pub(crate) fn decompose(
+    evolution: &mut Evolution<'_>,
+    address: V,
+) -> Decomposed {
     let form = evolution.evolve(address);
     let region = evolution.region;
     let mut candidates: Vec<V> = form

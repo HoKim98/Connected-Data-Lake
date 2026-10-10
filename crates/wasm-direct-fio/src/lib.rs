@@ -162,7 +162,7 @@ impl IoEngine for WasmDirect {
 
         // Fetch the namespace
         let ns = rt.block_on(device.namespace(nsid)).ok_or_else(|| {
-            error!(NotFound, "no such NVMe namespace: {nsid}")
+            error!(NotFound, "the NVMe namespace {nsid} is absent")
         })?;
         let block_size = ns.block_size();
         let total_blocks = ns.namespace_size();
@@ -409,7 +409,7 @@ impl IoEngineInstance for WasmDirectInstance {
         // Calculate the number of operations
         let count = (nlb_remaining >> self.batch_size_lba).max(1);
 
-        // Do nothing if the sq is full
+        // Answer busy while the sq is full
         if self.sq_len.saturating_add(count) > self.q_len {
             return fio_q_status::FIO_Q_BUSY;
         }

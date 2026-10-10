@@ -22,28 +22,32 @@ pub(crate) macro dispatch(
 ) {
     match $ty {
         $crate::watcher::ModuleType::Native => $native,
-        $crate::watcher::ModuleType::Polyasm => cfg_select! {
-            feature = "dylib-polytime" => $polyasm,
-            _ => ::wasm_direct_core::error::bail!(
-                Unsupported,
-                "this build has no engine for the module: {}",
-                "polyasm",
-            ),
-        },
-        $crate::watcher::ModuleType::Wasm => cfg_select! {
-            feature = "dylib-wasm-wasmtime" => $wasm,
-            _ => ::wasm_direct_core::error::bail!(
-                Unsupported,
-                "this build has no engine for the module: {}",
-                "wasm",
-            ),
-        },
+        $crate::watcher::ModuleType::Polyasm => {
+            cfg_select! {
+                feature = "dylib-polytime" => $polyasm,
+                _ => ::wasm_direct_core::error::bail!(
+                    Unsupported,
+                    "this build has no engine for the module: {}",
+                    "polyasm",
+                ),
+            }
+        }
+        $crate::watcher::ModuleType::Wasm => {
+            cfg_select! {
+                feature = "dylib-wasm-wasmtime" => $wasm,
+                _ => ::wasm_direct_core::error::bail!(
+                    Unsupported,
+                    "this build has no engine for the module: {}",
+                    "wasm",
+                ),
+            }
+        }
     }
 }
 
 cfg_select! {
     feature = "dylib-polytime" => {
-        /// Opens one native module that this process can enter.
+        /// Opens one native module that this process enters.
         ///
         /// A build that links the PolyASM engine asks it, because an object
         /// that reaches guest memory is an image that engine emitted and a
@@ -64,7 +68,7 @@ cfg_select! {
             // SAFETY: the obligation is forwarded whole to this caller.
             unsafe { ::wasm_direct_dylib_polytime::open_native(object) }
         }
-    },
+    }
     _ => {
         /// Opens one native module, because this build emits no image to
         /// mistake for one.
@@ -84,7 +88,7 @@ cfg_select! {
             // SAFETY: the obligation is forwarded whole to this caller.
             unsafe { dylib::native::NativeWorkModule::new(&path) }
         }
-    },
+    }
 }
 
 /// Answers whether one path is an image emitted beside a container this

@@ -375,7 +375,7 @@ fn evaluate(
         ctx.now,
         ctx.settings.kube.node_grace_secs,
     ) {
-        return Err(String::from("node(s) were not ready"));
+        return Err(String::from("node(s) were unready"));
     }
     if json::bool_at(node, &["spec", "unschedulable"]) == Some(true) {
         return Err(String::from("node(s) were unschedulable"));
@@ -408,7 +408,7 @@ fn evaluate(
         });
         if !admits {
             return Err(String::from(
-                "node(s) didn't match Pod's node affinity/selector",
+                "node(s) mismatched Pod's node affinity/selector",
             ));
         }
     }
@@ -424,7 +424,7 @@ fn evaluate(
     );
     if !required.is_empty() && !terms_admit(required, &labeled) {
         return Err(String::from(
-            "node(s) didn't match Pod's node affinity/selector",
+            "node(s) mismatched Pod's node affinity/selector",
         ));
     }
     for volume in json::list(pod, &["spec", "volumes"]) {
@@ -439,7 +439,7 @@ fn evaluate(
             claim_name,
         ) else {
             return Err(format!(
-                "persistentvolumeclaim \"{claim_name}\" not found"
+                "persistentvolumeclaim \"{claim_name}\" is absent"
             ));
         };
         let volume_name = json::text(claim, &["spec", "volumeName"]);

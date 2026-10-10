@@ -34,7 +34,7 @@ use crate::s_sound::SoundOrigin;
 use crate::s_sound::s_start_sound;
 use crate::sounds::SfxName;
 
-#[derive(Clone, Copy, Eq, PartialEq)]
+#[derive(Copy, Clone, PartialEq, Eq)]
 pub enum FloorE {
     LowerFloor,
     LowerFloorToLowest,
@@ -50,12 +50,12 @@ pub enum FloorE {
     DonutRaise,
     RaiseFloor512,
 }
-#[derive(Clone, Copy, Eq, PartialEq)]
+#[derive(Copy, Clone, PartialEq, Eq)]
 pub enum StairE {
     Build8,
     Turbo16,
 }
-#[derive(Clone, Copy, Eq, PartialEq)]
+#[derive(Copy, Clone, PartialEq, Eq)]
 pub enum ResultE {
     Ok,
     Crushed,
@@ -246,8 +246,8 @@ fn aim_floor(
     floor.floordestheight = destination;
 }
 
-/// Aims the floor at the lowest ceiling around the sector, but not above its
-/// own ceiling, less `undershoot` (a crusher stops 8 units short).
+/// Aims the floor at the lowest ceiling around the sector, capped at its own
+/// ceiling, less `undershoot` (a crusher stops 8 units short).
 fn raise_to_lowest_ceiling(
     state: &mut GameState,
     floor: &mut FloorMove,
@@ -504,7 +504,7 @@ pub fn build_stairs(
     let mut rtn = false;
     let mut secnum: i32 = -1;
     // `secnum` is advanced inside the body, so the scan resumes after the
-    // staircase just built (as vanilla does); a plain for loop would not.
+    // staircase just built (as vanilla does); a plain for loop loses that.
     while let Some(next) = find_sector_from_line_tag(p_setup, line, secnum) {
         secnum = next;
         let mut sec = SectorId(secnum.cast_unsigned());

@@ -23,7 +23,8 @@ pub enum Class {
 }
 
 /// Borrowed pieces in original byte order. This implements the ordered
-/// alternatives in Qwen3's split expression without a regex engine or heap.
+/// alternatives in Qwen3's split expression through character classes on the
+/// stack.
 /// The property callback must return stable classifications, and classify
 /// ASCII spaces, carriage returns and line feeds as whitespace.
 pub struct Pieces<'a, C> {
@@ -65,7 +66,8 @@ impl<'a, C: Fn(char) -> Class> Pieces<'a, C> {
         let number = |value| (self.classify)(value) == Class::Number;
         let whitespace = |value| (self.classify)(value) == Class::Whitespace;
         let newline = |value| matches!(value, '\r' | '\n');
-        // An optional non-letter/non-number prefix belongs to the next word.
+        // An optional prefix outside the letter and number classes belongs to
+        // the next word.
         let prefix = if !newline(first) && !letter(first) && !number(first) {
             first.len_utf8()
         } else {

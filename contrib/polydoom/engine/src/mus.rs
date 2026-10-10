@@ -11,7 +11,7 @@ pub use crate::consts::mus::{PERCUSSION_CHANNEL, TICKS_PER_SECOND};
 use crate::le::le_u16;
 use alloc::vec::Vec;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Event {
     NoteOff {
         channel: u8,
@@ -50,7 +50,7 @@ pub struct Song {
 }
 
 impl Song {
-    /// Returns `None` if `lump` is not a MUS file.
+    /// Returns `None` when `lump` holds something other than a MUS file.
     pub fn parse(lump: &[u8]) -> Option<Self> {
         if lump.len() < HEADER_LEN || lump[..4] != HEADER_ID {
             return None;

@@ -7,36 +7,34 @@
 //! library is opened, so the process a guest is opened in defines every one of
 //! them, and this module is where they are defined.
 //! [`crate::dispatch::host_call`] is a
-//! generic Rust function and carries a mangled name no object can import, so
-//! one wrapper per registered operation is published under the name the object
-//! imports, and each forwards to the operation its own number names.
+//! generic Rust function and carries a mangled name objects leave unimported,
+//! so one wrapper per registered operation is published under the name the
+//! object imports, and each forwards to the operation its own number names.
 //!
 //! The wrappers are `extern "C"` because an emitted call site is an ordinary
 //! call of this host's C convention: the register file in the first argument
 //! register, the base of guest linear memory in the second, the status in the
 //! answer register.
 //!
-//! The list below is the closed table's own, and [`PUBLISHED`] states it as a
-//! value so [`crate::core_host`] can hold it against
-//! [`::polyasm_format::syscall::DESCRIPTORS`] rather than a reader holding the
-//! two lists side by side. An operation registered in the table and missing
-//! here stops with words at inventory time, ahead of `dlopen`.
+//! The list below is the closed table's own: every number
+//! [`::polyasm_format::syscall::DESCRIPTORS`] registers. An emitted object that
+//! imports a number missing here stops at `dlopen`, where
+//! [`unresolved_imports`] names every missing symbol.
 
 #[cfg(feature = "std")]
 use ::alloc::{string::String, vec::Vec};
 use ::wasm_direct_core::error::{bail, error};
 
-/// Defines one exported entry per registered operation, and states which
-/// numbers were published.
+/// Defines one exported entry per registered operation.
 ///
 /// The name is built with `concat!` from
-/// [`::polytime_machine_host::host_call_symbol_prefix`] rather
+/// [`::polytime_machine_host::library::host_call_symbol_prefix`] rather
 /// than written out, so every numeric name has one spelling. Each entry
-/// lives in its own anonymous constant, because a `macro_rules!` builds one
+/// lives in its own anonymous constant, because one expansion builds one
 /// identifier for every numeric literal alike, and an item inside an
 /// anonymous constant is still an item of this crate: the export name is what
 /// the linker sees.
-macro_rules! publish_host_calls {
+macro publish_host_calls {
     ($($named:literal),+ $(,)?) => {
         $(
             const _: () = {
@@ -47,7 +45,7 @@ macro_rules! publish_host_calls {
                 /// The caller is emitted code, and the obligation is the one
                 /// [`crate::dispatch::host_call`] states.
                 #[unsafe(export_name = concat!(
-                    ::polytime_machine_host::host_call_symbol_prefix!(),
+                    ::polytime_machine_host::library::host_call_symbol_prefix!(),
                     stringify!($named),
                 ))]
                 unsafe extern "C" fn entry(
@@ -62,19 +60,13 @@ macro_rules! publish_host_calls {
                 }
             };
         )+
-
-        /// Every operation number this process defines an entry symbol for.
-        ///
-        /// Written by the same expansion that defines the symbols, so every
-        /// number it names has its symbol.
-        pub(crate) const PUBLISHED: &[u8] = &[$($named),+];
-    };
+    },
 }
 
 publish_host_calls!(
     0, 1, 2, 3, 32, 33, 34, 35, 36, 37, 38, 39, 48, 49, 50, 51, 52, 53, 54, 55,
-    56, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 80, 96, 97, 98, 113, 128, 129,
-    130, 131, 132,
+    56, 57, 58, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 80, 96, 97, 98, 113,
+    114, 128, 129, 130, 131, 132,
 );
 
 /// Defines one exported entry per row of the registry a host entry answers.
@@ -87,7 +79,7 @@ publish_host_calls!(
 /// [`::polytime_machine_host::library::elementary_symbol`] and
 /// [`::polytime_machine_host::library::operator_symbol`] derive for the
 /// importing side.
-macro_rules! publish_elementary {
+macro publish_elementary {
     (
         $prefix:ident, $unary_answer:path, $binary_answer:path;
         unary: $($unary:ident),*; binary: $($binary:ident),* $(,)?
@@ -96,7 +88,7 @@ macro_rules! publish_elementary {
             const _: () = {
                 /// Answers the row this symbol names.
                 #[unsafe(export_name = concat!(
-                    ::polytime_machine_host::$prefix!(),
+                    ::polytime_machine_host::library::$prefix!(),
                     stringify!($unary),
                 ))]
                 extern "C" fn entry(word: u64) -> u64 {
@@ -112,7 +104,7 @@ macro_rules! publish_elementary {
             const _: () = {
                 /// Answers the row this symbol names.
                 #[unsafe(export_name = concat!(
-                    ::polytime_machine_host::$prefix!(),
+                    ::polytime_machine_host::library::$prefix!(),
                     stringify!($binary),
                 ))]
                 extern "C" fn entry(left: u64, right: u64) -> u64 {
@@ -125,7 +117,7 @@ macro_rules! publish_elementary {
                 }
             };
         )*
-    };
+    },
 }
 
 publish_elementary!(
@@ -142,7 +134,7 @@ publish_elementary!(
 // The operator rows take two words, the descriptor address and the guest
 // memory base, and answer the status word, so they publish through the
 // two-word form, one entry per row of `polyasm_format::operator_table`.
-macro_rules! publish_operators {
+macro publish_operators {
     ($($method:ident => $row:ident;)+) => {
         publish_elementary!(
             operator_symbol_prefix,
@@ -151,7 +143,7 @@ macro_rules! publish_operators {
             unary: ;
             binary: $($row),+
         );
-    };
+    },
 }
 
 ::polyasm_format::operator_table!(publish_operators);

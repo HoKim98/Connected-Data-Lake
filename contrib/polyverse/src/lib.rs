@@ -6,7 +6,7 @@
 
 #![no_std]
 
-pub use ::polytime_machine_shader::{
+pub use ::polytime::machine_shader::{
     ComputeShader, FragmentShader, Invocation,
 };
 #[cfg(feature = "render")]

@@ -19,8 +19,6 @@ workspace = true
 [features]
 default = []
 std = ["polytime-backend-jit/std", "polytime-core/std", "wasm-direct-core/std"]
-tracing = ["wasm-direct-core/tracing"]
-tracing-debug = ["tracing", "wasm-direct-core/tracing-debug"]
 
 [dependencies]
 clap = { workspace = true, features = ["derive", "env", "std"] }
@@ -28,5 +26,9 @@ polyasm-format = { workspace = true }
 polytime-backend-jit = { workspace = true, features = ["clap"] }
 polytime-core = { workspace = true }
 # `clap` links `std`, which owns `panic_impl` and the global allocator in every
-# configuration of this crate, so `foreign-lang-items` hands both over here.
-wasm-direct-core = { workspace = true, features = ["foreign-lang-items"] }
+# configuration of this crate, so `foreign-lang-items` hands both over here;
+# `std` carries the I/O stops of linking one object out of target sections.
+wasm-direct-core = { workspace = true, features = [
+    "foreign-lang-items",
+    "std",
+] }

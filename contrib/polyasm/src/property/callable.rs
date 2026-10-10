@@ -5,9 +5,10 @@ use core::{
 };
 
 use crate::property::{
-    Always, Architecture, ClockDelta, ClockEq, ClockOrd, ClockSchedule,
-    CompilerEvidence, CompilerStaticClockEvidence, Proof, StaticClock,
-    StaticClockArchitecture, StaticClockProof, compare_schedules,
+    Always, Architecture, Certificate, ClockDelta, ClockEq, ClockOrd,
+    ClockSchedule, CompilerCertificate, CompilerStaticClockCertificate,
+    StaticClock, StaticClockArchitecture, StaticClockCertificate,
+    compare_schedules,
 };
 #[cfg(not(target_abi = "polyasm"))]
 use crate::{
@@ -19,19 +20,17 @@ cfg_select! {
     target_abi = "polyasm" => {
         /// Spells what an architecture selection answers: the output itself,
         /// because compiler selection has already settled the side.
-        macro_rules! architecture_selection_result {
-            ($output:ty) => {
-                $output
-            };
+        #[rustc_macro_transparency = "semiopaque"]
+        macro architecture_selection_result($output:ty) {
+            $output
         }
     }
     _ => {
         /// Spells what an architecture selection answers: a result, because
-        /// a host build has no compiler selection to settle the side.
-        macro_rules! architecture_selection_result {
-            ($output:ty) => {
-                Result<$output>
-            };
+        /// a host build has zero compiler selections to settle the side.
+        #[rustc_macro_transparency = "semiopaque"]
+        macro architecture_selection_result($output:ty) {
+            Result<$output>
         }
     }
 }
@@ -42,7 +41,7 @@ pub struct TickSample {
     /// The observed clock rate.
     ///
     /// Non-zero in the type: a sample taken against a stopped clock measures
-    /// no elapsed time, so it is not a sample.
+    /// zero elapsed time, so every sample runs against a ticking clock.
     pub clock_hz: NonZeroU64,
 
     /// The observed tick count.
@@ -58,7 +57,7 @@ pub struct RuntimeCallable<F> {
     pub sample: TickSample,
 }
 
-/// A function or closure carrying verified static-clock evidence.
+/// A function or closure carrying a checked static-clock certificate.
 #[cfg_attr(
     target_abi = "polyasm",
     rustc_diagnostic_item = "polyasm_static_callable"
@@ -68,13 +67,13 @@ where
     Arch: StaticClockArchitecture,
 {
     function: F,
-    proof: StaticClockProof<Arch>,
+    certificate: StaticClockCertificate<Arch>,
     architecture: PhantomData<Arch>,
 }
 
-// SAFETY: `StaticCallable` can only be constructed by binding matching static
-// clock evidence to its callable at the compiler trust boundary.
-unsafe impl<F, Arch, const CYCLES: u64> CompilerEvidence<StaticClock, Arch>
+// SAFETY: `StaticCallable` is constructed by binding a matching static clock
+// certificate to its callable at the compiler trust boundary alone.
+unsafe impl<F, Arch, const CYCLES: u64> CompilerCertificate<StaticClock, Arch>
     for StaticCallable<F, Arch, CYCLES>
 where
     Arch: StaticClockArchitecture,
@@ -85,46 +84,48 @@ impl<F, Arch, const CYCLES: u64> StaticCallable<F, Arch, CYCLES>
 where
     Arch: StaticClockArchitecture,
 {
-    /// Builds a callable from evidence the compiler issued.
+    /// Builds a callable from a certificate the compiler issued.
     ///
-    /// `pub(super)` and not public: the only legitimate caller is the binding
-    /// path that holds a `CompilerStaticClockEvidence` obligation, and a public
-    /// constructor would let anyone attach any schedule to any body, which is
-    /// precisely what the whole type exists to prevent.
+    /// `pub(super)` rather than public: the only legitimate caller is the
+    /// binding path that holds a `CompilerStaticClockCertificate` obligation,
+    /// and a public constructor would let anyone attach any schedule to any
+    /// body, which is precisely what the whole type exists to prevent.
     ///
     /// The schedule is rebuilt from `CYCLES` and the architecture's registered
-    /// clock, and never accepted as a parameter, so the two halves cannot
-    /// disagree. Both are constants, so the rebuilding happens where they are,
+    /// clock rather than accepted as a parameter, so the two halves always
+    /// agree. Both are constants, so the rebuilding happens where they are,
     /// at compile time: a board record with a zero clock stops the build that
-    /// names it rather than reaching a caller who could not repair it.
+    /// names it, before any caller holds it.
     pub(super) fn from_compiler(function: F) -> Self {
         let schedule = const { registered(Arch::CLOCK_HZ, CYCLES) };
         // SAFETY: This constructor is private to the compiler-bound marker
         // whose lang-item obligations prove this exact callable and schedule.
-        let property = unsafe { Proof::<StaticClock, Arch>::new_unchecked() };
+        let property =
+            unsafe { Certificate::<StaticClock, Arch>::new_unchecked() };
         // SAFETY: Both values are created together from the exact const
-        // schedule accepted by `CompilerStaticClockEvidence`.
-        let proof =
-            unsafe { StaticClockProof::new_unchecked(property, schedule) };
+        // schedule accepted by `CompilerStaticClockCertificate`.
+        let certificate = unsafe {
+            StaticClockCertificate::new_unchecked(property, schedule)
+        };
         Self {
             function,
-            proof,
+            certificate,
             architecture: PhantomData,
         }
     }
 
-    /// Returns the attached verified static-clock evidence.
+    /// Returns the attached checked static-clock certificate.
     #[inline]
-    pub const fn proof(&self) -> &StaticClockProof<Arch> {
-        &self.proof
+    pub const fn certificate(&self) -> &StaticClockCertificate<Arch> {
+        &self.certificate
     }
 }
 
-/// Two verified callables compare equal when their bodies take the same wall
+/// Two checked callables compare equal when their bodies take the same wall
 /// time.
 ///
 /// Both the callable types and the architectures are free, so a closure proven
-/// on an Agilex board can be compared against one proven on a Zynq, which is
+/// on an Agilex board compares against one proven on a Zynq, which is
 /// the comparison a placement actually makes. The cycle counts differ as const
 /// parameters, so two callables with different counts are different types and
 /// the comparison still has to go through the schedules.
@@ -141,35 +142,38 @@ where
     LhsArch: StaticClockArchitecture,
     RhsArch: StaticClockArchitecture,
 {
-    /// The architecture the left body is proven on, carried so a caller can
-    /// name which side of a comparison came from which board.
+    /// The architecture the left body is proven on, carried so a caller names
+    /// which side of a comparison came from which board.
     type LhsArch = LhsArch;
     /// The architecture the right body is proven on.
     type RhsArch = RhsArch;
 
     /// Compares the attached schedules rather than the cycle counts.
     ///
-    /// Two callables can carry the same `CYCLES` and still take different
-    /// times, or different counts and take the same, so the const
-    /// parameters are never the thing compared. `None` on overflow rather
-    /// than a guess.
+    /// Two callables carrying the same `CYCLES` take different times on two
+    /// boards, and different counts take the same time, so the comparison
+    /// reads the schedules and leaves the const parameters aside. `None` on
+    /// overflow rather than a guess.
     #[inline]
     fn clock_eq(
         &self,
         rhs: &StaticCallable<Rhs, RhsArch, RHS_CYCLES>,
     ) -> Option<bool> {
-        match compare_schedules(self.proof.schedule(), rhs.proof.schedule()) {
+        match compare_schedules(
+            self.certificate.schedule(),
+            rhs.certificate.schedule(),
+        ) {
             Some((ordering, _)) => Some(matches!(ordering, Ordering::Equal)),
             None => None,
         }
     }
 }
 
-/// Verified callables order by the wall time of their bodies, across boards.
+/// Checked callables order by the wall time of their bodies, across boards.
 ///
 /// This is the ordering `invoke_static_faster_proven` acts on, which is why it
-/// is a `const impl`: the branch has to settle at compile time so the slower
-/// body is never even reached.
+/// is a `const impl`: the branch settles at compile time so the slower body
+/// stays unreached.
 const impl<
     Lhs,
     Rhs,
@@ -184,64 +188,70 @@ where
     RhsArch: StaticClockArchitecture,
 {
     /// `Less` means the left body finishes sooner, because what is ordered is
-    /// elapsed time and not speed.
+    /// elapsed time rather than speed.
     #[inline]
     fn clock_cmp(
         &self,
         rhs: &StaticCallable<Rhs, RhsArch, RHS_CYCLES>,
     ) -> Option<Ordering> {
-        match compare_schedules(self.proof.schedule(), rhs.proof.schedule()) {
+        match compare_schedules(
+            self.certificate.schedule(),
+            rhs.certificate.schedule(),
+        ) {
             Some((ordering, _)) => Some(ordering),
             None => None,
         }
     }
 
     /// The exact difference between the two bodies, as a reduced fraction, so a
-    /// caller can report how much a placement decision is worth rather than
+    /// caller reports how much a placement decision is worth rather than
     /// only which side won.
     #[inline]
     fn clock_delta(
         &self,
         rhs: &StaticCallable<Rhs, RhsArch, RHS_CYCLES>,
     ) -> Option<ClockDelta> {
-        match compare_schedules(self.proof.schedule(), rhs.proof.schedule()) {
+        match compare_schedules(
+            self.certificate.schedule(),
+            rhs.certificate.schedule(),
+        ) {
             Some((_, delta)) => Some(delta),
             None => None,
         }
     }
 }
 
-/// Binds compiler-produced evidence to the callable that is analyzed.
+/// Binds a compiler-produced certificate to the callable that is analyzed.
 ///
-/// The type-level schedule must exactly match the verified value, preventing
+/// The type-level schedule exactly matches the checked value, preventing
 /// a caller from selecting a faster path by merely understating its ticks.
 ///
 /// # Safety
 ///
-/// `proof` must be produced by analyzing this exact function or
-/// closure body. It must not be moved between callables, even when their
-/// signatures or schedules happen to match. This boundary is unsafe because
-/// Rust cannot name the compiler graph identity in a stable source type.
+/// `certificate` comes from analyzing this exact function or closure body,
+/// and it stays with that callable, even when another one's signature or
+/// schedule happens to match. This boundary is unsafe because the compiler
+/// graph identity lies outside every stable Rust source type.
 ///
-/// Compiler evidence reaches a callable through an `unsafe` call alone: a
+/// A compiler certificate reaches a callable through an `unsafe` call alone: a
 /// call of this function outside an `unsafe` block stops the build with
 /// `E0133`.
 #[inline(always)]
 pub const unsafe fn bind_static_clock_unchecked<F, Arch, const CYCLES: u64>(
     function: F,
-    proof: StaticClockProof<Arch>,
+    certificate: StaticClockCertificate<Arch>,
 ) -> Option<StaticCallable<F, Arch, CYCLES>>
 where
     Arch: StaticClockArchitecture,
     F: [const] Destruct,
 {
-    let schedule = proof.schedule();
+    let schedule = certificate.schedule();
     if schedule.cycles != CYCLES || schedule.clock_hz.get() != Arch::CLOCK_HZ {
         return None;
     }
     Some(StaticCallable {
         function,
-        proof,
+        certificate,
         architecture: PhantomData,
     })
 }
@@ -270,19 +280,19 @@ where
 
 /// Invokes only the faster compiler-proven static function or closure.
 ///
-/// This form cannot fail: its [`StaticCallable`] inputs carry
-/// compiler-validated, non-zero clock schedules, so the `const` comparison
+/// This form always succeeds: its [`StaticCallable`] inputs carry
+/// compiler-checked, non-zero clock schedules, so the `const` comparison
 /// below is total. That block only fixes the answer; the elimination itself
 /// belongs to the compiler, which recognizes this diagnostic item before
-/// scalar lowering, never walks this body, and roots only the selected
-/// callable. The slower body is proven and then never lowered, so the
-/// artifact holds no record of it. Equal schedules select the left callable.
+/// scalar lowering, skips this body, and roots only the selected callable.
+/// The slower body is proven and then left unlowered, so the artifact holds
+/// zero records of it. Equal schedules select the left callable.
 ///
 /// A comparison of two `Always<StaticClock>` callables is expressible only
 /// through this marker, [`invoke_static_faster_exact`] or
 /// [`invoke_static_faster_on`]. An ordinary Rust branch over the same
 /// schedules would leave both bodies reachable: the `const` condition alone
-/// is folded by a MIR pass that does not run at `mir-opt-level` 0, so an
+/// is folded by a MIR pass that runs from `mir-opt-level` 1 upward, so an
 /// unoptimized build would still collect and lower the unselected callable.
 #[cfg_attr(
     target_abi = "polyasm",
@@ -329,8 +339,8 @@ const fn registered(clock_hz: u64, cycles: u64) -> ClockSchedule {
     }
 }
 
-/// Answers whether the left of two registered schedules finishes no later
-/// than the right, during const evaluation.
+/// Answers whether the left of two registered schedules finishes at or before
+/// the right, during const evaluation.
 const fn left_is_faster(lhs: ClockSchedule, rhs: ClockSchedule) -> bool {
     match compare_schedules(lhs, rhs) {
         Some((ordering, _)) => {
@@ -343,9 +353,9 @@ const fn left_is_faster(lhs: ClockSchedule, rhs: ClockSchedule) -> bool {
 /// Invokes the faster of two callables with compiler-issued exact schedules.
 ///
 /// The callable types themselves carry both `Always<StaticClock, Arch>` and
-/// exact cycle evidence. All timing inputs are const generics, so the slower
-/// callable is dropped during monomorphization, without constructing runtime
-/// evidence wrappers and without reaching code generation at all.
+/// exact cycle certificates. All timing inputs are const generics, so the
+/// slower callable is dropped during monomorphization, before any runtime
+/// certificate wrapper exists and before code generation.
 #[inline(always)]
 #[cfg_attr(
     target_abi = "polyasm",
@@ -366,10 +376,10 @@ pub fn invoke_static_faster_exact<
 where
     Lhs: FnOnce() -> Output
         + Always<StaticClock, LhsArch>
-        + CompilerStaticClockEvidence<LhsArch, LHS_CYCLES>,
+        + CompilerStaticClockCertificate<LhsArch, LHS_CYCLES>,
     Rhs: FnOnce() -> Output
         + Always<StaticClock, RhsArch>
-        + CompilerStaticClockEvidence<RhsArch, RHS_CYCLES>,
+        + CompilerStaticClockCertificate<RhsArch, RHS_CYCLES>,
     LhsArch: StaticClockArchitecture,
     RhsArch: StaticClockArchitecture,
 {
@@ -395,15 +405,15 @@ where
 ///
 /// The PolyASM compiler erases this marker and emits one direct call edge to
 /// the selected body; the other body stays unlowered. An ordinary Rust
-/// target has no authoritative normalized timing graph, so reaching this marker
-/// there answers `InvalidProof` rather than guessing, the selection is the
-/// compiler's to make, and a target that cannot make it says so.
+/// target has zero authoritative normalized timing graphs, so reaching this
+/// marker there answers `InvalidProperty` rather than guessing: the selection
+/// is the compiler's to make, and a target outside the compiler says so.
 ///
 /// On PolyASM this answers `Output`, because compiler selection has already
 /// proved one side and replaces the marker with that direct call. On every
 /// other target it answers [`Result<Output>`](Result) and stops with
-/// `InvalidProof`, because the authoritative normalized timing graph lives in
-/// the compiler alone.
+/// `InvalidProperty`, because the authoritative normalized timing graph lives
+/// in the compiler alone.
 #[cfg_attr(
     target_abi = "polyasm",
     rustc_diagnostic_item = "polyasm_invoke_static_faster_on"
@@ -419,16 +429,16 @@ where
 {
     cfg_select! {
         target_abi = "polyasm" => loop {},
-        _ => Err(Error::module(ErrorKind::InvalidProof)),
+        _ => Err(Error::module(ErrorKind::InvalidProperty)),
     }
 }
 
 /// The two runtime tick observations one comparison is asked about.
 ///
-/// A struct and not two parameters because both are a [`TickSample`]: written
-/// side by side they accept each other's value, the compiler has nothing to
-/// check the order against, and the answer a comparison gives is the order.
-/// Named sides make a swap a different sentence.
+/// A struct rather than two parameters because both are a [`TickSample`]:
+/// written side by side they accept each other's value, the compiler has
+/// zero facts to check the order against, and the answer a comparison gives is
+/// the order. Named sides make a swap a different sentence.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct TickPair {
     /// The observation the answer is given from the side of.
@@ -438,7 +448,7 @@ pub struct TickPair {
     pub rhs: TickSample,
 }
 
-/// Compares two runtime tick observations without rounding.
+/// Compares two runtime tick observations exactly.
 #[inline]
 pub const fn runtime_tick_cmp(pair: TickPair) -> Option<Ordering> {
     let TickPair { lhs, rhs } = pair;
@@ -456,7 +466,7 @@ pub const fn runtime_tick_cmp(pair: TickPair) -> Option<Ordering> {
     }
 }
 
-/// Tests two runtime tick observations for exact elapsed-time equality.
+/// Compares two runtime tick observations for exact elapsed-time equality.
 #[inline]
 pub const fn runtime_tick_eq(pair: TickPair) -> Option<bool> {
     match runtime_tick_cmp(pair) {
@@ -465,7 +475,7 @@ pub const fn runtime_tick_eq(pair: TickPair) -> Option<bool> {
     }
 }
 
-/// Compares two const schedules without rounding.
+/// Compares two const schedules exactly.
 #[inline]
 pub const fn static_tick_cmp<
     const LHS_CYCLES: u64,
@@ -493,7 +503,7 @@ pub const fn static_tick_cmp<
     }
 }
 
-/// Tests two const schedules for exact elapsed-time equality.
+/// Compares two const schedules for exact elapsed-time equality.
 #[inline]
 pub const fn static_tick_eq<
     const LHS_CYCLES: u64,

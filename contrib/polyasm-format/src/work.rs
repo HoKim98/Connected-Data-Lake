@@ -18,7 +18,7 @@ use crate::{
     syscall::PointerWidth,
 };
 
-stable_enum! {
+crate::stable_enum! {
     /// A required function in the guest-work lifecycle.
     #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
     pub enum Role: u8 {
@@ -126,20 +126,20 @@ impl Work {
 /// The runtime calls a lifecycle record, so the record's signature is the
 /// runtime's to state and every frontend holds the record to it.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub enum Contract {
+pub enum AbiPlace {
     /// Answers a state pointer for a state size.
     Alloc,
     /// Answers a poll outcome for a state pointer.
     Advance,
-    /// Answers nothing for a state pointer.
+    /// Answers the unit value for a state pointer.
     Release,
     /// Answers a pointer for a size and an alignment.
     HeapAlloc,
-    /// Answers nothing for a pointer, a size and an alignment.
+    /// Answers the unit value for a pointer, a size and an alignment.
     HeapDealloc,
 }
 
-impl Contract {
+impl AbiPlace {
     /// Answers the exact signature one record of this place carries at a
     /// pointer width.
     ///
@@ -167,7 +167,7 @@ impl Contract {
     }
 }
 
-impl From<Role> for Contract {
+impl From<Role> for AbiPlace {
     /// Answers the place a lifecycle role holds in the ABI.
     #[inline]
     fn from(role: Role) -> Self {
@@ -181,10 +181,10 @@ impl From<Role> for Contract {
 
 /// Answers the wire form of one manifest's bytes.
 ///
-/// The wire form is NUL-terminated and carries no NUL of its own, and a
-/// guest declares a manifest with its terminator or without it. One trailing
-/// NUL is therefore the terminator, and any other NUL answers `None`, since
-/// the manifest would read shorter than it is.
+/// The wire form is NUL-terminated and carries zero NUL bytes of its own, and a
+/// guest declares a manifest with its terminator or with it left off. One
+/// trailing NUL is therefore the terminator, and any other NUL answers `None`,
+/// since the manifest would read shorter than it is.
 pub fn terminated(mut bytes: Vec<u8>) -> Option<Vec<u8>> {
     if bytes.last() == Some(&0) {
         bytes.pop();
@@ -246,7 +246,7 @@ pub fn lifecycle_role<'a>(
 /// `function_count`, and the encoder's error for a table outside the format.
 pub fn closed(mut table: Table, function_count: u32) -> Result<Section> {
     table.works.sort_by_key(|work| work.id);
-    verify_functions(&table, function_count)?;
+    check_functions(&table, function_count)?;
     encode(&table)
 }
 
@@ -306,7 +306,7 @@ pub fn compiler_id(symbol: Symbol<'_>) -> u32 {
 }
 
 pub fn encode(table: &Table) -> Result<Section> {
-    verify(table)?;
+    check(table)?;
     let work_count = u32::try_from(table.works.len())
         .map_err(|_| Error::module(ErrorKind::LimitExceeded))?;
     let capacity =
@@ -344,7 +344,7 @@ pub fn encode(table: &Table) -> Result<Section> {
     Ok(Section::standardized(SectionKind::WorkLifecycle, writer.0))
 }
 
-/// Decodes and structurally verifies one numeric work-lifecycle section.
+/// Decodes and structurally checks one numeric work-lifecycle section.
 pub fn decode(section: &Section) -> Result<Table> {
     if section.standardized_kind() != SectionKind::WorkLifecycle {
         return Err(Error::at_offset(ErrorKind::InvalidSection, 0));
@@ -388,13 +388,13 @@ pub fn decode(section: &Section) -> Result<Table> {
     if cursor.remaining() != 0 {
         return Err(cursor.error(ErrorKind::TrailingData));
     }
-    verify(&table)?;
+    check(&table)?;
     Ok(table)
 }
 
-/// Finds the unique work lifecycle in a module and verifies every referenced
+/// Finds the unique work lifecycle in a module and checks every referenced
 /// function index. This is the authority that lets a surrounding module use
-/// the absent-entry sentinel without inventing an ordinary start function.
+/// the absent-entry sentinel while inventing zero ordinary start functions.
 pub fn decode_for_module(
     sections: &[Section],
     function_count: u32,
@@ -410,18 +410,18 @@ pub fn decode_for_module(
         lifecycle = Some(decode(section)?);
     }
     if let Some(table) = &lifecycle {
-        verify_functions(table, function_count)?;
+        check_functions(table, function_count)?;
     }
     Ok(lifecycle)
 }
 
-/// Verifies canonical identities, indexes, and manifest representation.
-pub fn verify(table: &Table) -> Result<()> {
+/// Checks canonical identities, indexes, and manifest representation.
+pub fn check(table: &Table) -> Result<()> {
     if table.works.is_empty() {
         return Err(Error::module(ErrorKind::LimitExceeded));
     }
-    verify_function(table.heap_alloc)?;
-    verify_function(table.heap_dealloc)?;
+    check_function(table.heap_alloc)?;
+    check_function(table.heap_dealloc)?;
     let mut previous = None;
     let mut encoded_len = WORK_TABLE_HEADER_SIZE;
     for work in &table.works {
@@ -430,9 +430,9 @@ pub fn verify(table: &Table) -> Result<()> {
         }
         previous = Some(work.id);
         for role in Work::roles() {
-            verify_function(work.function(role))?;
+            check_function(work.function(role))?;
         }
-        verify_manifest(&work.manifest)?;
+        check_manifest(&work.manifest)?;
         encoded_len = encoded_len
             .checked_add(WORK_HEADER_SIZE)
             .and_then(|len| len.checked_add(work.manifest.len()))
@@ -444,7 +444,7 @@ pub fn verify(table: &Table) -> Result<()> {
 }
 
 /// Checks every numeric function index against a module function count.
-pub fn verify_functions(table: &Table, function_count: u32) -> Result<()> {
+pub fn check_functions(table: &Table, function_count: u32) -> Result<()> {
     let valid = |function| function < function_count;
     if !valid(table.heap_alloc) || !valid(table.heap_dealloc) {
         return Err(Error::module(ErrorKind::InvalidEntry));
@@ -460,14 +460,14 @@ pub fn verify_functions(table: &Table, function_count: u32) -> Result<()> {
 }
 
 #[inline]
-fn verify_function(function: u32) -> Result<()> {
+fn check_function(function: u32) -> Result<()> {
     if function == NO_FUNCTION {
         return Err(Error::module(ErrorKind::InvalidEntry));
     }
     Ok(())
 }
 
-fn verify_manifest(manifest: &[u8]) -> Result<()> {
+fn check_manifest(manifest: &[u8]) -> Result<()> {
     if let Some((terminator, names)) = manifest.split_last()
         && (*terminator != 0 || names.contains(&0))
     {
@@ -476,7 +476,7 @@ fn verify_manifest(manifest: &[u8]) -> Result<()> {
     Ok(())
 }
 
-little_endian_writer! {
+crate::little_endian_writer! {
     #[derive(Debug)]
     struct Writer {
         u32,
@@ -484,7 +484,7 @@ little_endian_writer! {
     }
 }
 
-little_endian_cursor! {
+crate::little_endian_cursor! {
     #[derive(Copy, Clone, Debug)]
     struct Cursor {
         count,

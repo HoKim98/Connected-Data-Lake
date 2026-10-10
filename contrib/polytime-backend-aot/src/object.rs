@@ -10,7 +10,7 @@
 use ::polytime_core::Result;
 use ::wasm_direct_core::{error::bail, primitive::Primitive};
 
-pub use crate::consts::{
+pub(crate) use crate::consts::{
     EDGE_BYTES, HEADER_BYTES, MAGIC, NO_RECORD, RECORD_BYTES,
 };
 
@@ -86,7 +86,7 @@ impl AotShape {
 }
 
 /// Writes fixed-width fields into a caller's buffer.
-pub struct Writer<'a> {
+pub(crate) struct Writer<'a> {
     bytes: &'a mut [u8],
     position: usize,
 }
@@ -94,40 +94,30 @@ pub struct Writer<'a> {
 impl<'a> Writer<'a> {
     /// Opens a writer at the start of a caller's buffer.
     #[inline]
-    pub const fn new(bytes: &'a mut [u8]) -> Self {
+    pub(crate) const fn new(bytes: &'a mut [u8]) -> Self {
         Self { bytes, position: 0 }
     }
 
     /// Answers how far the writer has advanced.
     #[inline]
-    pub const fn position(&self) -> usize {
+    pub(crate) const fn position(&self) -> usize {
         self.position
-    }
-
-    /// Moves the writer to one absolute offset.
-    #[inline]
-    pub fn seek(&mut self, position: usize) -> Result<()> {
-        if position > self.bytes.len() {
-            bail!(StorageFull, "the object buffer ends before {position}");
-        }
-        self.position = position;
-        Ok(())
     }
 
     /// Writes one unsigned 16-bit field.
     #[inline]
-    pub fn u16(&mut self, value: u16) -> Result<()> {
+    pub(crate) fn u16(&mut self, value: u16) -> Result<()> {
         self.bytes(&value.to_le_bytes())
     }
 
     /// Writes one unsigned 32-bit field.
     #[inline]
-    pub fn u32(&mut self, value: u32) -> Result<()> {
+    pub(crate) fn u32(&mut self, value: u32) -> Result<()> {
         self.bytes(&value.to_le_bytes())
     }
 
     /// Writes raw bytes.
-    pub fn bytes(&mut self, value: &[u8]) -> Result<()> {
+    pub(crate) fn bytes(&mut self, value: &[u8]) -> Result<()> {
         let end = self.position + value.len();
         let Some(slot) = self.bytes.get_mut(self.position..end) else {
             bail!(
@@ -153,7 +143,7 @@ impl<'a> Writer<'a> {
 /// `code_start` and `code_bytes` describe the span the machine's bodies
 /// occupy, so a loader maps the code before it walks the index.
 /// Answers how far the writer advanced.
-pub fn write(
+pub(crate) fn write(
     version: u16,
     records: &[Placed],
     edges: &[Edge],
@@ -171,7 +161,7 @@ pub fn write(
     ) else {
         bail!(
             StorageFull,
-            "the table names more records or edges than its header can count"
+            "the table names more records or edges than its header counts"
         )
     };
     writer.u32(record_count)?;

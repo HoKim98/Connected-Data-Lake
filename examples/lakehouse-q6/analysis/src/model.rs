@@ -1,7 +1,10 @@
 use std::collections::BTreeMap;
 
-use lakehouse_q6_evidence::FrozenEnvironmentIdentities;
-use serde::{Deserialize, Serialize};
+use lakehouse_q6_dossier::{
+    FrozenEnvironmentIdentities,
+    shared::{RunRow, Sample},
+};
+use serde::Serialize;
 use serde_json::Value;
 
 /// The registered cluster a capture answers against.
@@ -13,45 +16,6 @@ pub struct Site {
     pub storage_node: String,
     /// Software identities frozen before the first warm-up.
     pub identities: FrozenEnvironmentIdentities,
-}
-
-pub const BIN_NS: u64 = 100_000_000;
-pub const MAX_SAMPLE_GAP_NS: u64 = 250_000_000;
-pub const T_975_DF5: f64 = 2.570_581_835_636_314;
-pub const GIB: f64 = 1_073_741_824.0;
-pub const NSEC_PER_SEC: f64 = 1_000_000_000.0;
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RunRow {
-    pub global_order: u32,
-    pub record_id: String,
-    pub experiment: String,
-    pub cycle: u32,
-    pub position: u32,
-    pub path: String,
-    #[serde(deserialize_with = "empty_u32")]
-    pub max_in_flight_depth: Option<u32>,
-    pub warmup_id: String,
-}
-
-fn empty_u32<'de, D>(deserializer: D) -> Result<Option<u32>, D::Error>
-where
-    D: ::serde::Deserializer<'de>,
-{
-    let value = String::deserialize(deserializer)?;
-    if value.is_empty() {
-        Ok(None)
-    } else {
-        value.parse().map(Some).map_err(::serde::de::Error::custom)
-    }
-}
-
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Sample {
-    pub sequence: u64,
-    pub monotonic_ns: u64,
-    pub rx_bytes: u64,
-    pub tx_bytes: u64,
 }
 
 #[derive(Clone, Debug)]
@@ -200,12 +164,4 @@ pub struct FrozenOracle {
     pub common_operation: Value,
     pub route: Value,
     pub published_monotonic_ns: u64,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct RangeEntry {
-    pub ordinal: u64,
-    pub file: String,
-    pub offset_bytes: u64,
-    pub length_bytes: u64,
 }

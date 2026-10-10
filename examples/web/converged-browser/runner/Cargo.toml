@@ -17,11 +17,16 @@ version = { workspace = true }
 workspace = true
 
 [features]
-default = []
-tracing = ["wasm-direct-example-web/tracing"]
+default = ["tracing"]
+tracing = [
+    "wasm-direct-core/clap",
+    "wasm-direct-core/edma-blocking",
+    "wasm-direct-core/opentelemetry",
+    "wasm-direct-core/tracing",
+]
 
 [dependencies]
 clap = { workspace = true, features = ["derive", "env", "error-context", "help", "std", "usage"] }
-wasm-direct-core = { workspace = true }
+wasm-direct-core = { workspace = true, features = ["builtins-socket", "edma-blocking", "std"] }
 wasm-direct-example-web = { workspace = true }
 wasm-direct-example-web-converged-browser-guest = { workspace = true }

@@ -8,19 +8,19 @@
 //! one accessor that reads them back.
 //!
 //! **Only the registry knows the whole set**, so the registry answers for all
-//! of it: an opcode that touches no memory says so because its row says so.
+//! of it: an opcode that leaves memory alone says so because its row says so.
 //! A schema reading over [`OperandLayout`] leaves the question open, because a
 //! schema serves loads and constants alike.
 //!
 //! **The address width is the opcode's.** The `O32`, `G32` and `G32Bne`
 //! families form a thirty-two-bit address and the `O64` and `G64` families a
 //! sixty-four-bit one, from the same operand bytes and the same registers.
-//! That is where the width of a PolyASM address lives: not in the container
-//! header, which would make a program one width throughout, and not in the
-//! compiling host's pointer, which would let the machine that built a program
-//! decide. One image can hold both, which is what it takes for a device that
-//! can only name thirty-two bits and a host that names sixty-four to work on
-//! the same program.
+//! That is where the width of a PolyASM address lives: on the opcode, rather
+//! than in the container header, which would make a program one width
+//! throughout, or in the compiling host's pointer, which would let the machine
+//! that built a program decide. One image holds both, which is what it takes
+//! for a device that names thirty-two bits alone and a host that names
+//! sixty-four to work on the same program.
 //!
 //! [`OperandLayout`]: crate::executable::OperandLayout
 
@@ -48,27 +48,27 @@ pub enum AddressFamily {
 
     /// A base register plus a signed displacement, faulting on a null base.
     ///
-    /// The name is the null check and not the absence of a register. This said
-    /// "with no register" until three independent statements are held against
-    /// it: the operand length this crate itself declares, which gives the
-    /// schema six bytes, two registers and a displacement, the same as
-    /// [`AddressFamily::Offset`]; the spelling these opcodes are taken from,
-    /// whose zero mode is a base and an offset that faults when the base is
-    /// null; and the lowering, which reads the second register as the
-    /// base it addresses through. Only the sentence is wrong. The encoding,
-    /// the lowering and this opcode's own bank each named that register, and a
-    /// reader who believed the sentence would have left a live base out of
-    /// everything that walks registers.
+    /// The name is the null check rather than the absence of a register. This
+    /// said "with zero registers" until three independent statements are held
+    /// against it: the operand length this crate itself declares, which
+    /// gives the schema six bytes, two registers and a displacement, the
+    /// same as [`AddressFamily::Offset`]; the spelling these opcodes are
+    /// taken from, whose zero mode is a base and an offset that faults when
+    /// the base is null; and the lowering, which reads the second register
+    /// as the base it addresses through. Only the sentence is wrong. The
+    /// encoding, the lowering and this opcode's own bank each named that
+    /// register, and a reader who believed the sentence would have left a
+    /// live base out of everything that walks registers.
     ///
-    /// What separates it from [`AddressFamily::Offset`] is the fault and not
-    /// the operands: an offset access is emitted with no check, and this one
-    /// has to answer for a base that is null.
+    /// What separates it from [`AddressFamily::Offset`] is the fault rather
+    /// than the operands: an offset access is emitted with zero checks, and
+    /// this one has to answer for a base that is null.
     Zero,
 
     /// A base register and a displacement, held to a bound the opcode carries.
     ///
-    /// The bound is what lets a machine emit the access without a separate
-    /// range check, so a stage that proves accesses in range treats this
+    /// The bound is what lets a machine emit the access with zero separate
+    /// range checks, so a stage that proves accesses in range treats this
     /// family differently from the other two.
     Guarded,
 
@@ -80,20 +80,20 @@ pub enum AddressFamily {
     /// hundred and eighty-three accesses and found a hundred and seventeen
     /// thousand three hundred and six of them — ninety-three and a half in
     /// every hundred — taking their base from the instruction immediately
-    /// before, which is an addition the guest spelled because no row could
-    /// hold it. The displacement field of those rows was used nowhere at all,
+    /// before, which is an addition the guest spelled because every row left
+    /// it out. The displacement field of those rows stayed unused,
     /// so the field existed and the addition it was meant to remove happened
     /// anyway.
     ///
-    /// The scale is the shift and not the factor. A machine writes it where
+    /// The scale is the shift rather than the factor. A machine writes it where
     /// its own encoding puts one — x86 spends two bits of a SIB byte on
     /// exactly this shift, and an ARM addressing mode takes it as the `lsl`
     /// amount — so a shift arrives ready to place, while a factor would make
     /// every machine either compute a logarithm or match on the four values
     /// it admits, and a match inside a lowering is the shape the whole
     /// registry exists to remove. A machine whose addressing reaches a
-    /// narrower set of shifts stops on the row, the way one with no atomic of
-    /// some width stops on that.
+    /// narrower set of shifts stops on the row, the way one with zero atomics
+    /// of some width stops on that.
     Indexed,
 }
 
@@ -112,7 +112,7 @@ pub enum AddressFamily {
 ///
 /// The fields sit at the same three shifts in the `G32` and `G32Bne`
 /// families, which differ only in what the low sixteen bits carry, so
-/// recovering the registers never has to tell the two apart.
+/// recovering the registers reads both alike.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct GuardedRegisters {
     /// The guest address the access is performed on and bounds-checked.
@@ -126,19 +126,19 @@ pub struct GuardedRegisters {
     /// Which of the two it is belongs to the opcode: the `G32` families hold
     /// the byte limit in this register and the `G32Bne` families hold the
     /// host address the limit is loaded from. A reader recovering registers
-    /// does not need to know; a reader that has to emit the check does, and
-    /// asks the opcode.
+    /// reads past the difference; a reader that has to emit the check needs
+    /// it, and asks the opcode.
     pub bound: Register,
 }
 
 impl GuardedRegisters {
     /// Recovers the three registers one guarded address word names.
     ///
-    /// Answers nothing for a word whose field names no register. The mask
-    /// leaves five bits and [`Register`] names a bank that wide, so the two
-    /// agree and the `None` is the same one [`Self::into_word`] answers from
-    /// the other side — held there instead of in a fallback register nobody
-    /// wrote.
+    /// Answers an absent value for a word whose field lies outside the
+    /// registers. The mask leaves five bits and [`Register`] names a bank
+    /// that wide, so the two agree and the `None` is the same one
+    /// [`Self::into_word`] answers from the other side — held there instead
+    /// of in a fallback register every writer left unwritten.
     #[inline]
     pub const fn from_word(word: u32) -> Option<Self> {
         let (Some(address), Some(base), Some(bound)) = (
@@ -169,12 +169,12 @@ impl GuardedRegisters {
     /// `immediate` is the low sixteen bits exactly as the opcode's own family
     /// spells them (one displacement in `G32`, a bound displacement and an
     /// access displacement in `G32Bne`), because what those bits mean is the
-    /// opcode's answer and not this type's. Taking them assembled is
+    /// opcode's answer rather than this type's. Taking them assembled is
     /// what keeps this from having to tell the families apart.
     ///
     /// A register outside the file answers `None`, because a number above
     /// the mask would otherwise be truncated into some other register and the
-    /// word would encode an access nobody wrote.
+    /// word would encode an access every writer left unwritten.
     #[inline]
     pub const fn into_word(self, immediate: u16) -> Option<u32> {
         let (Some(address), Some(base), Some(bound)) = (
@@ -196,11 +196,11 @@ impl GuardedRegisters {
 /// Recovers the immediate half of one guarded address word.
 ///
 /// The other side of [`GuardedRegisters::into_word`], and the reason a decoder
-/// promoting the registers needs no mask of its own: it takes the three
+/// promoting the registers needs zero masks of its own: it takes the three
 /// registers from [`GuardedRegisters::from_word`] and the half from here, and
 /// the two together are the whole word. What the half means is still the
 /// opcode's (`G32` reads one displacement in it and `G32Bne` reads two), so
-/// this hands back the bits and not a reading of them.
+/// this hands back the bits rather than a reading of them.
 #[inline]
 pub const fn guarded_immediate(word: u32) -> u16 {
     match u16::try_from(word & GUARDED_IMMEDIATE_MASK) {
@@ -211,35 +211,35 @@ pub const fn guarded_immediate(word: u32) -> u16 {
 
 /// What one access does to the bytes it names.
 ///
-/// A `bool` said this until the atomics are classified, and a `bool` cannot
-/// say what an atomic read-modify-write does: it reads and writes the same
+/// A `bool` said this until the atomics are classified, and a `bool` falls
+/// short of what an atomic read-modify-write does: it reads and writes the same
 /// bytes indivisibly, and a reader that asked "is this a load" got an answer
 /// that is true or false rather than wrong, then emitted half of it. An
 /// enum makes the third case one a consumer has to name before it compiles.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Direction {
-    /// The access reads the bytes and does not write them.
+    /// The access reads the bytes and leaves them as they are.
     Read,
 
-    /// The access writes the bytes and does not read them.
+    /// The access writes the bytes and reads them zero times first.
     Write,
 
     /// The access reads, computes and writes the same bytes indivisibly.
     ///
-    /// Only an atomic answers this. A machine that has no such instruction
-    /// cannot spell it as a load followed by a store, because what makes it
-    /// this rather than the two is that nothing observes the middle.
+    /// Only an atomic answers this. A machine that has zero such instructions
+    /// still has to spell more than a load followed by a store, because what
+    /// makes it this rather than the two is that every observer sees both
+    /// ends alone.
     ReadModifyWrite,
 }
 
 /// What kind of value one access moves.
 ///
 /// The registry spells integer, floating-point and vector accesses in
-/// separate runs, and what can be asked of each differs: only an integer load
+/// separate runs, and what each answers differs: only an integer load
 /// names an extension, only a vector names a register that is the whole of
 /// what it moves. This is where a fact that belongs to one kind lives, so a
-/// reader of another kind cannot read it and get an answer that means
-/// nothing.
+/// reader of another kind reaches only the facts that mean something for it.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Value {
     /// An integer.
@@ -247,15 +247,15 @@ pub enum Value {
         /// Whether a narrow load fills the register with the sign it read.
         ///
         /// An eight-bit signed load and an eight-bit unsigned one are both
-        /// one byte wide and are not the same instruction, so a machine that
+        /// one byte wide and are two instructions, so a machine that
         /// read only the width would spell one of them wrongly.
         signed: bool,
     },
 
     /// A floating-point value of this access's own width.
     ///
-    /// Carries no sign: a float is not extended, and the bit pattern that
-    /// crosses is the value.
+    /// Carries zero sign: a float crosses at its own width, and the bit pattern
+    /// that crosses is the value.
     Float,
 
     /// A vector, described by its lanes rather than by one number.
@@ -263,8 +263,8 @@ pub enum Value {
     /// [`Access::width`] is the bytes the access touches in memory, because
     /// that is the number every reader of it asks for: a bounds check, a
     /// memory-port strobe, an eBPF size class and an interpreter's load all
-    /// want what the address covers. For a widening load that is *not* the
-    /// bytes the register receives (`VLoad8x8SZ` reads eight and defines
+    /// want what the address covers. For a widening load that *differs from*
+    /// the bytes the register receives (`VLoad8x8SZ` reads eight and defines
     /// sixteen), so the register side lives here instead of overloading the one
     /// field with two numbers.
     ///
@@ -288,9 +288,9 @@ pub enum Value {
 
         /// Whether a widening load fills each lane with the sign it read.
         ///
-        /// False for a plain move, which widens nothing. It is per lane and
-        /// not per access, which is why it cannot live beside the integer
-        /// spelling of the same question.
+        /// False for a plain move, which keeps every width. It is per lane
+        /// rather than per access, which is why it lives apart from
+        /// the integer spelling of the same question.
         signed: bool,
     },
 }
@@ -300,19 +300,19 @@ pub enum Value {
 pub struct Access {
     /// How many bytes wide the address this opcode forms is.
     ///
-    /// Four or eight. It is the opcode's and not the image's: a machine
-    /// deciding whether it can name the address at all reads this, and two
-    /// records in one image may answer differently.
+    /// Four or eight. It is the opcode's rather than the image's: a machine
+    /// deciding whether it names the address at all reads this, and two
+    /// records in one image answer independently.
     pub address_bytes: u8,
 
     /// The atomic operation this access performs, absent where it performs
-    /// none.
+    /// a plain access.
     ///
     /// `None` is the ordinary load or store. Where it is `Some`, the access
-    /// is indivisible and a machine that has no atomic of that operation and
-    /// width stops on the record instead of spelling it as a plain access of
-    /// the same [`Access::width`] and [`Access::family`], which it otherwise
-    /// looks exactly like.
+    /// is indivisible and a machine that has zero atomics of that operation
+    /// and width stops on the record instead of spelling it as a plain
+    /// access of the same [`Access::width`] and [`Access::family`], which
+    /// it otherwise looks exactly like.
     pub atomic: Option<AtomicOperation>,
 
     /// What the access does to the bytes.
@@ -323,7 +323,7 @@ pub struct Access {
 
     /// The order the bytes are read or written in, absent where one byte is.
     ///
-    /// An `Option` because a one-byte access has no order to name, which is
+    /// An `Option` because a one-byte access has zero orders to name, which is
     /// the same reason [`AtomicSpelling::byte_order`] answers one.
     /// Carrying it is what tells a big-endian spelling from its
     /// little-endian twin: the two are the same width, the same family and
@@ -337,13 +337,13 @@ pub struct Access {
 
     /// What kind of value crosses, and what only that kind carries.
     ///
-    /// `signed` stood as a field of its own once, and it is not a question
-    /// that can be asked of every access: a floating-point load does not sign
-    /// extend and a vector load has no single sign. Answering `false` for
-    /// those is the same shape of lie a `bool` direction told about a
-    /// read-modify-write, not wrong, but not an answer either. Putting it
-    /// inside the one variant it means something in makes a reader say
-    /// which kind it is holding before it can ask.
+    /// `signed` stood as a field of its own once, and it is a question for
+    /// some accesses alone: a floating-point load keeps its own width and a
+    /// vector load has a sign per lane at most. Answering `false` for those is
+    /// the same shape of lie a `bool` direction told about a
+    /// read-modify-write, short of wrong and short of an answer too.
+    /// Putting it inside the one variant it means something in makes a
+    /// reader say which kind it is holding before it asks.
     pub value: Value,
 
     /// Whether the value a load answers is the whole register.
@@ -360,18 +360,18 @@ pub enum RunExtent {
     /// One operand register supplies the byte count.
     Counted,
 
-    /// The opcode fixes the byte count in its own contract.
+    /// The opcode fixes the byte count in its own definition.
     Fixed(Span),
 }
 
 /// A run of guest bytes whose length is counted or fixed by its opcode.
 ///
-/// This is the other thing a row may say about memory, beside [`Access`]. An
+/// This is the other thing a row says about memory, beside [`Access`]. An
 /// access names one scalar or vector value; a run names a range whose extent
 /// either arrives in an operand register or is fixed by the opcode. How the
 /// run is spelled, aligned and scheduled is the machine's answer.
 ///
-/// It states no operand order. Which register of a row is its count, its
+/// It leaves the operand order out. Which register of a row is its count, its
 /// destination and its source is the row's own operand schema, and every
 /// machine answers one method per row whose parameters carry exactly that.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -380,30 +380,29 @@ pub struct Run {
     pub extent: RunExtent,
 
     /// What the operand named `destination` does to its run, absent where
-    /// the row names no destination.
+    /// the row names zero destinations.
     pub destination: Option<Direction>,
 
     /// What the operand named `source` does to its run, absent where the row
-    /// names no source.
+    /// names zero sources.
     pub source: Option<Direction>,
 
-    /// Whether the runs this row names are promised not to overlap.
+    /// Whether the runs this row names are promised to stay disjoint.
     ///
-    /// `None` where the row names one run, which has nothing to overlap. It
+    /// `None` where the row names one run, which overlaps itself alone. It
     /// is the one fact separating a copy from a move, and both spell the same
-    /// operands at the same schema, so a machine reading anything else cannot
-    /// tell them apart.
+    /// operands at the same schema, so this field alone tells them apart.
     pub disjoint: Option<bool>,
 
     /// How much of the register holding the fill value this row reads,
-    /// absent where the row fills nothing.
+    /// absent where the row fills zero bytes.
     ///
-    /// **The one thing the schema split could not say.** `CountedFill` names
+    /// **The one thing the schema split left unsaid.** `CountedFill` names
     /// its second slot `fill` rather than an address, so the slot's *role* is
-    /// declared — and a slot number is not a width. The `u8` in
+    /// declared — and a slot number differs from a width. The `u8` in
     /// `fill: u8 = (register 1)` is the width of a register **number**, and
-    /// [`crate::bank::banks`] answers which file that register is in. Neither
-    /// says how many of its bits the fill is.
+    /// [`crate::bank::banks`] answers which file that register is in. Both
+    /// stay silent about how many of its bits the fill is.
     ///
     /// It is the only thing separating the two spellings the world writes.
     /// `llvm.memset` takes its fill as an `i8`; libc `memset` takes an
@@ -412,8 +411,7 @@ pub struct Run {
     /// and a machine that reads one byte drops bits the caller meant to pass.
     /// Both compile and both run, so every machine reads the width here.
     ///
-    /// A row states [`Span::One`] here to read the low byte and nothing
-    /// above it.
+    /// A row states [`Span::One`] here to read the low byte alone.
     pub fill: Option<Span>,
 }
 
@@ -423,14 +421,15 @@ pub struct CopyRun {
     /// How the source and destination receive their common byte extent.
     pub extent: RunExtent,
 
-    /// Whether the source and destination are promised not to overlap.
+    /// Whether the source and destination are promised to stay disjoint.
     pub disjoint: bool,
 }
 
 /// What one row of the registry does to the guest's linear memory.
 ///
-/// Two shapes and not one, because a scalar or vector [`Access`] and a memory
-/// run are not the same question read at different widths: an access answers
+/// Two shapes rather than one, because a scalar or vector [`Access`] and a
+/// memory run are two questions rather than one read at different widths: an
+/// access answers
 /// a byte order and a value kind, while a run answers its range extent and
 /// overlap promise. Carrying both in the registry's single memory column keeps
 /// "does this row touch memory" one question with one answer.
@@ -487,8 +486,8 @@ pub const fn fills(fill: Span) -> Touch {
 /// Declares a comparison of two runs, for a row of the opcode registry.
 ///
 /// The only counted run that answers a register, and the only one that reads
-/// where the others write. Both runs are read, so nothing is promised about
-/// their overlap: reading the same bytes twice is not a hazard.
+/// where the others write. Both runs are read, so their overlap stays
+/// unpromised: reading the same bytes twice is harmless.
 pub const fn compares() -> Touch {
     Touch::Run(Run {
         extent: RunExtent::Counted,
@@ -501,7 +500,7 @@ pub const fn compares() -> Touch {
 
 /// Where one register field sits inside a guarded address word.
 ///
-/// Two `u32` side by side, and the compiler had nothing to say about a call
+/// Two `u32` side by side, and the compiler stayed silent about a call
 /// that handed the shift where the word belonged. Named, it does.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 struct PlacedField {
@@ -527,7 +526,7 @@ const fn field(placed: PlacedField) -> Option<Register> {
     }
 }
 
-/// Widens one register number if the guarded word's field can hold it.
+/// Widens one register number if the guarded word's field holds it.
 ///
 /// A register number is carried at `u8` and the word is read at `u32`, so the
 /// widening itself always succeeds and the one `None` here is a number wider
@@ -544,11 +543,11 @@ const fn numbered(register: Register) -> Option<u32> {
 ///
 /// A closed name instead of a number, because the set is closed: the
 /// registry's two hundred and six accessing rows touch one, two, four, eight,
-/// sixteen, thirty-two or sixty-four bytes and nothing else. The addressing
+/// sixteen, thirty-two or sixty-four bytes alone. The addressing
 /// this format carries forms exactly these seven, so every call over a span
 /// stays total.
 ///
-/// The variants are named for the count and not numbered, because a
+/// The variants are named for the count rather than numbered, because a
 /// discriminant is a second statement of the same thing and
 /// [`Span::bytes`] is the one that answers.
 ///
@@ -561,11 +560,11 @@ const fn numbered(register: Register) -> Option<u32> {
 /// consumer holding an access, whichever half it came from.
 ///
 /// The narrowing a scalar call wants is [`crate::width::fits_register`],
-/// which answers whether a scalar register can carry the span at all. A
+/// which answers whether a scalar register carries the span at all. A
 /// consumer holding a whole [`Access`] has a better one
 /// still: [`Access::value`] already says whether the value crossing is an
 /// integer, a float or a vector, and a call reached only through a scalar
-/// value kind is total without asking anything.
+/// value kind is total and asks zero questions.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Span {
     /// One byte.
@@ -609,7 +608,7 @@ impl Span {
     /// Answers those same bytes as a count of bits.
     ///
     /// Widened before the multiplication, because sixty-four bytes are five
-    /// hundred and twelve bits and a byte count cannot hold it. Three
+    /// hundred and twelve bits and a byte count overflows on it. Three
     /// machines wrote this product themselves and one of them wrote it in a
     /// `u8`.
     #[inline]
@@ -620,8 +619,8 @@ impl Span {
 
     /// Answers whether an access of this span names a byte order.
     ///
-    /// A single byte has no order to name, and answering `Little` for it
-    /// would be a fact nothing established.
+    /// A single byte has zero orders to name, and answering `Little` for it
+    /// would be a fact every source leaves unestablished.
     #[inline]
     #[must_use]
     pub const fn is_ordered(self) -> bool {
@@ -637,7 +636,7 @@ impl Span {
 
     /// Answers how many lanes of `lane` this span holds.
     ///
-    /// The lane count is derived and never declared beside the span, so a row
+    /// The lane count is derived from the span alone, so a row
     /// states one geometry: the width every reader of an access wants, and
     /// the count that follows from it.
     #[inline]
@@ -661,7 +660,7 @@ struct Ordered {
 /// byte.
 ///
 /// Written once because every constructor below answers it the same way, and
-/// a registry row therefore never states it for a byte-wide access.
+/// a registry row therefore leaves it unstated for a byte-wide access.
 const fn byte_order(ordered: Ordered) -> Option<ByteOrder> {
     let Ordered { span, order } = ordered;
     if span.is_ordered() { Some(order) } else { None }
@@ -670,14 +669,14 @@ const fn byte_order(ordered: Ordered) -> Option<ByteOrder> {
 /// Declares one integer access, for a row of the opcode registry.
 ///
 /// The four constructors below are what a registry row says its answer with.
-/// They take the facts a row differs in and derive the two that never differ:
-/// a one-byte access names no byte order, and a load fills the register it
+/// They take the facts a row differs in and derive the two that hold for all:
+/// a one-byte access names zero byte orders, and a load fills the register it
 /// answers exactly when it is at least [`WHOLE_REGISTER_BYTES`] wide, which
 /// is the same rule for an integer, a float and a vector alike.
 ///
-/// They answer a [`Touch`] and not an [`Access`] so that the registry keeps
-/// **one** memory column. A second column would be a second place a row could
-/// say it touches memory, and "this row said nothing" stays the whole answer
+/// They answer a [`Touch`] rather than an [`Access`] so that the registry keeps
+/// **one** memory column. A second column would be a second place a row
+/// says it touches memory, and "this row stayed silent" stays the whole answer
 /// -- which is the one property this module exists to hold.
 pub const fn integer(access: IntegerAccess) -> Touch {
     let IntegerAccess {
@@ -703,8 +702,8 @@ pub const fn integer(access: IntegerAccess) -> Touch {
 /// What a registry row states about one integer access.
 ///
 /// Six facts, and two of them are a bare `4` and a bare `false` when they are
-/// written as positions: nothing in the call said which number was the address
-/// width and which flag was the sign. Named, a row says both out loud.
+/// written as positions: the call stayed silent about which number was the
+/// address width and which flag was the sign. Named, a row says both out loud.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct IntegerAccess {
     /// Whether the instruction reads memory, writes it, or does both.
@@ -750,7 +749,7 @@ pub const fn float(access: FloatAccess) -> Touch {
 /// What a registry row states about one floating-point access.
 ///
 /// The same facts an [`IntegerAccess`] states less the sign, which a float
-/// has no reading for.
+/// has zero readings for.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct FloatAccess {
     /// Whether the instruction reads memory or writes it.
@@ -771,8 +770,8 @@ pub struct FloatAccess {
 
 /// Declares one vector access, for a row of the opcode registry.
 ///
-/// The lane count is `width / lane`, and no number the row states, so a row
-/// cannot declare a geometry that disagrees with the width it also declares.
+/// The lane count is `width / lane`, and a number the row leaves unstated, so a
+/// row declares a geometry that agrees with the width it also declares.
 ///
 /// Every reader of an access wants the width, and it is the width that is a
 /// [`Span`], so the row states it and the count comes out.
@@ -812,14 +811,14 @@ pub const fn vector(packing: Packing) -> Touch {
 /// other.** `width` and `lane` are both [`Span`], so a positional call
 /// spelling them the wrong way round compiles and runs: `Sixteen` bytes of
 /// `One`-byte lanes is sixteen lanes, and `One` byte of `Sixteen`-byte lanes
-/// is zero — a geometry no register has, written into the registry with
-/// nothing said.
+/// is zero — a geometry every register lacks, written into the registry in
+/// silence.
 ///
 /// That was a live silence in this file, introduced in the same change that
 /// gave the width a closed name. Every other constructor here takes
-/// arguments of types that cannot be confused with one another; this one
-/// could, and the fix is the one the whole crate is being held to — name the
-/// fields and let the compiler read them.
+/// arguments of distinct types, which keep each one in its place; this one
+/// had two alike, and the fix is the one the whole crate is being held to —
+/// name the fields and let the compiler read them.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Packing {
     /// What the access does to the bytes.
@@ -848,7 +847,7 @@ pub struct Packing {
 ///
 /// An atomic forms its address the one way the encoding allows (a base register
 /// and a signed thirty-two-bit displacement), so a row states the operation,
-/// the direction and the width and nothing else.
+/// the direction and the width alone.
 pub const fn atomic(access: AtomicAccess) -> Touch {
     let AtomicAccess {
         operation,
@@ -884,14 +883,15 @@ pub struct AtomicAccess {
     pub order: ByteOrder,
 }
 
-/// Answers the access one opcode performs, or `None` where it performs none.
+/// Answers the access one opcode performs, or `None` where it leaves memory
+/// alone.
 ///
 /// A delegation, because the answer is declared on the opcode itself: the
 /// registry is the one place that knows the whole set.
 ///
 /// `None` is the ordinary answer for every arithmetic, transfer and control
 /// opcode, so this is an `Option`: an opcode that
-/// touches no memory is an ordinary answer everywhere that asks.
+/// leaves memory alone is an ordinary answer everywhere that asks.
 ///
 /// It is also `None` for the run rows, which describe ranges rather than one
 /// scalar or vector value. What such a row does is [`run`].
@@ -900,11 +900,12 @@ pub const fn access(opcode: Opcode) -> Option<Access> {
     opcode.access()
 }
 
-/// Answers the memory run one opcode moves, or `None` where it moves none.
+/// Answers the memory run one opcode moves, or `None` where it moves zero runs.
 ///
 /// The other half of [`access`], and a delegation for the same reason: both
 /// read the registry's one memory column, so an opcode that touches memory
-/// answers exactly one of the two and an opcode that does not answers neither.
+/// answers exactly one of the two and an opcode that leaves memory alone
+/// answers `None` for both.
 #[inline]
 pub const fn run(opcode: Opcode) -> Option<Run> {
     opcode.run()

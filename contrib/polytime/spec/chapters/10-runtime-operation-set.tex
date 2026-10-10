@@ -1,0 +1,2096 @@
+\chapter{Runtime Operation Set}\label{ch:runtime-operation-set}
+
+The Runtime Operation Set defines the operations that a caller submits to a Runtime.
+Section~\ref{sec:rt-composition} describes the procedure for composing a Runtime.
+The relationship of the Runtime to each role follows in Section~\ref{sec:rt-relationships}.
+Section~\ref{sec:rt-binding} describes Runtime operations that bind the components of a composition.
+Runtime operations common to all compositions follow in Section~\ref{sec:rt-common}.
+Section~\ref{sec:rt-form} describes Runtime operations specific to a Backend form.
+The redistribution of every component through the Runtime follows in Section~\ref{sec:rt-redistribution}.
+Section~\ref{sec:rt-lanes} describes the lanes of the Runtime.
+Runtime operations specific to the work lane follow in Section~\ref{sec:rt-work}.
+Section~\ref{sec:rt-warm} describes the warm-up.
+
+Section~\ref{sec:ds-pg} defines the program structure, with the parts common to all Runtime operations.
+The record entry structure follows in Section~\ref{sec:ds-rec}, with the fields common to all records.
+This section defines the operation specific parameters and answers of the Runtime Operation Set.
+
+A Runtime operation that takes zero Machines waits on zero Machines.
+For example, the Translate operation proceeds at full speed during the run of a record on a Machine.
+
+\newcommand{\rtnoteone}{\textsuperscript{1}}%
+\newcommand{\rtnotetwo}{\textsuperscript{2}}%
+\newcommand{\rtnotethree}{\textsuperscript{3}}%
+\newenvironment{rtbullets}{\itemize}{\enditemize}%
+\newenvironment{rtletters}{\enumerate}{\endenumerate}%
+Figure~\ref{fig:rt-operations} defines all Runtime operations.
+Figure~\ref{fig:arch-support} defines the required and optional operations of each component role.
+
+\begin{spectable}{Runtime Operations}{|L{62bp}|L{122bp}|L{78bp}|L{108bp}|C{44.08bp}|}{\spechd{Operation\rtnotethree} & \spechd{Parameters Used\rtnoteone} & \spechd{Machine at the Call\rtnotetwo} & \spechd{Answer} & \spechd{Reference}}
+\multicolumn{5}{|c|}{\textbf{Composition Operations}\label{fig:rt-operations}}\tabularnewline\cline{1-5}
+
+Compose & Frontend, Plugin, Backend, Placement. & Zero Machines. & A Runtime of four components. &\ref{sec:rt-compose}\tabularnewline\cline{1-5}
+
+Get Role & A role. & Zero Machines. & The bound component of the role. &\ref{sec:rt-get-role}\tabularnewline\cline{1-5}
+
+With Role & A role and a component. & Zero Machines. & A Runtime with the named component. &\ref{sec:rt-with-role}\tabularnewline\cline{1-5}
+
+\multicolumn{5}{|c|}{\textbf{Common Runtime Operations}}\tabularnewline\cline{1-5}
+
+Compile & Program, Machine Set. & The Machine set of the Backend. & The artifact of the form. &\ref{sec:rt-compile}\tabularnewline\cline{1-5}
+
+Extent & Program, Reach, Capabilities. & The capabilities of a Machine. & The extent of the walk. &\ref{sec:rt-extent}\tabularnewline\cline{1-5}
+
+Reach & Program, Reach, Machine. & A single Machine. & The count of opened records. &\ref{sec:rt-reach}\tabularnewline\cline{1-5}
+
+Require & Capabilities. & The capabilities of a Machine. & The status of the match. &\ref{sec:rt-require}\tabularnewline\cline{1-5}
+
+Run & Source Unit, Reach, Machine. & A single Machine. & The count of opened records. &\ref{sec:rt-run}\tabularnewline\cline{1-5}
+
+Transform & Program, Capabilities. & The capabilities of a Machine. & The status of the rewrite. &\ref{sec:rt-transform}\tabularnewline\cline{1-5}
+
+Translate & Source Unit. & Zero Machines. & The program in PolyASM IR\@. &\ref{sec:rt-translate}\tabularnewline\cline{1-5}
+
+\multicolumn{5}{|c|}{\textbf{Backend Specific Operations}}\tabularnewline\cline{1-5}
+
+Closure & Shaped Program, Entry Record, Machine. & A single Machine. & The kept records and the stop causes. &\ref{sec:rt-closure}\tabularnewline\cline{1-5}
+
+Place & Program, Offers. & The capabilities of each Machine. & A placement for each record. &\ref{sec:rt-place}\tabularnewline\cline{1-5}
+
+Shape & Program. & Zero Machines. & The shaped program. &\ref{sec:rt-shape}\tabularnewline\cline{1-5}
+
+\multicolumn{5}{|c|}{\textbf{Work Lane Operations}}\tabularnewline\cline{1-5}
+
+Access Guest & Direction, Address, Bytes, Width. & Zero Machines. & The bytes read or the status of the store. &\ref{sec:rt-access-guest}\tabularnewline\cline{1-5}
+
+Bind Provider & Import Provider. & Zero Machines. & The module bound to the provider. &\ref{sec:rt-bind-provider}\tabularnewline\cline{1-5}
+
+Capture Reserve & Size, Alignment, Width. & Zero Machines. & The guest address of the object. &\ref{sec:rt-capture-reserve}\tabularnewline\cline{1-5}
+
+Get Work & A work identifier. & Zero Machines. & The template of the work. &\ref{sec:rt-get-work}\tabularnewline\cline{1-5}
+
+Identify & Structure, Role. & Zero Machines. & The data structure the caller names. &\ref{sec:rt-identify}\tabularnewline\cline{1-5}
+
+Instantiate & Zero parameters. & The stepped central processor. & A work in the Opened condition. &\ref{sec:rt-instantiate}\tabularnewline\cline{1-5}
+
+Invoke & Record, Arguments. & The stepped central processor. & The value the record returns. &\ref{sec:rt-invoke}\tabularnewline\cline{1-5}
+
+Open Capture & Source, Import Provider, Aperture. & Zero Machines. & A record capture. &\ref{sec:rt-open-capture}\tabularnewline\cline{1-5}
+
+Open Module & Image, Shape Policy. & Zero Machines. & A work module. &\ref{sec:rt-open-module}\tabularnewline\cline{1-5}
+
+Poll & Zero parameters. & The stepped central processor. & The outcome of the poll. &\ref{sec:rt-poll}\tabularnewline\cline{1-5}
+
+Release & Zero parameters. & The stepped central processor. & The end of the work. &\ref{sec:rt-release}\tabularnewline\cline{1-5}
+
+Reserve & Size, Alignment. & The stepped central processor. & A guest address and a process address. &\ref{sec:rt-reserve}\tabularnewline\cline{1-5}
+
+Start & Zero parameters. & The stepped central processor. & The outcome of the start. &\ref{sec:rt-start}\tabularnewline\cline{1-5}
+
+\multicolumn{5}{|c|}{\textbf{Warm-Up Operations}}\tabularnewline\cline{1-5}
+
+Observe & Observer Factory. & Zero Machines. & The installed flag. &\ref{sec:rt-observe}\tabularnewline\cline{1-5}
+
+Open Deployment & Image, Store Root, Stage Directory, Processing Elements. & Zero Machines. & The Machine of the card. &\ref{sec:rt-open-deployment}\tabularnewline\cline{1-5}
+
+Warm-Up & Image. & The stepped central processor. & The count of finished works. &\ref{sec:rt-warm-up}\tabularnewline\cline{1-5}
+
+Warming & Image, Records, Machine, Entries. & A single Machine. & An observer factory. &\ref{sec:rt-warming}\tabularnewline\cline{1-5}
+
+\specnotes{5}{\item Parameters Used: the parameters each operation takes.
+\item Machine at the Call: the Machines or the capabilities the caller hands to the operation.
+\item Section~\ref{sec:rt-binding} and Section~\ref{sec:rt-common} hold the operations of every composition.
+Sections~\ref{sec:rt-form} to~\ref{sec:rt-warm} hold the operations specific to each form and lane.}
+\end{spectable}
+
+\section{Runtime Composition}\label{sec:rt-composition}
+
+This section describes the procedure for composing a Runtime.
+Upon completion of the availability steps of Polylogy, the caller composes the Runtime.
+The caller performs the following sequence of actions to compose a Runtime:
+
+\begin{steps}
+\item The caller takes the Machines from the availability that Polylogy reports.
+\item The caller builds the Frontend, the Plugin, the Backend, and the Placement.
+Each setting of a component takes the value the runner hands over.
+\item The caller determines the Frontend of each source unit through the Language operation:
+
+\begin{steps}
+\item If a Frontend names the language of the source unit, then the caller names that Frontend.
+\item Where two Frontends name that language, the caller names either Frontend.
+\item If zero Frontends name that language, then the composition binds the identity Frontend.
+\end{steps}
+\item The caller configures the settings of the composition:
+
+\begin{steps}
+\item The caller selects the Placement policy for the Placement role.
+\item The caller chains the Plugins that the Machines stand on into the Plugin role.
+\end{steps}
+\item The caller binds the composition by issuing the Compose operation.
+\item The caller hands each Machine to the Require operation.
+The composition stands ready to process operations on a Machine upon completion of that operation.
+\item The caller reads the capabilities of each Machine from that Machine.
+\item The caller determines the program of each source unit:
+
+\begin{steps}
+\item The caller issues the Translate operation, and the Frontend answers the program.
+\item For each Machine, the caller issues the Transform operation with the capabilities of that Machine.
+\end{steps}
+\item For a Backend reaching record by record, the caller issues the Extent operation.
+The caller then lends each Machine buffers of the size the extent names.
+\item For a Backend compiling whole programs, the caller issues the Compile operation.
+\item For a Machine lowering complete records, the warm-up precedes the Compile operation.
+\item To run a source unit, the caller issues the Reach operation or the Run operation with a Machine.
+The caller performs this step at any point after the Require operation for that Machine.
+\end{steps}
+
+After performing these steps, the Runtime stands ready to process the operations the caller issues.
+A Runtime of a stored composition follows the same steps with the stored components.
+
+The caller selects the composition with which to run the source units.
+First, the caller binds the four components with the Compose operation.
+Next, the Runtime meets each Machine with the Require operation.
+Then the caller translates each source unit and reaches the program on a Machine.
+Figure~\ref{fig:rt-flow} shows a ladder diagram of the composition process and of a call with a Machine.
+
+\def\rtdrawflow{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0,0) rectangle (468,278.81);
+  \draw[speclife] (129.13,0.76) -- (129.13,277.67);
+  \draw[speclife] (315.80,0.76) -- (315.80,277.67);
+  \filldraw[fill=specfamilygray, draw=specbrace, line width=1bp] (129.13,103.66) rectangle (315.79,126.49);
+  \node[anchor=base, inner sep=0pt, font=\speccalibrifont\fontsize{8.98bp}{10.8bp}\selectfont] at (222.47,118.10) {RUNTIME READY FOR THE MACHINE};
+  \draw[specmsg] (129.13,20.74) -- (315.80,26.45);
+  \draw[specmsg] (315.80,39.92) -- (129.59,45.00);
+  \draw[specmsg] (129.13,68.47) -- (315.80,74.18);
+  \draw[specmsg] (315.58,89.18) -- (129.38,94.25);
+  \draw[specmsg] (129.13,149.62) -- (315.80,155.32);
+  \draw[specmsg] (315.58,169.52) -- (129.38,174.60);
+  \draw[specmsg] (129.13,217.42) -- (315.80,223.13);
+  \draw[specmsg] (315.58,238.03) -- (129.38,243.11);
+  \begin{scope}[nodes={speclabel, anchor=base}]
+    \node at (222.47,16.98) {Compose Operation};
+    \node at (222.47,35.85) {Runtime of Four Components};
+    \node at (222.47,64.72) {Require Operation};
+    \node at (222.47,85.10) {Plugin Roles Matched};
+    \node at (222.47,145.86) {Translate and Transform Operations};
+    \node at (222.47,165.44) {Program in PolyASM IR};
+    \node at (222.47,213.66) {Reach Operation with the Machine};
+    \node at (222.47,233.96) {Records Opened};
+  \end{scope}
+  \foreach \y in {186.80, 192.50, 198.30} \fill (223.70,\y) circle[radius=1.2bp];
+  \begin{scope}[nodes={anchor=base west, inner sep=0pt, font=\speccalibrifont\fontsize{9.73bp}{11.7bp}\selectfont}]
+    \node at (50.42,90.96) {Four components};
+    \node at (55.89,102.97) {bound as types};
+    \node[font=\speccalibrifont\bfseries\fontsize{9.73bp}{11.7bp}\selectfont] at (91.18,270.61) {CALLER};
+    \node[font=\speccalibrifont\bfseries\fontsize{9.73bp}{11.7bp}\selectfont] at (323.04,270.61) {RUNTIME};
+    \node[font=\speccalibrifont\fontsize{8.98bp}{10.8bp}\selectfont] at (356.04,202.64) {For each call};
+  \end{scope}
+  \draw[draw=specbrace, line width=0.75bp] (319.49,146.40).. controls (342,146.40) and (348.01,150).. (348.01,165)
+    -- (348.01,236).. controls (348.01,250) and (342,254.36).. (319.49,254.36);
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Runtime Operation Flow\label{fig:rt-flow}}
+\rtdrawflow%
+\end{specdrawing}
+
+The steps of a call after the composition follow below.
+The caller reads the capabilities of the Machine ahead of every operation that reaches the Machine.
+
+\begin{steps}
+\item The Runtime matches the Plugin roles of the Machine with the chain through the Require operation.
+\item The Frontend reads the source unit into the program through the Translate operation.
+\item The Plugin guards and rewrites the program through the Transform operation.
+\item The caller sizes the buffers of the Machine from the answer of the Extent operation.
+\item The Backend opens the records of the reach on the Machine through the Reach operation.
+\end{steps}
+
+The Run operation performs steps 1, 2, 3, and 5 within a single call.
+A caller entering a program at each call performs the Translate operation a single time.
+That caller then performs the Reach operation at each call.
+
+\section{Runtime Relationships}\label{sec:rt-relationships}
+
+The Polytime composition model includes the following entities:
+
+\begin{rtbullets}
+\item Frontends, defined in Section~\ref{ch:frontend-operation-set}.
+\item Plugins, defined in Section~\ref{ch:plugin-operation-set}.
+\item Backends, defined in Section~\ref{ch:backend-operation-set}.
+\item Placements, defined in Section~\ref{ch:placement-operation-set}.
+\item Machines, defined in Section~\ref{ch:machine-operation-set}.
+\item The Runtime, defined in this section.
+\end{rtbullets}
+
+Figure~\ref{fig:rt-relationships} shows the relationship of the Runtime to these entities:
+
+\begin{rtbullets}
+\item The Runtime binds a single Frontend, a single Plugin, a single Backend, and a single Placement.
+\item The Runtime binds each of those four components as a generic parameter.
+\item The Runtime runs on the Machines the caller hands over at each call.
+\item Each Machine stands as a target the Placement chooses for a record.
+\end{rtbullets}
+
+\def\rtdrawrelationships{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0,0) rectangle (468,89.09);
+  \begin{scope}[nodes={anchor=base, inner sep=0pt, font=\specnarrowfont\fontsize{11bp}{13.2bp}\selectfont}]
+    \node at (234.00,12.95) {Runtime};
+    \node at (46.80,86.05) {Frontend};
+    \node at (140.40,86.05) {Plugin};
+    \node at (234.00,86.05) {Backend};
+    \node at (327.60,86.05) {Placement};
+    \node at (421.20,86.05) {Machine};
+  \end{scope}
+  \begin{scope}[spectree, line width=2.2bp, line cap=round]
+    \draw (214.00,23.75) -- (50.60,68.75);
+    \draw (224.00,23.75) -- (142.20,68.75);
+    \draw (234.00,23.75) -- (234.00,68.75);
+    \draw (244.00,23.75) -- (325.80,68.75);
+    \draw (254.00,23.75) -- (417.40,68.75);
+  \end{scope}
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Runtime Relationships\label{fig:rt-relationships}}
+\rtdrawrelationships%
+\end{specdrawing}
+
+Polytime forms a composition of separate roles, and the Runtime binds those roles together as types.
+Each role stands as a separate component.
+The Runtime joins the components through the operations of this section.
+Every combination of a Frontend, a Backend form, and a Machine target composes a Runtime.
+The Runtime and the role interfaces stand as the user holds them.
+The Runtime stands as an object of respect and learning.
+Figure~\ref{fig:rt-relation-table} defines the relation of the Runtime to each role.
+
+\begin{spectable}{Relation of the Runtime to Each Role}{|L{70bp}|D{316.48bp}|C{50bp}|}{\spechd{Role} & \spechd{Relation to the Runtime} & \spechd{Reference}}\label{fig:rt-relation-table}
+
+Frontend & The Runtime binds the Frontend as a generic parameter.
+The Frontend governs everything from source to target.
+As a source, the Frontend reads the language of the Frontend into PolyASM IR\@.
+As a target, the Frontend carries PolyASM IR all the way to the target.
+The target takes the form the Backend defines, for the Machine.
+&\ref{ch:frontend-operation-set}\tabularnewline\cline{1-3}
+
+Plugin & The Runtime binds the Plugin as a generic parameter.
+The Plugin adds guards and rewrites to PolyASM IR\@.
+The Backend reads the Plugin as the guard of each walk.
+&\ref{ch:plugin-operation-set}\tabularnewline\cline{1-3}
+
+Backend & The Runtime binds the Backend as a generic parameter.
+The Backend defines the form the target takes.
+&\ref{ch:backend-operation-set}\tabularnewline\cline{1-3}
+
+Placement & The Runtime binds the Placement as a generic parameter.
+The Placement chooses the Machine for each record.
+&\ref{ch:placement-operation-set}\tabularnewline\cline{1-3}
+
+Machine & The caller hands each Machine to the Runtime at the call.
+The Machine stands as the target.
+&\ref{ch:machine-operation-set}\tabularnewline\cline{1-3}
+
+\end{spectable}
+
+Offload stands as the work of the Runtime, with zero touches on the guest.
+The roles share that work:
+
+\begin{rtletters}
+\item The runtime environment runs the guest.
+\item The Placement picks the Machine.
+\item The Frontend carries PolyASM IR to the target.
+\item The Backend defines the form of the target.
+\item The Machine stands as the target.
+\end{rtletters}
+
+A guest holds plain Rust code with zero ties to a device.
+Device code, the Placement, and the Runtime stay outside every guest.
+
+\section{Composition Operations}\label{sec:rt-binding}
+
+This section describes Runtime operations that bind the components of a composition.
+Each composition operation takes zero Machines.
+
+The Runtime binds the four components as generic parameters, and the composition names all four.
+The compiler of the caller matches the four components to each other ahead of every run.
+A misfit combination stops the build of the caller ahead of the run.
+The Runtime holds each component by value and hands each component on as a generic parameter.
+
+A composition stands as a description that owns the settings and the policies of the components.
+Handing a composition to two compilations copies those settings.
+A Runtime copies, equates, and prints as the four components copy, equate, and print.
+For example, a Runtime of four components copying by value copies by value as well.
+
+Each component role defaults to the identity component of the role.
+A Runtime of four identity components translates, guards, and reaches the program of zero records.
+The same Runtime keeps every record on the default Machine.
+That composition stands as the runnable baseline of every composition the caller builds.
+
+A Machine borrows the buffers the Machine emits into.
+The Machine thus arrives at the call and leaves with the call.
+The Runtime holds zero Machines outside a call.
+
+\subsection{Compose operation}\label{sec:rt-compose}
+
+The Compose operation binds a Frontend, a Plugin, a Backend, and a Placement into a single Runtime.
+The operation takes the four components in the sequence of Figure~\ref{fig:rt-compose-par}.
+The Runtime processes the Compose operation upon issue.
+
+The Compose operation uses the parameters that Figure~\ref{fig:rt-compose-par} defines.
+Every other operation specific parameter stays reserved.
+
+\begin{spectable}{Compose \textendash{} Parameters}{|C{50bp}|D{396.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:rt-compose-par}
+
+1 & \textbf{Frontend:} this parameter specifies the Frontend of the composition.
+The Frontend reads a source unit into PolyASM IR and carries PolyASM IR to the target.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Plugin:} this parameter specifies the Plugin of the composition.
+A chain of Plugins answers as a single Plugin.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Backend:} this parameter specifies the Backend of the composition.
+The Backend defines the form the target takes.
+\tabularnewline\cline{1-2}
+
+4 & \textbf{Placement:} this parameter specifies the Placement of the composition.
+The Placement chooses the Machine for each record.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The Runtime names four compositions with a fixed set of components.
+Figure~\ref{fig:rt-named} defines those compositions.
+
+\begin{spectable}{Compose \textendash{} Named Compositions}{|L{70bp}|D{150bp}|D{205.68bp}|}{\spechd{Composition} & \spechd{Components} & \spechd{Description}}\label{fig:rt-named}
+
+Default & The identity component of every role.
+& Translates, guards, and reaches the program of zero records.
+Keeps every record on the default Machine.
+\tabularnewline\cline{1-3}
+
+Ahead-of-Time & The Ahead-of-Time Backend, with the identity component of every other role.
+& Compiles every record before the first entry.
+Every record stays on the default Machine.
+\tabularnewline\cline{1-3}
+
+Stepping & The Interpret Backend, with the identity component of every other role.
+& Steps a record where the record stands.
+Reads the environment half of the Machine and emits zero instructions.
+\tabularnewline\cline{1-3}
+
+PolyASM & The PolyASM Frontend, with the identity component of every other role.
+& Reads a PolyASM image linked with the heap ceiling the caller names.
+Each Translate operation answers the linked image.
+\tabularnewline\cline{1-3}
+
+\end{spectable}
+
+The caller names every other role of a named composition through the With Role operation.
+Upon completion of the Compose operation, the Runtime posts the composition to the caller.
+The name of the composition carries all four components.
+The Compose operation carries zero operation specific status values.
+
+\subsection{Get Role operation}\label{sec:rt-get-role}
+
+The Get Role operation retrieves the component of the role specified.
+The answer borrows the component, and the caller reads the settings of the component in place.
+For example, a caller reads the options of the Backend through this answer.
+
+The Get Role operation uses the Role parameter.
+Every other operation specific parameter stays reserved.
+Section~\ref{sec:arch-support} defines the operations of each component role.
+
+\begin{spectable}{Get Role \textendash{} Parameters}{|C{50bp}|D{396.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:rt-get-role-par}
+
+1 & \textbf{Role:} this parameter specifies the role for which to answer the component.
+\begin{specsubvalues}[Definition][56.04bp]
+Backend & The form through which the composition reaches records.
+\tabularnewline\cline{1-2}
+Frontend & The component through which the composition reads source units.
+\tabularnewline\cline{1-2}
+Placement & The policy that chooses the Machine of each record.
+\tabularnewline\cline{1-2}
+Plugin & The guard and rewrite stage of the composition.
+\tabularnewline\cline{1-2}
+\end{specsubvalues}
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Upon completion of the Get Role operation, the Runtime posts an answer to the caller.
+The answer holds a borrow of the bound component of the named role.
+The borrow keeps the composition whole.
+A borrowed component answers every operation as the bound component answers it.
+The Get Role operation carries zero operation specific status values.
+
+\subsection{With Role operation}\label{sec:rt-with-role}
+
+The With Role operation specifies the component of the role indicated.
+The answer holds the same composition with that component in the named role.
+
+The With Role operation uses the Role parameter and the Component parameter.
+Every other operation specific parameter stays reserved.
+
+\begin{spectable}{With Role \textendash{} Parameters}{|C{50bp}|D{396.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:rt-with-role-par}
+
+1 & \textbf{Role:} this parameter specifies the role of the binding.
+Figure~\ref{fig:rt-with-role-roles} defines the components of each role.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Component:} this parameter specifies the component for the named role.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\begin{spectable}{With Role \textendash{} Roles}{|L{70bp}|D{316.48bp}|C{50bp}|}{\spechd{Role} & \spechd{Components} & \spechd{Reference}}\label{fig:rt-with-role-roles}
+
+Frontend & The Low Level Virtual Machine Frontend, the Cranelift Frontend, the C Frontend, and the PolyASM Frontend.
+&\ref{ch:frontend-operation-set}\tabularnewline\cline{1-3}
+
+Plugin & The Plugins of Section~\ref{sec:pos-extended} and every chain of them.
+&\ref{ch:plugin-operation-set}\tabularnewline\cline{1-3}
+
+Backend & The Ahead-of-Time, Upon-Entry, Interpret, and Pulley Backends.
+&\ref{ch:backend-operation-set}\tabularnewline\cline{1-3}
+
+Placement & The policies of the Polylogy Placement.
+&\ref{ch:placement-operation-set}\tabularnewline\cline{1-3}
+
+\end{spectable}
+
+The Runtime takes the component the caller names for the named role.
+The Runtime keeps the components of the three other roles with their settings.
+The replaced component ends with the Runtime the component leaves.
+A chain of Plugins answers as a single Plugin, and the identity Plugin stands as the identity of every chain.
+A With Role operation for the Plugin role thus binds a whole chain as a single Plugin.
+
+Upon completion of the With Role operation, the Runtime posts the composition to the caller.
+The component forms part of the name of the composition.
+The compiler of the caller thus matches the four components of the answer to each other.
+The With Role operation carries zero operation specific status values.
+
+\section{Common Runtime Operations}\label{sec:rt-common}
+
+This section describes Runtime operations that apply to all compositions.
+Each operation reads the program the Frontend of the composition answers.
+That program carries the PolyASM IR of the source unit.
+
+Each common operation issues the operations of the roles the Runtime binds.
+Figure~\ref{fig:rt-delegation} defines the role operations each common operation issues.
+The Runtime adds the Require operation ahead of every operation that directs a Machine.
+
+\begin{spectable}{Common Runtime Operations \textendash{} Role Operations Issued}{|L{70bp}|D{316.48bp}|C{50bp}|}{\spechd{Operation} & \spechd{Role Operations the Runtime Issues} & \spechd{Reference}}\label{fig:rt-delegation}
+
+Compile & Issues the Require operation for each Machine of the set.
+Then issues the Compile operation of the Backend.
+&\ref{sec:bos-compile}\tabularnewline\cline{1-3}
+
+Extent & Issues the Extent operation of the Backend.
+&\ref{sec:bos-extent}\tabularnewline\cline{1-3}
+
+Reach & Issues the Require operation for the Machine of the call.
+Then issues the Reach operation of the Backend.
+&\ref{sec:bos-reach}\tabularnewline\cline{1-3}
+
+Require & Issues the Visit operation of the Plugin.
+&\ref{sec:pos-visit}\tabularnewline\cline{1-3}
+
+Run & Issues the Translate operation of this section first.
+Then issues the Transform operation of this section.
+Then issues the Reach operation of this section.
+&\ref{sec:rt-run}\tabularnewline\cline{1-3}
+
+Transform & Issues the Transform operation of the Plugin.
+&\ref{sec:pos-transform}\tabularnewline\cline{1-3}
+
+Translate & Issues the Translate operation of the Frontend.
+&\ref{sec:fos-translate}\tabularnewline\cline{1-3}
+
+\end{spectable}
+
+\subsection{Compile operation}\label{sec:rt-compile}
+
+The Compile operation shapes a full program a single time and directs the program at the Machine set.
+The Backend settles the Machine of every record under the Placement of the composition.
+The Backend then directs each record at the Machine the Backend settled on.
+The Placement of a composition thus reaches the walk through this single operation.
+
+The Compile operation uses the Program parameter and the Machine Set parameter.
+Every other operation specific parameter stays reserved.
+
+\begin{spectable}{Compile \textendash{} Parameters}{|C{50bp}|D{396.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:rt-compile-par}
+
+1 & \textbf{Program:} this parameter specifies the program the Translate operation answers.
+The Transform operation rewrites the program ahead of this operation.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Machine Set:} this parameter specifies the Machines of the Machine set of the Backend.
+The caller lends the set with exclusive access for the full compilation.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The Machine set of a compilation follows the Backend, and the Backend names that set.
+The Backend also names the Placement the Backend reads.
+The Compile operation applies to a composition whose Placement matches the Placement of the Backend.
+For each index of the Machine set, the Runtime issues the Require operation.
+That Require operation takes the capabilities of the Machine at that index.
+A stop of a Require operation stops the Compile operation with the same status.
+The Runtime then issues the Compile operation of the Backend.
+That operation takes the program, the Plugin, the Machine set, and the Placement of the composition.
+
+Upon completion of the Compile operation, the Runtime posts an answer to the caller.
+The answer indicates the status for the Compile operation.
+The answer holds the artifact of the form the Backend defines.
+Figure~\ref{fig:bos-compile-answer} defines the artifact of each Backend.
+The Compile operation carries the status values of Figure~\ref{fig:rt-require-status}.
+The Compile operation also carries the status values of Figure~\ref{fig:bos-compile-status}.
+
+\subsection{Extent operation}\label{sec:rt-extent}
+
+The Extent operation requests the extent the Reach operation asks of a Machine.
+The Runtime forwards the operation to the Backend of the composition.
+The Backend knows the records and the directives surviving the decisions of the Backend.
+A caller sizes the buffers the caller lends a Machine from the answer.
+The Extent operation directs zero Machines and reads the capabilities of a Machine alone.
+
+The Extent operation uses the Program parameter, the Reach parameter, and the Capabilities parameter.
+Every other operation specific parameter stays reserved.
+
+\begin{spectable}{Extent \textendash{} Parameters}{|C{50bp}|D{396.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:rt-extent-par}
+
+1 & \textbf{Program:} this parameter specifies the program the walk reads.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Reach:} this parameter specifies the part of the program the walk makes runnable.
+Figure~\ref{fig:bos-extent-fields} defines the values of this parameter.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Capabilities:} this parameter specifies the capabilities of the Machine receiving the directives.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The Runtime issues the Extent operation of the Backend with the program and the reach.
+That operation also takes the Plugin of the composition and the capabilities.
+Section~\ref{sec:bos-extent} defines the Extent operation of the Backend.
+
+Upon completion of the Extent operation, the Runtime posts an answer to the caller.
+The answer indicates the status for the Extent operation.
+The answer holds the extent that Figure~\ref{fig:bos-extent-answer} defines.
+Figure~\ref{fig:bos-extent-status} defines the status values of the Extent operation.
+
+\subsection{Reach operation}\label{sec:rt-reach}
+
+The Reach operation makes the named reach of a program runnable on a single Machine.
+The program arrives translated by the Frontend and rewritten by the Plugin.
+A caller reaching record by record translates the program a single time.
+A Backend of the upon-entry form and a Backend of the stepping form reach record by record.
+The Run operation carries the complete sequence for a caller entering a single time.
+
+The Reach operation uses the Program parameter, the Reach parameter, and the Machine parameter.
+Every other operation specific parameter stays reserved.
+
+\begin{spectable}{Reach \textendash{} Parameters}{|C{50bp}|D{396.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:rt-reach-par}
+
+1 & \textbf{Program:} this parameter specifies the program the walk reads.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Reach:} this parameter specifies the part of the program to make runnable.
+\begin{specsubvalues}[Definition][56.04bp]
+Loaded & The program loads, and every record waits for entry.
+\tabularnewline\cline{1-2}
+Entered & The record of the named ordinal enters.
+\tabularnewline\cline{1-2}
+\end{specsubvalues}
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Machine:} this parameter specifies the single Machine of the call.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The Runtime first issues the Require operation with the capabilities of the Machine.
+A stop of the Require operation stops the Reach operation with the same status.
+The Runtime then issues the Reach operation of the Backend with the program, the reach, and the Machine.
+The Plugin of the composition guards every place of that walk.
+Section~\ref{sec:bos-reach} defines the Reach operation of the Backend.
+
+Upon completion of the Reach operation, the Runtime posts an answer to the caller.
+The answer holds the count of opened records that Figure~\ref{fig:bos-reach-answer} defines.
+The Reach operation carries the status values of Figure~\ref{fig:rt-require-status}.
+The Reach operation also carries the status values of Figure~\ref{fig:bos-reach-status}.
+
+\subsection{Require operation}\label{sec:rt-require}
+
+Through the Require operation, the Runtime matches the Plugin roles of a Machine with the chain.
+The capabilities of a Machine name the Plugin roles the emission of the Machine stands on.
+The Plugin of the composition names every role of the chain in chain order through the Visit operation.
+A single walk of the chain thus answers every role together.
+
+Each Require operation uses the Capabilities parameter.
+Every other operation specific parameter stays reserved.
+
+\begin{spectable}{Require \textendash{} Parameters}{|C{50bp}|D{396.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:rt-require-par}
+
+1 & \textbf{Capabilities:} this parameter specifies the capabilities of the Machine.
+The capabilities name the Plugin roles the Machine stands on.
+Section~\ref{sec:arch-capabilities} defines the capabilities.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Every operation that meets a Machine issues a Require operation a single time for that Machine.
+In every Compile operation and in every Reach operation, the Require operation comes first.
+In every Run operation and in every Closure operation, the Require operation comes first as well.
+With zero Plugin roles named in the capabilities, the operation completes with success.
+If the chain holds every Plugin role the capabilities name, then the operation completes with success.
+If the chain holds zero Plugins of a named role, then the Runtime stops the operation.
+The stop names that role and the instruction set of the Machine.
+The caller thus learns the Plugin to add.
+
+Upon completion of a Require operation, the Runtime posts an answer to the caller.
+The answer indicates the status for the operation.
+Figure~\ref{fig:rt-require-status} defines the operation specific status values.
+
+\begin{spectable}{Require \textendash{} Operation Specific Status Values}{|L{100bp}|D{346.48bp}|}{\spechd{Status Value} & \spechd{Description}}\label{fig:rt-require-status}
+
+Outside Supported Set & \textbf{Plugin Role Outside Chain:} the chain holds zero Plugins of a role the capabilities name.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsection{Run operation}\label{sec:rt-run}
+
+The Run operation runs a single source unit through the whole composition.
+The operation consists of three delegations to the roles of the composition.
+The Frontend answers the program, and the Plugin guards and rewrites the program.
+The Plugin rewrites the program for the capabilities of the Machine of the call.
+The Backend then reaches the program on that Machine.
+
+The Run operation uses the Source Unit parameter, the Reach parameter, and the Machine parameter.
+Every other operation specific parameter stays reserved.
+
+\begin{spectable}{Run \textendash{} Parameters}{|C{50bp}|D{396.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:rt-run-par}
+
+1 & \textbf{Source Unit:} this parameter specifies the bytes of a single source unit.
+The source unit carries the language of the Frontend of the composition.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Reach:} this parameter specifies the part of the program to make runnable.
+Figure~\ref{fig:rt-reach-par} defines the values of this parameter.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Machine:} this parameter specifies the single Machine of the call.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The Runtime processes the Run operation in these steps:
+
+\begin{steps}
+\item The Runtime issues the Translate operation with the source unit.
+\item The Runtime reads the capabilities of the Machine from the Machine.
+\item The Runtime issues the Transform operation with the program and those capabilities.
+\item The Runtime issues the Reach operation with the program, the reach, and the Machine.
+\end{steps}
+
+At the end of these steps, the records of the reach stand runnable on the Machine.
+Upon completion of the Run operation, the Runtime posts an answer to the caller.
+The answer holds the count of opened records that Figure~\ref{fig:bos-reach-answer} defines.
+A stop of a step stops the Run operation with the status of that step.
+
+\subsection{Transform operation}\label{sec:rt-transform}
+
+The Transform operation guards and rewrites a single program in place, ahead of the lowering of every part.
+A stop of the operation stops the complete compilation.
+A stop at a single place within a body takes the form of a stop value of the Plugin.
+That stop reaches the caller from the walk.
+
+The Transform operation uses the Program parameter and the Capabilities parameter.
+Every other operation specific parameter stays reserved.
+
+\begin{spectable}{Transform \textendash{} Parameters}{|C{50bp}|D{396.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:rt-transform-par}
+
+1 & \textbf{Program:} this parameter specifies the program the Plugin rewrites in place.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Capabilities:} this parameter specifies the capabilities of the Machine the program targets.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The Runtime issues the Transform operation of the Plugin with the program and the capabilities.
+The Plugin stages each insertion and commits all insertions together.
+Section~\ref{sec:pos-transform} defines the Transform operation of the Plugin.
+Section~\ref{sec:pos-stop} defines the stop values of a place within a body.
+
+Upon completion of the Transform operation, the program holds the rewrites of the Plugin.
+The Runtime posts an answer to the caller with the status for the Transform operation.
+Figure~\ref{fig:pos-transform-answer} defines the answer of the Transform operation of the Plugin.
+
+\subsection{Translate operation}\label{sec:rt-translate}
+
+In the Translate operation, the Runtime answers the program a single source unit means.
+The Frontend of the composition reads the source unit into PolyASM IR\@.
+A program translated a single time enters at every call that follows.
+A caller reading the PolyASM IR reads the program here, with zero Machines named.
+
+Each Translate operation uses the Source Unit parameter.
+Every other operation specific parameter stays reserved.
+
+\begin{spectable}{Translate \textendash{} Parameters}{|C{50bp}|D{396.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:rt-translate-par}
+
+1 & \textbf{Source Unit:} this parameter specifies the bytes of a single source unit.
+The Language operation of the Frontend names the language of those bytes.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The Runtime issues the Translate operation of the Frontend with the source unit.
+Section~\ref{sec:fos-translate} defines the Translate operation of the Frontend.
+
+Upon completion of the Translate operation, the Runtime posts an answer to the caller.
+The answer indicates the status for the Translate operation.
+Figure~\ref{fig:fos-translate-answer} defines the parts of the answer.
+The program takes the representation the Frontend chooses.
+A program read from an image holds the container bytes of the image.
+Figure~\ref{fig:fos-translate-status} defines the status values of the Translate operation.
+
+\section{Backend Form Runtime Operations}\label{sec:rt-form}
+
+This section describes Runtime operations specific to a Backend form.
+A composition with the Upon-Entry Backend carries the Place operation.
+The Placement of that composition matches the Placement the Upon-Entry Backend names.
+A composition with the Ahead-of-Time Backend carries the Closure operation and the Shape operation.
+
+The Ahead-of-Time Backend stands on the Upon-Entry Backend.
+Section~\ref{sec:bos-aot-operations} describes that relation.
+A caller reaching a Machine that takes a single entry with the called records uses both operations.
+Such a caller shapes the program first and directs the call closure of the entry second.
+A kernel program, a device image, a synthesized design, and a standalone executable take this route.
+
+The ahead-of-time route to central processor code composes three components.
+The Low Level Virtual Machine Frontend carries PolyASM IR through the compiler to the target.
+The Ahead-of-Time Backend defines the ahead-of-time form the target takes.
+The Central Processor Machine stands as the target.
+Figure~\ref{fig:fos-llvm-native} defines that composition.
+Every combination of a Frontend, a Backend form, and a Machine target composes a Runtime as well.
+
+\subsection{Closure operation}\label{sec:rt-closure}
+
+The Closure operation directs every record a call reaches from an entry record into a single Machine.
+The operation directs the records in the sequence the calls reach the records.
+This walk builds a Machine that takes a single entry with the called records of that entry.
+
+The Closure operation uses the parameters that Figure~\ref{fig:rt-closure-par} defines.
+Every other operation specific parameter stays reserved.
+
+\begin{spectable}{Closure \textendash{} Parameters}{|C{50bp}|D{396.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:rt-closure-par}
+
+1 & \textbf{Shaped Program:} this parameter specifies the program the Shape operation answers.
+The program carries the rewrites the Machine asks for.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Entry Record:} this parameter specifies the ordinal of the starting record of the call closure.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Machine:} this parameter specifies the Machine receiving every record of the closure.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The Runtime first issues the Require operation with the capabilities of the Machine.
+The Ahead-of-Time Backend then collects the call closure of the entry record over the shaped program.
+A direct call reaches the called record, and the closure holds every record a call reaches.
+The Backend directs every record of the closure as a record of the default Machine.
+The Backend directs each record of the closure under the Stop Policy setting.
+Under the Whole Compilation value, the operation stops at the first record the Machine stops.
+Under the Per Record value, a stopped record stays out of the Machine, and the walk goes on.
+Figure~\ref{fig:bos-aot-stop} defines the values of the Stop Policy setting.
+
+Upon completion of the Closure operation, the Runtime posts an answer to the caller.
+Figure~\ref{fig:rt-closure-answer} defines the answer.
+
+\begin{spectable}{Closure Operation \textendash{} Answer}{|C{50bp}|D{396.48bp}|}{\spechd{Part} & \spechd{Description}}\label{fig:rt-closure-answer}
+
+1 & \textbf{Kept Records:} this part holds every record the Backend directs into the Machine.
+The records follow the sequence of direction.
+Each entry holds the record ordinal and the count of directives of the record.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Stop Causes:} this part holds every cause that keeps a record out of the Machine.
+Each entry holds a cause with the count of records of that cause.
+The costliest cause comes first.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The Closure operation carries the status values of Figure~\ref{fig:rt-require-status}.
+Under the Whole Compilation value, the first stop names the record, the program counter, the step, and the stop.
+
+\subsection{Place operation}\label{sec:rt-place}
+
+The Place operation answers where every record of a program goes for the offered Machines.
+The operation answers under the Placement and the Plugin of the composition.
+The Runtime answers before the caller builds a Machine.
+The offers hold what each available Machine reports of itself.
+The offers keep the sequence that a Machine index of the answer counts in.
+
+The Place operation uses the Program parameter and the Offers parameter.
+Every other operation specific parameter stays reserved.
+
+\begin{spectable}{Place \textendash{} Parameters}{|C{50bp}|D{396.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:rt-place-par}
+
+1 & \textbf{Program:} this parameter specifies the program to place.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Offers:} this parameter specifies the capabilities of each available Machine.
+The offers follow the sequence of the Machine indices.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The Runtime shapes the program a single time under the policy of the Backend.
+The Placement thus weighs the bodies a Machine receives.
+Before the settle walk, the answer holds the stepping form for every record.
+The Runtime then settles the placement of every record over the offers.
+That settle walk matches the walk through which the Compile operation settles.
+
+Upon completion of the Place operation, the Runtime posts an answer to the caller.
+The answer holds a placement for each record, in record ordinal sequence.
+Figure~\ref{fig:plo-answer} defines each placement.
+A stop of the shape or of the settle walk stops the Place operation.
+Figure~\ref{fig:bos-compile-status} defines the status values of the settle walk.
+
+\subsection{Shape operation}\label{sec:rt-shape}
+
+The Shape operation answers the program shaped a single time under the policy of the Ahead-of-Time Backend.
+The Runtime shapes the encoded container where the program carries a container.
+The Runtime shapes the PolyASM IR of the program where the program carries zero encoded bytes.
+An image and the PolyASM IR of a Frontend thus shape alike.
+
+A caller rewriting the shape for a Machine rewrites this answer.
+The caller then hands the result to the Closure operation.
+For example, a register allocation over the register map of a Machine rewrites the shape.
+
+The Shape operation uses the Program parameter.
+Every other operation specific parameter stays reserved.
+
+\begin{spectable}{Shape \textendash{} Parameters}{|C{50bp}|D{396.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:rt-shape-par}
+
+1 & \textbf{Program:} this parameter specifies the program to shape.
+The program arrives translated by the Frontend and rewritten by the Plugin.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Upon completion of the Shape operation, the Runtime posts an answer to the caller.
+The answer holds the body of every record of the program.
+The bodies follow the shape policy of the Upon-Entry Backend under the Ahead-of-Time Backend.
+Figure~\ref{fig:bos-extent-status} defines the status values of a walk over the bytes of an image.
+
+\section{Component Redistribution}\label{sec:rt-redistribution}
+
+This section describes the redistribution of every component through the Runtime.
+The Runtime library redistributes every component of every role.
+Each component stands behind a component selection named after the role of the component.
+The Runtime library presents each selected component under a name of the same form.
+A caller names the Runtime library alone and reaches every component through that library.
+
+Figure~\ref{fig:rt-selections} defines the component selections of the Runtime library.
+The figure also names the lanes requiring each selection.
+The Compose operation binds each component a caller selects, as does the With Role operation.
+For a role with zero selected components, the role holds the identity component.
+Each operation thus reads a single shape in every build.
+
+\begin{spectable}{Component Selections}{|L{60bp}|L{150bp}|D{180.88bp}|C{50bp}|}{\spechd{Role} & \spechd{Component} & \spechd{Lanes Requiring the Selection\rtnoteone} & \spechd{Reference}}\label{fig:rt-selections}
+
+Frontend & Low Level Virtual Machine Frontend. & Zero lanes. &\ref{sec:fos-llvm}\tabularnewline\cline{1-4}
+
+Frontend & Cranelift Frontend. & Zero lanes. &\ref{sec:fos-cranelift}\tabularnewline\cline{1-4}
+
+Frontend & C Frontend. & Zero lanes. &\ref{sec:fos-c}\tabularnewline\cline{1-4}
+
+Frontend & PolyASM Frontend. & The stepping lane and the work lane. &\ref{sec:fos-polyasm}\tabularnewline\cline{1-4}
+
+Plugin & Admission Plugin. & The stepping lane. &\ref{sec:pos-admission}\tabularnewline\cline{1-4}
+
+Plugin & Bounds Plugin. & Zero lanes. &\ref{sec:pos-bounds}\tabularnewline\cline{1-4}
+
+Plugin & Cost Plugin. & Zero lanes. &\ref{sec:pos-cost}\tabularnewline\cline{1-4}
+
+Plugin & Fuel Plugin. & Zero lanes. &\ref{sec:pos-fuel}\tabularnewline\cline{1-4}
+
+Plugin & Loops Plugin. & Zero lanes. &\ref{sec:pos-loops}\tabularnewline\cline{1-4}
+
+Placement & Polylogy Placement. & The stepping lane and the work lane. &\ref{ch:placement-operation-set}\tabularnewline\cline{1-4}
+
+Backend & Ahead-of-Time Backend.\rtnotetwo{} & The compiled lane. &\ref{sec:bos-aot}\tabularnewline\cline{1-4}
+
+Backend & Upon-Entry Backend. & The compiled lane. &\ref{sec:bos-entry}\tabularnewline\cline{1-4}
+
+Backend & Interpret Backend. & The stepping lane. &\ref{sec:bos-interpret}\tabularnewline\cline{1-4}
+
+Backend & Pulley Backend. & Zero lanes. &\ref{sec:bos-pulley}\tabularnewline\cline{1-4}
+
+Machine & Central Processor Machine. & The stepping lane and the work lane. &\ref{ch:machine-operation-set}\tabularnewline\cline{1-4}
+
+Machine & Graphics Processor Machine. & Zero lanes. &\ref{ch:machine-operation-set}\tabularnewline\cline{1-4}
+
+Machine & Neural Processor Machine. & Zero lanes. &\ref{ch:machine-operation-set}\tabularnewline\cline{1-4}
+
+Machine & Data Processor Machine. & Zero lanes. &\ref{ch:machine-operation-set}\tabularnewline\cline{1-4}
+
+Machine & Extended Packet Filter Machine. & Zero lanes. &\ref{ch:machine-operation-set}\tabularnewline\cline{1-4}
+
+Machine & User Space Packet Filter Machine. & Zero lanes. &\ref{ch:machine-operation-set}\tabularnewline\cline{1-4}
+
+Machine & WebAssembly Machine. & Zero lanes. &\ref{ch:machine-operation-set}\tabularnewline\cline{1-4}
+
+Machine & Verilog Machine. & Zero lanes. &\ref{ch:machine-operation-set}\tabularnewline\cline{1-4}
+
+Machine & Shader Machine.\rtnotethree{} & Zero lanes. &\ref{ch:machine-operation-set}\tabularnewline\cline{1-4}
+
+Machine & Process Machine. & Zero lanes. &\ref{ch:machine-operation-set}\tabularnewline\cline{1-4}
+
+Machine & Linux Machine. & Zero lanes. &\ref{ch:machine-operation-set}\tabularnewline\cline{1-4}
+
+Machine & Device Machine. & Zero lanes. &\ref{ch:machine-operation-set}\tabularnewline\cline{1-4}
+
+Machine & PolyASM Machine. & Zero lanes. &\ref{ch:machine-operation-set}\tabularnewline\cline{1-4}
+
+\specnotes{4}{\item A lane requires each selection the figure names for that lane.
+Every other selection stays optional for every lane.
+\item The selection of the Ahead-of-Time Backend also selects the Upon-Entry Backend.
+\item A second selection of the Shader Machine adds the engine that compiles a fragment program for the graphics device.}
+\end{spectable}
+
+The Runtime library carries two more selections beside the components.
+The standard library selection hands the standard library to every selected component.
+The command line selection lets a runner build the settings of the Interpret Backend.
+That runner builds those settings from the command line structure of the runner.
+
+Each component presents the implementation of the role of the component alone.
+Every setting of a component lives as a field of that implementation.
+The caller builds a component from the default value or from the command line structure of the runner.
+Every component serves within the Runtime, and a runner run puts each component to work within the Runtime.
+Every component of every role, the Pulley Backend aside, holds a user within the Runtime.
+
+Callers reach a component through the implementation, the role interface, and the Runtime alone.
+The callers include the runtime environment of the guest, the offloading library, and the runners.
+The compilers of the guest language join those callers.
+A second implementation of a component in a caller turns into a call of that component.
+A process offloading work runs Runtime compositions of a Frontend, a Backend form, and a Placement.
+Those compositions run on the Machine targets.
+Private lanes and private sets of Machines in a caller give way to those compositions.
+A caller reaches the Neural Processor Machine through the selection of that Machine.
+The caller then composes that Machine in the Runtime as every other Machine.
+
+A runner hands the Runtime the availability of the Machines and the settings alone.
+A runner carries zero kernels and zero device code.
+Each runner reads the environment through the fields of a single command line structure.
+The same structure reads the command line of the runner.
+The Runtime and every component read zero environment variables and zero command lines.
+That rule holds for every direct read and for every read through an intermediary.
+Settings travel as parameters, and guests take arguments.
+Every run starts from the composition a caller builds from those values.
+
+\section{Runtime Lanes}\label{sec:rt-lanes}
+
+The Runtime library runs the guests of a process on three lanes.
+A lane stands as a composition the Runtime library binds for that process.
+The stepping lane steps every record where the record stands, as Section~\ref{sec:rt-stepping-lane} describes.
+The compiled lane directs every record ahead of entry, as Section~\ref{sec:rt-compiled-lane} describes.
+The work lane opens an image of works, as Section~\ref{sec:rt-work-lane} describes.
+Each lane reports under the name of the lane, and a run names the lane the run takes.
+Figure~\ref{fig:rt-lanes} shows the lanes of the Runtime.
+
+\def\rtdrawlanes{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0,0) rectangle (468,121.22);
+  \filldraw[specset, fill=specdeepnavy] (58.24,1.69) rectangle (413.72,37.35);
+  \filldraw[specset, fill=specmidblue] (57.55,38.47) rectangle (156.75,74.13);
+  \filldraw[specset, fill=specmidblue] (156.75,38.47) rectangle (313.82,74.13);
+  \filldraw[specset, fill=specmidblue] (314.51,38.47) rectangle (413.72,74.13);
+  \filldraw[specset, fill=specpaleblue] (156.75,74.13) rectangle (205.45,127.63);
+  \filldraw[specset, fill=specpaleblue] (207.46,74.13) rectangle (261.64,127.63);
+  \filldraw[specset, fill=specpaleblue] (265.13,74.13) rectangle (313.82,127.63);
+  \begin{scope}[nodes={anchor=base, inner sep=0pt, text=white, font=\fontsize{11.5bp}{13.8bp}\selectfont}]
+    \node at (235.98,22.92) {Runtime Lanes};
+    \node at (107.15,52.71) {Stepping}; \node at (107.15,67.03) {Lane};
+    \node at (235.29,52.71) {Work}; \node at (235.29,67.03) {Lane};
+    \node at (364.12,52.71) {Compiled}; \node at (364.12,67.03) {Lane};
+  \end{scope}
+  \begin{scope}[nodes={anchor=base, inner sep=0pt, font=\fontsize{8.64bp}{10.4bp}\selectfont}]
+    \node at (181.10,98.39) {Work}; \node at (181.10,109.14) {Module};
+    \node at (234.55,103.76) {Work};
+    \node at (289.48,98.39) {Record}; \node at (289.48,109.14) {Capture};
+  \end{scope}
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Runtime Lanes\label{fig:rt-lanes}}
+\rtdrawlanes%
+\end{specdrawing}
+
+The stepping lane and the compiled lane stay two lanes.
+Each lane enters a guest through a separate door.
+A run of the stepping lane enters records through the Reach operation of the Interpret Backend.
+A run of the compiled lane enters the guest through a loaded object the caller holds.
+
+The work lane opens modules and works over the stepping lane.
+Record captures open over the same lane.
+A Runtime library holding the work lane alone decodes modules and reads manifests.
+Entering a body there stops with the Record Held by Another Lane status value.
+That stop names the lane the body takes.
+
+\subsection{Stepping Lane}\label{sec:rt-stepping-lane}
+
+The stepping lane runs every record of a work module through a single composition.
+Figure~\ref{fig:rt-stepping-lane} defines the components of that composition.
+
+\begin{spectable}{Stepping Lane \textendash{} Composition}{|L{70bp}|L{130bp}|D{235.68bp}|}{\spechd{Role} & \spechd{Component} & \spechd{Work in the Lane}}\label{fig:rt-stepping-lane}
+
+Frontend & PolyASM Frontend. & Reads the image of the module.
+\tabularnewline\cline{1-3}
+
+Plugin & Admission Plugin. & Keeps the records the lane leaves to another target out of the lane at entry.
+\tabularnewline\cline{1-3}
+
+Backend & Interpret Backend, placed by the Stepping policy. & Steps every record over the stepped environment of the central processor.
+\tabularnewline\cline{1-3}
+
+Placement & Stepping policy of the Polylogy Placement. & Decides the records the lane runs.
+\tabularnewline\cline{1-3}
+
+Machine & Central Processor Machine. & Holds the stepped environment and the guest window.
+\tabularnewline\cline{1-3}
+
+\end{spectable}
+
+To set up the stepping lane of an image, the Runtime library follows these steps:
+
+\begin{steps}
+\item Composes the lane from the components of Figure~\ref{fig:rt-stepping-lane}.
+\item Issues the Compile operation with the image and a Machine set of zero Machines.
+The Interpret Backend shapes the image and settles the placement of the lane over the image.
+\item Keeps the prepared program of the Interpret Backend for every Reach operation that follows.
+\item Shares the lane with every template and every work of the module.
+\item Enters each record through the Reach operation with the entered reach over the stepped environment.
+\end{steps}
+
+At the end of this process, the stepping lane stands prepared, and every work enters records through the lane.
+
+The lane steps portable PolyASM bytecode.
+A record asking for a stepped instruction set runs on the lane as on the target of the record.
+Figure~\ref{fig:plo-served} names the targets the offers of the lane serve.
+A record asking for a device class meets that class through the lane that holds the class.
+
+\subsection{Compiled Lane}\label{sec:rt-compiled-lane}
+
+The compiled lane compiles every record ahead of time through the Ahead-of-Time composition.
+Figure~\ref{fig:rt-named} defines that composition.
+The Ahead-of-Time Backend directs every record together.
+The process enters the guest once those bytes form a loaded object the caller holds.
+Figure~\ref{fig:rt-compiled-lane} defines the components of the compiled lane.
+
+\begin{spectable}{Compiled Lane \textendash{} Composition}{|L{70bp}|L{130bp}|D{235.68bp}|}{\spechd{Role} & \spechd{Component} & \spechd{Work in the Lane}}\label{fig:rt-compiled-lane}
+
+Frontend & The identity Frontend, or the Frontend the caller names. & Reads the source of the guest into PolyASM IR\@.
+\tabularnewline\cline{1-3}
+
+Plugin & The identity Plugin, or the Plugin the caller names. & Guards and rewrites each record.
+\tabularnewline\cline{1-3}
+
+Backend & Ahead-of-Time Backend. & Directs every record before the first entry.
+\tabularnewline\cline{1-3}
+
+Placement & The identity Placement, or the Placement the caller names. & Keeps every record on the default Machine.
+\tabularnewline\cline{1-3}
+
+Machine & Central Processor Machine. & Stands as the target of the loaded object.
+\tabularnewline\cline{1-3}
+
+\end{spectable}
+
+The compiled lane names the Ahead-of-Time Backend in the name of the composition.
+A run of the compiled lane thus reads the selected components from that name.
+
+\subsection{Work Lane}\label{sec:rt-work-lane}
+
+The work lane opens an image that publishes works in the process.
+The PolyASM Frontend reads the image, and the Polylogy Placement decides the records the lane runs.
+The Central Processor Machine holds the guest window of each work.
+
+A work module pairs an image with an import provider.
+The Bind Provider operation binds a provider that serves every import before the instantiation of a work.
+Every template and every work of a module read the same relocated bytes.
+Each template and each work of a module also step the same prepared program.
+A template holds zero guest memory, and the caller reads every manifest at the cost of the read.
+The Instantiate operation reserves the memory of a running work.
+
+Figure~\ref{fig:rt-work-flow} shows a ladder diagram of a work from the opening of the module to the ready poll.
+
+\def\rtdrawwork{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0,0) rectangle (468,278.81);
+  \draw[speclife] (129.13,0.76) -- (129.13,277.67);
+  \draw[speclife] (315.80,0.76) -- (315.80,277.67);
+  \filldraw[fill=specfamilygray, draw=specbrace, line width=1bp] (129.13,103.66) rectangle (315.79,126.49);
+  \node[anchor=base, inner sep=0pt, font=\speccalibrifont\fontsize{8.98bp}{10.8bp}\selectfont] at (222.47,118.10) {WORK MODULE BOUND};
+  \draw[specmsg] (129.13,20.74) -- (315.80,26.45);
+  \draw[specmsg] (315.80,39.92) -- (129.59,45.00);
+  \draw[specmsg] (129.13,68.47) -- (315.80,74.18);
+  \draw[specmsg] (315.58,89.18) -- (129.38,94.25);
+  \draw[specmsg] (129.13,149.62) -- (315.80,155.32);
+  \draw[specmsg] (315.58,169.52) -- (129.38,174.60);
+  \draw[specmsg] (129.13,217.42) -- (315.80,223.13);
+  \draw[specmsg] (315.58,238.03) -- (129.38,243.11);
+  \begin{scope}[nodes={speclabel, anchor=base}]
+    \node at (222.47,16.98) {Open Module Operation};
+    \node at (222.47,35.85) {Work Module};
+    \node at (222.47,64.72) {Bind Provider Operation};
+    \node at (222.47,85.10) {Module Bound to the Provider};
+    \node at (222.47,145.86) {Instantiate and Start Operations};
+    \node at (222.47,165.44) {Running};
+    \node at (222.47,213.66) {Poll Operation};
+    \node at (222.47,233.96) {Ready};
+  \end{scope}
+  \foreach \y in {186.80, 192.50, 198.30} \fill (223.70,\y) circle[radius=1.2bp];
+  \begin{scope}[nodes={anchor=base west, inner sep=0pt, font=\speccalibrifont\fontsize{9.73bp}{11.7bp}\selectfont}]
+    \node at (50.42,90.96) {Every import};
+    \node at (40.89,102.97) {served by the provider};
+    \node[font=\speccalibrifont\bfseries\fontsize{9.73bp}{11.7bp}\selectfont] at (91.18,270.61) {CALLER};
+    \node[font=\speccalibrifont\bfseries\fontsize{9.73bp}{11.7bp}\selectfont] at (323.04,270.61) {RUNTIME};
+    \node[font=\speccalibrifont\fontsize{8.98bp}{10.8bp}\selectfont] at (356.04,202.64) {While running};
+  \end{scope}
+  \draw[draw=specbrace, line width=0.75bp] (319.49,146.40).. controls (342,146.40) and (348.01,150).. (348.01,165)
+    -- (348.01,236).. controls (348.01,250) and (342,254.36).. (319.49,254.36);
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Work Lane Flow\label{fig:rt-work-flow}}
+\rtdrawwork%
+\end{specdrawing}
+
+Each work holds a condition of Figure~\ref{fig:rt-work-conditions}.
+The condition of a work decides the action of the next Start operation and of the next Poll operation.
+
+\begin{specvalues}{Work Conditions}[Definition][70bp]\label{fig:rt-work-conditions}
+
+Opened & The work holds the memory of the work and waits for the start.
+A Poll operation in this condition stops the work.
+\tabularnewline\cline{1-2}
+
+Running & The work holds a started body.
+A Poll operation in this condition enters the poll record of the work.
+\tabularnewline\cline{1-2}
+
+Ready & The work holds a finished body.
+Every Poll operation in this condition answers ready.
+A Start operation in this condition starts another invocation of the same work.
+\tabularnewline\cline{1-2}
+
+Stopped & A record of the work stopped.
+The condition also names the live body of the guest, for the drop record to cancel.
+\tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+During the run of a life cycle record, the work reads stopped with a live body.
+A record whose run continues thus leaves the work owing a cancellation.
+
+Each entry into a record of a work follows the declared signature of the entered body.
+The arguments land in the registers that signature names.
+The result reads back from the bank the body names.
+For example, a float argument lands in a float register.
+Before each entry, the private stack clears down to the lowest mark of the last entry.
+The stack bytes of a work thus stay with that work.
+
+\section{Work Lane Operations}\label{sec:rt-work}
+
+This section describes Runtime operations specific to the work lane.
+A stop of a work lane operation carries a status value of Figure~\ref{fig:rt-work-status}.
+The value names the category of the stop.
+A stop with a record also names that record with the program counter of the stop.
+Every work lane operation names the Central Processor Machine of the stepping lane as the Machine of each entry.
+
+\begin{specvalues}{Work Lane \textendash{} Status Values}[Description][40bp]\label{fig:rt-work-status}
+
+2 & \textbf{Argument Outside Range:} a parameter names a size, an alignment, or an argument outside the range of the operation.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Module Outside Layout:} the image or a work of the image breaks the layout of Section~\ref{sec:ds-wl}.
+\tabularnewline\cline{1-2}
+
+7 & \textbf{Record Held by Another Lane:} the Placement of the lane leaves a record to another target.
+\tabularnewline\cline{1-2}
+
+8 & \textbf{Memory Outside Window:} an address range reaches beyond the guest window.
+\tabularnewline\cline{1-2}
+
+9 & \textbf{Read Protected Memory:} a store reaches the read protected memory of the guest.
+\tabularnewline\cline{1-2}
+
+10 & \textbf{Memory Exhausted:} the guest window holds zero room for the request.
+\tabularnewline\cline{1-2}
+
+12 & \textbf{Numeric Overflow:} a value outgrows the width of the field that carries the value.
+\tabularnewline\cline{1-2}
+
+14 & \textbf{Provider Authority Held:} the import provider keeps the authority over the guest memory of the work.
+\tabularnewline\cline{1-2}
+
+15 & \textbf{Record Stop:} a record of the work stops during the run.
+\tabularnewline\cline{1-2}
+
+19 & \textbf{Import Outside Provider:} the import provider serves zero operations of an import of the image.
+\tabularnewline\cline{1-2}
+
+20 & \textbf{Publication Outside Work Table:} the image publishes a guest record outside the work table.
+\tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+A Start operation and a Poll operation answer an outcome of Figure~\ref{fig:rt-outcomes}.
+
+\begin{specvalues}{Work Lane \textendash{} Outcome Values}[Definition][70bp]\label{fig:rt-outcomes}
+
+Running & The entered record answers 0, and the body of the work keeps running.
+\tabularnewline\cline{1-2}
+
+Ready & The entered record answers a value of 1 or more, and the body of the work finished.
+\tabularnewline\cline{1-2}
+
+Stop & A record of the work stopped, and the Identify operation answers the stop cause.
+\tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+\subsection{Access Guest operation}\label{sec:rt-access-guest}
+
+The Access Guest operation moves guest bytes into a record capture or out of the capture.
+In the Write direction, the caller places exact guest bytes into the snapshot ahead of the constructor entry.
+In the Read direction, the caller takes the return object of the constructor or a field of that object.
+
+The Access Guest operation uses the parameters that Figure~\ref{fig:rt-access-guest-par} defines.
+Every other operation specific parameter stays reserved.
+
+\begin{spectable}{Access Guest \textendash{} Parameters}{|C{50bp}|D{396.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:rt-access-guest-par}
+
+1 & \textbf{Direction:} this parameter specifies the direction of the access.
+\begin{specsubvalues}[Definition][56.04bp]
+Write & The caller places the bytes into the snapshot.
+\tabularnewline\cline{1-2}
+Read & The caller takes the bytes out of the snapshot.
+\tabularnewline\cline{1-2}
+\end{specsubvalues}
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Address:} this parameter specifies the guest address of the first byte.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Bytes:} in the Write direction, this parameter specifies the bytes to place.
+In the Read direction, this parameter specifies the count of bytes to take.
+\tabularnewline\cline{1-2}
+
+4 & \textbf{Width:} this parameter specifies the width of the address.
+Figure~\ref{fig:rt-capture-reserve-par} defines the values of this parameter.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Upon completion in the Write direction, the snapshot holds the bytes at the address.
+Upon completion in the Read direction, the Runtime posts the bytes to the caller.
+Figure~\ref{fig:rt-access-guest-status} defines the operation specific status values.
+
+\begin{specvalues}{Access Guest \textendash{} Operation Specific Status Values}[Description][40bp]\label{fig:rt-access-guest-status}
+
+8 & \textbf{Memory Outside Window:} the address range of the access reaches beyond the guest window.
+\tabularnewline\cline{1-2}
+
+9 & \textbf{Read Protected Memory:} a store in the Write direction reaches the read protected memory.
+\tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+\subsection{Bind Provider operation}\label{sec:rt-bind-provider}
+
+The Bind Provider operation binds an import provider that serves every import of the module.
+At the binding, the Runtime establishes the service of every import by the provider.
+The binding thus holds before a guest runs a part of itself.
+The name of the bound module carries the provider.
+
+The Bind Provider operation uses the Import Provider parameter.
+Every other operation specific parameter stays reserved.
+
+\begin{spectable}{Bind Provider \textendash{} Parameters}{|C{50bp}|D{396.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:rt-bind-provider-par}
+
+1 & \textbf{Import Provider:} this parameter specifies the provider every work of the module reaches for an imported operation.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The Runtime matches each import of the image with the operations the provider serves.
+For an import the provider serves with zero operations, the binding stops.
+The Runtime then asks the Stepping policy for the placement of every record of the image.
+The question carries the instruction sets the stepping lane stands in for.
+A record the policy leaves to a device class stops the binding.
+
+Upon completion of the Bind Provider operation, the Runtime posts the bound module to the caller.
+Figure~\ref{fig:rt-bind-provider-status} defines the operation specific status values.
+
+\begin{specvalues}{Bind Provider \textendash{} Operation Specific Status Values}[Description][40bp]\label{fig:rt-bind-provider-status}
+
+7 & \textbf{Record Held by Another Lane:} the Stepping policy leaves a record of the image to a device class.
+\tabularnewline\cline{1-2}
+
+19 & \textbf{Import Outside Provider:} the provider serves zero operations of an import of the image.
+\tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+\subsection{Capture Reserve operation}\label{sec:rt-capture-reserve}
+
+The Capture Reserve operation reserves a guest object whose address a PolyASM record receives.
+Where the image publishes a heap reserve record, the heap of the guest answers the object.
+For every other image, the capture reserves the span downward from the top of the capture spans.
+The spans start at the top of the window.
+The spans end at the image or at the quarter of the guest allocator, whichever sits higher.
+
+The Capture Reserve operation uses the parameters that Figure~\ref{fig:rt-capture-reserve-par} defines.
+Every other operation specific parameter stays reserved.
+
+\begin{spectable}{Capture Reserve \textendash{} Parameters}{|C{50bp}|D{396.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:rt-capture-reserve-par}
+
+1 & \textbf{Size:} this parameter specifies the count of bytes of the object.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Alignment:} this parameter specifies the byte alignment of the object.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Width:} this parameter specifies the width of the answered address.
+\begin{specsubvalues}[Definition][56.04bp]
+Narrow & The address fits 32 bits.
+\tabularnewline\cline{1-2}
+Image & The address takes the pointer width of the image.
+A capture of a source snapshot with a single file beyond four gigabytes takes this width.
+\tabularnewline\cline{1-2}
+\end{specsubvalues}
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Upon completion of the Capture Reserve operation, the Runtime posts the guest address of the object to the caller.
+Figure~\ref{fig:rt-capture-reserve-status} defines the operation specific status values.
+
+\begin{specvalues}{Capture Reserve \textendash{} Operation Specific Status Values}[Description][40bp]\label{fig:rt-capture-reserve-status}
+
+2 & \textbf{Argument Outside Range:} the size and the alignment give a layout outside the defined range.
+\tabularnewline\cline{1-2}
+
+10 & \textbf{Memory Exhausted:} the capture spans hold zero room for the object.
+\tabularnewline\cline{1-2}
+
+12 & \textbf{Numeric Overflow:} the address of the object outgrows the 32 bits of the Narrow width.
+\tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+\subsection{Get Work operation}\label{sec:rt-get-work}
+
+The Get Work operation answers the template for a published work.
+A template holds zero guest memory, and the caller reads every manifest of a module at the cost of the read.
+A template serves every instantiation the caller asks for.
+
+The Get Work operation uses the Work Identifier parameter.
+Every other operation specific parameter stays reserved.
+
+\begin{spectable}{Get Work \textendash{} Parameters}{|C{50bp}|D{396.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:rt-get-work-par}
+
+1 & \textbf{Work Identifier:} this parameter specifies the identifier of the work.
+Figure~\ref{fig:ds-we} defines the work entry that carries the identifier.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Upon completion of the Get Work operation, the Runtime posts the template to the caller.
+Figure~\ref{fig:rt-template} defines the parts of a template.
+
+\begin{spectable}{Get Work \textendash{} Template}{|C{50bp}|D{396.48bp}|}{\spechd{Part} & \spechd{Description}}\label{fig:rt-template}
+
+1 & \textbf{Heap Reserve Record:} this part holds the record the allocator of the guest reserves memory through.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Heap Release Record:} this part holds the record the allocator of the guest takes memory back through.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Import Provider:} this part holds the provider the work reaches for an imported operation.
+\tabularnewline\cline{1-2}
+
+4 & \textbf{Image:} this part holds the image the records of the work come from.
+\tabularnewline\cline{1-2}
+
+5 & \textbf{Lane:} this part holds the stepping lane the module shares with every work.
+\tabularnewline\cline{1-2}
+
+6 & \textbf{Work Entry:} this part holds the life cycle roles the work publishes.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Figure~\ref{fig:rt-get-work-status} defines the operation specific status values.
+
+\begin{specvalues}{Get Work \textendash{} Operation Specific Status Values}[Description][40bp]\label{fig:rt-get-work-status}
+
+3 & \textbf{Module Outside Layout:} the work table of the image holds zero works of the named identifier.
+\tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+\subsection{Identify operation}\label{sec:rt-identify}
+
+The Identify operation answers a data structure that describes an image, a module, a template, or a work.
+The Structure parameter names the data structure.
+Figure~\ref{fig:rt-identify-structures} defines each data structure with the object the structure describes.
+
+The Identify operation uses the Structure parameter and the Role parameter.
+Every other operation specific parameter stays reserved.
+
+\begin{spectable}{Identify \textendash{} Parameters}{|C{50bp}|D{396.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:rt-identify-par}
+
+1 & \textbf{Structure:} this parameter specifies the data structure to answer.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Role:} for the Record Name structure, this parameter specifies the life cycle role of the record.
+Figure~\ref{fig:ds-wr} defines the roles.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\begin{spectable}{Identify \textendash{} Data Structures}{|L{80bp}|L{60bp}|D{296.48bp}|}{\spechd{Structure} & \spechd{Object} & \spechd{Description}}\label{fig:rt-identify-structures}
+
+Pointer Width & Image bytes. & The width of every guest address of the image, read from the executable section.
+A caller linking an image names the heap ceiling of that width before naming a Frontend.
+\tabularnewline\cline{1-3}
+
+Import List & Module. & The identifier of the environment operation behind each import of the module.
+An installer reads this list before the Bind Provider operation, ahead of a stop.
+\tabularnewline\cline{1-3}
+
+Work Identifier List & Module. & The identifier of every work, following the work table.
+A work carries a number alone, and the caller addresses the table by number.
+\tabularnewline\cline{1-3}
+
+Manifest & Template or work. & The manifest the work publishes, with the closing zero byte.
+A work answers the count of bytes and the bytes, from a single copy the work keeps.
+A manifest of zero bytes answers the count 0 with the zero address.
+\tabularnewline\cline{1-3}
+
+Record Name & Template. & The name the image gives the record of the named life cycle role.
+The five records of a work carry names after the work, and the name serves as the entry symbol.
+A record outside the defined records of the image answers zero names.
+\tabularnewline\cline{1-3}
+
+Layout & Work. & The body layout, the parameter layout, and the return layout the guest published.
+Each layout holds a size and an alignment.
+\tabularnewline\cline{1-3}
+
+Parameter Slot & Work. & The process address of the slot the caller writes the parameters of the work into.
+\tabularnewline\cline{1-3}
+
+Return Slot & Work. & The process address of the slot the caller reads the return value of the work from.
+\tabularnewline\cline{1-3}
+
+Import Provider & Work. & The provider the work reaches, for a policy local to a request.
+\tabularnewline\cline{1-3}
+
+Stop Cause & Work. & The exact stop of a work in the Stopped condition.
+The stop names the record with the program counter.
+A work in every other condition answers zero stops.
+\tabularnewline\cline{1-3}
+
+\end{spectable}
+
+Upon completion of the Identify operation, the Runtime posts the data structure to the caller.
+The Instantiate operation fits the layout within the full work block.
+Each slot address thus sits in a live reservation.
+The Pointer Width structure of an image with zero executable sections ends with a status value.
+That status value reads Module Outside Layout, the value 3 of Figure~\ref{fig:rt-work-status}.
+Every other structure carries zero operation specific status values.
+
+\subsection{Instantiate operation}\label{sec:rt-instantiate}
+
+The Instantiate operation creates a work over guest memory reserved for that work.
+The reservation keeps a fixed base for the full life of the work.
+The guest addresses the memory by offset from that base.
+All operation specific parameters stay reserved.
+
+The Runtime opens a work in these steps:
+
+\begin{steps}
+\item The Runtime opens an instance over the guest window the Central Processor Machine lays out for the image.
+\item The heap reserve record of the guest answers a block for the layout descriptor.
+\item The reserve record of the work fills that block and answers the work block of the work.
+\item The descriptor block returns through the heap release record of the guest.
+\item The Runtime reads the three layouts the guest writes into the descriptor.
+The descriptor holds six words, each with the least significant byte first.
+\item The Runtime establishes the separation of the work block from the descriptor block.
+\item The Runtime resolves the work block to a process address with the alignment the guest provided.
+\end{steps}
+
+If a step after step 3 stops, then the release record of the work returns the work block.
+The Instantiate operation then stops with the status of that step.
+At the end of these steps, the work holds the Opened condition and a copy of the manifest.
+
+Upon completion of the Instantiate operation, the Runtime posts the work to the caller.
+Figure~\ref{fig:rt-instantiate-status} defines the operation specific status values.
+
+\begin{specvalues}{Instantiate \textendash{} Operation Specific Status Values}[Description][40bp]\label{fig:rt-instantiate-status}
+
+3 & \textbf{Module Outside Layout:} the layouts the guest writes break the layout rules.
+\tabularnewline\cline{1-2}
+
+10 & \textbf{Memory Exhausted:} the heap of the guest holds zero room for the descriptor block.
+\tabularnewline\cline{1-2}
+
+12 & \textbf{Numeric Overflow:} the address of the work block outgrows the guest address width.
+\tabularnewline\cline{1-2}
+
+15 & \textbf{Record Stop:} the reserve record of the work stops.
+\tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+\subsection{Invoke operation}\label{sec:rt-invoke}
+
+The Invoke operation enters a record where the full direct call closure of the record stays on the stepping lane.
+A closure that reaches a record the lane leaves to another target stops ahead of the run.
+The marked model invocation thus stays on the path of the device.
+Ordinary setup code runs during the compilation.
+
+The Invoke operation uses the Record parameter and the Arguments parameter.
+Every other operation specific parameter stays reserved.
+
+\begin{spectable}{Invoke \textendash{} Parameters}{|C{50bp}|D{396.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:rt-invoke-par}
+
+1 & \textbf{Record:} this parameter specifies the ordinal of the record to enter.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Arguments:} this parameter specifies the argument words of the entry.
+The arguments land as a capture lands them, with the return structure slot of the capture.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The Runtime walks the direct call closure of the record before the entry.
+The Admission Plugin of the capture admits each record of the closure.
+Each call step of a record adds the called record to the closure.
+After the walk, the Runtime enters the record over the stepped environment.
+
+Upon completion of the Invoke operation, the Runtime posts the value the record returns to the caller.
+Figure~\ref{fig:rt-invoke-status} defines the operation specific status values.
+
+\begin{specvalues}{Invoke \textendash{} Operation Specific Status Values}[Description][40bp]\label{fig:rt-invoke-status}
+
+2 & \textbf{Argument Outside Range:} the arguments differ from the declared signature of the record.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Module Outside Layout:} the closure names a record or a called record outside the image.
+\tabularnewline\cline{1-2}
+
+7 & \textbf{Record Held by Another Lane:} the closure reaches a record the lane leaves to another target.
+\tabularnewline\cline{1-2}
+
+15 & \textbf{Record Stop:} a record of the closure stops during the run.
+\tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+\subsection{Open Capture operation}\label{sec:rt-open-capture}
+
+The Open Capture operation opens an offline snapshot of a constructor invocation of PolyASM bytecode.
+Guest memory belongs to the capture and keeps every reservation after each call.
+A compiler thus reads the resulting object graph.
+Every record the capture enters runs on a lane whose guard stops the records left to another target.
+The Placement of the lane names those records a single time, at the opening.
+
+The Open Capture operation uses the parameters that Figure~\ref{fig:rt-open-capture-par} defines.
+Every other operation specific parameter stays reserved.
+
+\begin{spectable}{Open Capture \textendash{} Parameters}{|C{50bp}|D{396.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:rt-open-capture-par}
+
+1 & \textbf{Source:} this parameter specifies the source of the capture.
+\begin{specsubvalues}[Definition][56.04bp]
+Module & An opened work module.
+The capture enters through the first work and reserves through the heap of the guest.
+\tabularnewline\cline{1-2}
+Image & A constructor image that publishes zero works.
+\tabularnewline\cline{1-2}
+\end{specsubvalues}
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Import Provider:} this parameter specifies the provider of the capture.
+A provider bound to a capture takes an image that carries accelerator requests.
+An ordinary work keeps the admission rule of the lane.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Aperture:} this parameter specifies the guest window of a constructor image.
+\begin{specsubvalues}[Definition][56.04bp]
+Narrow & The window of 32-bit addresses.
+The guest allocator holds the low quarter, and capture spans take the top downward.
+\tabularnewline\cline{1-2}
+Full & The full aperture of 64-bit PolyASM, for snapshot shards beyond four gigabytes.
+Every capture address takes 64 bits.
+\tabularnewline\cline{1-2}
+\end{specsubvalues}
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The heap ceiling of a constructor image stands at a quarter of the 32-bit stack boundary.
+The memory of the image fits below the ceiling.
+The guest pages and the private stack pages of the image fit the window.
+
+Upon completion of the Open Capture operation, the Runtime posts the capture to the caller.
+Figure~\ref{fig:rt-open-capture-status} defines the operation specific status values.
+
+\begin{specvalues}{Open Capture \textendash{} Operation Specific Status Values}[Description][40bp]\label{fig:rt-open-capture-status}
+
+3 & \textbf{Module Outside Layout:} the memory of the image reaches beyond the heap ceiling.
+\tabularnewline\cline{1-2}
+
+10 & \textbf{Memory Exhausted:} the pointer width of the image holds zero stack boundary.
+\tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+\subsection{Open Module operation}\label{sec:rt-open-module}
+
+The Open Module operation reads a single image that publishes a work table.
+An image with zero work tables stops the operation with the Module Outside Layout status value.
+A module of zero works differs from an image of zero work tables.
+A caller looking for a work to serve reads that difference.
+The module opens bound to a provider that serves zero imports.
+The caller reads the module until the Bind Provider operation binds a provider.
+
+The Open Module operation uses the Image parameter and the Shape Policy parameter.
+Every other operation specific parameter stays reserved.
+
+\begin{spectable}{Open Module \textendash{} Parameters}{|C{50bp}|D{396.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:rt-open-module-par}
+
+1 & \textbf{Image:} this parameter specifies the bytes of the PolyASM image.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Shape Policy:} this parameter specifies the shape steps of the stepping lane.
+The default holds the policy of the Runtime library.
+A caller studying the decision of a single shape step sets that step alone.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The Runtime opens a module in these steps:
+
+\begin{steps}
+\item The Runtime reads the pointer width of the image.
+\item The Runtime takes the stack boundary of that width as the heap ceiling.
+The ceiling stays within the 32-bit guest window.
+\item The Runtime translates the image through the PolyASM composition with that heap ceiling.
+\item The Runtime reads the work table of the image.
+\item The Runtime counts the guest pages of the memory of the image.
+\item The Runtime reserves the private stack pages for that count and that width.
+\item The Runtime prepares the stepping lane of the image, as Section~\ref{sec:rt-stepping-lane} describes.
+\end{steps}
+
+Upon completion of the Open Module operation, the Runtime posts the work module to the caller.
+Figure~\ref{fig:rt-open-module-status} defines the operation specific status values.
+
+\begin{specvalues}{Open Module \textendash{} Operation Specific Status Values}[Description][40bp]\label{fig:rt-open-module-status}
+
+3 & \textbf{Module Outside Layout:} the image holds zero work tables, or the pages of the image exceed the window.
+\tabularnewline\cline{1-2}
+
+20 & \textbf{Publication Outside Work Table:} the image publishes a guest record outside the work table.
+\tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+\subsection{Poll operation}\label{sec:rt-poll}
+
+The Poll operation drives a started work by a single step.
+A Poll operation ahead of the Start operation stops the work.
+The stop names the poll ahead of the start.
+All operation specific parameters stay reserved.
+
+Upon completion of the Poll operation, the Runtime posts the outcome to the caller.
+Figure~\ref{fig:rt-poll-outcome} defines the outcome for each condition of the work.
+
+\begin{specvalues}{Poll \textendash{} Outcome for Each Work Condition}[Definition][70bp]\label{fig:rt-poll-outcome}
+
+Opened & The work takes the Stopped condition with zero live bodies, and the outcome reads Stop.
+\tabularnewline\cline{1-2}
+
+Running & The poll record of the work runs.
+An answer of 0 from the record keeps the work running, and the outcome reads Running.
+An answer of 1 or more moves the work to the Ready condition, and the outcome reads Ready.
+A stop of the record moves the work to the Stopped condition, and the outcome reads Stop.
+\tabularnewline\cline{1-2}
+
+Ready & The outcome reads Ready.
+\tabularnewline\cline{1-2}
+
+Stopped & The outcome reads Stop.
+\tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+The Identify operation answers the stop cause behind a Stop outcome.
+
+\subsection{Release operation}\label{sec:rt-release}
+
+The Release operation ends a work and returns the memory of the work.
+All operation specific parameters stay reserved.
+The Runtime releases a work in these steps, in this sequence:
+
+\begin{steps}
+\item If the guest holds a live body, then the drop record of the work cancels that body.
+\item The Runtime reports the end of the work to the import provider a single time.
+The provider then releases the authority over the guest memory of the work.
+\item The release record of the work returns the work block to the heap of the guest.
+\end{steps}
+
+A provider answering the Provider Authority Held status value keeps the authority.
+The Runtime then asks the provider a second time.
+The work block returns a single time, after the provider releases the authority.
+A guest with a live body thus runs the drop record before the release of the work block.
+The release of the work block follows the end of the authority of the provider.
+Upon completion of the Release operation, the work ends.
+
+\subsection{Reserve operation}\label{sec:rt-reserve}
+
+The Reserve operation reserves a single block of memory through the heap of the guest.
+The heap of the guest knows the place of each block, and the guest reserves the memory of the guest.
+The answer pairs the guest address with the process address.
+The guest stores the first address, and the process writes through the second.
+
+The Reserve operation uses the Size parameter and the Alignment parameter.
+Every other operation specific parameter stays reserved.
+
+\begin{spectable}{Reserve \textendash{} Parameters}{|C{50bp}|D{396.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:rt-reserve-par}
+
+1 & \textbf{Size:} this parameter specifies the count of bytes of the block.
+A caller reserving a value of a named representation hands over the size of that representation.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Alignment:} this parameter specifies the byte alignment of the block.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Upon completion of the Reserve operation, the Runtime posts the addresses to the caller.
+The guest address names the block in the guest window.
+The process address names the same block for the process.
+Figure~\ref{fig:rt-reserve-status} defines the operation specific status values.
+
+\begin{specvalues}{Reserve \textendash{} Operation Specific Status Values}[Description][40bp]\label{fig:rt-reserve-status}
+
+3 & \textbf{Module Outside Layout:} the size and the alignment give a layout outside the defined range.
+\tabularnewline\cline{1-2}
+
+12 & \textbf{Numeric Overflow:} the size or the alignment outgrows the 32 bits of the record arguments.
+\tabularnewline\cline{1-2}
+
+15 & \textbf{Record Stop:} the heap reserve record of the guest stops.
+\tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+\subsection{Start operation}\label{sec:rt-start}
+
+The Start operation makes the first entry into the body of the work.
+All operation specific parameters stay reserved.
+A Start operation on a finished work starts another invocation of the same work.
+A Start operation on a running work keeps the single body running.
+
+Upon completion of the Start operation, the Runtime posts the outcome to the caller.
+Figure~\ref{fig:rt-start-outcome} defines the outcome for each condition of the work.
+
+\begin{specvalues}{Start \textendash{} Outcome for Each Work Condition}[Definition][70bp]\label{fig:rt-start-outcome}
+
+Opened & The start record of the work runs.
+Figure~\ref{fig:rt-poll-outcome} defines the outcome of that record for the Running condition.
+\tabularnewline\cline{1-2}
+
+Running & The outcome reads Running, and the single body of the work keeps running.
+\tabularnewline\cline{1-2}
+
+Ready & The start record runs and starts another invocation of the same work.
+\tabularnewline\cline{1-2}
+
+Stopped & The outcome reads Stop.
+\tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+The start record takes the address of the work block, as the poll record does.
+Each record answers the outcome of the poll as a byte, as Figure~\ref{fig:ds-wr} defines.
+
+
+\section{Warm-Up}\label{sec:rt-warm}
+
+This section describes the warm-up of a Runtime.
+A Machine lowering a record whole reads the calls the record takes.
+A tensor engine lowering device stages forms such a Machine.
+Two inputs decide the lowering: the argument words of an entry, with the guest bytes those words address.
+
+The warm-up steps the program first, on the stepping lane.
+Each entry into a record the Placement leaves to that Machine reaches the Machine.
+The entry reaches the Machine through the Warmed Entry operation of the Machine.
+A Compile operation that follows lowers those records from the entries the records took.
+Section~\ref{ch:machine-operation-set} defines the Warmed Entry operation.
+
+A device program compiles a single time and loads a single time, both within the warm-up.
+After the warm-up, the function stays resident on the device.
+The Runtime loads the driver of Polytime onto the device at run time.
+The Runtime offloads the compiled function through that driver.
+Serving through the gateway matches serving through the driver of Polytime, the gateway aside.
+The gateway takes the place of the serving tool of the device vendor.
+The serving route carries zero software of the device vendor.
+
+When the gateway instantiates a PolyASM image, the Runtime takes these steps:
+
+\begin{steps}
+\item The Runtime finds each marker that calls a function on the Neural Processor Machine.
+\item The Runtime establishes the portability of the function to that device as an adversarial question.
+\item The compiler of Polytime compiles each part of the function into a program element of the device.
+The program element takes the official form of the device.
+\item The compiler packs the program elements into the device binary.
+\item The Runtime takes a neural processor from the availability of Polylogy:
+
+\begin{steps}
+\item The Runtime brings up a device through the initialization of the bus and the load of the driver.
+\item Or the Runtime takes a device that holds the driver and spare capacity.
+\end{steps}
+\item The warm-up loads the device binary onto the device.
+\item The gateway serves the model.
+\end{steps}
+
+After performing these steps, the function stays resident on the device and serves every call.
+Figure~\ref{fig:rt-warm-flow} shows a ladder diagram of the warm-up.
+
+\def\rtdrawwarm{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0,0) rectangle (468,278.81);
+  \draw[speclife] (129.13,0.76) -- (129.13,277.67);
+  \draw[speclife] (315.80,0.76) -- (315.80,277.67);
+  \filldraw[fill=specfamilygray, draw=specbrace, line width=1bp] (129.13,103.66) rectangle (315.79,126.49);
+  \node[anchor=base, inner sep=0pt, font=\speccalibrifont\fontsize{8.98bp}{10.8bp}\selectfont] at (222.47,118.10) {FUNCTION RESIDENT};
+  \draw[specmsg] (129.13,20.74) -- (315.80,26.45);
+  \draw[specmsg] (315.80,39.92) -- (129.59,45.00);
+  \draw[specmsg] (129.13,68.47) -- (315.80,74.18);
+  \draw[specmsg] (315.58,89.18) -- (129.38,94.25);
+  \draw[specmsg] (129.13,149.62) -- (315.80,155.32);
+  \draw[specmsg] (315.58,169.52) -- (129.38,174.60);
+  \draw[specmsg] (129.13,217.42) -- (315.80,223.13);
+  \draw[specmsg] (315.58,238.03) -- (129.38,243.11);
+  \begin{scope}[nodes={speclabel, anchor=base}]
+    \node at (222.47,16.98) {Warmed Entry Operation};
+    \node at (222.47,35.85) {Entry Kept};
+    \node at (222.47,64.72) {Compile Operation};
+    \node at (222.47,85.10) {Device Program Loaded};
+    \node at (222.47,145.86) {Reach Operation};
+    \node at (222.47,165.44) {Resident Function Entered};
+    \node at (222.47,213.66) {Reach Operation};
+    \node at (222.47,233.96) {Resident Function Entered};
+  \end{scope}
+  \foreach \y in {186.80, 192.50, 198.30} \fill (223.70,\y) circle[radius=1.2bp];
+  \begin{scope}[nodes={anchor=base west, inner sep=0pt, font=\speccalibrifont\fontsize{9.73bp}{11.7bp}\selectfont}]
+    \node at (40.42,90.96) {Compiled and loaded};
+    \node at (60.89,102.97) {a single time};
+    \node[font=\speccalibrifont\bfseries\fontsize{9.73bp}{11.7bp}\selectfont] at (85.18,270.61) {RUNTIME};
+    \node[font=\speccalibrifont\bfseries\fontsize{9.73bp}{11.7bp}\selectfont] at (323.04,270.61) {MACHINE};
+    \node[font=\speccalibrifont\fontsize{8.98bp}{10.8bp}\selectfont] at (356.04,202.64) {For each call};
+  \end{scope}
+  \draw[draw=specbrace, line width=0.75bp] (319.49,146.40).. controls (342,146.40) and (348.01,150).. (348.01,165)
+    -- (348.01,236).. controls (348.01,250) and (342,254.36).. (319.49,254.36);
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Warm-Up Flow\label{fig:rt-warm-flow}}
+\rtdrawwarm%
+\end{specdrawing}
+
+\subsection{Observe operation}\label{sec:rt-observe}
+
+The Observe operation names the observer factory of the process.
+Every stepped instance the process opens after the operation reports to an observer of that factory.
+The factory makes that observer for the image of the instance.
+A process observes through a single factory, the first factory named.
+
+The Observe operation uses the Observer Factory parameter.
+Every other operation specific parameter stays reserved.
+
+\begin{spectable}{Observe \textendash{} Parameters}{|C{50bp}|D{396.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:rt-observe-par}
+
+1 & \textbf{Observer Factory:} this parameter specifies the factory that makes the observer of each stepped instance.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+An observer receives the events of Figure~\ref{fig:rt-observer-events} from each stepped instance.
+
+\begin{spectable}{Observe \textendash{} Observer Events}{|L{80bp}|D{356.48bp}|}{\spechd{Event} & \spechd{Description}}\label{fig:rt-observer-events}
+
+Retired Step & A step retires, with the record of the step and the index of the step in the body.
+\tabularnewline\cline{1-2}
+
+Record Entry & A record enters, with the arguments of the record in place in the environment.
+\tabularnewline\cline{1-2}
+
+Record Return & The innermost entered record returns, with the answers in place in the environment.
+\tabularnewline\cline{1-2}
+
+Memory Read & A read finds bytes at a guest address.
+\tabularnewline\cline{1-2}
+
+Memory Store & A store names the guest range the store fills.
+\tabularnewline\cline{1-2}
+
+Provider Call & A call reaches the import provider.
+The event carries the arguments and the answers of the call.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Upon completion of the Observe operation, the Runtime posts an answer to the caller.
+The answer holds 1 if this operation installed the factory.
+The answer holds 0 if another Observe operation installed the factory of the process.
+The Observe operation carries zero operation specific status values.
+
+\subsection{Open Deployment operation}\label{sec:rt-open-deployment}
+
+The Open Deployment operation opens the Machine of a neural processor card a deployment names.
+A runner names the card with the Machines the deployment makes available.
+The runner reports where the stage files go and the width of each stage.
+The Runtime opens the Machine of the card from those settings.
+A composition thus composes that Machine as every other Machine.
+
+The Open Deployment operation uses the parameters that Figure~\ref{fig:rt-open-deployment-par} defines.
+Every other operation specific parameter stays reserved.
+
+\begin{spectable}{Open Deployment \textendash{} Parameters}{|C{50bp}|D{396.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:rt-open-deployment-par}
+
+1 & \textbf{Image:} this parameter specifies the PolyASM image the stages lower from.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Store Root:} this parameter specifies the root of the file store receiving the stage files.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Stage Directory:} this parameter specifies the directory of the stage sets under that root.
+The directory holds a subdirectory for each record.
+\tabularnewline\cline{1-2}
+
+4 & \textbf{Processing Elements:} this parameter specifies the count of processing elements each device stage spans.
+The Machine places the stages of the gateway across that count.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Upon completion of the Open Deployment operation, the Runtime posts the Machine of the card to the caller.
+A warm-up then hands that Machine the entries of the records placed on the Machine.
+The Compile operation lowers each of those records whole into the stage set of the record.
+Figure~\ref{fig:rt-open-deployment-status} defines the operation specific status values.
+
+\begin{spectable}{Open Deployment \textendash{} Operation Specific Status Values}{|L{100bp}|D{346.48bp}|}{\spechd{Status Value} & \spechd{Description}}\label{fig:rt-open-deployment-status}
+
+Data Outside Layout & \textbf{Card Machine Stop:} the Machine of the card stops during the opening.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsection{Warm-Up operation}\label{sec:rt-warm-up}
+
+The Warm-Up operation steps every work an image publishes a single time on the stepping lane.
+Each work instantiates over a provider that serves zero imports.
+The work then starts and polls until the work answers.
+A work with a stopped instance or a stopped record leaves the count of finished works.
+The warm-up then goes on with the next work.
+
+The Warm-Up operation uses the Image parameter.
+Every other operation specific parameter stays reserved.
+
+\begin{spectable}{Warm-Up \textendash{} Parameters}{|C{50bp}|D{396.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:rt-warm-up-par}
+
+1 & \textbf{Image:} this parameter specifies the bytes of the PolyASM image that publishes the works.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The Runtime processes the Warm-Up operation in these steps:
+
+\begin{steps}
+\item The Runtime opens the module of the image through the Open Module operation.
+\item The Runtime binds the provider of zero imports through the Bind Provider operation.
+\item For each work identifier, the Runtime instantiates the work.
+\item The Runtime issues the Start operation on that work.
+\item The Runtime issues the Poll operation until the outcome leaves the Running value.
+\item The Runtime counts the work if the outcome reads Ready.
+\end{steps}
+
+Upon completion of the Warm-Up operation, the Runtime posts an answer to the caller.
+The answer holds the count of works that finish with the Ready outcome.
+The operation carries the status values of the Open Module and Bind Provider operations.
+
+\subsection{Warming operation}\label{sec:rt-warming}
+
+The Warming operation answers the observer factory that hands a Machine the stepped entries of named records.
+A process names that factory through the Observe operation before the instances of the warm-up open.
+The Machine then holds what each entry carried.
+A compilation placing those records on the Machine lowers the records from those entries.
+
+The Warming operation uses the parameters that Figure~\ref{fig:rt-warming-par} defines.
+Every other operation specific parameter stays reserved.
+
+\begin{spectable}{Warming \textendash{} Parameters}{|C{50bp}|D{396.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:rt-warming-par}
+
+1 & \textbf{Image:} this parameter specifies the program every entry belongs to.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Records:} this parameter specifies the records whose entries reach the Machine.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Machine:} this parameter specifies the Machine every entry of a named record reaches.
+\tabularnewline\cline{1-2}
+
+4 & \textbf{Entries:} this parameter specifies the largest count of entries of a record for each stepped instance.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The observer of each stepped instance counts the entries of each named record.
+At a count equal to the Entries parameter, the observer hands the Machine zero more entries of that record.
+A record entered in a hot loop thus costs the Machine that count of warm-up entries.
+The rest of the run steps at full speed.
+An entry the Machine leaves reaches the trace of the Runtime, and the warm-up goes on.
+Each handed entry reaches the Machine as a warm-up entry of Figure~\ref{fig:rt-warm-entry}.
+
+\begin{spectable}{Warming \textendash{} Warm-Up Entry}{|C{50bp}|D{396.48bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:rt-warm-entry}
+
+1 & \textbf{Program:} this field specifies the program the record belongs to.
+A Machine serving every program answers the entry with the program the entry names.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Record:} this field specifies the ordinal of the entered record.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Registers:} this field specifies the integer argument registers as the record enters.
+\tabularnewline\cline{1-2}
+
+4 & \textbf{Stack Pointer:} this field specifies the guest stack pointer the record enters with.
+\tabularnewline\cline{1-2}
+
+5 & \textbf{Linear Memory:} this field specifies the linear memory of the guest as the record enters.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Upon completion of the Warming operation, the Runtime posts the observer factory to the caller.
+The Warming operation carries zero operation specific status values.

@@ -23,6 +23,7 @@ use wasm_direct_core::{
     epipe::{AnonymousNodeInstance, EPipeBuf, StaticElement, builtins},
     fd::RawFd,
     futures::{Stream, TryStreamExt},
+    page::PAGE_SIZE,
     primitive::U64Primitive,
     result::Result,
 };
@@ -122,8 +123,8 @@ async fn pipe_bench() -> Result<()> {
     let src = AnonymousNodeInstance::call::<builtins::FileSrc>(
         <builtins::FileSrc as StaticElement>::Template {
             path: "Cargo.toml".try_into()?,
-            chunk_size: Byte::from_u64(0), // inherit
-            size: Byte::from_u64(0),       // inherit
+            chunk_size: Byte::from_u64(PAGE_SIZE.to_u64()),
+            size: Byte::from_u64(0), // the whole file
         },
         [],
     );

@@ -248,14 +248,14 @@ pub(crate) unsafe fn exp8(value: __m256) -> __m256 {
     );
     let mut term = _mm512_set1_pd(1.0);
     let mut sum = _mm512_set1_pd(1.0);
-    macro_rules! step {
+    macro step {
         (divide $index:expr) => {
             term = _mm512_mul_pd(
                 term,
                 _mm512_div_pd(reduced, _mm512_set1_pd($index)),
             );
             sum = _mm512_add_pd(sum, term);
-        };
+        },
         // A division by a power of two and the product with its inverse
         // round the same real value, so they answer the same bits.
         (scale $inverse:expr) => {
@@ -264,7 +264,7 @@ pub(crate) unsafe fn exp8(value: __m256) -> __m256 {
                 _mm512_mul_pd(reduced, _mm512_set1_pd($inverse)),
             );
             sum = _mm512_add_pd(sum, term);
-        };
+        },
     }
     step!(scale 1.0);
     step!(scale 0.5);

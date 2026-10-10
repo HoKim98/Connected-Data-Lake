@@ -3,7 +3,7 @@
 //! The lowering itself is [`crate::select`]: this module is the machine's own
 //! state (its arena, its landings, the transfers and calls it still owes), and
 //! the two entry points that read them. What any one step becomes is decided
-//! there and never here.
+//! there alone.
 //!
 //! Every eBPF instruction is the same sixty-four-bit word, so this machine's
 //! arena is an array of [`Insn`], and a branch
@@ -11,7 +11,7 @@
 //! one exception and it is spelled as two slots, which is exactly how the
 //! kernel reads it.
 //!
-//! # What eBPF cannot be asked for
+//! # What eBPF leaves out
 //!
 //! Three errors here are properties of the target, apart from this crate, and
 //! each is stated in [`Machine::capabilities`] before it is met in an emission.
@@ -19,12 +19,12 @@
 //! A comparison has no instruction: eBPF compares only in a branch, so a
 //! directive that wants a comparison in a register becomes a conditional
 //! branch between two moves. An arithmetic step reads and writes
-//! one register: `dst = dst op src`, never `dst = left op right`, so a
+//! one register: `dst = dst op src` rather than `dst = left op right`, so a
 //! three-operand directive whose destination is also its right operand needs
-//! a register PolyASM reserves for nobody. And memory is not a window the
-//! guest addresses: the frame is five hundred and twelve bytes and everything
-//! else needs a pointer the kernel verifier proved, which is a judgement
-//! neither this machine nor the trait can make.
+//! a register PolyASM reserves for nobody. And memory lies outside any window
+//! the guest addresses: the frame is five hundred and twelve bytes and
+//! everything else needs a pointer the kernel checker accepted, which is a
+//! judgement the kernel alone makes, outside this machine and the trait.
 
 use ::polyasm_format::{executable::Opcode, ir::Program, operands::OpCode};
 use ::polytime_core::{
@@ -54,7 +54,7 @@ use crate::{
 ///
 /// The four fields are the whole encoding, so a caller that wants bytes calls
 /// [`Insn::bytes`] and one that wants to assert on what is chosen reads the
-/// fields. Keeping them apart is what lets a test say "an unsigned
+/// fields. Keeping them apart is what lets a reader say "an unsigned
 /// sixty-four-bit divide by a register" rather than "0x3f".
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub struct Insn {
@@ -71,7 +71,7 @@ pub struct Insn {
 }
 
 impl Insn {
-    /// The instruction that is all zero, for a slot never written.
+    /// The instruction that is all zero, for a slot left unwritten.
     pub const EMPTY: Self = Self {
         opcode: 0,
         registers: 0,
@@ -116,7 +116,7 @@ impl Insn {
     /// Reads one instruction back out of the eight bytes that spell it.
     ///
     /// The inverse of [`Insn::bytes`] and beside it, so the field layout is
-    /// stated once and a reader cannot drift from the writer. It exists
+    /// stated once and a reader stays in step with the writer. It exists
     /// because the two roads into this machine answer different things: a
     /// directive stream leaves its record in an arena of these, and a
     /// selection leaves it in a caller's bytes, so anything that wants to
@@ -156,7 +156,7 @@ impl Insn {
     }
 }
 
-/// One transfer whose landing is not known when it is written.
+/// One transfer whose landing is still unknown when it is written.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Fixup {
     /// The slot the transfer occupies.
@@ -170,14 +170,14 @@ impl Fixup {
     ///
     /// Zero in both fields, like [`Relocation::EMPTY`] and [`Opened::EMPTY`]:
     /// the arena is fixed and `fixup_count` says how much of it is live, so a
-    /// slot past the count is never read and needs no value that means
+    /// slot past the count stays unread and needs no value that means
     /// "absent". A reserved ordinal here would be one, and it would be read
     /// as a step by anything that ever walked the array rather than the
     /// count.
     pub const EMPTY: Self = Self { at: 0, step: 0 };
 }
 
-/// One call whose record this machine cannot place.
+/// One call whose record lies outside what this machine places.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Relocation {
     /// The slot the call occupies.
@@ -199,7 +199,7 @@ impl Relocation {
 
 /// One address of the linked allocation whose pointer a loader still owes.
 ///
-/// Not a [`Relocation`], and the two must never share a list. A call names a
+/// Apart from a [`Relocation`], and the two keep separate lists. A call names a
 /// record inside this program and its answer is a displacement any consumer
 /// of the arena computes itself. A linked-data address names a byte outside
 /// every record and its answer is a map value only the loading kernel owns,
@@ -223,13 +223,13 @@ impl DataRelocation {
 
 /// One address of a numbered data object whose placement a binder still owes.
 ///
-/// Not a [`DataRelocation`], and the two must never share a list. A resolved
+/// Apart from a [`DataRelocation`], and the two keep separate lists. A resolved
 /// site names the byte of the linked allocation a loader patches a map-value
 /// pointer for, and the loader needs nothing else. This site names a byte of
 /// one *data object*, and which byte of the allocation that is depends on
 /// where the linker laid that object — knowledge no emitter holds. The
-/// object's number is not that byte: an image numbering its objects zero and
-/// one says nothing about how many bytes apart they begin, so a reader
+/// object's number differs from that byte: an image numbering its objects zero
+/// and one says nothing about how many bytes apart they begin, so a reader
 /// spending the number as the byte would aim every object's address at the
 /// allocation's first bytes. [`BpfMachine::bind_data`] is where a site of
 /// this kind becomes a resolved one.
@@ -254,7 +254,7 @@ impl SymbolRelocation {
 
 /// Where one numbered data object begins in the linked allocation.
 ///
-/// The one number [`BpfMachine::bind_data`] needs and cannot compute: the
+/// The one number [`BpfMachine::bind_data`] needs and leaves to its caller: the
 /// image numbers its objects and the emitter records those numbers, but only
 /// the linker that laid the objects out in the linked allocation knows the
 /// byte each of them begins at.
@@ -280,7 +280,7 @@ pub struct Opened {
 }
 
 impl Opened {
-    /// The record that is never opened.
+    /// The record that stays closed.
     pub const EMPTY: Self = Self {
         record: 0,
         first: 0,
@@ -296,7 +296,10 @@ impl Opened {
 /// therefore receive the first PolyASM argument in the same register, R1.
 /// X5 through X8 occupy Linux's callee-saved R6 through R9.
 #[derive(Clone, Debug)]
-pub struct BpfMachine<const REGISTERS: usize, const STEPS: usize> {
+pub struct BpfMachine<
+    const REGISTERS: usize = { crate::consts::OFFER_REGISTERS },
+    const STEPS: usize = { crate::consts::OFFER_STEPS },
+> {
     options: crate::options::BpfMachineOptions,
     code: [Insn; STEPS],
     /// Where each directed step of the open record landed in the arena.
@@ -304,7 +307,7 @@ pub struct BpfMachine<const REGISTERS: usize, const STEPS: usize> {
     /// `None` until [`BpfMachine::emit_label`] marks the step, because slot
     /// zero is a landing a real step takes (the first step of every record
     /// takes it), so a reserved ordinal here would be a landing this machine
-    /// could confuse with an unmarked step, and one addition on a target would
+    /// confuses with an unmarked step, and one addition on a target would
     /// turn a real landing into an unmarked one.
     labels: [Option<u32>; STEPS],
     frame_labels: [Option<u32>; STEPS],
@@ -427,7 +430,7 @@ impl<const REGISTERS: usize, const STEPS: usize> BpfMachine<REGISTERS, STEPS> {
     /// stay. The answer is how many sites this call resolved, which is zero
     /// for an object no emitted row named.
     ///
-    /// # The consumption contract
+    /// # How a loader consumes it
     ///
     /// A loader consumes [`BpfMachine::data_relocations`] alone and patches
     /// the linked allocation's map-value pointer into each named pair. Only
@@ -522,6 +525,21 @@ impl<const REGISTERS: usize, const STEPS: usize> BpfMachine<REGISTERS, STEPS> {
         self.opened.get(..self.opened_count).unwrap_or_default()
     }
 
+    /// Links this program into `into`, with the record `entry` opening it.
+    ///
+    /// [`link`] over this machine's own slots, records and call
+    /// relocations, so a caller hands over the entry and the bytes alone.
+    #[inline]
+    pub fn link(&self, entry: u32, into: &mut [u8]) -> Result<usize> {
+        self::link(Linking {
+            entry,
+            instructions: self.instructions(),
+            into,
+            opened: self.opened(),
+            relocations: self.relocations(),
+        })
+    }
+
     /// Answers one record's instructions.
     #[inline]
     pub fn record(&self, record: u32) -> Option<&[Insn]> {
@@ -540,25 +558,24 @@ impl<const REGISTERS: usize, const STEPS: usize> BpfMachine<REGISTERS, STEPS> {
         &self.options
     }
 
-    /// Takes instruction words this machine did not write, as one record.
+    /// Takes instruction words another writer produced, as one record.
     ///
-    /// # Why a machine accepts words it did not write
+    /// # Why a machine accepts words another writer produced
     ///
     /// Everything else here writes into the arena from a directive, so every
     /// word the arena holds is a word this tree chose. A judge reading them
     /// back is this tree checking its own arithmetic against its own
-    /// spelling, and the one defect class it cannot see is the two agreeing
+    /// spelling, and the one defect class it misses is the two agreeing
     /// with each other and with nothing outside.
     ///
     /// The authoritative eBPF conformance corpus is exactly the outside
     /// answer: instruction words a different project assembled, beside the
     /// number the kernel leaves in `r0` for each of them. Neither half is
-    /// reachable through a directive — the words are not this machine's
-    /// spelling of anything, and that is the point of them — so without this
-    /// there is no way for such a program to be run at all, and the corpus
-    /// sat unattached for exactly that reason.
+    /// reachable through a directive — the words are another project's
+    /// spelling, and that is the point of them — so this is the one door
+    /// through which such a program runs at all.
     ///
-    /// # What it does not do
+    /// # What it leaves alone
     ///
     /// Words go in as they are, unrelocated. A word that names no
     /// instruction ends the run with an error when the runtime reading the
@@ -633,7 +650,7 @@ impl<const REGISTERS: usize, const STEPS: usize> BpfMachine<REGISTERS, STEPS> {
     /// answered by the same [`Assembler`] a selection is answered by, over this
     /// machine's own arena of [`Insn`] instead of over a caller's bytes, so a
     /// spelling eBPF forced (a comparison that is a branch-and-move run, a
-    /// wide constant that is two slots) is chosen once and not twice.
+    /// wide constant that is two slots) is chosen exactly once.
     fn assemble<T>(
         &mut self,
         body: impl FnOnce(&mut Assembler<'_, Slots<'_>>) -> Result<T>,
@@ -642,7 +659,7 @@ impl<const REGISTERS: usize, const STEPS: usize> BpfMachine<REGISTERS, STEPS> {
             bail!(InvalidInput, "a directive arrived with no record open")
         }
         let Some(written) = u32::try_from_usize(self.written) else {
-            bail!(OutOfMemory, "this machine wrote past what a step can count")
+            bail!(OutOfMemory, "this machine wrote past what a step counts")
         };
         let mut assembler = Assembler::new(
             &self.options,
@@ -800,50 +817,50 @@ impl<const REGISTERS: usize, const STEPS: usize> BpfMachine<REGISTERS, STEPS> {
 impl<const REGISTERS: usize, const STEPS: usize> Environment
     for BpfMachine<REGISTERS, STEPS>
 {
-    /// Answers what eBPF genuinely cannot do, rather than what is convenient.
+    /// Answers what eBPF genuinely leaves out, rather than what is convenient.
     ///
     /// Six answers here are errors and each is a property of the target.
     /// There is no vector unit and no floating step at all. There is no bulk
     /// memory instruction. There is no signed divide, so `integer_divide`
-    /// answers `false` unless a caller has explicitly said its kernel carries
-    /// the newer instruction set. There is no heap: a program runs in what it
-    /// is given. There are no pages, so a heap could not be grown even if
-    /// one exists. And there is no linear window: `linear_bytes` is zero
-    /// because the only memory an eBPF program addresses without a
-    /// verifier-proven pointer is its own five-hundred-and-twelve-byte frame,
+    /// answers `false` until a caller explicitly says its kernel carries the
+    /// newer instruction set. There is no heap: a program runs in what it is
+    /// given. There are no pages, so every heap would stay at its first size.
+    /// And there is no linear window: `linear_bytes` is zero because the only
+    /// memory an eBPF program addresses without a kernel-checked pointer is
+    /// its own five-hundred-and-twelve-byte frame,
     /// which is what `stack_bytes` states.
     ///
     /// The pointer is thirty-two bits behind a sixty-four-bit word, which is
     /// [`Arch::Bpf`]'s own answer and is why the two fields differ.
     ///
-    /// The two verifier limits are stated here as well. A body past the
+    /// The two kernel checker limits are stated here as well. A body past the
     /// instruction budget and a body whose loops nothing bounded both fail in
-    /// the loader, and a placement that could not read either would
-    /// send them anyway, so both are answers this machine gives before a record
-    /// is walked rather than errors it discovers after.
+    /// the loader, and a placement blind to either would send them anyway, so
+    /// both are answers this machine gives before a record is walked rather
+    /// than errors it discovers after.
     ///
     /// # What it requires of a plugin chain
     ///
     /// [`crate::consts::REQUIRES`], which names `loops` and nothing else.
-    /// There is no bounds check in this crate and there must not be: every
-    /// access a program makes is either inside the frame the kernel lends or
-    /// through a pointer the verifier proved, and neither is something an
-    /// emission can establish. `cost` and `fuel` are a caller's policy rather
-    /// than this machine's correctness. `loops` is named because the kernel
-    /// verifier takes a body only where every loop is shown to end, and
-    /// naming the plugin *is* the demand: a placement turns down a record whose
-    /// loops the chain proved nothing about, and a machine that demanded a
-    /// proof while naming nothing to produce it could never be satisfied.
+    /// This crate holds zero bounds checks by design: every access a program
+    /// makes is either inside the frame the kernel lends or through a pointer
+    /// the kernel checker accepted, and both lie outside what an emission
+    /// establishes. `cost` and `fuel` are a caller's policy rather than this
+    /// machine's correctness. `loops` is named because the kernel checker
+    /// takes a body only where every loop is shown to end, and naming the
+    /// plugin *is* the demand: a placement turns down a record whose loops the
+    /// chain proved nothing about, and a machine that demanded a bound while
+    /// naming nothing to produce it would stay unsatisfied forever.
     ///
-    /// # What may take a body away
+    /// # What takes a body away
     ///
     /// [`::polytime_core::capability::Context::None`], inherited from
     /// [`Capabilities::BPF`]. An eBPF program runs to its `exit` with nothing
-    /// beneath it that can suspend it: there is no yield instruction, the
-    /// kernel does not preempt a program in flight, and the verifier's whole
-    /// argument that the program ends rests on it running through. A machine
-    /// that answered anything wider would be describing a kernel that does not
-    /// exist.
+    /// beneath it that suspends it: there is no yield instruction, the kernel
+    /// runs a program in flight through to its end, and the kernel checker's
+    /// whole argument that the program ends rests on it running through. A
+    /// machine that answered anything wider would be describing an imaginary
+    /// kernel.
     #[inline]
     fn capabilities(&self) -> Capabilities {
         let mut instructions =
@@ -865,7 +882,7 @@ impl<const REGISTERS: usize, const STEPS: usize> Environment
                 stack_bytes: u64::from(self.options.stack_bytes),
                 read_only_bytes: 0,
                 max_access_bytes: {
-                    // SAFETY: the widest access eBPF builds a test at is one
+                    // SAFETY: the widest access eBPF builds a check at is one
                     // register, and `size_of::<u64>()` is eight.
                     unsafe {
                         u32::from_usize_unchecked(::core::mem::size_of::<u64>())
@@ -879,7 +896,7 @@ impl<const REGISTERS: usize, const STEPS: usize> Environment
     /// Answers no linear memory, because eBPF addresses none.
     ///
     /// A program reaches its own frame and whatever pointer the kernel handed
-    /// it, and neither is a window a caller can lend. Answering an empty
+    /// it, and both lie outside every window a caller lends. Answering an empty
     /// slice is the honest form of that: nothing here is addressable from
     /// outside.
     #[inline]
@@ -895,13 +912,13 @@ impl<const REGISTERS: usize, const STEPS: usize> Environment
     /// Answers an error: the device runs what this machine writes.
     ///
     /// An eBPF program runs inside a kernel, reached by loading it and
-    /// attaching it to a hook. That is a host service and not an emission, so
-    /// it is not this machine's to answer.
+    /// attaching it to a hook. That is a host service rather than an emission,
+    /// so `polytime-machine-linux` answers it.
     #[inline]
     fn enter(&mut self, _record: u32) -> Result<u32> {
         bail!(
             Unsupported,
-            "this machine emits eBPF and does not load or attach it"
+            "this machine emits eBPF and leaves loading and attaching to polytime-machine-linux"
         )
     }
 
@@ -11235,6 +11252,14 @@ impl<const REGISTERS: usize, const STEPS: usize> Emitter
                 file: ::polyasm_format::bank::IntegerFile,
             })
         }
+        fn displacement(immediate: i64) -> Result<i32> {
+            immediate.try_into().map_err(|_| {
+                ::wasm_direct_core::error::error!(
+                    InvalidInput,
+                    "packet displacement exceeds i32"
+                )
+            })
+        }
         let mut machine = Self::new(self.options);
         machine.open(0)?;
         for (index, emit) in emits.iter().enumerate() {
@@ -11312,14 +11337,7 @@ impl<const REGISTERS: usize, const STEPS: usize> Emitter
                         ::polyasm_format::operands::PacketDataLoad8Abs {
                             answer: integer(emit.registers[0])?,
                             context: integer(emit.registers[1])?,
-                            displacement: emit.immediate.try_into().map_err(
-                                |_| {
-                                    ::wasm_direct_core::error::error!(
-                                        InvalidInput,
-                                        "packet displacement is not i32"
-                                    )
-                                },
-                            )?,
+                            displacement: displacement(emit.immediate)?,
                         },
                     ))?
                 }
@@ -11337,14 +11355,7 @@ impl<const REGISTERS: usize, const STEPS: usize> Emitter
                         ::polyasm_format::operands::PacketDataLoad16BeAbs {
                             answer: integer(emit.registers[0])?,
                             context: integer(emit.registers[1])?,
-                            displacement: emit.immediate.try_into().map_err(
-                                |_| {
-                                    ::wasm_direct_core::error::error!(
-                                        InvalidInput,
-                                        "packet displacement is not i32"
-                                    )
-                                },
-                            )?,
+                            displacement: displacement(emit.immediate)?,
                         },
                     ))?
                 }
@@ -11362,14 +11373,7 @@ impl<const REGISTERS: usize, const STEPS: usize> Emitter
                         ::polyasm_format::operands::PacketDataLoad32BeAbs {
                             answer: integer(emit.registers[0])?,
                             context: integer(emit.registers[1])?,
-                            displacement: emit.immediate.try_into().map_err(
-                                |_| {
-                                    ::wasm_direct_core::error::error!(
-                                        InvalidInput,
-                                        "packet displacement is not i32"
-                                    )
-                                },
-                            )?,
+                            displacement: displacement(emit.immediate)?,
                         },
                     ))?
                 }
@@ -11387,14 +11391,7 @@ impl<const REGISTERS: usize, const STEPS: usize> Emitter
                         ::polyasm_format::operands::PacketMacLoad8Abs {
                             answer: integer(emit.registers[0])?,
                             context: integer(emit.registers[1])?,
-                            displacement: emit.immediate.try_into().map_err(
-                                |_| {
-                                    ::wasm_direct_core::error::error!(
-                                        InvalidInput,
-                                        "packet displacement is not i32"
-                                    )
-                                },
-                            )?,
+                            displacement: displacement(emit.immediate)?,
                         },
                     ))?
                 }
@@ -11412,14 +11409,7 @@ impl<const REGISTERS: usize, const STEPS: usize> Emitter
                         ::polyasm_format::operands::PacketMacLoad16BeAbs {
                             answer: integer(emit.registers[0])?,
                             context: integer(emit.registers[1])?,
-                            displacement: emit.immediate.try_into().map_err(
-                                |_| {
-                                    ::wasm_direct_core::error::error!(
-                                        InvalidInput,
-                                        "packet displacement is not i32"
-                                    )
-                                },
-                            )?,
+                            displacement: displacement(emit.immediate)?,
                         },
                     ))?
                 }
@@ -11437,14 +11427,7 @@ impl<const REGISTERS: usize, const STEPS: usize> Emitter
                         ::polyasm_format::operands::PacketMacLoad32BeAbs {
                             answer: integer(emit.registers[0])?,
                             context: integer(emit.registers[1])?,
-                            displacement: emit.immediate.try_into().map_err(
-                                |_| {
-                                    ::wasm_direct_core::error::error!(
-                                        InvalidInput,
-                                        "packet displacement is not i32"
-                                    )
-                                },
-                            )?,
+                            displacement: displacement(emit.immediate)?,
                         },
                     ))?
                 }
@@ -11462,14 +11445,7 @@ impl<const REGISTERS: usize, const STEPS: usize> Emitter
                         ::polyasm_format::operands::PacketNetworkLoad8Abs {
                             answer: integer(emit.registers[0])?,
                             context: integer(emit.registers[1])?,
-                            displacement: emit.immediate.try_into().map_err(
-                                |_| {
-                                    ::wasm_direct_core::error::error!(
-                                        InvalidInput,
-                                        "packet displacement is not i32"
-                                    )
-                                },
-                            )?,
+                            displacement: displacement(emit.immediate)?,
                         },
                     ))?
                 }
@@ -11487,14 +11463,7 @@ impl<const REGISTERS: usize, const STEPS: usize> Emitter
                         ::polyasm_format::operands::PacketNetworkLoad16BeAbs {
                             answer: integer(emit.registers[0])?,
                             context: integer(emit.registers[1])?,
-                            displacement: emit.immediate.try_into().map_err(
-                                |_| {
-                                    ::wasm_direct_core::error::error!(
-                                        InvalidInput,
-                                        "packet displacement is not i32"
-                                    )
-                                },
-                            )?,
+                            displacement: displacement(emit.immediate)?,
                         },
                     ))?
                 }
@@ -11512,14 +11481,7 @@ impl<const REGISTERS: usize, const STEPS: usize> Emitter
                         ::polyasm_format::operands::PacketNetworkLoad32BeAbs {
                             answer: integer(emit.registers[0])?,
                             context: integer(emit.registers[1])?,
-                            displacement: emit.immediate.try_into().map_err(
-                                |_| {
-                                    ::wasm_direct_core::error::error!(
-                                        InvalidInput,
-                                        "packet displacement is not i32"
-                                    )
-                                },
-                            )?,
+                            displacement: displacement(emit.immediate)?,
                         },
                     ))?
                 }
@@ -17146,7 +17108,7 @@ impl<const REGISTERS: usize, const STEPS: usize> Emitter
         })?;
         // The pair stays a zeroed scalar wide constant: opcode 0x18 with the
         // source nibble zero, offset zero, both immediates zero, and the
-        // continuation empty. The address is not in the words at all because
+        // continuation empty. The address stays out of the words because
         // the value the kernel patches in is a map-value pointer only the
         // loader owns; the byte it names travels in the relocation beside
         // this arena, and the loader's canonical-pair check fails a nonzero
@@ -24221,7 +24183,7 @@ impl<const REGISTERS: usize, const STEPS: usize> Emitter
         let _ = operands;
         bail!(
             Unsupported,
-            "eBPF cannot materialize the linked-image address for `FunctionAddress`"
+            "eBPF lacks a way to materialize the linked-image address for `FunctionAddress`"
         )
     }
 
@@ -26532,12 +26494,12 @@ impl<const REGISTERS: usize, const STEPS: usize> Emitter
                     "the packet range predicate needs one private eBPF register"
                 )
             })?;
-        // Linux's packet range proof records at most MAX_PACKET_OFF bytes.
+        // Linux's packet range bound records at most MAX_PACKET_OFF bytes.
         // Reject the original unsigned value before encoding an immediate.
         let length = u16::try_from(operands.length).map_err(|_| {
             ::wasm_direct_core::error::error!(
                 Unsupported,
-                "Linux eBPF packet range proofs cannot exceed 65535 bytes"
+                "Linux eBPF packet range bounds stop at 65535 bytes"
             )
         })?;
         let first = self.written;
@@ -26627,7 +26589,7 @@ impl<const REGISTERS: usize, const STEPS: usize> Emitter
         if REGISTERS >= FRAME_POINTER.to_usize() {
             bail!(
                 InvalidInput,
-                "Linux eBPF reserves R0 and holds nine PolyASM registers, not {REGISTERS}"
+                "Linux eBPF reserves R0 and holds nine PolyASM registers rather than {REGISTERS}"
             )
         }
         self.packet_count = 0;
@@ -26650,14 +26612,14 @@ impl<const REGISTERS: usize, const STEPS: usize> Emitter
         };
         for index in 0..self.fixup_count {
             let Some(fixup) = self.fixups.get(index).copied() else {
-                bail!(InvalidData, "a transfer is counted but never written")
+                bail!(InvalidData, "a transfer is counted and left unwritten")
             };
             let Some(landing) =
                 self.labels.get(fixup.step.to_usize()).copied().flatten()
             else {
                 bail!(
                     InvalidData,
-                    "a transfer reaches step {}, which is never marked",
+                    "a transfer reaches step {}, which stays unmarked",
                     fixup.step
                 )
             };
@@ -26669,10 +26631,7 @@ impl<const REGISTERS: usize, const STEPS: usize> Emitter
                 )
             };
             let Some(transfer) = self.code.get_mut(fixup.at.to_usize()) else {
-                bail!(
-                    InvalidData,
-                    "a transfer names an instruction not written"
-                )
+                bail!(InvalidData, "a transfer names an unwritten instruction")
             };
             transfer.offset = distance;
         }
@@ -26741,7 +26700,7 @@ impl<const REGISTERS: usize, const STEPS: usize> Emitter
                 .and_then(u32::try_from_usize),
             u32::try_from_usize(self.record_slot),
         ) else {
-            bail!(OutOfMemory, "this machine wrote past what a step can count")
+            bail!(OutOfMemory, "this machine wrote past what a step counts")
         };
         let Some(slot) = self.opened.get_mut(self.opened_count) else {
             bail!(OutOfMemory, "this machine holds no further record")
@@ -26796,7 +26755,7 @@ impl<const REGISTERS: usize, const STEPS: usize> Emitter
             bail!(OutOfMemory, "this machine holds no further landing")
         };
         let Some(at) = u32::try_from_usize(self.written) else {
-            bail!(OutOfMemory, "this machine wrote past what a step can count")
+            bail!(OutOfMemory, "this machine wrote past what a step counts")
         };
         *slot = Some(at);
         Ok(())
@@ -26833,4 +26792,107 @@ impl<P: Program + ?Sized, const REGISTERS: usize, const STEPS: usize> Machine<P>
         let Bounding { program, record } = bounding;
         program.length(record).to_usize()
     }
+}
+
+/// One emitted program to link: its slots, the records they open, the local
+/// calls that cross records, and the bytes the linked program lands in.
+pub struct Linking<'a> {
+    /// The record the program opens with, which a loader enters at the
+    /// first slot.
+    pub entry: u32,
+
+    /// Every slot the program wrote, in slot order.
+    pub instructions: &'a [Insn],
+
+    /// The bytes the linked program lands in, eight per slot.
+    pub into: &'a mut [u8],
+
+    /// Every record the program opened, in the order it opened them.
+    pub opened: &'a [Opened],
+
+    /// Every local call, each naming the record it enters.
+    pub relocations: &'a [Relocation],
+}
+
+/// Links one emitted program into the bytes a loader reads.
+///
+/// A local call's immediate becomes the slot displacement from the call to
+/// the first slot of the record it enters, counted from the slot after the
+/// call, and every slot lands as the eight bytes the kernel reads. The
+/// program opens with its entry record, because a loader enters a raw
+/// program at its first slot. The answer is the number of bytes written.
+pub fn link(linking: Linking<'_>) -> Result<usize> {
+    let Linking {
+        entry,
+        instructions,
+        into,
+        opened,
+        relocations,
+    } = linking;
+    if opened.first().is_none_or(|record| record.record != entry) {
+        bail!(
+            Unsupported,
+            "a raw eBPF program opens with its entry record {entry}"
+        )
+    }
+    let Some(written) = instructions.len().checked_mul(INSTRUCTION_BYTES)
+    else {
+        bail!(
+            OutOfMemory,
+            "the eBPF program outgrows the host's address range"
+        )
+    };
+    let Some(landed) = into.get_mut(..written) else {
+        bail!(
+            OutOfMemory,
+            "the eBPF program takes {written} bytes and is lent {}",
+            into.len()
+        )
+    };
+    for (slot, instruction) in landed
+        .as_chunks_mut::<INSTRUCTION_BYTES>()
+        .0
+        .iter_mut()
+        .zip(instructions)
+    {
+        *slot = instruction.bytes();
+    }
+    for relocation in relocations {
+        let Some(target) = opened
+            .iter()
+            .find(|record| record.record == relocation.record)
+        else {
+            bail!(
+                InvalidData,
+                "an eBPF call enters record {}, which this program leaves out",
+                relocation.record
+            )
+        };
+        let displacement =
+            i64::from(target.first) - i64::from(relocation.at) - 1;
+        let Ok(displacement) = i32::try_from(displacement) else {
+            bail!(
+                InvalidData,
+                "an eBPF local call reaches past a 32-bit displacement"
+            )
+        };
+        let at = relocation.at.to_usize();
+        let Some(mut instruction) = instructions.get(at).copied() else {
+            bail!(
+                InvalidData,
+                "an eBPF relocation names slot {at}, past the program"
+            )
+        };
+        instruction.immediate = displacement;
+        let start = at * INSTRUCTION_BYTES;
+        let Some(slot) = landed.get_mut(start..start + INSTRUCTION_BYTES)
+        else {
+            bail!(
+                InvalidData,
+                "an eBPF relocation names slot {at}, past the program"
+            )
+        };
+        slot.copy_from_slice(&instruction.bytes());
+    }
+    Ok(written)
 }

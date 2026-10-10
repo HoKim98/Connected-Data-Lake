@@ -99,8 +99,8 @@ spec:
           cpu: "10"
           memory: 32Gi
       securityContext:
-        # The non-root measured executable carries cap_net_raw=ep so it can
-        # open the registered AF_PACKET capture socket, and cap_sys_nice=ep so
+        # The non-root measured executable carries cap_net_raw=ep, which opens
+        # the registered AF_PACKET capture socket, and cap_sys_nice=ep so
         # the capture thread holds real-time priority against a workload that
         # saturates every processor; both must be in the bounding set.
         allowPrivilegeEscalation: true

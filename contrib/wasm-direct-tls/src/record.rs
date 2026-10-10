@@ -8,6 +8,7 @@ use aes_gcm::{
 };
 use chacha20poly1305::ChaCha20Poly1305;
 use wasm_direct_core::{
+    builtins,
     error::{bail, error},
     fd::RawFd,
     result::Result,
@@ -18,8 +19,8 @@ pub use crate::consts::record::{
     ALERT, APPLICATION, CHANGE_CIPHER_SPEC, HANDSHAKE, PLAINTEXT_MAX,
 };
 use crate::{
-    client::{Halt, recv_exact, recv_exact_halting, send_all},
-    schedule::{self, CipherSuite, IV_LEN, Sum},
+    client::{Halt, recv_exact},
+    schedule::{self, CipherSuite, IV_LEN, Sum, ZERO},
 };
 
 /// The two byte big-endian form of a record or field length.
@@ -29,11 +30,32 @@ pub(crate) fn be16(length: usize) -> Result<[u8; 2]> {
         .map_err(|_| error!(InvalidData, "a length exceeds its two byte field"))
 }
 
+/// The three byte big-endian form of a handshake message or list length.
+pub(crate) fn be24_bytes(length: usize) -> Result<[u8; 3]> {
+    u32::try_from(length)
+        .ok()
+        .filter(|length| *length < 1 << 24)
+        .map(|length| {
+            let [_, high, middle, low] = length.to_be_bytes();
+            [high, middle, low]
+        })
+        .ok_or_else(|| {
+            error!(InvalidData, "a length exceeds its three byte field")
+        })
+}
+
 /// A three byte big-endian length.
 pub(crate) fn be24(bytes: &[u8]) -> usize {
     usize::from(bytes[0]) << 16
         | usize::from(bytes[1]) << 8
         | usize::from(bytes[2])
+}
+
+/// The header of a TLS 1.3 protected record whose body spans `length`
+/// bytes; it is also the authenticated data of that record.
+fn header13(length: usize) -> Result<[u8; 5]> {
+    let [high, low] = be16(length)?;
+    Ok([APPLICATION, 3, 3, high, low])
 }
 
 /// The AEAD key of one direction.
@@ -78,7 +100,7 @@ impl Sealer {
                 key.encrypt_in_place_detached(nonce, aad, body)
             }
         }
-        .map_err(|_| error!(Other, "the record could not be sealed"))?;
+        .map_err(|_| error!(Other, "sealing the record answers an error"))?;
         Ok(tag.into())
     }
 
@@ -90,7 +112,12 @@ impl Sealer {
         aad: &[u8],
         body: &mut [u8],
     ) -> Result<usize> {
-        let failed = || error!(PermissionDenied, "a record failed to open");
+        let failed = || {
+            error!(
+                PermissionDenied,
+                "a record requires a matching authentication tag"
+            )
+        };
         let length = body.len().checked_sub(TAG_LEN).ok_or_else(failed)?;
         let (text, tag) = body.split_at_mut(length);
         let nonce = GenericArray::from_slice(&nonce);
@@ -144,7 +171,7 @@ impl Protection {
         let mut iv = [0; IV_LEN];
         iv[..4].copy_from_slice(fixed_iv);
         Ok(Self {
-            secret: [0; 32],
+            secret: ZERO,
             suite: CipherSuite::Aes128Gcm,
             key,
             iv,
@@ -180,14 +207,10 @@ impl Protection {
     /// Returns the nonce of the next record and advances the sequence.
     fn nonce(&mut self) -> Result<[u8; IV_LEN]> {
         let mut bytes = self.iv;
-        let sequence = self.sequence.to_be_bytes();
+        let sequence = self.next_sequence()?;
         for (byte, counter) in bytes[IV_LEN - 8..].iter_mut().zip(sequence) {
             *byte ^= counter;
         }
-        self.sequence = self
-            .sequence
-            .checked_add(1)
-            .ok_or_else(|| error!(Other, "the record sequence is exhausted"))?;
         Ok(bytes)
     }
 
@@ -205,63 +228,48 @@ impl Protection {
             bail!(InvalidData, "the record plaintext is too long");
         }
         let length = plaintext.len() + 1 + TAG_LEN;
+        let header = header13(length)?;
         let mut record = Vec::with_capacity(5 + length);
-        record.push(APPLICATION);
-        record.extend_from_slice(&[3, 3]);
-        record.extend_from_slice(&be16(length)?);
-        let header: [u8; 5] = record[..5]
-            .try_into()
-            .map_err(|_| error!(Other, "the record header is malformed"))?;
-
+        record.extend_from_slice(&header);
         record.extend_from_slice(plaintext);
         record.push(kind);
         let nonce = self.nonce()?;
         let tag = self.key.seal(nonce, &header, &mut record[5..])?;
         record.extend_from_slice(&tag);
-        send_all(fd, &record).await
+        builtins::socket::send_exact(&record, fd).await
     }
 
-    /// Reads one protected record and returns its type and plaintext.
-    pub async fn recv(&mut self, fd: RawFd) -> Result<(u8, Vec<u8>)> {
-        if self.tls12 {
-            let mut header = Vec::with_capacity(5);
-            recv_exact(fd, &mut header, 5).await?;
-            let length = tls12_length(&header)?;
-            let mut body = Vec::with_capacity(length);
-            recv_exact(fd, &mut body, length).await?;
-            return self.open_tls12(header[0], body);
-        }
-        loop {
-            let (kind, body) = read_record(fd).await?;
-            if let Some(frame) = self.open_tls13(kind, body)? {
-                return Ok(frame);
-            }
-        }
-    }
-
-    /// Reads one protected record, or answers `Ok(None)` when `halt` ends the
-    /// read first; a receive in flight at that moment is forgotten with its
-    /// buffer, and the caller closes the socket.
-    pub async fn recv_halting(
+    /// Writes a whole message of record type `kind`, split into the records
+    /// the layer accepts.
+    pub async fn send_message(
         &mut self,
         fd: RawFd,
-        halt: &dyn Halt,
+        kind: u8,
+        message: &[u8],
+    ) -> Result<()> {
+        for fragment in message.chunks(PLAINTEXT_MAX) {
+            self.send(fd, kind, fragment).await?;
+        }
+        Ok(())
+    }
+
+    /// Reads one protected record and returns its type and plaintext, or
+    /// answers `Ok(None)` when `halt` ends the read first; a receive in
+    /// flight at that moment is forgotten with its buffer, and the caller
+    /// closes the socket.
+    pub async fn recv(
+        &mut self,
+        fd: RawFd,
+        halt: Option<&dyn Halt>,
     ) -> Result<Option<(u8, Vec<u8>)>> {
         if self.tls12 {
-            let mut header = Vec::with_capacity(5);
-            if !recv_exact_halting(fd, &mut header, 5, halt).await? {
-                return Ok(None);
-            }
-            let length = tls12_length(&header)?;
-            let mut body = Vec::with_capacity(length);
-            if !recv_exact_halting(fd, &mut body, length, halt).await? {
-                return Ok(None);
-            }
-            return self.open_tls12(header[0], body).map(Some);
+            return read_frame(fd, halt, tls12_length)
+                .await?
+                .map(|(kind, body)| self.open_tls12(kind, body))
+                .transpose();
         }
         loop {
-            let Some((kind, body)) = read_record_halting(fd, halt).await?
-            else {
+            let Some((kind, body)) = read_record(fd, halt).await? else {
                 return Ok(None);
             };
             if let Some(frame) = self.open_tls13(kind, body)? {
@@ -283,30 +291,18 @@ impl Protection {
         if kind != APPLICATION {
             bail!(InvalidData, "a plaintext record arrived after the keys");
         }
-        let mut header = [0; 5];
-        header[0] = APPLICATION;
-        header[1] = 3;
-        header[2] = 3;
-        header[3..].copy_from_slice(&be16(body.len())?);
+        let header = header13(body.len())?;
         let nonce = self.nonce()?;
         let length = self.key.open(nonce, &header, &mut body)?;
-        body.truncate(length);
-        while body.last() == Some(&0) {
-            body.pop();
-        }
-        let kind = body
-            .pop()
-            .ok_or_else(|| error!(InvalidData, "a record carries no type"))?;
-        // NOTE: `close_notify` ends the stream, so it travels to the
-        // caller. Every other alert stops the connection here.
-        if kind == ALERT && body != [1, 0] {
-            let (level, description) = (body.first(), body.last());
-            bail!(
-                ConnectionAborted,
-                "the peer sent alert level {level:?} code {description:?}",
-            );
-        }
-        Ok(Some((kind, body)))
+        let end = body[..length]
+            .iter()
+            .rposition(|byte| *byte != 0)
+            .ok_or_else(|| {
+                error!(InvalidData, "the record ends before its type byte")
+            })?;
+        let kind = body[end];
+        body.truncate(end);
+        opened(kind, body).map(Some)
     }
 
     fn aad_tls12(sequence: [u8; 8], kind: u8, length: usize) -> [u8; 13] {
@@ -341,7 +337,7 @@ impl Protection {
         let aad = Self::aad_tls12(sequence, kind, plaintext.len());
         let tag = self.key.seal(nonce, &aad, &mut record[13..])?;
         record.extend_from_slice(&tag);
-        send_all(fd, &record).await
+        builtins::socket::send_exact(&record, fd).await
     }
 
     /// Removes the TLS 1.2 protection of one record body.
@@ -356,16 +352,23 @@ impl Protection {
         nonce[4..].copy_from_slice(&body[..8]);
         let aad = Self::aad_tls12(sequence, kind, length - 8 - TAG_LEN);
         let length = self.key.open(nonce, &aad, &mut body[8..])?;
-        let plaintext = body[8..8 + length].to_vec();
-        if kind == ALERT && plaintext != [1, 0] {
-            let (level, description) = (plaintext.first(), plaintext.last());
-            bail!(
-                ConnectionAborted,
-                "the peer sent alert level {level:?} code {description:?}"
-            );
-        }
-        Ok((kind, plaintext))
+        body.truncate(8 + length);
+        body.drain(..8);
+        opened(kind, body)
     }
+}
+
+/// Hands a decrypted record on: `close_notify` ends the stream, so it
+/// travels to the caller, and every other alert stops the connection here.
+fn opened(kind: u8, body: Vec<u8>) -> Result<(u8, Vec<u8>)> {
+    if kind == ALERT && body != [1, 0] {
+        let (level, description) = (body.first(), body.last());
+        bail!(
+            ConnectionAborted,
+            "the peer sent alert level {level:?} code {description:?}"
+        );
+    }
+    Ok((kind, body))
 }
 
 /// The body length of a TLS 1.2 protected record header.
@@ -395,9 +398,36 @@ fn record_length(header: &[u8]) -> Result<usize> {
     Ok(length)
 }
 
-/// Ends a stream on a two-byte alert record.
-fn record_frame(header: &[u8], body: Vec<u8>) -> Result<(u8, Vec<u8>)> {
-    if header[0] == ALERT && body.len() == 2 {
+/// Reads one record header and the body whose length `body_length` reads
+/// off that header, or answers `Ok(None)` when `halt` ends the read first.
+async fn read_frame(
+    fd: RawFd,
+    halt: Option<&dyn Halt>,
+    body_length: fn(&[u8]) -> Result<usize>,
+) -> Result<Option<(u8, Vec<u8>)>> {
+    let mut header = Vec::with_capacity(5);
+    if !recv_exact(fd, &mut header, 5, halt).await? {
+        return Ok(None);
+    }
+    let length = body_length(&header)?;
+    let mut body = Vec::with_capacity(length);
+    if !recv_exact(fd, &mut body, length, halt).await? {
+        return Ok(None);
+    }
+    Ok(Some((header[0], body)))
+}
+
+/// Reads one raw record off the socket with its protection intact, or
+/// answers `Ok(None)` when `halt` ends the read first; a two-byte alert
+/// record ends the stream.
+pub(crate) async fn read_record(
+    fd: RawFd,
+    halt: Option<&dyn Halt>,
+) -> Result<Option<(u8, Vec<u8>)>> {
+    let Some((kind, body)) = read_frame(fd, halt, record_length).await? else {
+        return Ok(None);
+    };
+    if kind == ALERT && body.len() == 2 {
         bail!(
             ConnectionAborted,
             "the peer sent alert level {} description {}",
@@ -405,35 +435,7 @@ fn record_frame(header: &[u8], body: Vec<u8>) -> Result<(u8, Vec<u8>)> {
             body[1],
         );
     }
-    Ok((header[0], body))
-}
-
-/// Reads one raw record off the socket with its protection intact.
-pub async fn read_record(fd: RawFd) -> Result<(u8, Vec<u8>)> {
-    let mut header = Vec::with_capacity(5);
-    recv_exact(fd, &mut header, 5).await?;
-    let length = record_length(&header)?;
-    let mut body = Vec::with_capacity(length);
-    recv_exact(fd, &mut body, length).await?;
-    record_frame(&header, body)
-}
-
-/// Reads one raw record off the socket, or answers `Ok(None)` when `halt`
-/// ends the read first.
-pub async fn read_record_halting(
-    fd: RawFd,
-    halt: &dyn Halt,
-) -> Result<Option<(u8, Vec<u8>)>> {
-    let mut header = Vec::with_capacity(5);
-    if !recv_exact_halting(fd, &mut header, 5, halt).await? {
-        return Ok(None);
-    }
-    let length = record_length(&header)?;
-    let mut body = Vec::with_capacity(length);
-    if !recv_exact_halting(fd, &mut body, length, halt).await? {
-        return Ok(None);
-    }
-    record_frame(&header, body).map(Some)
+    Ok(Some((kind, body)))
 }
 
 /// Writes one plaintext record.
@@ -451,5 +453,5 @@ pub async fn write_record(
     record.extend_from_slice(&version);
     record.extend_from_slice(&be16(plaintext.len())?);
     record.extend_from_slice(plaintext);
-    send_all(fd, &record).await
+    builtins::socket::send_exact(&record, fd).await
 }

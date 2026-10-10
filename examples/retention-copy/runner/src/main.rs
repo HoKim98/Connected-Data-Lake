@@ -3,8 +3,8 @@
 
 use std::{
     fs,
-    path::{Path, PathBuf},
-    process,
+    path::PathBuf,
+    process::{self, ExitCode},
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -12,7 +12,7 @@ use wasm_direct_example_retention_copy::{
     admission,
     consts::{self, experiment},
     dataset,
-    record::{E, Target, ensure},
+    record::{E, Target},
     stream,
 };
 
@@ -41,6 +41,15 @@ struct Args {
     /// admission and 3 dataset repetitions.
     #[arg(env = "RETENTION_REPETITIONS", long, global = true)]
     repetitions: Option<usize>,
+
+    /// Comma-separated copying policies the admission measurement rotates.
+    #[arg(
+        env = "RETENTION_POLICIES",
+        long,
+        default_value = consts::admission::POLICIES,
+        global = true
+    )]
+    policies: String,
 
     /// wasm-direct executable of the default run; its absence builds one.
     #[arg(env = "EXAMPLE_WASM_DIRECT", long)]
@@ -75,43 +84,36 @@ enum Command {
     Analyze(stream::Analyze),
     /// Records every heterogeneous admission measurement into a new output
     /// root.
-    Admission(admission::Run),
+    Admission(Target),
     /// Summarizes every admission measurement of an output root.
     AdmissionAnalyze(admission::Analyze),
     /// Extracts the left-relation records of a PCD1 snapshot.
     DatasetPrepare(dataset::Prepare),
     /// Records every relational dataset measurement into a new output root.
     Dataset(dataset::Run),
-    /// Compares every dataset measurement with its SQL output and summarizes
-    /// them.
+    /// Summarizes every dataset measurement of an output root.
     DatasetAnalyze(dataset::Analyze),
 }
 
-/// Builds `manifest` in release mode with `cargo` into `target` from the
-/// repository root, `options` appended.
-fn build(
-    cargo: &Path,
-    target: &Path,
-    manifest: &str,
-    options: &[&str],
-) -> Result<(), E> {
-    let status = process::Command::new(cargo)
-        .current_dir(wasm_direct_example_base::repository())
-        .args(["build", "--release", "--manifest-path", manifest])
-        .arg("--target-dir")
-        .arg(target)
-        .args(options)
-        .status()?;
-    ensure(status.success(), format!("build {manifest}"))
+/// Runs the selected command and logs its failure.
+fn main() -> ExitCode {
+    match run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            ::wasm_direct_core::tracing::error!("{error}");
+            ExitCode::FAILURE
+        }
+    }
 }
 
 /// Runs the selected command; its absence builds the default executable and
 /// guest and records every batch-stream measurement into a new output root.
-fn main() -> Result<(), E> {
+fn run() -> Result<(), E> {
     let Args {
         command,
         frames,
         repetitions,
+        policies,
         wasm_direct,
         cargo,
         cargo_target_dir,
@@ -131,7 +133,9 @@ fn main() -> Result<(), E> {
             repetitions.unwrap_or(experiment::REPETITIONS),
         ),
         Some(Command::Analyze(command)) => command.run(),
-        Some(Command::Admission(command)) => command.run(
+        Some(Command::Admission(target)) => admission::run(
+            &target,
+            &policies,
             frames,
             repetitions.unwrap_or(consts::admission::REPETITIONS),
         ),
@@ -142,12 +146,11 @@ fn main() -> Result<(), E> {
         }
         Some(Command::DatasetAnalyze(command)) => command.run(),
         None => {
-            let target =
-                wasm_direct_example_base::repository().join(cargo_target_dir);
+            let target = wasm_direct_example_base::target(&cargo_target_dir);
             let executable = match wasm_direct {
                 Some(path) => path,
                 None => {
-                    build(
+                    wasm_direct_example_base::build(
                         &cargo,
                         &target,
                         "crates/wasm-direct/Cargo.toml",
@@ -156,7 +159,7 @@ fn main() -> Result<(), E> {
                     target.join("release/wasm-direct")
                 }
             };
-            build(
+            wasm_direct_example_base::build(
                 &cargo,
                 &target,
                 "examples/retention-copy/guest/Cargo.toml",

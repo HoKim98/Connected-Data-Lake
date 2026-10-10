@@ -15,7 +15,7 @@ use crate::w_wad::{get_num_for_name, lump_bytes};
 // what a raw `*mut i32` used to point at here (tallnum/shortnum/faces/keys,
 // or one weapon's 2-element on/off pair within arms). Resolved back to a
 // slice via StStuffState::digit_set.
-#[derive(Clone, Copy, Eq, PartialEq)]
+#[derive(Copy, Clone, PartialEq, Eq)]
 pub enum StDigitSet {
     TallNum,
     ShortNum,
@@ -23,7 +23,7 @@ pub enum StDigitSet {
     Arms(usize),
     Keys,
 }
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 pub struct StNumber {
     pub x: i32,
     pub y: i32,
@@ -32,12 +32,12 @@ pub struct StNumber {
     pub p: StDigitSet,
     pub data: i32,
 }
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 pub struct StPercent {
     pub n: StNumber,
     pub p: Option<LumpNum>,
 }
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 pub struct StMultiIcon {
     pub x: i32,
     pub y: i32,
@@ -45,7 +45,7 @@ pub struct StMultiIcon {
     pub p: StDigitSet,
     pub data: i32,
 }
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 pub struct StBinIcon {
     pub x: i32,
     pub y: i32,

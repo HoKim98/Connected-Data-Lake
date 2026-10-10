@@ -90,8 +90,9 @@ fn parse(bytes: &[u8]) -> Option<Head> {
 }
 
 impl Meter {
-    pub(super) fn new(limit: usize) -> Self {
-        Meter {
+    /// A meter that answers once the decoded body grows past `limit` bytes.
+    pub(super) const fn new(limit: usize) -> Self {
+        Self {
             limit,
             pending: Vec::new(),
             head: None,
@@ -101,18 +102,20 @@ impl Meter {
         }
     }
 
-    /// Counts `bytes`; true once the decoded body passes the limit.
-    pub(super) fn push(&mut self, bytes: &[u8]) -> bool {
+    /// Counts `bytes`; answers the head with an empty body once the decoded
+    /// body passes the limit.
+    pub(super) fn push(&mut self, bytes: &[u8]) -> Option<Response> {
         if self.unusable {
-            return false;
+            return None;
         }
         if self.head.is_some() {
             return self.count(bytes);
         }
+        // The head ends in the new bytes or in the three before them
+        let mut from = self.pending.len().saturating_sub(3);
         self.pending.extend_from_slice(bytes);
         loop {
-            let Some(end) = self
-                .pending
+            let Some(end) = self.pending[from..]
                 .windows(4)
                 .position(|window| window == b"\r\n\r\n")
             else {
@@ -120,16 +123,17 @@ impl Meter {
                     self.unusable = true;
                     self.pending = Vec::new();
                 }
-                return false;
+                return None;
             };
-            let rest = self.pending.split_off(end + 4);
+            let rest = self.pending.split_off(from + end + 4);
             let bytes = core::mem::replace(&mut self.pending, rest);
             let Some(head) = parse(&bytes) else {
                 self.unusable = true;
                 self.pending = Vec::new();
-                return false;
+                return None;
             };
             if (100..200).contains(&head.status) {
+                from = 0;
                 continue;
             }
             self.head = Some(head);
@@ -138,17 +142,27 @@ impl Meter {
         }
     }
 
-    fn count(&mut self, bytes: &[u8]) -> bool {
-        let Some(head) = self.head.as_ref() else {
-            return false;
-        };
-        match head.framing {
+    /// Counts body bytes; answers the head with an empty body once the
+    /// decoded body passes the limit.
+    fn count(&mut self, bytes: &[u8]) -> Option<Response> {
+        match self.head.as_ref()?.framing {
             Framing::Raw => self.body = self.body.saturating_add(bytes.len()),
             Framing::Chunked => self.chunks(bytes),
         }
-        self.body > self.limit
+        if self.body <= self.limit {
+            return None;
+        }
+        let Head {
+            status, headers, ..
+        } = self.head.take()?;
+        Some(Response {
+            status,
+            headers,
+            body: Vec::new(),
+        })
     }
 
+    /// Counts the data bytes of a chunked body.
     fn chunks(&mut self, mut bytes: &[u8]) {
         while !bytes.is_empty() {
             let next = match &mut self.chunk {
@@ -193,23 +207,6 @@ impl Meter {
                 Chunk::Done => return,
             };
             self.chunk = next;
-        }
-    }
-
-    /// The head the body belongs to, with an empty body: the answer of a
-    /// request whose body passes the limit.
-    pub(super) fn response(self) -> Response {
-        match self.head {
-            Some(head) => Response {
-                status: head.status,
-                headers: head.headers,
-                body: Vec::new(),
-            },
-            None => Response {
-                status: 0,
-                headers: Vec::new(),
-                body: Vec::new(),
-            },
         }
     }
 }

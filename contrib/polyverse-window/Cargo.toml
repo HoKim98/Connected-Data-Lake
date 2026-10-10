@@ -1,5 +1,6 @@
 [package]
 name = "polyverse-window"
+
 description = "Native windows and browser canvases for PolyASM wgpu rendering"
 edition = { workspace = true }
 license = { workspace = true }
@@ -12,7 +13,6 @@ workspace = true
 [features]
 default = []
 std = ["polyverse-render/std"]
-tracing = ["wasm-direct-core/tracing"]
 
 [dependencies]
 polyverse-render = { workspace = true }

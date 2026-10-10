@@ -23,66 +23,26 @@
 //! character devices, and `manage::attach` with that function's
 //! device as the parent, which creates `/sys/class/rngd_mgmt/rngd!npu{N}mgmt`
 //! and the attribute files on it. `remove` reaches `manage::detach` and
-//! `node::withdraw` in the reverse order. Neither of those streams can make
-//! that call for itself: a bound function exists only here.
+//! `node::withdraw` in the reverse order. This stream makes that call for
+//! both: a bound function exists only here.
 //!
 //! Each of those calls replaces a standing publication of the same instance.
-//! The node stream publishes `npu0` with no function behind it while the
-//! module loads, and the management stream attaches one device for each
-//! synthetic function the `functions=` parameter asked for, so a function that
-//! binds takes its own instance down before it publishes it again with the
-//! function behind it.
-//!
-//! A function this stream serves prints `FUNCTION <name> OK` once it works
-//! inside the guest, and the runner's report reads that marker. A marker is
-//! printed only for a function whose whole contract is the value it publishes.
-//! Every function that needs a live RNGD function to mean anything prints no
-//! marker, because a marker fed by a word this file invented would name a
-//! level the driver did not reach.
+//! The management stream attaches one device for each synthetic function the
+//! `functions=` parameter asks for, so a function that binds takes its own
+//! instance down before it publishes it again with the function behind it.
 use core::cell::UnsafeCell;
 use core::mem::MaybeUninit;
 use core::ptr;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
+use crate::consts::identity::{
+    ATTRIBUTES, CHANNELS, CLASS_MASK, EINVAL, EIO, EMPTY_ATTRIBUTE,
+    EMPTY_GROUP, EMPTY_ID, ENODATA, ENODEV, ENOSPC, MODULE_NAME, NAME_BYTES,
+    PAGE, READ_ONLY, TEMPERATURES,
+};
 use kernel::bindings;
 use kernel::ffi::{c_char, c_int, c_void};
 use kernel::prelude::*;
-
-/// Temperature channels the chip publishes.
-const TEMPERATURES: usize = 12;
-
-/// Channels the chip publishes, twelve temperatures and two power words.
-const CHANNELS: usize = 14;
-
-/// Sysfs attributes the chip publishes: one value and one label for each
-/// temperature, then `power1_average`, `power1_max` and one `power1_label`.
-const ATTRIBUTES: usize = TEMPERATURES * 2 + 3;
-
-/// Bytes one name occupies, terminator included.
-const NAME_BYTES: usize = 24;
-
-/// The file mode every attribute this stream publishes carries.
-const READ_ONLY: u16 = 0o444;
-
-/// The class mask an exact class match uses: base, sub and interface.
-const CLASS_MASK: u32 = 0x00ff_ffff;
-
-/// Bytes of a sysfs buffer a show handler may fill.
-const PAGE: usize = 4096;
-
-/// The module name `__pci_register_driver` records beside the driver.
-const MODULE_NAME: &[u8] = b"furiosa_rngd\0";
-
-/// No such device.
-const ENODEV: c_int = -19;
-/// No space left on device.
-const ENOSPC: c_int = -28;
-/// Input/output error.
-const EIO: c_int = -5;
-/// Invalid argument.
-const EINVAL: c_int = -22;
-/// No data available.
-const ENODATA: c_int = -61;
 
 extern "C" {
     fn rngd_identity_vendor() -> i32;
@@ -100,12 +60,6 @@ extern "C" {
     fn rngd_identity_name(buffer: *mut u8, capacity: usize) -> i32;
     fn rngd_identity_probe(function: u32) -> i32;
     fn rngd_identity_remove(function: u32) -> i32;
-    fn rngd_identity_steps() -> i32;
-    fn rngd_identity_step(
-        index: usize,
-        buffer: *mut u8,
-        capacity: usize,
-    ) -> i32;
     fn rngd_identity_control_bar() -> i32;
     fn rngd_identity_control_bytes() -> u64;
     fn rngd_identity_bridge_version_offset() -> u64;
@@ -173,13 +127,13 @@ extern "C" {
 /// Storage the module writes once and then only reads.
 ///
 /// Every write below happens either while the module registers its driver,
-/// before any device can bind, or inside one device's own probe, which the
+/// before any device binds, or inside one device's own probe, which the
 /// driver core serializes against that device's other callbacks.
 #[repr(transparent)]
 struct Shared<T>(UnsafeCell<T>);
 
-// SAFETY: the module publishes each of these objects before the kernel can
-// reach it. The attribute tables and the driver record are written during
+// SAFETY: the module publishes each of these objects before the kernel
+// reaches it. The attribute tables and the driver record are written during
 // registration and read afterwards; a holder is written by the probe that
 // claimed its slot and read by that device's own callbacks.
 unsafe impl<T> Sync for Shared<T> {}
@@ -260,45 +214,8 @@ impl Function {
 }
 
 /// Every function slot, by instance number.
-static SLOTS: crate::table::Table<Function> = crate::table::Table::new(Function::new);
-
-/// An attribute with no name and no reader, which registration replaces.
-const EMPTY_ATTRIBUTE: bindings::device_attribute =
-    bindings::device_attribute {
-        attr: bindings::attribute {
-            name: ptr::null(),
-            mode: READ_ONLY,
-        },
-        show: None,
-        store: None,
-    };
-
-/// A match entry that matches nothing, which registration replaces and which
-/// terminates the table.
-const EMPTY_ID: bindings::pci_device_id = bindings::pci_device_id {
-    vendor: 0,
-    device: 0,
-    subvendor: 0,
-    subdevice: 0,
-    class: 0,
-    class_mask: 0,
-    driver_data: 0,
-    override_only: 0,
-};
-
-/// An attribute group with no members, which registration replaces.
-const EMPTY_GROUP: bindings::attribute_group = bindings::attribute_group {
-    name: ptr::null(),
-    __bindgen_anon_1: bindings::attribute_group__bindgen_ty_1 {
-        is_visible: None,
-    },
-    is_bin_visible: None,
-    bin_size: None,
-    __bindgen_anon_2: bindings::attribute_group__bindgen_ty_2 {
-        attrs: ptr::null_mut(),
-    },
-    bin_attrs: ptr::null(),
-};
+static SLOTS: crate::table::Table<Function> =
+    crate::table::Table::new(Function::new);
 
 /// The attribute names, each terminated, in the order the group publishes.
 static NAMES: Shared<[[u8; NAME_BYTES]; ATTRIBUTES]> =
@@ -358,7 +275,7 @@ fn placement(slot: usize) -> Option<(usize, Kind)> {
 
 /// Terminates a name the freestanding half placed in storage.
 ///
-/// The answer is the byte count without the terminator, or a refusal code.
+/// The answer is the byte count without the terminator, or a fault code.
 fn terminate(
     answer: i32,
     storage: &mut [u8; NAME_BYTES],
@@ -398,8 +315,8 @@ fn text(storage: &[u8; NAME_BYTES]) -> &str {
 /// Places a decimal integer and a newline in a buffer.
 ///
 /// The answer is the byte count, or `None` when the buffer holds too few
-/// bytes. No path here can panic: every index is bounded by a length this
-/// function computed.
+/// bytes. Every path here ends in a value: a length this function computed
+/// bounds every index.
 fn decimal(value: i64, out: &mut [u8]) -> Option<usize> {
     let mut digits = [0_u8; 20];
     let mut count = 0;
@@ -486,10 +403,14 @@ fn errored(pointer: *mut bindings::device) -> bool {
 /// Claims the lowest free instance number, allocating its slot's page in
 /// the probe's sleepable context.
 fn claim() -> Option<u32> {
-    let span = u32::try_from(crate::table::SPAN).ok()?;
+    let span = u32::try_from(crate::consts::table::SPAN).ok()?;
     for instance in 0..span {
         let slot = SLOTS.ensure(instance).ok()?;
-        if slot.claimed.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_ok() {
+        if slot
+            .claimed
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+        {
             return Some(instance);
         }
     }
@@ -506,10 +427,10 @@ fn relinquish(instance: u32) {
 /// Fills the attribute table, the group and the match table.
 ///
 /// Every name and every identity word comes from the freestanding half, so a
-/// refusal there stops registration rather than publishing a chip whose
-/// attributes name something the record does not.
+/// fault there stops registration rather than publishing a chip whose
+/// attributes name something outside the record.
 fn publish() -> Result<(), c_int> {
-    // SAFETY: registration runs once, before any device can bind, so this
+    // SAFETY: registration runs once, before any device binds, so this
     // reference is the only one that exists.
     let names = unsafe { &mut *NAMES.get() };
     // SAFETY: as above.
@@ -570,7 +491,7 @@ fn publish() -> Result<(), c_int> {
     }
     members[ATTRIBUTES] = ptr::null_mut();
 
-    // SAFETY: registration runs once, before any device can bind.
+    // SAFETY: registration runs once, before any device binds.
     let group = unsafe { &mut *GROUP.get() };
     group.name = ptr::null();
     group.__bindgen_anon_2.attrs = members.as_mut_ptr();
@@ -646,7 +567,7 @@ pub(crate) extern "C" fn furiosa_rngd_register() -> c_int {
     if let Err(code) = publish() {
         return code;
     }
-    // SAFETY: registration runs once, before any device can bind.
+    // SAFETY: registration runs once, before any device binds.
     let driver = unsafe { &mut *DRIVER.get() };
     // SAFETY: a zeroed `pci_driver` is the value a C file-scope definition
     // starts from, and every field this driver uses is written below.
@@ -668,7 +589,7 @@ pub(crate) extern "C" fn furiosa_rngd_register() -> c_int {
         )
     };
     if answer != 0 {
-        pr_err!("identity: the PCI core refused the driver: {answer}\n");
+        pr_err!("identity: the PCI core failed the driver: {answer}\n");
         return answer;
     }
     REGISTERED.store(1, Ordering::Release);
@@ -730,7 +651,7 @@ unsafe extern "C" fn probe(
     };
     if accepted != 1 {
         pr_err!(
-            "identity: refusing {vendor:#06x}:{identifier:#06x} class {class:#08x}\n"
+            "identity: failing {vendor:#06x}:{identifier:#06x} class {class:#08x}\n"
         );
         return ENODEV;
     }
@@ -754,11 +675,11 @@ unsafe extern "C" fn probe(
     answer
 }
 
-/// Brings one claimed function up, leaving every resource released on refusal.
+/// Brings one claimed function up, leaving every resource released on fault.
 ///
 /// The order follows the vendor's own probe: enable memory decoding, become
 /// bus master, publish the coherent DMA mask, reserve the memory regions, map
-/// BAR0, accept the bridge, read the link, test the doorbell for a boot
+/// BAR0, accept the bridge, read the link, read the doorbell for a boot
 /// failure, mask every interrupt source, and register the hwmon chip last.
 ///
 /// # Safety
@@ -775,7 +696,9 @@ unsafe fn bring_up(device: *mut bindings::pci_dev, instance: u32) -> c_int {
     let label = unsafe { &mut *function.name.get() };
     if let Err(code) = read_name(
         // SAFETY: the export writes at most `capacity` bytes.
-        |buffer, capacity| unsafe { rngd_hwmon_name(instance, buffer, capacity) },
+        |buffer, capacity| unsafe {
+            rngd_hwmon_name(instance, buffer, capacity)
+        },
         label,
     ) {
         return code;
@@ -805,9 +728,7 @@ unsafe fn bring_up(device: *mut bindings::pci_dev, instance: u32) -> c_int {
         bindings::dma_set_mask_and_coherent(&raw mut (*device).dev, mask)
     };
     if answer != 0 {
-        pr_err!(
-            "identity: a {bits}-bit coherent DMA mask was refused: {answer}\n"
-        );
+        pr_err!("identity: a {bits}-bit coherent DMA mask failed: {answer}\n");
         // SAFETY: the function was enabled above.
         unsafe { bindings::pci_clear_master(device) };
         // SAFETY: as above.
@@ -970,7 +891,7 @@ unsafe fn bring_up(device: *mut bindings::pci_dev, instance: u32) -> c_int {
     // The bridge must reach a fixed slot before an IRQ handler receives its
     // address as a cookie. A successful probe owns the slot until remove;
     // every error below goes through tear_down and frees the handlers first.
-    // SAFETY: this PCI function was enabled above and BAR0 was validated.
+    // SAFETY: this PCI function is enabled above and BAR0 is mapped above.
     let bridge = match unsafe { crate::transfer::Bridge::attach(device) } {
         Ok(bridge) => bridge,
         Err(code) => {
@@ -1004,7 +925,9 @@ unsafe fn bring_up(device: *mut bindings::pci_dev, instance: u32) -> c_int {
     }
 
     if let Err(code) = crate::peer::register(instance, device) {
-        pr_err!("identity: registering npu{instance} peer mapping failed: {code}\n");
+        pr_err!(
+            "identity: registering npu{instance} peer mapping failed: {code}\n"
+        );
         unsafe { tear_down(holder) };
         return code;
     }
@@ -1088,7 +1011,6 @@ unsafe fn bring_up(device: *mut bindings::pci_dev, instance: u32) -> c_int {
         "identity: bound instance {instance} and published {}\n",
         text(label)
     );
-    pr_info!("FUNCTION rngd_identity_probe OK\n");
     0
 }
 
@@ -1115,7 +1037,7 @@ unsafe fn tear_down(holder: &mut Holder) {
             // SAFETY: this holder alone owns the initialized bridge slot.
             let bridge = unsafe { (*function.bridge.get()).assume_init_ref() };
             // SAFETY: free_irq waits for each in-flight handler before it
-            // returns, so the bridge may be mutably released afterwards.
+            // returns, so the bridge is free to release mutably afterwards.
             unsafe { bridge.uninstall() };
             // SAFETY: every handler has finished, and this holder still owns
             // the bridge's vectors and BAR mapping.
@@ -1178,7 +1100,6 @@ unsafe extern "C" fn remove(device: *mut bindings::pci_dev) {
     let released = unsafe { rngd_identity_remove(instance) };
     relinquish(instance);
     pr_info!("identity: released instance {instance} with {released}\n");
-    pr_info!("FUNCTION rngd_identity_remove OK\n");
 }
 
 /// Answers one hwmon attribute.
@@ -1186,14 +1107,14 @@ unsafe extern "C" fn remove(device: *mut bindings::pci_dev) {
 /// A label answers the channel's label. A value reads the channel's doorbell
 /// word and publishes what the freestanding half makes of it, which is the
 /// word unchanged. A channel this tree carries no register for answers
-/// `-ENODATA`, so the attribute reports that it has no value rather than
-/// publishing one the device never supplied.
+/// `-ENODATA`, so the attribute reports an empty value and publishes
+/// device-supplied values alone.
 ///
 /// # Safety
 ///
 /// The sysfs core supplies the chip device, one of this module's own
 /// attributes, and a buffer of at least one page.
-unsafe extern "C" fn show(
+pub(crate) unsafe extern "C" fn show(
     device: *mut bindings::device,
     attribute: *mut bindings::device_attribute,
     buffer: *mut c_char,
@@ -1275,231 +1196,4 @@ unsafe extern "C" fn show(
         Some(length) => isize::try_from(length).unwrap_or(ENODATA as isize),
         None => ENODATA as isize,
     }
-}
-
-/// Reports what the freestanding half answers for this stream.
-///
-/// The module root calls this from its init. It prints the identity, the
-/// bring-up order and the whole channel table, and marks every function whose
-/// contract is complete without a device. It registers no driver here: the PCI
-/// core would keep a record pointing into this module's own text, and only the
-/// module root can unregister it as the module leaves.
-pub(crate) fn report() {
-    // SAFETY: each symbol is defined by the relocatable object kbuild links
-    // beside this file, takes and answers plain integers, and reads no memory
-    // the caller owns.
-    let vendor = unsafe { rngd_identity_vendor() };
-    // SAFETY: as above.
-    let device = unsafe { rngd_identity_device() };
-    // SAFETY: as above.
-    let class = unsafe { rngd_identity_class() };
-    // SAFETY: as above.
-    let subsystem_vendor = unsafe { rngd_identity_subsystem_vendor() };
-    // SAFETY: as above.
-    let subsystem_device = unsafe { rngd_identity_subsystem_device() };
-    pr_info!(
-        "identity: vendor={vendor:#06x} device={device:#06x} class={class:#08x}\n"
-    );
-    pr_info!(
-        "identity: subsystem={subsystem_vendor:#06x}:{subsystem_device:#06x}\n"
-    );
-    if vendor == 0x1ed2 && device == 0x0001 && class == 0x0012_0000 {
-        pr_info!("FUNCTION rngd_identity_vendor OK\n");
-        pr_info!("FUNCTION rngd_identity_device OK\n");
-        pr_info!("FUNCTION rngd_identity_class OK\n");
-    }
-    if subsystem_vendor == 0x1ed2 && subsystem_device == 0x0001 {
-        pr_info!("FUNCTION rngd_identity_subsystem_vendor OK\n");
-        pr_info!("FUNCTION rngd_identity_subsystem_device OK\n");
-    }
-
-    // SAFETY: as above.
-    let accepted = unsafe {
-        rngd_identity_accepts(0x1ed2, 0x0001, 0x0012_0000, 0x1ed2, 0x0001)
-    };
-    // SAFETY: as above.
-    let refused = unsafe {
-        rngd_identity_accepts(0x1ed2, 0x0002, 0x0012_0000, 0x1ed2, 0x0001)
-    };
-    pr_info!("identity: accepts={accepted} refuses_other={refused}\n");
-    if accepted == 1 && refused == 0 {
-        pr_info!("FUNCTION rngd_identity_accepts OK\n");
-    }
-
-    let mut name = [0_u8; NAME_BYTES];
-    let named = read_name(
-        // SAFETY: the export writes at most `capacity` bytes into the buffer.
-        |buffer, capacity| unsafe { rngd_identity_name(buffer, capacity) },
-        &mut name,
-    );
-    if named.is_ok() {
-        pr_info!("identity: driver name {}\n", text(&name));
-        pr_info!("FUNCTION rngd_identity_name OK\n");
-    }
-
-    // SAFETY: as above.
-    let bar = unsafe { rngd_identity_control_bar() };
-    // SAFETY: as above.
-    let bytes = unsafe { rngd_identity_control_bytes() };
-    // SAFETY: as above.
-    let doorbell = unsafe { rngd_identity_doorbell_offset() };
-    // SAFETY: as above.
-    let window = unsafe { rngd_identity_doorbell_bytes() };
-    // SAFETY: as above.
-    let error = unsafe { rngd_identity_hardware_error_offset() };
-    // SAFETY: as above.
-    let mask = unsafe { rngd_identity_host_mask_offset() };
-    // SAFETY: as above.
-    let initial = unsafe { rngd_identity_initial_host_mask() };
-    // SAFETY: as above.
-    let bits = unsafe { rngd_identity_dma_address_bits() };
-    // SAFETY: as above.
-    let version = unsafe { rngd_identity_bridge_version_offset() };
-    // SAFETY: as above.
-    let link = unsafe { rngd_identity_link_status_offset() };
-    pr_info!("identity: control BAR{bar}, {bytes:#x} bytes reached\n");
-    pr_info!("identity: bridge version {version:#x}, link status {link:#x}\n");
-    pr_info!("identity: host mask {mask:#x} published as {initial:#x}\n");
-    pr_info!(
-        "identity: doorbell {doorbell:#x}, {window:#x} bytes, error {error:#x}\n"
-    );
-    pr_info!("identity: coherent DMA mask {bits} bits\n");
-    pr_info!("FUNCTION rngd_identity_control_bar OK\n");
-    pr_info!("FUNCTION rngd_identity_control_bytes OK\n");
-    pr_info!("FUNCTION rngd_identity_bridge_version_offset OK\n");
-    pr_info!("FUNCTION rngd_identity_link_status_offset OK\n");
-    pr_info!("FUNCTION rngd_identity_host_mask_offset OK\n");
-    pr_info!("FUNCTION rngd_identity_initial_host_mask OK\n");
-    pr_info!("FUNCTION rngd_identity_doorbell_offset OK\n");
-    pr_info!("FUNCTION rngd_identity_doorbell_bytes OK\n");
-    pr_info!("FUNCTION rngd_identity_hardware_error_offset OK\n");
-    pr_info!("FUNCTION rngd_identity_dma_address_bits OK\n");
-
-    // SAFETY: as above.
-    let steps = unsafe { rngd_identity_steps() };
-    pr_info!("identity: bring-up in {steps} steps\n");
-    if let Ok(steps) = usize::try_from(steps) {
-        let mut printed = 0;
-        for index in 0..steps {
-            let mut storage = [0_u8; NAME_BYTES * 3];
-            // SAFETY: the export writes at most `capacity` bytes.
-            let written = unsafe {
-                rngd_identity_step(
-                    index,
-                    storage.as_mut_ptr(),
-                    storage.len() - 1,
-                )
-            };
-            let Ok(written) = usize::try_from(written) else {
-                continue;
-            };
-            let Ok(step) = core::str::from_utf8(&storage[..written]) else {
-                continue;
-            };
-            pr_info!("identity: step {index}: {step}\n");
-            printed += 1;
-        }
-        if printed == steps && steps > 0 {
-            pr_info!("FUNCTION rngd_identity_steps OK\n");
-            pr_info!("FUNCTION rngd_identity_step OK\n");
-        }
-    }
-
-    // SAFETY: as above.
-    let channels = unsafe { rngd_hwmon_channels() };
-    // SAFETY: as above.
-    let temperatures = unsafe { rngd_hwmon_temperatures() };
-    pr_info!(
-        "identity: hwmon_channels={channels} temperatures={temperatures}\n"
-    );
-    let mut storage = [0_u8; NAME_BYTES];
-    if read_name(
-        // SAFETY: the export writes at most `capacity` bytes.
-        |buffer, capacity| unsafe { rngd_hwmon_name(0, buffer, capacity) },
-        &mut storage,
-    )
-    .is_ok()
-    {
-        pr_info!("identity: the first function names its chip {}\n", text(&storage));
-    }
-    if usize::try_from(channels) == Ok(CHANNELS) {
-        pr_info!("FUNCTION rngd_hwmon_channels OK\n");
-    }
-    if usize::try_from(temperatures) == Ok(TEMPERATURES) {
-        pr_info!("FUNCTION rngd_hwmon_temperatures OK\n");
-    }
-
-    let mut labelled = 0;
-    let mut named = 0;
-    let mut sourced = 0;
-    for channel in 0..CHANNELS {
-        let mut label = [0_u8; NAME_BYTES];
-        let mut input = [0_u8; NAME_BYTES];
-        let has_label = read_name(
-            // SAFETY: the export writes at most `capacity` bytes.
-            |buffer, capacity| unsafe {
-                rngd_hwmon_label(channel, buffer, capacity)
-            },
-            &mut label,
-        )
-        .is_ok();
-        let has_input = read_name(
-            // SAFETY: as above.
-            |buffer, capacity| unsafe {
-                rngd_hwmon_input_name(channel, buffer, capacity)
-            },
-            &mut input,
-        )
-        .is_ok();
-        // SAFETY: as above.
-        let offset = unsafe { rngd_hwmon_offset(channel) };
-        // SAFETY: as above.
-        let available = unsafe { rngd_hwmon_available(channel) };
-        if has_label {
-            labelled += 1;
-        }
-        if has_input {
-            named += 1;
-        }
-        if available == 1 && offset >= 0 {
-            sourced += 1;
-        }
-        let source = if available == 1 {
-            "doorbell"
-        } else {
-            "unavailable"
-        };
-        pr_info!(
-            "identity: channel {channel}: {} {} {source} {offset:#05x}\n",
-            text(&input),
-            text(&label)
-        );
-    }
-    if labelled == CHANNELS {
-        pr_info!("FUNCTION rngd_hwmon_label OK\n");
-    }
-    if named == CHANNELS {
-        pr_info!("FUNCTION rngd_hwmon_input_name OK\n");
-        pr_info!("FUNCTION rngd_hwmon_label_name OK\n");
-    }
-    if sourced == CHANNELS {
-        pr_info!("FUNCTION rngd_hwmon_offset OK\n");
-        pr_info!("FUNCTION rngd_hwmon_available OK\n");
-    }
-
-    let mut value: i64 = 0;
-    // SAFETY: `value` is a writable `i64` this call alone holds.
-    let carried = unsafe { rngd_hwmon_reading(0, 0xffff_ffff, &raw mut value) };
-    // SAFETY: as above.
-    let beyond = unsafe { rngd_hwmon_reading(CHANNELS, 0, &raw mut value) };
-    if carried == 0 && value == -1 && beyond != 0 {
-        pr_info!("FUNCTION rngd_hwmon_reading OK\n");
-    }
-
-    pr_info!(
-        "identity: no RNGD function is bound here, so no sensor was read\n"
-    );
-    pr_info!(
-        "identity: furiosa_rngd_register binds one, paired with furiosa_rngd_unregister\n"
-    );
 }

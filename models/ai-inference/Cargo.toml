@@ -13,16 +13,6 @@ workspace = true
 
 [features]
 default = []
-tracing = [
-    "dynmodel/tracing",
-    "wasm-direct-core/tracing",
-    "wasm-direct-http/tracing",
-]
-tracing-debug = [
-    "dynmodel/tracing-debug",
-    "tracing",
-    "wasm-direct-core/tracing-debug",
-]
 
 [dependencies]
 dynmodel = { workspace = true }

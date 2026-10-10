@@ -1,18 +1,18 @@
 //! FP32 intra-slice tree and temporal accumulation on RNGD.
 
 use crate::compiler::isa::{DirectDmaDescriptor, MainSfrImage};
-pub use crate::consts::compiler::device_reduce::{
-    INPUT_BYTES, MAX_PACKETS, OUTPUT_BYTES, PACKET_ELEMENTS, PACKETS,
+pub(crate) use crate::consts::compiler::device_reduce::{
+    INPUT_BYTES, OUTPUT_BYTES, PACKET_ELEMENTS, PACKETS,
 };
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub enum ReduceOperation {
+pub(crate) enum ReduceOperation {
     Sum,
     Max,
 }
 
 impl ReduceOperation {
-    pub const fn identity_bits(self) -> u32 {
+    pub(crate) const fn identity_bits(self) -> u32 {
         match self {
             Self::Sum => 0,
             Self::Max => f32::NEG_INFINITY.to_bits(),
@@ -28,13 +28,13 @@ impl ReduceOperation {
 }
 
 pub(crate) struct NativeFp32ReduceConfiguration {
-    pub main_sfr: MainSfrImage,
-    pub dma: [DirectDmaDescriptor; 3],
+    pub(crate) main_sfr: MainSfrImage,
+    pub(crate) dma: [DirectDmaDescriptor; 3],
 }
 
 /// Four FP32 lanes feed a two-level tree. One accumulator collects every
 /// packet and commits its scalar result in the first destination word.
-pub fn configuration(
+pub(crate) fn configuration(
     operation: ReduceOperation,
     input: u64,
     output: u64,
@@ -44,7 +44,7 @@ pub fn configuration(
 
 /// Set the temporal extent for packets stored below SRAM byte 0x1000.
 /// The caller supplies 1..=MAX_PACKETS and rounds its input window to 32 bytes.
-pub fn configuration_for_packets(
+pub(crate) fn configuration_for_packets(
     operation: ReduceOperation,
     input: u64,
     output: u64,

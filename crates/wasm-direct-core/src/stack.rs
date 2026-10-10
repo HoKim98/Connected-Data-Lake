@@ -2,15 +2,16 @@
 use crate::error::{Error, bail};
 use crate::result::Result;
 
-pub const STACK_ALIGN_EXP: usize = cfg_select! {
-    target_family = "wasm" => 4, // 16
-    any(target_arch = "x86_64", target_arch = "aarch64") => 4, // 16
-    target_arch = "x86" => 2, // 4
-    _ => match option_env!("STACK_ALIGN_EXP") {
-        None | Some("4") => 4, // 16
-        _ => panic!("unsupported stack alignment"),
-    },
-};
+pub const STACK_ALIGN_EXP: usize =
+    cfg_select! {
+        target_family = "wasm" => 4, // 16
+        any(target_arch = "x86_64", target_arch = "aarch64") => 4, // 16
+        target_arch = "x86" => 2, // 4
+        _ => match option_env!("STACK_ALIGN_EXP") {
+            None | Some("4") => 4, // 16
+            _ => panic!("unsupported stack alignment"),
+        },
+    };
 
 pub const STACK_ALIGN_MASK: usize = STACK_ALIGN - 1;
 pub const STACK_ALIGN: usize = 1 << STACK_ALIGN_EXP; // 16
@@ -39,15 +40,18 @@ pub const fn stack_align_upper(value: usize) -> usize {
 pub fn stack_bytes() -> Result<Option<usize>> {
     cfg_select! {
         all(feature = "sys", unix) => {
-            let mut limit = ::core::mem::MaybeUninit::<::libc::rlimit>::uninit();
-            // SAFETY: the call fills the whole structure or answers a failure, and the
-            // resource is one this platform defines.
-            let answered =
-                unsafe { ::libc::getrlimit(::libc::RLIMIT_STACK, limit.as_mut_ptr()) };
+            let mut limit =
+                ::core::mem::MaybeUninit::<::libc::rlimit>::uninit();
+            // SAFETY: the call fills the whole structure or answers a failure,
+            // and the resource is one this platform defines.
+            let answered = unsafe {
+                ::libc::getrlimit(::libc::RLIMIT_STACK, limit.as_mut_ptr())
+            };
             if answered != 0 {
                 return Err(Error::last_os_error());
             }
-            // SAFETY: the call answered success, which is what fills the structure.
+            // SAFETY: the call answered success, which is what fills the
+            // structure.
             let limit = unsafe { limit.assume_init() };
             if limit.rlim_cur == ::libc::RLIM_INFINITY {
                 return Ok(None);
@@ -59,7 +63,7 @@ pub fn stack_bytes() -> Result<Option<usize>> {
                 ),
                 Ok(bytes) => Ok(Some(bytes)),
             }
-        },
+        }
         _ => Ok(None),
     }
 }
@@ -72,15 +76,18 @@ pub fn stack_bytes() -> Result<Option<usize>> {
 pub fn stack_bytes_upper() -> Result<Option<usize>> {
     cfg_select! {
         all(feature = "sys", unix) => {
-            let mut limit = ::core::mem::MaybeUninit::<::libc::rlimit>::uninit();
-            // SAFETY: the call fills the whole structure or answers a failure, and the
-            // resource is one this platform defines.
-            let answered =
-                unsafe { ::libc::getrlimit(::libc::RLIMIT_STACK, limit.as_mut_ptr()) };
+            let mut limit =
+                ::core::mem::MaybeUninit::<::libc::rlimit>::uninit();
+            // SAFETY: the call fills the whole structure or answers a failure,
+            // and the resource is one this platform defines.
+            let answered = unsafe {
+                ::libc::getrlimit(::libc::RLIMIT_STACK, limit.as_mut_ptr())
+            };
             if answered != 0 {
                 return Err(Error::last_os_error());
             }
-            // SAFETY: the call answered success, which is what fills the structure.
+            // SAFETY: the call answered success, which is what fills the
+            // structure.
             let limit = unsafe { limit.assume_init() };
             if limit.rlim_max == ::libc::RLIM_INFINITY {
                 return Ok(None);
@@ -92,7 +99,7 @@ pub fn stack_bytes_upper() -> Result<Option<usize>> {
                 ),
                 Ok(bytes) => Ok(Some(bytes)),
             }
-        },
+        }
         _ => Ok(None),
     }
 }

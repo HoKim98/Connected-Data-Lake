@@ -34,7 +34,7 @@ complete `answer` register and leaves the slot as it was. Both work on the
 value itself: guest linear memory, the guest stack pointer, calls and
 control flow stay untouched.
 
-A value includes its provenance and any proof attached to it, in addition to
+A value includes its provenance and any range fact attached to it, in addition to
 all 64 bits. Context identities, original packet start and end pointers, and
 the canonical boolean from `PacketDataRange` travel through a slot intact.
 Restoring an old slot after replacing the source register recovers the
@@ -48,7 +48,7 @@ discards the callee's slots alone. Recursion creates another invocation.
 packet abort unwinds them with the invocations it terminates.
 
 A restore reads a slot that a spill on the executed path wrote. At a join,
-slot initialization and proof hold on each incoming path that reaches a use.
+slot initialization and range facts hold on each incoming path that reaches a use.
 A spill is a snapshot of the original value, and path refinement reaches an
 alias exactly where its native value identity proves that relationship.
 
@@ -107,7 +107,7 @@ method per operation. Allocation and capacity checks run before native
 emission.
 
 Linux BPF stores a pointer through an aligned, full-width `STX DW` to a
-verifier-visible native stack slot and restores it through a full-width
-`LDX DW`, so the kernel verifier sees the original pointer type and identity.
-Boolean spilling keeps the generated program's path-sensitive range proof in
+kernel-tracked native stack slot and restores it through a full-width
+`LDX DW`, so the kernel's load-time check sees the original pointer type and identity.
+Boolean spilling keeps the generated program's path-sensitive range fact in
 the same way.

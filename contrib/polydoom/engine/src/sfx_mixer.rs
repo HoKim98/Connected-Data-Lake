@@ -30,8 +30,9 @@ pub struct Sample {
 }
 
 impl Sample {
-    /// Parses a DMX sound lump. `data` may be longer than the lump itself
-    /// (the lump cache pads its buffers), so `lump_len` gives the real length.
+    /// Parses a DMX sound lump. `data` holds the lump and at times padding
+    /// past it (the lump cache pads its buffers), so `lump_len` gives the real
+    /// length.
     /// Returns `None` for anything `CacheSFX` in the C code rejects.
     pub fn from_lump(data: Rc<[u8]>, lump_len: usize) -> Option<Self> {
         let lump_len = lump_len.min(data.len());
@@ -151,8 +152,9 @@ impl Mixer {
     /// false.
     ///
     /// The voices add `sample * gain` (gain 0..=255, unity 255) into a scratch
-    /// buffer and the division by 255 happens once per output sample, not once
-    /// per voice and sample: on the ESP32 the divide was the mixer's main cost.
+    /// buffer and the division by 255 happens once per output sample in place
+    /// of once per voice and sample: on the ESP32 the divide was the mixer's
+    /// main cost.
     pub fn mix_add(&mut self, acc: &mut [i32]) {
         for out in acc.chunks_mut(CHUNK_FRAMES * 2) {
             let mut scaled = [0i32; CHUNK_FRAMES * 2];
@@ -171,7 +173,7 @@ impl Mixer {
 }
 
 impl Voice {
-    /// Adds this voice, scaled by its gains but not yet divided by 255, to
+    /// Adds this voice, scaled by its gains ahead of the division by 255, to
     /// `acc` (interleaved stereo). Returns `true` once the sample has been
     /// played to its end.
     fn render_into(&mut self, acc: &mut [i32]) -> bool {

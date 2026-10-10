@@ -27,9 +27,9 @@ default = ["minimal"]
 full = ["cuda", "minimal", "openblas"]
 # Proprietary hardware acceleration.
 cuda = ["wasm-direct-transcriber-rt/cuda"]
-# The minimum is no hardware acceleration at all: `ggml` takes its plain CPU
-# path when no vendor is named, so the default build finds everything on its
-# own. `openblas` reads its headers from `BLAS_INCLUDE_DIRS`:
+# The minimum runs on the plain CPU: `ggml` takes its CPU path for a build that
+# names zero vendors, so the default build finds everything on its own.
+# `openblas` reads its headers from `BLAS_INCLUDE_DIRS`:
 #
 #     BLAS_INCLUDE_DIRS=$(pkg-config --variable=includedir openblas) \
 #         cargo build -p wasm-direct-gstreamer-plugins --features openblas

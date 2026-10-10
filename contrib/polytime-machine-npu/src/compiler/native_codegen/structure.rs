@@ -20,11 +20,15 @@ use polyasm_format::{
     immediate::Immediate,
     ir::{Program as _, Site},
 };
-use polytime::RuntimeImage;
+use polytime_core::ir::Image;
 use polytime_core::portable::decode::{Function, Instruction, Program};
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct Id(u32);
+
+/// The caller frame slots a specialized callee leaves: each (frame, offset)
+/// with the access and the value it holds.
+type Frames = BTreeMap<(u8, i64), (Mem, Id)>;
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Bank {
@@ -42,9 +46,9 @@ pub(crate) enum Location {
 /// The width and kind of one memory access.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct Mem {
-    pub bytes: u8,
-    pub float: bool,
-    pub signed: bool,
+    pub(crate) bytes: u8,
+    pub(crate) float: bool,
+    pub(crate) signed: bool,
 }
 
 impl Mem {
@@ -172,8 +176,8 @@ pub(crate) enum Node {
 /// An integer expression as constant plus coefficients of atoms.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Affine {
-    pub terms: BTreeMap<Id, i64>,
-    pub constant: i64,
+    pub(crate) terms: BTreeMap<Id, i64>,
+    pub(crate) constant: i64,
 }
 
 impl Affine {
@@ -380,10 +384,9 @@ impl Graph {
             Node::Binary(Op::Add | Op::Sub | Op::Or, 64, a, b) => {
                 self.multiple(a).min(self.multiple(b))
             }
-            Node::Binary(Op::Mul, 64, a, b) => self
-                .multiple(a)
-                .checked_mul(self.multiple(b))
-                .unwrap_or(u64::MAX),
+            Node::Binary(Op::Mul, 64, a, b) => {
+                self.multiple(a).saturating_mul(self.multiple(b))
+            }
             Node::Binary(Op::And, 64, a, b) => {
                 self.multiple(a).max(self.multiple(b))
             }
@@ -581,9 +584,9 @@ impl Shape {
                 successors: Vec::new(),
             });
         }
-        for ordinal in 0..blocks.len() {
-            let last = blocks[ordinal].end - 1;
-            let next = blocks[ordinal].end;
+        for block in &mut blocks {
+            let last = block.end - 1;
+            let next = block.end;
             let successors =
                 match transfer(program.at(first + last)?, first, count)? {
                     Transfer::Next => {
@@ -602,7 +605,7 @@ impl Shape {
                     }
                     Transfer::Stop => vec![],
                 };
-            blocks[ordinal].successors = successors;
+            block.successors = successors;
         }
         let loops = natural_loops(&blocks)?;
         let mut innermost = vec![None; blocks.len()];
@@ -840,68 +843,68 @@ impl State {
 /// Loop facts after the final symbolic pass over the loop body.
 #[derive(Clone, Debug)]
 pub(crate) struct LoopFacts {
-    pub parent: Option<u16>,
-    pub counter: Id,
-    pub inductions: Vec<(Location, Id, i64)>,
-    pub carried: Vec<Carried>,
+    pub(crate) parent: Option<u16>,
+    pub(crate) counter: Id,
+    pub(crate) inductions: Vec<(Location, Id, i64)>,
+    pub(crate) carried: Vec<Carried>,
     /// Values that are nonzero on an edge that leaves the loop.
-    pub exits: Vec<Id>,
+    pub(crate) exits: Vec<Id>,
 }
 
 #[derive(Copy, Clone, Debug)]
 pub(crate) struct Carried {
-    pub location: Location,
-    pub initial: Id,
-    pub header: Id,
-    pub latch: Id,
+    pub(crate) location: Location,
+    pub(crate) initial: Id,
+    pub(crate) header: Id,
+    pub(crate) latch: Id,
 }
 
 #[derive(Copy, Clone, Debug)]
 pub(crate) struct StoreFact {
-    pub nest: Option<u16>,
+    pub(crate) nest: Option<u16>,
     /// The store runs on every iteration of its innermost loop.
-    pub every: bool,
-    pub mem: Mem,
-    pub address: Id,
-    pub value: Id,
+    pub(crate) every: bool,
+    pub(crate) mem: Mem,
+    pub(crate) address: Id,
+    pub(crate) value: Id,
     block: u32,
 }
 
 /// One counted byte run a record copies or fills.
 #[derive(Copy, Clone, Debug)]
 pub(crate) struct RunFact {
-    pub nest: Option<u16>,
-    pub destination: Id,
+    pub(crate) nest: Option<u16>,
+    pub(crate) destination: Id,
     /// The source address of a copy; `None` marks a fill.
-    pub source: Option<Id>,
+    pub(crate) source: Option<Id>,
     /// The byte a fill writes; `None` marks a copy.
-    pub byte: Option<Id>,
-    pub bytes: Id,
+    pub(crate) byte: Option<Id>,
+    pub(crate) bytes: Id,
 }
 
 /// One kept call with its argument values in parameter order per bank.
 #[derive(Clone, Debug)]
 pub(crate) struct CallFact {
-    pub callee: u32,
-    pub nest: Option<u16>,
-    pub integers: Vec<Id>,
-    pub floats: Vec<Id>,
+    pub(crate) callee: u32,
+    pub(crate) nest: Option<u16>,
+    pub(crate) integers: Vec<Id>,
+    pub(crate) floats: Vec<Id>,
 }
 
 pub(crate) struct Summary {
-    pub integer_parameters: u8,
-    pub float_parameters: u8,
-    pub returns: Vec<ScalarType>,
-    pub graph: Graph,
-    pub loops: Vec<LoopFacts>,
-    pub stores: Vec<StoreFact>,
+    pub(crate) integer_parameters: u8,
+    pub(crate) float_parameters: u8,
+    pub(crate) returns: Vec<ScalarType>,
+    pub(crate) graph: Graph,
+    pub(crate) loops: Vec<LoopFacts>,
+    pub(crate) stores: Vec<StoreFact>,
     /// Callees kept as calls, each by record.
-    pub calls: Vec<u32>,
+    pub(crate) calls: Vec<u32>,
     /// Kept calls with their arguments, in call order.
-    pub call_facts: Vec<CallFact>,
+    pub(crate) call_facts: Vec<CallFact>,
     /// Byte runs, read only by [`summarize_runs`].
-    pub runs: Vec<RunFact>,
-    pub result: Option<Id>,
+    pub(crate) runs: Vec<RunFact>,
+    pub(crate) result: Option<Id>,
 }
 
 /// How a body runs: as the summarized record, as a loop-free scalar callee
@@ -1472,7 +1475,7 @@ impl<'p> Executor<'p> {
                 latch.get(location).map(|value| value.1)
             }),
         );
-        for (&location, _) in &carried {
+        for &location in carried.keys() {
             let initial = match entry.get(location) {
                 Some((_, value)) => value,
                 None => self.graph.opaque(),
@@ -2031,7 +2034,7 @@ impl<'p> Executor<'p> {
         record: u32,
         caller: &State,
         depth: u8,
-    ) -> Option<(Option<Id>, BTreeMap<(u8, i64), (Mem, Id)>)> {
+    ) -> Option<(Option<Id>, Frames)> {
         let function = self.program.function_by_record(record)?;
         if function.count > MAX_STEPS {
             return None;
@@ -2174,23 +2177,16 @@ impl<'p> Executor<'p> {
 
 /// Reads one record into its dataflow summary when every step belongs to the
 /// modelled integer, floating-point, memory and call rows.
-pub(crate) fn summarize(image: &RuntimeImage, record: u32) -> Option<Summary> {
+pub(crate) fn summarize(image: &Image, record: u32) -> Option<Summary> {
     read_summary(image, record, false)
 }
 
 /// [`summarize`] that also reads counted copies and fills as [`RunFact`]s.
-pub(crate) fn summarize_runs(
-    image: &RuntimeImage,
-    record: u32,
-) -> Option<Summary> {
+pub(crate) fn summarize_runs(image: &Image, record: u32) -> Option<Summary> {
     read_summary(image, record, true)
 }
 
-fn read_summary(
-    image: &RuntimeImage,
-    record: u32,
-    runs: bool,
-) -> Option<Summary> {
+fn read_summary(image: &Image, record: u32, runs: bool) -> Option<Summary> {
     let program = image.program();
     let function = program.function_by_record(record)?;
     if function.count > MAX_STEPS || function.returns.len() > 1 {

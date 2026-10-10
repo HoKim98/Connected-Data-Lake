@@ -1,3 +1,4 @@
+use crate::console::doom_println;
 use crate::fixed_cstr::FixedCStr;
 use crate::platform::DoomPlatform;
 use alloc::string::String;

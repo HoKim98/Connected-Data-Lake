@@ -16,33 +16,47 @@
 //!   linear block: the exact semantics a device run is held to, frames and
 //!   every store in guest memory as the lowering keeps them.
 
+#[cfg(all(feature = "linux", target_os = "linux"))]
 use crate::target::FirmwareTable;
+#[cfg(all(feature = "linux", target_os = "linux"))]
 use polyasm_format::{
     SectionKind,
     container::{Container, encode_container},
     executable::{self, Opcode},
 };
+#[cfg(all(feature = "linux", target_os = "linux"))]
 use polytime_backend_interpret::{
     Calling, Capabilities, Environment, Guard, Prepared, Ranged, Reach,
     VectorFile, Vectors,
 };
+#[cfg(all(feature = "linux", target_os = "linux"))]
 use polytime_core::portable::container;
+#[cfg(all(feature = "linux", target_os = "linux"))]
 use polytime_machine_host::raw::{self, Aarch64Replacement};
+#[cfg(all(feature = "linux", target_os = "linux"))]
 use wasm_direct_core::error::{Error, ErrorKind};
 
+#[cfg(all(feature = "linux", target_os = "linux"))]
 use crate::compiler::isa::RngdAssembler;
 
-pub use crate::consts::compiler::linear::{
+#[cfg(all(feature = "linux", target_os = "linux"))]
+pub(crate) use crate::consts::compiler::linear::{
     CALL_BLOCK_BYTES, FLAG_CLEAN_WRITTEN, FLAG_DISCARD_UPLOADS, FLAG_IC_IALLU,
-    FLAG_SKIP_BODY, HOST_STUB_CODE, STATUS_TRAPPED,
+    HOST_STUB_CODE, STATUS_TRAPPED,
 };
+#[cfg(all(feature = "linux", target_os = "linux"))]
 use crate::consts::compiler::linear::{
-    LAUNCHER_CALLS, LAUNCHER_HEAD, LAUNCHER_ROUTINE, MAGIC, REFERENCE_PAGE,
-    REFERENCE_STEPS,
+    LAUNCHER_CALLS, LAUNCHER_HEAD, LAUNCHER_ROUTINE, MAGIC,
 };
-pub use polytime_machine_host::raw::{PAGE_LOG_BYTES, PAGE_LOG_GRANULE_SHIFT};
+#[cfg(all(feature = "linux", target_os = "linux"))]
+use crate::consts::compiler::linear::{REFERENCE_PAGE, REFERENCE_STEPS};
+#[cfg(all(feature = "linux", target_os = "linux"))]
+pub(crate) use polytime_machine_host::raw::{
+    PAGE_LOG_BYTES, PAGE_LOG_GRANULE_SHIFT,
+};
 
-pub use crate::consts::compiler::linear::word;
+#[cfg(all(feature = "linux", target_os = "linux"))]
+pub(crate) use crate::consts::compiler::linear::word;
 
 /// The resident launcher, entered with X0 = launch words ([`word`]):
 ///
@@ -64,7 +78,8 @@ pub use crate::consts::compiler::linear::word;
 ///
 /// The launcher for the firmware cells of `firmware`, as little-endian
 /// bytes.
-pub fn launcher(firmware: &FirmwareTable) -> Result<Vec<u8>, String> {
+#[cfg(all(feature = "linux", target_os = "linux"))]
+pub(crate) fn launcher(firmware: &FirmwareTable) -> Result<Vec<u8>, String> {
     let mut a = RngdAssembler::new();
     let routine = a.label();
     for (index, word) in LAUNCHER_HEAD.iter().enumerate() {
@@ -84,34 +99,37 @@ pub fn launcher(firmware: &FirmwareTable) -> Result<Vec<u8>, String> {
 
 /// One linear callee inside the program text.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg(all(feature = "linux", target_os = "linux"))]
 pub(crate) struct LinearEntry {
-    pub record: u32,
+    pub(crate) record: u32,
     /// Text offset the launcher hands the entry stub in X2.
-    pub offset: u64,
+    pub(crate) offset: u64,
 }
 
 /// The lowered linear callees of one image.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct LinearProgram {
-    pub text: Vec<u8>,
-    pub entries: Vec<LinearEntry>,
-    pub register_file_bytes: u64,
+#[cfg(all(feature = "linux", target_os = "linux"))]
+pub(crate) struct LinearProgram {
+    pub(crate) text: Vec<u8>,
+    pub(crate) entries: Vec<LinearEntry>,
+    pub(crate) register_file_bytes: u64,
     /// Native stack the deepest root needs; 0 when a dynamic call chain
     /// leaves it open.
-    pub native_stack_bytes: u64,
+    pub(crate) native_stack_bytes: u64,
     /// Guest frame bytes every root claims below its entry R30 at most.
-    pub frame_bytes: u64,
+    pub(crate) frame_bytes: u64,
     /// Heap end the image links against: the CPU lane's stack base.
-    pub heap_end: u64,
+    pub(crate) heap_end: u64,
     /// Host-service records lowered as trap stubs.
-    pub host_stubs: Vec<u32>,
+    pub(crate) host_stubs: Vec<u32>,
     /// Records a native leaf body serves (`crate::compiler::native_scan`):
     /// each call reads and writes exactly the guest ranges its argument
     /// words name.
-    pub leaves: Vec<u32>,
+    pub(crate) leaves: Vec<u32>,
 }
 
 /// Host-service opcodes; each needs the CPU host.
+#[cfg(all(feature = "linux", target_os = "linux"))]
 fn host_opcode(opcode: Opcode) -> bool {
     matches!(
         opcode,
@@ -126,6 +144,7 @@ fn host_opcode(opcode: Opcode) -> bool {
 
 /// AArch64 trap stub for one host-service record: R0 = stub code, R1 =
 /// record, native status trapped.
+#[cfg(all(feature = "linux", target_os = "linux"))]
 fn host_stub(record: u32) -> Vec<u8> {
     let words = [
         0xd280_0009 | ((HOST_STUB_CODE as u32 & 0xffff) << 5), /* movz x9, #code */
@@ -144,7 +163,8 @@ fn host_stub(record: u32) -> Vec<u8> {
 
 /// Lowers `records` of one polyasm32 image for a PE over identity-mapped
 /// guest memory whose heap ends at `heap_end`.
-pub fn compile(
+#[cfg(all(feature = "linux", target_os = "linux"))]
+pub(crate) fn compile(
     poly_bytes: &[u8],
     records: &[u32],
     heap_end: u64,
@@ -233,9 +253,11 @@ pub fn compile(
     })
 }
 
+#[cfg(all(feature = "linux", target_os = "linux"))]
 impl LinearProgram {
     /// Text offset of `record`'s entry.
-    pub fn entry(&self, record: u32) -> Option<u64> {
+    #[cfg(all(feature = "linux", target_os = "linux"))]
+    pub(crate) fn entry(&self, record: u32) -> Option<u64> {
         self.entries
             .iter()
             .find(|entry| entry.record == record)
@@ -244,7 +266,8 @@ impl LinearProgram {
 
     /// The cache form: magic, eight u64 fields, entry, stub and leaf tables,
     /// text.
-    pub fn to_bytes(&self) -> Vec<u8> {
+    #[cfg(all(feature = "linux", target_os = "linux"))]
+    pub(crate) fn to_bytes(&self) -> Vec<u8> {
         let mut out = MAGIC.to_vec();
         for value in [
             self.register_file_bytes,
@@ -269,7 +292,8 @@ impl LinearProgram {
         out
     }
 
-    pub fn from_bytes(bytes: &[u8]) -> Result<Self, String> {
+    #[cfg(all(feature = "linux", target_os = "linux"))]
+    pub(crate) fn from_bytes(bytes: &[u8]) -> Result<Self, String> {
         let body = bytes
             .strip_prefix(MAGIC.as_slice())
             .ok_or("linear program magic")?;
@@ -324,8 +348,10 @@ impl LinearProgram {
     }
 }
 
+#[cfg(all(feature = "linux", target_os = "linux"))]
 struct ReferenceSteps;
 
+#[cfg(all(feature = "linux", target_os = "linux"))]
 impl Guard for ReferenceSteps {
     fn name(&self) -> polyasm_format::plugin::Role {
         polyasm_format::plugin::Role::Fuel
@@ -338,27 +364,47 @@ impl Guard for ReferenceSteps {
 
 /// The PolyASM interpreter over the image relinked as [`compile`] relinks
 /// it.
-pub struct LinearReference {
+#[cfg(all(feature = "linux", target_os = "linux"))]
+pub(crate) struct LinearReference {
     prepared: Prepared,
 }
 
+#[cfg(all(feature = "linux", target_os = "linux"))]
 // The prepared bodies are immutable after construction.
 unsafe impl Send for LinearReference {}
+#[cfg(all(feature = "linux", target_os = "linux"))]
 unsafe impl Sync for LinearReference {}
 
 /// One reference call's end: R0, the guest pages its stores reached, and
 /// the pages it copied from the host before its first access.
+#[cfg(all(feature = "linux", target_os = "linux"))]
 pub(crate) struct ReferenceCall {
-    pub answer: u64,
+    pub(crate) answer: u64,
     /// Sorted page indices (`offset / 4096`) the call wrote.
-    pub pages: Vec<u64>,
+    #[cfg_attr(
+        not(all(feature = "linux", target_os = "linux")),
+        expect(
+            dead_code,
+            reason = "the resident runtime reads it, and a build without it leaves it unread"
+        )
+    )]
+    pub(crate) pages: Vec<u64>,
+    #[cfg_attr(
+        not(all(feature = "linux", target_os = "linux")),
+        expect(
+            dead_code,
+            reason = "the resident runtime reads it, and a build without it leaves it unread"
+        )
+    )]
     copied: Vec<u64>,
 }
 
+#[cfg(all(feature = "linux", target_os = "linux"))]
 impl ReferenceCall {
     /// Whether the copy holds page `page`; every other page reads as the
     /// host's.
-    pub fn copied(&self, page: u64) -> bool {
+    #[cfg(all(feature = "linux", target_os = "linux"))]
+    pub(crate) fn copied(&self, page: u64) -> bool {
         self.copied
             .get((page / 64) as usize)
             .is_some_and(|word| word >> (page % 64) & 1 == 1)
@@ -366,7 +412,9 @@ impl ReferenceCall {
 }
 
 /// The guest block of one reference call: each page comes from the host on
-/// its first access.
+/// its first access, or the block holds every byte itself where `host` is
+/// null.
+#[cfg(all(feature = "linux", target_os = "linux"))]
 struct Replica {
     memory: *mut u8,
     host: *const u8,
@@ -380,6 +428,7 @@ struct Replica {
     failure: Option<String>,
 }
 
+#[cfg(all(feature = "linux", target_os = "linux"))]
 impl Replica {
     /// Copies the host pages of `[at, at + len)` the copy lacks; `None`
     /// past the guest block.
@@ -387,6 +436,9 @@ impl Replica {
         let end = at
             .checked_add(len as u64)
             .filter(|&end| end <= self.bytes)?;
+        if self.host.is_null() {
+            return Some(end);
+        }
         for page in at / REFERENCE_PAGE..=(end.max(at + 1) - 1) / REFERENCE_PAGE
         {
             let (word, bit) = ((page / 64) as usize, page % 64);
@@ -408,6 +460,7 @@ impl Replica {
     }
 }
 
+#[cfg(all(feature = "linux", target_os = "linux"))]
 impl Environment for Replica {
     fn capabilities(&self) -> Capabilities {
         self.capabilities
@@ -476,12 +529,26 @@ impl Environment for Replica {
     }
 }
 
+#[cfg(all(feature = "linux", target_os = "linux"))]
 impl LinearReference {
     /// Prepares the interpreter over `poly_bytes` linked with `heap_end`.
-    pub fn new(poly_bytes: &[u8], heap_end: u64) -> Result<Self, String> {
-        let image = polytime::Runtime::<(), (), (), ()>::default()
-            .image(poly_bytes, Some(heap_end))
-            .map_err(|error| format!("PolyASM linked image: {error:?}"))?;
+    #[cfg(all(feature = "linux", target_os = "linux"))]
+    pub(crate) fn new(
+        poly_bytes: &[u8],
+        heap_end: u64,
+    ) -> Result<Self, String> {
+        let image = polytime_core::ir::Image::try_linked(
+            polytime_core::ir::LinkedBytes {
+                bytes: poly_bytes.to_vec(),
+                heap_end: Some(heap_end),
+            },
+        )
+        .map_err(|error| format!("PolyASM linked image: {error:?}"))?;
+        Self::of(&image)
+    }
+
+    /// Prepares the interpreter over one linked image.
+    pub(crate) fn of(image: &polytime_core::ir::Image) -> Result<Self, String> {
         let prepared = polytime_backend_interpret::InterpretBackend::default()
             .prepare(image.program())
             .map_err(|error| format!("PolyASM interpreter: {error:?}"))?;
@@ -491,12 +558,13 @@ impl LinearReference {
     /// Steps `record` with R0.. = `arguments` and R30 = `stack`, every
     /// other register zero, over a copy of the guest block `[host, host +
     /// bytes)` kept in `[memory, memory + bytes)`: each page comes from the
-    /// host on its first access.
+    /// host on its first access. A null `host` steps over `[memory, memory +
+    /// bytes)` as the whole guest block.
     ///
     /// # Safety
     /// Both blocks stay mapped for the call; `memory` is writable and
     /// unaliased, `host` stays unwritten.
-    pub unsafe fn call(
+    pub(crate) unsafe fn call(
         &self,
         record: u32,
         memory: *mut u8,

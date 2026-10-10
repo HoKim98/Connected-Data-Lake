@@ -23,7 +23,7 @@ pub enum Tool {
     P4Simulator,
 }
 
-/// Every way a device runner stops short of a success it never observed.
+/// Every way a device runner stops short of an observed success.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Error {
     InvalidRequest {

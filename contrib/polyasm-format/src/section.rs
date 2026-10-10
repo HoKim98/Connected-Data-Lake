@@ -2,12 +2,12 @@ extern crate alloc;
 
 use alloc::vec::Vec;
 
-stable_enum! {
+crate::stable_enum! {
     /// A standardized executable or metadata section kind.
     ///
-    /// The numbering starts at two: zero and one name no kind. The gap
+    /// The numbering starts at two: zero and one name zero kinds. The gap
     /// stays, because renumbering the kinds that follow would change what
-    /// every linked image means, and a number nothing names stops at
+    /// every linked image means, and a number every kind leaves unnamed stops at
     /// [`Section::kind`]'s reader.
     #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
     pub enum SectionKind: u16 {
@@ -16,7 +16,8 @@ stable_enum! {
         NativeRiscv64 = 4,
         WorkLifecycle = 5,
         PolytimeExecutable = 6,
-        Port = 7
+        Port = 7,
+        C = 8
     }
     from_number(u16), "Decodes a standardized section number.",
     to_number() -> u16, "Encodes a standardized section number."
@@ -24,12 +25,12 @@ stable_enum! {
 
 /// One kind- and length-tagged `.poly` container section.
 ///
-/// A section carries no version of its own. There is one encoding of this
-/// format and a reader interprets it directly, so a number saying which
-/// encoding to expect could only ever say the one thing every reader
+/// A section carries zero revision fields of its own. This format has one
+/// encoding, and format and a reader interprets it directly, so a number saying
+/// which encoding to expect would only ever say the one thing every reader
 /// assumes. A kind this build leaves unnamed stops at
 /// [`Section::standardized_kind`], because carrying it would grant an
-/// unknown producer a place in an image nothing checks.
+/// unknown producer a place in an image every check skips.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Section {
     contents: Vec<u8>,
@@ -67,8 +68,8 @@ impl Section {
 
     /// Returns the standardized kind this section is.
     ///
-    /// Total rather than optional: a `Section` cannot hold a kind nothing
-    /// names, so there is no absence for a caller to handle.
+    /// Total rather than optional: a `Section` holds only a kind something
+    /// names, so a caller handles zero absences.
     #[inline]
     pub const fn standardized_kind(&self) -> SectionKind {
         self.kind

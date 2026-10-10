@@ -1,14 +1,14 @@
 //! polydoom-viewer: native host for the polydoom guest.
 //!
-//! The guest (a polyasm32 `.poly` work run by wasm-direct) writes 8-bit DOOM
-//! frames into `RUN/frame`; the viewer uploads them to the GPU, where a WGSL
-//! fragment shader expands palette indices to color. Keyboard events travel
-//! back through the `RUN/input` ring.
+//! The guest (a polyasm32 `.poly` work run by wasm-direct) sends 8-bit DOOM
+//! frames over the link socket the viewer listens on; the viewer uploads them
+//! to the GPU, where a WGSL fragment shader expands palette indices to color.
+//! Keyboard events travel back in the viewer's answers.
 //!
 //! Presentation paths: a wgpu surface in a winit window (local displays) and
 //! an offscreen headless pass. Forwarded `ssh -Y` displays belong to the
 //! guest's own X11 client: `play.sh` runs `wasm-direct run` alone, and the
-//! viewer starts the guest with `-polydoom-files`.
+//! viewer starts the guest with `-polydoom-link`.
 
 #![feature(const_trait_impl)]
 
@@ -21,7 +21,6 @@ mod run;
 mod window;
 
 use std::{
-    io::Write,
     path::{Path, PathBuf},
     process::ExitCode,
 };
@@ -29,9 +28,11 @@ use std::{
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use polydoom_pure::png;
 use wasm_direct_core::{
+    RuntimeBuilder,
     primitive::Primitive,
     tracing::{error, info},
 };
+use wasm_direct_fs::store::Store;
 
 /// The command line.
 #[derive(Parser)]
@@ -41,6 +42,16 @@ use wasm_direct_core::{
     about = "GPU viewer and input host for the polydoom guest"
 )]
 struct Cli {
+    /// The X display the window opens on.
+    #[arg(long, env = "DISPLAY", default_value = "", global = true)]
+    display: String,
+    /// The Wayland display the window opens on.
+    #[arg(long, env = "WAYLAND_DISPLAY", default_value = "", global = true)]
+    wayland_display: String,
+    /// Log level and export of every event the viewer records, its
+    /// result lines among them.
+    #[command(flatten)]
+    runtime: RuntimeBuilder,
     #[command(subcommand)]
     command: Command,
 }
@@ -50,17 +61,21 @@ struct Cli {
 enum Command {
     /// Spawn the guest under wasm-direct and present its frames.
     Play(Play),
-    /// Convert one frame file to PNG on the CPU.
+    /// Convert one frame image to PNG on the CPU.
     Snap {
-        /// A 65032-byte frame file.
-        frame: PathBuf,
+        /// The wasm-direct-fs store FRAME names a file of; FRAME names a
+        /// host file otherwise.
+        #[arg(long)]
+        store: Option<PathBuf>,
+        /// A 65032-byte frame image.
+        frame: String,
         /// Output PNG path.
         out: PathBuf,
     },
 }
 
 /// Window presentation path.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, ValueEnum)]
 pub enum Present {
     /// surface; host/TCP displays (ssh -Y gives localhost:10.0) point to
     /// play.sh.
@@ -87,6 +102,10 @@ pub struct Play {
     /// Run directory (default /dev/shm/polydoom-<pid>, removed on exit).
     #[arg(long)]
     pub run_dir: Option<PathBuf>,
+    /// The wasm-direct-fs store of the guest's files: WADs, savegames,
+    /// demos (default the run directory).
+    #[arg(long)]
+    pub store: Option<PathBuf>,
     /// Integer scale of the 320x200 frame.
     #[arg(long, default_value_t = 3)]
     pub scale: u32,
@@ -142,24 +161,40 @@ impl Play {
     }
 }
 
-/// Converts one frame file to a PNG on the CPU and writes the result line on
-/// stdout.
-fn snap(input: &Path, out: &Path) -> Result<(), String> {
-    let frame = frame::Frame::read(input)
-        .map_err(|error| format!("{}: {error}", input.display()))?;
+/// Converts one frame image, the store file `input` of `store` or the host
+/// file `input`, to a PNG on the CPU and records the result line.
+fn snap(store: Option<&Path>, input: &str, out: &Path) -> Result<(), String> {
+    let bytes = match store {
+        Some(root) => root
+            .to_str()
+            .ok_or_else(|| format!("store {} is UTF-8", root.display()))
+            .and_then(|root| {
+                Store::open(root)
+                    .read(input)
+                    .map_err(|error| error.to_string())
+            }),
+        None => std::fs::read(input).map_err(|error| error.to_string()),
+    }
+    .map_err(|error| format!("{input}: {error}"))?;
+    let length = bytes.len();
+    let frame = frame::Frame::from_bytes(bytes).ok_or_else(|| {
+        format!(
+            "{input}: {length} bytes; a frame image spans {}",
+            frame::FRAME_BYTES
+        )
+    })?;
     let image = png::encode_rgb(frame::WIDTH, frame::HEIGHT, &frame.rgb());
     std::fs::write(out, image)
         .map_err(|error| format!("{}: {error}", out.display()))?;
-    writeln!(
-        std::io::stdout().lock(),
+    info!(
         "polydoom-viewer snap: seq={} gametic={} -> {} ({}x{})",
         frame.seq(),
         frame.gametic(),
         out.display(),
         frame::WIDTH,
         frame::HEIGHT
-    )
-    .map_err(|error| format!("stdout: {error}"))
+    );
+    Ok(())
 }
 
 /// True when DISPLAY names a host or TCP display ("localhost:10.0",
@@ -181,13 +216,12 @@ fn guest_x11_hint() -> String {
         .into()
 }
 
-/// Runs the windowed presentation path `play` names.
-fn windowed(play: &Play) -> Result<(), String> {
-    let display = std::env::var("DISPLAY").unwrap_or_default();
-    let wayland = std::env::var_os("WAYLAND_DISPLAY")
-        .is_some_and(|value| !value.is_empty());
+/// Runs the windowed presentation path `play` names on the X `display` or
+/// the Wayland display `wayland`.
+fn windowed(play: &Play, display: &str, wayland: &str) -> Result<(), String> {
+    let wayland = !wayland.is_empty();
     match play.present {
-        Present::Auto if display_is_remote(&display) => {
+        Present::Auto if display_is_remote(display) => {
             info!("polydoom-viewer: DISPLAY {display} crosses a network link");
             Err(guest_x11_hint())
         }
@@ -210,10 +244,15 @@ fn windowed(play: &Play) -> Result<(), String> {
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
+    ::wasm_direct_core::edma::EDMABuilder::observe(cli.runtime.edma.openark);
     let result = match &cli.command {
         Command::Play(play) if play.headless => headless::run(play),
-        Command::Play(play) => windowed(play),
-        Command::Snap { frame, out } => snap(frame, out),
+        Command::Play(play) => {
+            windowed(play, &cli.display, &cli.wayland_display)
+        }
+        Command::Snap { store, frame, out } => {
+            snap(store.as_deref(), frame, out)
+        }
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,

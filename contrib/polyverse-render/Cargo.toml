@@ -1,5 +1,6 @@
 [package]
 name = "polyverse-render"
+
 description = "Reusable PolyASM rendering into wgpu texture views"
 edition = { workspace = true }
 license = { workspace = true }
@@ -11,12 +12,10 @@ workspace = true
 
 [features]
 default = []
-std = ["polytime-machine-shader/std"]
-tracing = ["wasm-direct-core/tracing"]
+std = ["polytime/std"]
 
 [dependencies]
-polytime-machine-shader = { workspace = true, features = ["engine"] }
-wasm-direct-core = { workspace = true }
+polytime = { workspace = true, features = ["machine-shader-engine"] }
 wgpu = { workspace = true, features = [
     "dx12",
     "metal",

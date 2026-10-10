@@ -1,4 +1,4 @@
-//! Turns the text of `RUN/polydoom.args` into the engine's [`Options`].
+//! Turns the argument text of a run into the engine's [`Options`].
 //!
 //! The option rules come from the Doom2Rust `doomgeneric_cmdline` crate
 //! (GPL-2.0, michaelvoelkl@zoho.com), which keeps vanilla's `M_CheckParm`
@@ -31,7 +31,7 @@ pub struct Launch {
     /// `-timedemo` runs as fast as the machine goes.
     pub unpaced: bool,
     /// Files the guest loads into memory before DOOM starts, as named in
-    /// `RUN`.
+    /// its store.
     pub preload: Vec<String>,
 }
 

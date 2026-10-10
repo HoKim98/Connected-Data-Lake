@@ -1,3 +1,4 @@
+use crate::console::doom_eprintln;
 use crate::d_event::{Event, GameScreenState};
 use crate::d_loop::DLoopState;
 use crate::d_main::DMainState;
@@ -57,7 +58,7 @@ pub use crate::consts::m_menu::{
 use crate::v_video::cache_loaded_patch;
 use crate::v_video::draw_patch_direct;
 
-#[derive(Clone, Copy, Eq, PartialEq)]
+#[derive(Copy, Clone, PartialEq, Eq)]
 pub enum MenuId {
     Main,
     Epi,
@@ -421,11 +422,11 @@ impl Default for MMenuDefsHolder {
 }
 
 /// The slot F6 saves to.
-#[derive(Clone, Copy, Eq, PartialEq)]
+#[derive(Copy, Clone, PartialEq, Eq)]
 pub enum QuickSaveSlot {
     /// No quicksave slot has been picked yet.
     Unset,
-    /// The save menu is open so the player can pick one.
+    /// The save menu is open for the player to pick one.
     Choosing,
     Slot(i32),
 }
@@ -561,7 +562,7 @@ impl MMenuState {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 pub struct MenuItem {
     pub status: i16,
     pub name: FixedCStr<10>,
@@ -577,7 +578,7 @@ pub struct Menu {
     pub y: i16,
     pub last_on: i16,
 }
-#[derive(Clone, Copy, Eq, PartialEq)]
+#[derive(Copy, Clone, PartialEq, Eq)]
 #[expect(
     dead_code,
     reason = "the enum mirrors a C index table, and every variant keeps its place in that order"
@@ -592,7 +593,7 @@ pub enum OptionsMenu {
     OptionEmpty2,
     Soundvol,
 }
-#[derive(Clone, Copy, Eq, PartialEq)]
+#[derive(Copy, Clone, PartialEq, Eq)]
 #[expect(
     dead_code,
     reason = "the enum mirrors a C index table, and every variant keeps its place in that order"
@@ -603,7 +604,7 @@ pub enum SoundMenu {
     MusicVol,
     SfxEmpty2,
 }
-#[derive(Clone, Copy, Eq, PartialEq)]
+#[derive(Copy, Clone, PartialEq, Eq)]
 #[expect(
     dead_code,
     reason = "the enum mirrors a C index table, and every variant keeps its place in that order"
@@ -614,7 +615,7 @@ pub enum EpisodeMenu {
     Ep3,
     Ep4,
 }
-#[derive(Clone, Copy, Eq, PartialEq)]
+#[derive(Copy, Clone, PartialEq, Eq)]
 #[expect(
     dead_code,
     reason = "the enum mirrors a C index table, and every variant keeps its place in that order"
@@ -626,7 +627,7 @@ pub enum NewGameMenu {
     Violence,
     Nightmare,
 }
-#[derive(Clone, Copy, Eq, PartialEq)]
+#[derive(Copy, Clone, PartialEq, Eq)]
 #[expect(
     dead_code,
     reason = "the enum mirrors a C index table, and every variant keeps its place in that order"

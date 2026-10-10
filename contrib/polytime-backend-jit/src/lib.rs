@@ -1,3 +1,6 @@
+//! JIT backend: defines the form the target takes, just in time, under the
+//! Backend impl of [`JitBackend`].
+//!
 //! The backend that reaches a body when something first enters it.
 //!
 //! Reached through [`::polytime_core::backend::Backend`], as every backend is.
@@ -26,6 +29,15 @@
 //! one (the ahead-of-time one) shapes once and opens every record over the same
 //! bodies.
 //!
+//! # A program the frontend carried on into a machine's code
+//!
+//! A frontend that translates PolyASM on into target code writes each part of
+//! that code as one target section of the container. Where the program
+//! carries such parts for a machine of the set, [`Backend::compile`] loads
+//! them into the process that reaches them, with zero files and zero linker
+//! runs, and answers every symbol of the image at its address beside the
+//! image that keeps them standing.
+//!
 //! # Where a record goes
 //!
 //! [`Backend::compile`] settles where every record goes and keeps the answer.
@@ -37,13 +49,14 @@
 //! Errors are `wasm_direct_core`'s, raised through its `error!` and `bail!`.
 //! Every message goes through `::wasm_direct_core::tracing`.
 
+#![feature(decl_macro)]
 #![feature(macro_attr)]
 #![feature(macro_metavar_expr_concat)]
 #![no_std]
 #![recursion_limit = "512"]
 
 extern crate alloc;
-#[cfg(feature = "clap")]
+#[cfg(any(feature = "clap", feature = "std"))]
 extern crate std;
 
 pub mod allocation;
@@ -51,20 +64,26 @@ pub mod analysis;
 mod consts;
 mod global;
 pub mod options;
-pub mod rows;
-pub mod schema;
+mod rows;
+mod schema;
+#[cfg(all(feature = "std", target_arch = "x86_64", target_os = "linux"))]
+mod target;
 pub mod walk;
 
-use alloc::{collections::BTreeSet, vec::Vec};
-use core::marker::PhantomData;
+use alloc::{
+    collections::{BTreeMap, BTreeSet},
+    string::String,
+    sync::Arc,
+    vec::Vec,
+};
+use core::{any::Any, marker::PhantomData};
 
-pub use self::analysis::Metrics;
-use self::analysis::{Bodies, steps::Body};
+use self::analysis::{Bodies, Metrics, steps::Body};
 use ::polyasm_format::{
     ir::{Program, Site},
     operands::OpCode,
 };
-pub use ::polytime_core::{
+use ::polytime_core::{
     Result,
     backend::{
         Backend, Compiling, Directing, Extending, Extent, Reach, Reacher,
@@ -79,7 +98,8 @@ use ::wasm_direct_core::{
     primitive::{Primitive, ShortPrimitive},
 };
 
-pub use self::{options::JitOptions, walk::Counting};
+use self::options::JitOptions;
+pub use self::walk::Counting;
 
 /// The backend that opens a record when something first enters it.
 ///
@@ -140,7 +160,7 @@ impl JitBackend {
     /// Opens a backend that reaches with `options`, over the empty set and
     /// the placement that keeps every record where it stands.
     #[inline]
-    pub const fn new(options: JitOptions) -> Self {
+    const fn new(options: JitOptions) -> Self {
         Self {
             options,
             machines: PhantomData,
@@ -170,12 +190,6 @@ impl<M, L> JitBackend<M, L> {
             placement: PhantomData,
             settled,
         }
-    }
-
-    /// Answers the policy this backend reaches with.
-    #[inline]
-    pub const fn options(&self) -> &JitOptions {
-        &self.options
     }
 
     /// Answers where every record of the program last compiled goes.
@@ -270,7 +284,7 @@ impl<M, L> JitBackend<M, L> {
     /// how many that is.
     fn walk<D, G>(&self, named: Walking<'_, D, G>) -> Result<usize>
     where
-        D: Machine + ?Sized,
+        D: Emitter + ?Sized,
         G: Guard + ?Sized,
     {
         let Walking {
@@ -450,7 +464,7 @@ where
 /// Everything [`JitBackend::walk`] is handed.
 struct Walking<'a, D, G>
 where
-    D: Machine + ?Sized,
+    D: Emitter + ?Sized,
     G: Guard + ?Sized,
 {
     /// The shaped program every record is read out of.
@@ -562,6 +576,29 @@ where
     pub into: &'a mut [Placed],
 }
 
+/// Everything the free [`settle_offered`] is handed: [`Settling`] with the
+/// offers in place of the set they are read from.
+pub struct Offering<'a, P, L, G>
+where
+    P: Program + ?Sized,
+    G: Guard + ?Sized,
+{
+    /// The program, shaped under the policy of the backend that settles it.
+    pub bodies: &'a Bodies,
+    /// The program whose records are being placed.
+    pub program: &'a P,
+    /// What each offered machine says of itself, in the order an answer of
+    /// [`Placed::Machine`] indexes.
+    pub offers: &'a [Capabilities],
+    /// The policy that decides which machine each record goes to.
+    pub placement: &'a L,
+    /// The composed plugin, read for what it has established about each
+    /// record.
+    pub plugin: &'a G,
+    /// Where the answer is written, one entry per record.
+    pub into: &'a mut [Placed],
+}
+
 /// One record, the shape the body behind it is read from, and what states a
 /// verdict about it.
 struct Weighing<'a, P, G>
@@ -595,13 +632,22 @@ where
 }
 
 impl<M, L> Reacher for JitBackend<M, L> {
-    /// Where a run begins, which is all a lazy compilation has to answer.
+    /// Where a run begins, every symbol of the image this process loaded by
+    /// its address, and the image itself, kept standing.
     ///
-    /// An `Option` because a program declares its entry where it has one, and
-    /// an absent entry differs from record zero: a library of records entered
-    /// from outside is a legitimate program, and a reserved ordinal would name
-    /// a body in it.
-    type Artifact = Option<u32>;
+    /// The entry is an `Option` because a program declares its entry where it
+    /// has one, and an absent entry differs from record zero: a library of
+    /// records entered from outside is a legitimate program, and a reserved
+    /// ordinal would name a body in it. The symbols and the image stand where
+    /// the frontend carried the program on into the code of a machine of the
+    /// set: that code is loaded into this process when it is compiled, so the
+    /// caller enters a symbol at its address for as long as it holds the
+    /// image. A program of PolyASM alone answers no symbol and no image.
+    type Artifact = (
+        Option<u32>,
+        BTreeMap<String, usize>,
+        Option<Arc<dyn Any + Send + Sync>>,
+    );
 
     /// Names how this backend reaches a body.
     #[inline]
@@ -715,6 +761,16 @@ where
             machines,
             placement,
         } = compiling;
+        cfg_select! {
+            all(feature = "std", target_arch = "x86_64", target_os = "linux") => {
+                if let Some((symbols, image)) =
+                    target::loaded(program, &*machines)?
+                {
+                    return Ok((program.entry(), symbols, Some(image)));
+                }
+            }
+            _ => {}
+        }
         let bodies = self.shape_ir(program)?;
         let mut placed = ::alloc::vec![
             Placed::Interpreted;
@@ -780,7 +836,7 @@ where
             )
         };
         *settled = placed;
-        Ok(program.entry())
+        Ok((program.entry(), BTreeMap::new(), None))
     }
 
     /// Answers what [`Self::reach_ir`] would ask of a machine.
@@ -802,13 +858,15 @@ where
         })
     }
 
-    /// Makes whatever `reach` names runnable, from the IR rather than bytes.
+    /// Makes whatever `reach` names runnable, from the PolyASM IR rather than
+    /// bytes.
     ///
     /// The same walk as [`Self::reach`], reading the program through the trait
-    /// in place of decoding a container first. That is what makes `.rs -> JIT`
-    /// and `.poly -> JIT` one path: a Rust frontend answers a [`Program`] built
-    /// as an IR alone, a PolyASM frontend answers one that carries its bytes,
-    /// and this walk walks both the same way.
+    /// in place of decoding a container first. So every frontend a Runtime
+    /// binds to this backend reaches it alike: a frontend that keeps its
+    /// PolyASM IR answers a [`Program`] built from that IR alone, the PolyASM
+    /// frontend answers one that carries its bytes, and this walk walks both
+    /// the same way.
     #[::wasm_direct_core::tracing::instrument(
         name = "jit_reach_ir",
         level = Level::INFO,
@@ -875,14 +933,6 @@ where
         plugin,
         into,
     } = named;
-    let records = program.records().to_usize();
-    let Some(into) = into.get_mut(..records) else {
-        bail!(
-            InvalidInput,
-            "a placement is given room for fewer records than this program \
-             carries"
-        )
-    };
     let mut offers: Vec<Capabilities> = Vec::new();
     for index in 0..M::COUNT {
         let Some(offer) = machines.capabilities(index) else {
@@ -895,6 +945,45 @@ where
         };
         offers.push(offer);
     }
+    settle_offered(Offering {
+        bodies,
+        program,
+        offers: &offers,
+        placement,
+        plugin,
+        into,
+    })
+}
+
+/// Settles where every record of one shaped program goes among offers that
+/// arrive as capabilities.
+///
+/// The walk [`settle`] runs once it has asked its set of machines what each
+/// says of itself. A caller that holds the offers before any machine is built
+/// (a runner offering the machines a deployment makes available) settles the
+/// same placement through here.
+pub fn settle_offered<P, L, G>(named: Offering<'_, P, L, G>) -> Result<()>
+where
+    P: Program + ?Sized,
+    L: Placement<P>,
+    G: Guard + ?Sized,
+{
+    let Offering {
+        bodies,
+        program,
+        offers,
+        placement,
+        plugin,
+        into,
+    } = named;
+    let records = program.records().to_usize();
+    let Some(into) = into.get_mut(..records) else {
+        bail!(
+            InvalidInput,
+            "a placement is given room for fewer records than this program \
+             carries"
+        )
+    };
     let mut at = ::alloc::vec![None; records];
     for (index, body) in bodies.bodies().iter().enumerate() {
         if let Some(cell) = at.get_mut(body.record.to_usize()) {
@@ -922,8 +1011,8 @@ where
         else {
             bail!(
                 InvalidData,
-                "a call reaches record {record}, which this program does not \
-                 define"
+                "a call reaches record {record}, outside what this program \
+                 defines"
             )
         };
         if *seen {
@@ -940,7 +1029,7 @@ where
                 record,
                 plugin,
             }),
-            offers: &offers,
+            offers,
             from,
         });
         *cell = placed;
@@ -983,7 +1072,7 @@ where
                 record,
                 plugin,
             }),
-            offers: &offers,
+            offers,
             from: home,
         });
     }

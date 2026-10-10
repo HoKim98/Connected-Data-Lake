@@ -9,15 +9,15 @@
 //! [`::polyasm_format::bank::Bank::Vector`] as two banks a guest indexes from
 //! its own zero. A machine writing both onto one physical file has to divide
 //! it, and [`::polytime_core::capability::Banks::vector_over_floating`] is
-//! the one place a division can be said.
+//! the one place a division is said.
 //!
-//! # The division is a policy and never a derivation
+//! # The division is a policy rather than a derivation
 //!
 //! [`DpuMachineOptions::vector_registers`] says how many of the thirty-two the
 //! packed bank takes, and the floating bank takes the rest. It is an
-//! `Option` and not a count with a reserved zero: a machine asked for no
+//! `Option` rather than a count with a reserved zero: a machine asked for no
 //! packed registers holds none of that bank, which is a different answer from
-//! holding a bank of width zero, and only one of the two can be spelled here.
+//! holding a bank of width zero, and only the first of the two is spelled here.
 //!
 //! Absent, the whole file is the floating bank and every packed step ends
 //! with an error, which keeps the option free for a guest that names no
@@ -30,7 +30,7 @@
 //! bank-local `v3` under a division at sixteen is the part's `v19`.
 //! [`admits`] is the one place that addition happens, so a step naming a
 //! register past the bank meets an error carrying the bank's own width, and
-//! never an assembly onto a register the floating bank owns.
+//! zero assemblies onto a register the floating bank owns.
 //!
 //! # What ends with an error, and why each one is
 //!
@@ -46,8 +46,8 @@
 //!   which AArch64 spells as `sqxtn` into the low half and `sqxtn2` into the
 //!   high half of the same destination, and the second of those reads what the
 //!   first writes. That is two instructions whose order matters against a
-//!   destination that can alias either source, and a selection lowering one
-//!   step at a time cannot see whether it does.
+//!   destination that aliases either source at times, and a selection lowering
+//!   one step at a time sees one step and misses whether it does.
 //! * A select and a fused multiply-add. Both read four vectors and both write
 //!   their answer into a register they also read, so a lowering has to copy
 //!   first, and which register is free to copy into is the walk's question.
@@ -74,10 +74,10 @@ pub enum Sources {
 
 /// The NEON instruction one packed step becomes.
 ///
-/// Every field is a spelling and not a number, because the operands of a NEON
-/// instruction are registers with an *arrangement* after them and the
-/// arrangement of the destination is not always the arrangement of the
-/// sources: a lengthening shift reads `.8b` and writes `.8h`. Two fields is
+/// Every field is a spelling rather than a number, because the operands of a
+/// NEON instruction are registers with an *arrangement* after them and the
+/// arrangement of the destination differs at times from the arrangement of
+/// the sources: a lengthening shift reads `.8b` and writes `.8h`. Two fields is
 /// what lets one lowering write both.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Shape {
@@ -148,8 +148,8 @@ const fn unary(mnemonic: &'static str, lanes: &'static str) -> Shape {
 ///
 /// One table and no arithmetic on the opcode's name. Which arrangement a row
 /// means is in the row's name and nowhere else, and a lowering that derived it
-/// from the tag would be reading a number the registry never promised carried
-/// a lane width.
+/// from the tag would be reading a number the registry keeps free of any lane
+/// width.
 #[allow(
     clippy::too_many_lines,
     reason = "the registry's packed rows are a table, and a table split \\
@@ -183,9 +183,9 @@ pub const fn spells(opcode: Opcode) -> bool {
 /// The pair is the floating bank's width and the number the packed bank's
 /// first register takes, which is the same number: the floating bank stands
 /// below the division and the packed bank above it. Answered as one value so
-/// no caller can read one of the two and derive the other differently.
+/// every caller reads the two together and derives neither from the other.
 ///
-/// A division of zero or one past the file meets an error and never a clamp:
+/// A division of zero or one past the file meets an error rather than a clamp:
 /// it is a policy a caller states, and answering the nearest legal division
 /// leaves a guest holding registers nothing gave it.
 pub fn division(options: &DpuMachineOptions) -> Result<Option<u8>> {
@@ -195,8 +195,8 @@ pub fn division(options: &DpuMachineOptions) -> Result<Option<u8>> {
     if packed == 0 {
         bail!(
             InvalidInput,
-            "a packed bank of no registers is a bank this machine does not \
-             hold, which is what leaving `vector_registers` unset says; a \
+            "a packed bank of no registers is a bank this machine leaves \
+             out, which is what leaving `vector_registers` unset says; a \
              width of zero says it twice and differently"
         )
     }
@@ -226,7 +226,7 @@ pub fn floating_registers(options: &DpuMachineOptions) -> Result<u8> {
 /// Answers the part's register one bank-local packed register is.
 ///
 /// The one place the division is added, so a register past the bank ends
-/// with an error here and never lands on a register the floating bank owns.
+/// with an error here before it lands on a register the floating bank owns.
 pub fn admits(register: u8, options: &DpuMachineOptions) -> Result<u8> {
     let Some(base) = division(options)? else {
         bail!(
@@ -311,7 +311,7 @@ fn packed(sink: &mut Sink<'_>, lanes: &str, register: u8) -> Result<()> {
 ///
 /// `registers` are the step's own slots in schema order and are bank-local;
 /// every one of them passes [`admits`] here, so nothing downstream holds a
-/// number that has not been divided.
+/// number that skipped the division.
 pub fn lower(
     sink: &mut Sink<'_>,
     shape: Shape,

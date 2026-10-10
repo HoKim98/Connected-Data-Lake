@@ -7,9 +7,11 @@
 //! lays two functions with 64 GiB BARs under one emulated switch with the
 //! largest BAR outside its downstream window, so `switches` serves firmware
 //! that sizes bridge windows to their largest BAR alignment. Guest memory
-//! binds to the host NUMA node of the functions, the vCPUs run in a cgroup
-//! whose cpuset is that node, and the SMBIOS system uuid equals the lease
-//! id, so the graph probed inside the VM joins the host lease.
+//! binds to the host NUMA node of the functions where that node's free and
+//! reclaimable memory holds all of it, and prefers that node with the rest
+//! on the other online nodes otherwise ([`Memory`]); the vCPUs run in a
+//! cgroup whose cpuset is that node, and the SMBIOS system uuid equals the
+//! lease id, so the graph probed inside the VM joins the host lease.
 
 use alloc::{format, string::String, vec::Vec};
 use core::time::Duration;
@@ -21,6 +23,7 @@ use crate::{
     attr,
     cgroup::{self, Group},
     config::Config,
+    consts::vm::{CACHE_FIELD, FIELD_UNIT, FREE_FIELD, KIB_PER_MIB},
     fault::{Result, bail},
     process,
 };
@@ -209,12 +212,79 @@ pub fn shared_numa(functions: &[Passthrough]) -> Option<u32> {
         .then_some(first)
 }
 
+/// Where the guest memory of a VM lives on the host.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Memory {
+    /// Any host node.
+    Anywhere,
+    /// The node alone: its free and reclaimable memory holds all of it.
+    Bind(u32),
+    /// The node first, the other online nodes for the rest.
+    Prefer(u32),
+}
+
+impl Memory {
+    /// The `cpuset.mems` of the VM's cgroup: the bound node, or every
+    /// online node for a preferred one.
+    async fn mems(self, config: &Config) -> Result<Option<String>> {
+        Ok(match self {
+            Self::Anywhere => None,
+            Self::Bind(node) => Some(format!("{node}")),
+            Self::Prefer(_) => Some(
+                attr::text(&format!(
+                    "{}/devices/system/node/online",
+                    config.sysfs
+                ))
+                .await?,
+            ),
+        })
+    }
+}
+
+/// The guest memory placement of a VM of `spec` on node `numa`: bound where
+/// the node's free memory and page cache hold `spec.memory_mib`, preferred
+/// otherwise.
+pub async fn memory(
+    config: &Config,
+    numa: Option<u32>,
+    spec: &VmSpec,
+) -> Result<Memory> {
+    let Some(node) = numa else {
+        return Ok(Memory::Anywhere);
+    };
+    let info = attr::text(&format!(
+        "{}/devices/system/node/node{node}/meminfo",
+        config.sysfs
+    ))
+    .await?;
+    let kib = |field: &str| {
+        info.lines()
+            .find_map(|line| {
+                let (_, value) = line.split_once(field)?;
+                value
+                    .trim()
+                    .strip_suffix(FIELD_UNIT)?
+                    .trim()
+                    .parse::<u64>()
+                    .ok()
+            })
+            .unwrap_or(0)
+    };
+    let held = kib(FREE_FIELD).saturating_add(kib(CACHE_FIELD)) / KIB_PER_MIB;
+    Ok(if held >= spec.memory_mib {
+        Memory::Bind(node)
+    } else {
+        Memory::Prefer(node)
+    })
+}
+
 /// The qemu command line below the program path.
 pub fn arguments(
     id: &str,
     spec: &VmSpec,
     functions: &[Passthrough],
-    numa: Option<u32>,
+    memory: Memory,
     vcpus: u32,
     files: &VmFiles,
 ) -> Vec<String> {
@@ -233,9 +303,13 @@ pub fn arguments(
     push("-cpu", spec.cpu.clone());
     push("-smp", format!("{vcpus}"));
     push("-m", format!("{}M", spec.memory_mib));
-    let policy = numa.map_or_else(String::new, |node| {
-        format!(",host-nodes={node},policy=bind")
-    });
+    let policy = match memory {
+        Memory::Anywhere => String::new(),
+        Memory::Bind(node) => format!(",host-nodes={node},policy=bind"),
+        Memory::Prefer(node) => {
+            format!(",host-nodes={node},policy=preferred")
+        }
+    };
     push(
         "-object",
         format!(
@@ -318,6 +392,7 @@ pub async fn start(
     functions: &[Passthrough],
 ) -> Result<Running> {
     let numa = spec.numa.or_else(|| shared_numa(functions));
+    let memory = memory(config, numa, spec).await?;
     let mut group = group_of(config, id);
     let mut vcpus = spec.vcpus;
     if let Some(node) = numa {
@@ -326,7 +401,7 @@ pub async fn start(
             vcpus = cpu_count(&cpus);
         }
         group.cpus = Some(cpus);
-        group.mems = Some(format!("{node}"));
+        group.mems = memory.mems(config).await?;
     }
     if vcpus == 0 {
         vcpus = 1;
@@ -335,7 +410,7 @@ pub async fn start(
     let files = VmFiles::of(config, id);
     let qemu = process::resolve(config, &spec.qemu).await?;
     let mut argv = alloc::vec![qemu];
-    argv.extend(arguments(id, spec, functions, numa, vcpus, &files));
+    argv.extend(arguments(id, spec, functions, memory, vcpus, &files));
     cgroup::create(config, &group).await?;
     let mut command: Vec<String> = alloc::vec![
         process::resolve(config, "cgexec").await?,

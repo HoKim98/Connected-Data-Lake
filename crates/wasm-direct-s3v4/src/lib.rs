@@ -17,8 +17,8 @@ use wasm_direct_core::{error::bail, result::Result};
 use wasm_direct_http::{HeaderMap, HttpMethod, Url};
 
 use crate::consts::{
-    ALGORITHM, AUTHORIZATION_PREFIX, EMPTY_PAYLOAD_HASH, HEADER_AUTHORIZATION,
-    LONG_DATETIME, TERMINAL,
+    ALGORITHM, AUTHORIZATION_PREFIX, EMPTY_PAYLOAD_SHA256,
+    HEADER_AUTHORIZATION, LONG_DATETIME, TERMINAL,
 };
 
 /// Percent-encodes one query key or value the way `AWS4-HMAC-SHA256`
@@ -98,22 +98,22 @@ fn canonical_request(
     method: &HttpMethod,
     headers: &str,
     signed_headers: &str,
-    payload_hash: &str,
+    payload_sha256: &str,
 ) -> String {
     format!(
         "{method}\n{uri}\n{query_string}\n{headers}\n\n{signed_headers}\n\
-         {payload_hash}",
+         {payload_sha256}",
         uri = url.normalized_path(),
         query_string = canonical_query_string(url),
     )
 }
 
-/// Returns the hexadecimal `SHA-256` digest of one payload.
+/// Returns the hexadecimal `SHA-256` of one payload.
 ///
 /// The value is what an `x-amz-content-sha256` header carries when the payload
 /// is signed as one blob, and what one streaming chunk contributes.
 #[inline]
-pub fn payload_hash(payload: &[u8]) -> String {
+pub fn content_sha256(payload: &[u8]) -> String {
     ::hex::encode(digest::digest(&digest::SHA256, payload).as_ref())
 }
 
@@ -181,10 +181,10 @@ impl Signer<'_> {
         let zoned = self.datetime.to_zoned(TimeZone::UTC);
         let string_to_sign = format!(
             "{ALGORITHM}-PAYLOAD\n{datetime}\n{scope}\n{previous}\n\
-             {EMPTY_PAYLOAD_HASH}\n{payload}",
+             {EMPTY_PAYLOAD_SHA256}\n{payload}",
             datetime = zoned.strftime(LONG_DATETIME),
             scope = scope_string(&self.datetime, self.region, self.service),
-            payload = payload_hash(chunk),
+            payload = content_sha256(chunk),
         );
         self.sign_string(&string_to_sign)
     }
@@ -198,7 +198,7 @@ impl Signer<'_> {
         url: &Url<'_>,
         method: &HttpMethod,
         headers: &[(&str, &str)],
-        payload_hash: &str,
+        payload_sha256: &str,
     ) -> Signature {
         let mut headers = headers.to_vec();
         headers.sort_unstable();
@@ -213,7 +213,7 @@ impl Signer<'_> {
             method,
             &canonical_headers,
             &signed_headers,
-            payload_hash,
+            payload_sha256,
         );
         let string_to_sign = string_to_sign(
             &self.datetime,
@@ -268,7 +268,10 @@ where
     // Parse authorization header
     let auth_header = match headers.get_str(HEADER_AUTHORIZATION) {
         Some(value) => value,
-        None => bail!(PermissionDenied, "Missing authorization header"),
+        None => bail!(
+            PermissionDenied,
+            "The request requires an authorization header"
+        ),
     };
 
     // Take the `AWS4-HMAC-SHA256` scheme alone
@@ -296,27 +299,43 @@ where
     // Take every authorization field
     let credential = match credential {
         Some(item) => item,
-        None => bail!(PermissionDenied, "Missing Credential field"),
+        None => bail!(
+            PermissionDenied,
+            "The authorization requires a Credential field"
+        ),
     };
     let signature = match signature {
         Some(item) => item,
-        None => bail!(PermissionDenied, "Missing Signature field"),
+        None => bail!(
+            PermissionDenied,
+            "The authorization requires a Signature field"
+        ),
     };
     let signed_headers = match signed_headers {
         Some(item) => item,
-        None => bail!(PermissionDenied, "Missing SignedHeaders field"),
+        None => bail!(
+            PermissionDenied,
+            "The authorization requires a SignedHeaders field"
+        ),
     };
 
     // Decompose credential: ACCESSKEY/DATE/REGION/SERVICE/aws4_request
     let cred_parts = credential.split('/');
-    let [access_key, _date, region, service, terminal] =
-        match cred_parts.collect_array() {
-            Some(list) => list,
-            None => bail!(PermissionDenied, "Invalid credential format"),
-        };
+    let [access_key, _date, region, service, terminal] = match cred_parts
+        .collect_array()
+    {
+        Some(list) => list,
+        None => bail!(
+            PermissionDenied,
+            "The Credential field takes ACCESSKEY/DATE/REGION/SERVICE/aws4_request"
+        ),
+    };
 
     if terminal != TERMINAL {
-        bail!(PermissionDenied, "Missing credential terminal");
+        bail!(
+            PermissionDenied,
+            "The Credential field ends with aws4_request"
+        );
     }
 
     // Parse credential parts
@@ -325,12 +344,15 @@ where
         .or_else(|| headers.get_str("date"))
     {
         Some(value) => value,
-        None => bail!(PermissionDenied, "Missing date header"),
+        None => bail!(PermissionDenied, "The request requires a date header"),
     };
 
     let datetime = match Timestamp::from_str(date_header) {
         Ok(ts) => ts,
-        Err(_) => bail!(PermissionDenied, "Invalid date format"),
+        Err(_) => bail!(
+            PermissionDenied,
+            "The date header takes an ISO 8601 timestamp"
+        ),
     };
 
     let mut signed_headers_kv = String::new();
@@ -351,13 +373,19 @@ where
     // Fetch secret key
     let secret_key = match get_secret_key(access_key).await {
         Some(key) => key,
-        None => bail!(PermissionDenied, "Invalid secret key"),
+        None => bail!(
+            PermissionDenied,
+            "The request requires an access key the store holds"
+        ),
     };
 
     // Compose Canonical Request
-    let payload_hash = match headers.get_str("x-amz-content-sha256") {
+    let payload_sha256 = match headers.get_str("x-amz-content-sha256") {
         Some(value) => value,
-        None => bail!(PermissionDenied, "Missing hash"),
+        None => bail!(
+            PermissionDenied,
+            "The request requires an x-amz-content-sha256 header"
+        ),
     };
 
     // Rebuild the signature
@@ -367,7 +395,7 @@ where
             method,
             &signed_headers_kv,
             signed_headers,
-            payload_hash,
+            payload_sha256,
         );
 
         let string_to_sign =

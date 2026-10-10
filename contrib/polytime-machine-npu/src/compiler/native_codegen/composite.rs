@@ -15,7 +15,7 @@ use polyasm_format::{
     executable::{Opcode, ScalarType},
     ir::{Program as _, Site},
 };
-use polytime::RuntimeImage;
+use polytime_core::ir::Image;
 
 use super::{
     kernel::{Kernel, kernels},
@@ -34,7 +34,7 @@ use crate::consts::compiler::native_codegen::composite::MAX_TERMS;
 /// The device body family one record's structure selects. Each family
 /// fixes the parameter order its body reads.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub enum Composite {
+pub(crate) enum Composite {
     /// `(table, slots, rows, count, row_bytes)`: row `i` takes table row
     /// `slots[i]`, a negative slot a zero row.
     Gather,
@@ -75,7 +75,7 @@ type Cached = (usize, usize, BTreeMap<u32, Option<Composite>>);
 static SELECTED: Mutex<Option<Cached>> = Mutex::new(None);
 
 /// The composite family of one record, read once per image and record.
-pub fn composite(image: &RuntimeImage, record: u32) -> Option<Composite> {
+pub(crate) fn composite(image: &Image, record: u32) -> Option<Composite> {
     let program = image.program();
     let key = (
         std::ptr::from_ref(program) as usize,
@@ -110,7 +110,7 @@ pub fn composite(image: &RuntimeImage, record: u32) -> Option<Composite> {
     found
 }
 
-fn select(image: &RuntimeImage, record: u32) -> Option<Composite> {
+fn select(image: &Image, record: u32) -> Option<Composite> {
     let function = image.program().function_by_record(record)?;
     if !function.returns.is_empty() {
         return None;
@@ -520,7 +520,7 @@ fn transpose(summary: &mut Summary) -> Option<Composite> {
         .then_some(Composite::Transpose)
 }
 
-fn kernel_of(image: &RuntimeImage, record: u32) -> Option<Kernel> {
+fn kernel_of(image: &Image, record: u32) -> Option<Kernel> {
     kernels(image)
         .into_iter()
         .find_map(|(found, kernel)| (found == record).then_some(kernel))
@@ -533,7 +533,7 @@ fn argument(call: &CallFact, register: u8) -> Option<Id> {
 /// One pair transform per row: the kept calls are pair-transform kernels
 /// over `input + r·4·pairs·groups`, `coefficients + r·8·pairs` and
 /// `output + r·4·pairs·groups`.
-fn pair_rows(image: &RuntimeImage, summary: &mut Summary) -> Option<Composite> {
+fn pair_rows(image: &Image, summary: &mut Summary) -> Option<Composite> {
     if summary.integer_parameters != 6
         || !summary.stores.is_empty()
         || !summary.runs.is_empty()
@@ -579,7 +579,7 @@ fn pair_rows(image: &RuntimeImage, summary: &mut Summary) -> Option<Composite> {
 }
 
 /// Opcodes of a record and of every record it reaches through direct calls.
-fn reached_opcodes(image: &RuntimeImage, record: u32) -> Vec<Opcode> {
+fn reached_opcodes(image: &Image, record: u32) -> Vec<Opcode> {
     let program = image.program();
     let mut seen = std::collections::BTreeSet::new();
     let mut pending = vec![record];
@@ -606,7 +606,7 @@ fn reached_opcodes(image: &RuntimeImage, record: u32) -> Vec<Opcode> {
 
 /// Per row: a reciprocal RMS of the input row, a BF16 scale of that row by
 /// it into the output row, and a BF16 product of the output row with gamma.
-fn norm_rows(image: &RuntimeImage, summary: &mut Summary) -> Option<Composite> {
+fn norm_rows(image: &Image, summary: &mut Summary) -> Option<Composite> {
     if !summary.stores.is_empty() || !summary.runs.is_empty() {
         return None;
     }
@@ -677,10 +677,7 @@ fn norm_rows(image: &RuntimeImage, summary: &mut Summary) -> Option<Composite> {
 /// Per row: a reciprocal RMS of the input row over the range arguments,
 /// then one scaled product of that row with the inverse and gamma into the
 /// output row.
-fn norm_ranges(
-    image: &RuntimeImage,
-    summary: &mut Summary,
-) -> Option<Composite> {
+fn norm_ranges(image: &Image, summary: &mut Summary) -> Option<Composite> {
     if !summary.stores.is_empty() || !summary.runs.is_empty() {
         return None;
     }
@@ -732,7 +729,7 @@ fn norm_ranges(
 /// slots into the key table and values by the value slots into the value
 /// table.
 fn key_value_scatter(
-    image: &RuntimeImage,
+    image: &Image,
     summary: &mut Summary,
 ) -> Option<Composite> {
     if summary.integer_parameters != 9 || !summary.stores.is_empty() {
@@ -807,7 +804,7 @@ fn moves(opcode: Opcode, direction: Direction, bytes: u8, float: bool) -> bool {
 /// A masked row softmax: mask bytes read, row maxima compared, the
 /// exponentials written back as FP32 scores, divided by their sum and
 /// stored as BF16.
-fn softmax(image: &RuntimeImage, record: u32) -> Option<Composite> {
+fn softmax(image: &Image, record: u32) -> Option<Composite> {
     let program = image.program();
     let function = program.function_by_record(record)?;
     let mut own = Vec::new();
@@ -850,7 +847,7 @@ fn softmax(image: &RuntimeImage, record: u32) -> Option<Composite> {
 
 /// Score products into FP32, an exponential, a maximum and a sum over the
 /// scores, and value products into BF16: the kernels the record calls.
-fn attention(image: &RuntimeImage, record: u32) -> Option<Composite> {
+fn attention(image: &Image, record: u32) -> Option<Composite> {
     let program = image.program();
     let function = program.function_by_record(record)?;
     let callees = (0..function.count)

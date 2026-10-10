@@ -1,6 +1,6 @@
 //! Host and PE frames for the authored resident execution loop.
 
-pub use crate::consts::runtime::wire::{
+pub(crate) use crate::consts::runtime::wire::{
     ARGV_AREA, ARGV_LIMIT, ARGV_MARKER, BATCH_LIMIT, COMMAND_CACHE_BYTES, COPY,
     FRAME_ARGV, HEADER_BYTES, INIT, LOAD, MAGIC, PLACE, REPLY_BYTES, RUN,
     RUN_BATCH, RUN_CACHED, RUN_COPIES, TASK_LIMIT,
@@ -18,7 +18,7 @@ fn frame(op: u16, task: u32, body: &[u8]) -> Vec<u8> {
     result
 }
 
-pub fn init(
+pub(crate) fn init(
     chip: u32,
     pe: u32,
     peer: u32,
@@ -38,7 +38,7 @@ pub fn init(
     frame(INIT, 0, &body)
 }
 
-pub fn load(
+pub(crate) fn load(
     task: u32,
     address: u64,
     bytes: u32,
@@ -62,18 +62,14 @@ pub fn load(
     Ok(frame(LOAD, task, &body))
 }
 
-pub fn run(task: u32, argv: &[u64]) -> io::Result<Vec<u8>> {
-    run_copies(task, argv, &[])
-}
-
-pub fn run_cached(task: u32, slot: u16) -> Vec<u8> {
+pub(crate) fn run_cached(task: u32, slot: u16) -> Vec<u8> {
     frame(RUN_CACHED, task, &u64::from(slot).to_le_bytes())
 }
 
 /// One frame that runs the remembered RUN frames of `entries` (task, frame
 /// cache slot) in order on the lead PE. The reply carries the summed program
 /// copy and task ticks, or the first failing status.
-pub fn run_batch(entries: &[(u32, u16)]) -> io::Result<Vec<u8>> {
+pub(crate) fn run_batch(entries: &[(u32, u16)]) -> io::Result<Vec<u8>> {
     if entries.is_empty()
         || entries.len() > BATCH_LIMIT
         || entries
@@ -98,7 +94,7 @@ pub fn run_batch(entries: &[(u32, u16)]) -> io::Result<Vec<u8>> {
 
 /// One frame that places the programs of `entries` (task, PE cache address
 /// or 0) in the lead PE's program cache.
-pub fn place(entries: &[(u32, u32)]) -> io::Result<Vec<u8>> {
+pub(crate) fn place(entries: &[(u32, u32)]) -> io::Result<Vec<u8>> {
     if entries.is_empty()
         || entries.len() > BATCH_LIMIT
         || entries.iter().any(|&(task, address)| {
@@ -121,7 +117,7 @@ pub fn place(entries: &[(u32, u32)]) -> io::Result<Vec<u8>> {
     Ok(frame(PLACE, 0, &body))
 }
 
-pub fn run_copies(
+pub(crate) fn run_copies(
     task: u32,
     argv: &[u64],
     transfers: &[(u64, u64, u64)],
@@ -161,7 +157,7 @@ pub fn run_copies(
     ))
 }
 
-pub fn copy(transfers: &[(u64, u64, u64)]) -> Vec<u8> {
+pub(crate) fn copy(transfers: &[(u64, u64, u64)]) -> Vec<u8> {
     let mut body = Vec::with_capacity(transfers.len() * 24);
     for &(source, destination, bytes) in transfers {
         for value in [source, destination, bytes] {
@@ -171,7 +167,7 @@ pub fn copy(transfers: &[(u64, u64, u64)]) -> Vec<u8> {
     frame(COPY, 0, &body)
 }
 
-pub fn reply(bytes: &[u8], opcode: u16, task: u32) -> io::Result<()> {
+pub(crate) fn reply(bytes: &[u8], opcode: u16, task: u32) -> io::Result<()> {
     if bytes.len() < REPLY_BYTES {
         return Err(io::Error::new(
             io::ErrorKind::UnexpectedEof,

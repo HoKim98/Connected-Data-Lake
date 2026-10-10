@@ -78,8 +78,8 @@ fi
 ###########################################################
 
 # Install packages
-sudo apt-get update
-sudo apt-get install -y debootstrap e2fsprogs qemu-utils
+apt-get update
+apt-get install -y debootstrap e2fsprogs qemu-utils
 
 ###########################################################
 #   Resolve the locally-compiled kernel packages          #
@@ -303,8 +303,8 @@ rm -f "${ROOTFS}/tmp/setup.sh"
 cp "${ROOTFS}/boot/vmlinuz-${LINUX_KERNEL_VERSION}" "${DST_DIR}/vmlinuz"
 cp "${ROOTFS}/boot/initrd.img-${LINUX_KERNEL_VERSION}" "${DST_DIR}/initrd.img"
 
-# Release the chroot bind mounts before imaging the filesystem (keep ROOTFS;
-# the temporary build directory is removed by the EXIT trap once imaging is done).
+# Release the chroot bind mounts before imaging the filesystem; the EXIT trap
+# removes the build directory with ROOTFS and the raw image.
 _umount_chroot
 
 ###########################################################
@@ -315,15 +315,13 @@ _umount_chroot
 USED_MB="$(du -sm "${ROOTFS}" | awk '{print $1}')"
 SIZE_MB="$(( USED_MB + GUEST_IMAGE_SLACK_MB ))"
 echo "* rootfs ${USED_MB} MiB -> image ${SIZE_MB} MiB"
-rm -f "${RAW}"
 truncate -s "${SIZE_MB}M" "${RAW}"
 mkfs.ext4 -q -L cxlroot -d "${ROOTFS}" "${RAW}"
 
 # Two independent, self-contained qcow2 disks (one per VM) at the paths the
-# launcher expects; each disk stands alone.
+# launcher expects: one compressed conversion, then a copy of its result.
 qemu-img convert -O qcow2 -c "${RAW}" "${DST_DIR}/guest1.qcow2"
-qemu-img convert -O qcow2 -c "${RAW}" "${DST_DIR}/guest2.qcow2"
-rm -f "${RAW}"
+cp --reflink=auto "${DST_DIR}/guest1.qcow2" "${DST_DIR}/guest2.qcow2"
 
 ###########################################################
 #   Write the bundle manifest                             #
@@ -343,9 +341,6 @@ GUEST_DISK2="guest2.qcow2"
 ROOT_DEV="/dev/vda"
 GUEST_LOGIN="root / ${GUEST_IMAGE_PASSWORD}  (also user / ${GUEST_IMAGE_PASSWORD})"
 ENV
-
-# Remove the imaged rootfs; the EXIT trap removes the temporary build dir.
-rm -rf "${ROOTFS}"
 
 echo '* Build completed!'
 echo "* Bundle: ${DST_DIR}  (kernel ${LINUX_KERNEL_VERSION})"

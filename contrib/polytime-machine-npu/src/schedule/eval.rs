@@ -6,8 +6,8 @@
 //! a register as the record was entered, or a value a call answered
 //! ([`Symbol`]). Every node answers the bits the PolyASM machines answer
 //! (`crate::lift::eval`); a reduction folds its loop in counter order. A
-//! sum of products may instead come from the caller ([`Sums`]): the order a
-//! device lowering accumulates in.
+//! sum of products comes from the caller where it names one ([`Sums`]): the
+//! order a device lowering accumulates in.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -425,7 +425,7 @@ pub fn run(
             let bytes = value.to_le_bytes();
             memory
                 .write(address, &bytes[..usize::from(op.target.mem.bytes)])?;
-            // A store can feed a later load of the same operation.
+            // A store feeds the later loads of the same operation.
             evaluation.memo.retain(|key, _| !reading.contains(key));
         }
         // Next point: the innermost counter first.

@@ -1,7 +1,7 @@
 # Python: urllib 요청
 
 ```sh
-just example python-urllib --gateway /mnt/build/front-standin/fs-qwen
+just example python-urllib --gateway <fs-root>
 ```
 
 [guest/main.py](guest/main.py)는 표준 라이브러리 `urllib.request`로

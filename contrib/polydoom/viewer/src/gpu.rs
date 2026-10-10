@@ -55,7 +55,7 @@ fn extent(width: u32, height: u32) -> wgpu::Extent3d {
 }
 
 /// A letterboxed viewport rectangle in target pixels.
-#[derive(Clone, Copy, Debug)]
+#[derive(Copy, Clone, Debug)]
 pub struct Viewport {
     pub x: f32,
     pub y: f32,

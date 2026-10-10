@@ -36,7 +36,7 @@ use crate::{
 };
 
 /// The instruction set of an ELF image, independent of the compiling host.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Architecture {
     X86_64,
     Aarch64,
@@ -83,7 +83,7 @@ impl Build<'_> {
         if linked.lifecycle.is_some() {
             bail!(
                 InvalidInput,
-                "standalone CPU compilation requires a record entry, not work lifecycle entries"
+                "standalone CPU compilation requires a record entry; this image carries work lifecycle entries"
             )
         }
         let entry = match self.entry {
@@ -105,7 +105,7 @@ impl Build<'_> {
             bail!(InvalidInput, "the CPU image has no entry record {entry}")
         }
         if linked.data.len().to_u64() > memory_bytes {
-            bail!(InvalidData, "CPU image data does not fit declared memory")
+            bail!(InvalidData, "CPU image data exceeds declared memory")
         }
         // Preserve symbolic function ordinals from the original relocations.
         // Process data below uses the explicitly sized link performed above.
@@ -152,9 +152,9 @@ impl Build<'_> {
             }
         }
         // Standalone executables need an independently reserved guest stack
-        // even when the container declares only data memory. Bound it
-        // by the sum of reachable frame reservations; the proof stops at
-        // paths exceeding it.
+        // even when the container declares only data memory. Bound it by the
+        // sum of reachable frame reservations; the bound stops at paths
+        // exceeding it.
         let stack_bottom =
             memory_bytes.checked_next_multiple_of(16).ok_or_else(|| {
                 error!(OutOfMemory, "guest stack alignment overflow")

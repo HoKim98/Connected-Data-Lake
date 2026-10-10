@@ -2,7 +2,6 @@
 name = "polytime-frontend-cranelift"
 
 authors = { workspace = true }
-autobenches = false
 description = { workspace = true }
 documentation = { workspace = true }
 edition = { workspace = true }
@@ -21,27 +20,36 @@ workspace = true
 
 [features]
 default = ["polysrc"]
+# Hosts this crate inside the compiler: `rustc_codegen_cranelift` is a `std`
+# `dylib` that publishes every symbol it links, so the local runtime over the
+# blocking eDMA defines the work entries `wasm-direct-core`'s wakers call, and
+# the interchange frontend is the Cranelift module the compiler defines each
+# codegen unit into, over the Cranelift the compiler vendors.
+hosted = [
+    "dep:cranelift-codegen-rustc",
+    "dep:cranelift-module-rustc",
+    "std",
+    "wasm-direct-core/edma-blocking",
+]
 # The textual source frontend, raised through Cranelift's own IR builder and
-# mid-end, with its `clap` options struct. The interchange frontend reads the
-# compiler's objects alone and leaves it off, and so does the compiler.
-polysrc = ["dep:clap", "dep:cranelift-codegen", "dep:cranelift-frontend"]
+# mid-end, and the target direction, which carries PolyASM IR through
+# Cranelift's own module and object writer into a target's code; `clap`
+# derives the settings of both onto the frontend struct. The interchange
+# frontend reads the compiler's objects alone and leaves it off, and so does
+# the compiler.
+polysrc = [
+    "dep:clap",
+    "dep:cranelift-codegen",
+    "dep:cranelift-frontend",
+    "dep:cranelift-module",
+    "dep:cranelift-object",
+]
 std = [
-    "polyasm-format/std",
     "polyasm/std",
+    "polyasm-format/std",
     "polytime-core/std",
     "polytime-machine-polyasm/std",
     "wasm-direct-core/std",
-]
-tracing = [
-    "polyasm/tracing",
-    "polytime-core/tracing",
-    "polytime-machine-polyasm/tracing",
-    "wasm-direct-core/tracing",
-]
-tracing-debug = [
-    "polytime-core/tracing-debug",
-    "tracing",
-    "wasm-direct-core/tracing-debug",
 ]
 
 [dependencies]
@@ -57,9 +65,19 @@ cranelift-codegen = { workspace = true, optional = true, features = [
     "core",
     "x86",
 ] }
+# The Cranelift the compiler's Cranelift lane vendors, whose module trait the
+# interchange frontend implements for the compiler.
+cranelift-codegen-rustc = { workspace = true, optional = true, features = [
+    "std",
+] }
 cranelift-frontend = { workspace = true, optional = true, features = [
     "core",
 ] }
+cranelift-module = { workspace = true, optional = true, features = ["std"] }
+cranelift-module-rustc = { workspace = true, optional = true, features = [
+    "std",
+] }
+cranelift-object = { workspace = true, optional = true }
 polyasm = { workspace = true }
 polyasm-format = { workspace = true }
 polytime-core = { workspace = true }
@@ -73,15 +91,3 @@ wasm-direct-core = { workspace = true, features = [
     "foreign-lang-items",
     "sys",
 ] }
-
-[dev-dependencies]
-cranelift-interpreter = { workspace = true }
-cranelift-reader = { workspace = true }
-criterion = { workspace = true }
-polytime-backend-interpret = { workspace = true }
-polytime-backend-jit = { workspace = true }
-
-[[bench]]
-name = "scenarios"
-harness = false
-required-features = ["polysrc"]

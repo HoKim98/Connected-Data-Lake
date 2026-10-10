@@ -93,7 +93,7 @@ pub(super) fn build(building: Building<'_>) -> Result<()> {
     for source in [Some(source), inputs.packet.source()].into_iter().flatten() {
         let source_path = std::fs::canonicalize(source)?;
         if std::fs::canonicalize(output).is_ok_and(|path| path == source_path) {
-            bail!(InvalidInput, "CPU output must not replace its input")
+            bail!(InvalidInput, "CPU output names a file apart from its input")
         }
         #[cfg(unix)]
         {
@@ -103,7 +103,10 @@ pub(super) fn build(building: Building<'_>) -> Result<()> {
                 metadata.dev() == source_metadata.dev()
                     && metadata.ino() == source_metadata.ino()
             }) {
-                bail!(InvalidInput, "CPU output must not replace its input")
+                bail!(
+                    InvalidInput,
+                    "CPU output names a file apart from its input"
+                )
             }
         }
     }
@@ -131,15 +134,15 @@ pub(super) fn execute(execution: Execution<'_>) -> Result<Vec<f64>> {
         vm,
         inputs,
     } = execution;
-    vm.validate_stdout(source)?;
+    vm.check_stdout(source)?;
     if let Some(packet) = inputs.packet.source() {
-        vm.validate_stdout(packet)?;
+        vm.check_stdout(packet)?;
     }
     if source
         .extension()
         .is_some_and(|extension| extension == "poly")
     {
-        vm.validate_linux_entry()?;
+        vm.check_linux_entry()?;
         let temporary = tempfile::tempdir()?;
         let output = temporary.path().join("guest.elf");
         build(Building {
@@ -186,11 +189,11 @@ cfg_select! {
             )?;
             Ok(())
         }
-    },
+    }
     _ => {
         /// Leaves `path` as it is: the file system holds no mode bits.
         fn executable(_path: &Path) -> Result<()> {
             Ok(())
         }
-    },
+    }
 }

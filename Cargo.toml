@@ -55,6 +55,7 @@ members = [
     "contrib/polytime-machine-ubpf",
     "contrib/polytime-machine-verilog",
     "contrib/polytime-machine-wasm",
+    "contrib/polytime-plugin-admission",
     "contrib/polytime-plugin-bounds",
     "contrib/polytime-plugin-cost",
     "contrib/polytime-plugin-fuel",
@@ -72,8 +73,6 @@ members = [
     "crates/*",
     "examples/*/guest",
     "examples/*/runner",
-    "examples/ai-inference/*/guest",
-    "examples/ai-inference/*/runner",
     "examples/web/*/guest",
     "examples/web/*/runner",
     "examples/web/base",
@@ -146,6 +145,7 @@ polytime-machine-shader = { path = "contrib/polytime-machine-shader" }
 polytime-machine-ubpf = { path = "contrib/polytime-machine-ubpf" }
 polytime-machine-verilog = { path = "contrib/polytime-machine-verilog" }
 polytime-machine-wasm = { path = "contrib/polytime-machine-wasm" }
+polytime-plugin-admission = { path = "contrib/polytime-plugin-admission" }
 polytime-plugin-bounds = { path = "contrib/polytime-plugin-bounds" }
 polytime-plugin-cost = { path = "contrib/polytime-plugin-cost" }
 polytime-plugin-fuel = { path = "contrib/polytime-plugin-fuel" }
@@ -166,7 +166,6 @@ wasm-direct-transcriber-rt = { path = "contrib/transcriber-rt" }
 wasm-direct-x11 = { path = "contrib/wasm-direct-x11" }
 
 # Examples
-wasm-direct-example-ai-inference-gpt-oss-120b-guest = { path = "examples/ai-inference/gpt-oss-120b/guest", default-features = false }
 wasm-direct-example-base = { path = "examples/base/runner" }
 wasm-direct-example-operators-guest = { path = "examples/operators/guest" }
 wasm-direct-example-placement-cost-guest = { path = "examples/placement-cost/guest" }
@@ -242,7 +241,6 @@ spin = { version = "=0.10", default-features = false }
 syn = { version = "=2.0", default-features = false }
 tempfile = { version = "=3.27" }
 tracing = { version = "=0.1", default-features = false }
-tracing-subscriber = { version = "=0.3", default-features = false }
 uuid = { version = "=1.23", default-features = false }
 zerocopy = { version = "=0.8", default-features = false }
 
@@ -291,8 +289,15 @@ pollster = { version = "=0.4", default-features = false }
 wgpu = { version = "=29.0", default-features = false }
 winit = { version = "=0.30", default-features = false }
 
-# for contribs :: staging-mem2reg
+# for contribs :: polytime-frontend-cranelift and staging-mem2reg (the
+# Cranelift the compiler's Cranelift lane vendors)
 cranelift-codegen-rustc = { package = "cranelift-codegen", version = "=0.135", default-features = false }
+cranelift-module-rustc = { package = "cranelift-module", version = "=0.135", default-features = false }
+
+# for contribs :: polytime-frontend-cranelift (the module and object writer of
+# the Cranelift `3rd/wasmtime` serves, which carry PolyASM IR to a target)
+cranelift-module = { version = "=0.132", default-features = false }
+cranelift-object = { version = "=0.132", default-features = false }
 
 # for contribs :: wasm-direct-python
 rustpython-std = { version = "=0.6", default-features = false }
@@ -310,24 +315,21 @@ rsa = { version = "=0.9", default-features = false }
 zeroize = { version = "=1.9", default-features = false }
 
 # for contribs :: whisper
-hound = { version = "=3.5", default-features = false }
 whisper-rs = { version = "=0.16", default-features = false }
 
 # for dylib
 corosensei = { version = "=0.3", default-features = false }
 cranelift-codegen = { version = "=0.132", default-features = false }
 cranelift-frontend = { version = "=0.132", default-features = false }
-cranelift-interpreter = { version = "=0.132", default-features = false }
-cranelift-reader = { version = "=0.132", default-features = false }
 dlmalloc = { version = "=0.2", default-features = false }
 gimli = { version = "=0.33", default-features = false }
 hyperlight-common = { version = "=0.13", default-features = false }
 hyperlight-guest = { version = "=0.13", default-features = false }
 hyperlight-guest-bin = { version = "=0.13", default-features = false }
 hyperlight-host = { version = "=0.15", default-features = false }
-inkwell = { version = "=0.8", default-features = false }
+inkwell = { path = "./3rd/inkwell", version = "=0.10", default-features = false }
 libloading = { version = "=0.9", default-features = false }
-llvm-sys = { version = "=211.0", default-features = false }
+llvm-sys = { version = "=231.0", default-features = false }
 object = { version = "=0.39", default-features = false }
 wamr = { package = "wamr-rust-sdk", version = "=1.0", default-features = false }
 wasmer = { version = "=7.1", default-features = false }
@@ -391,8 +393,8 @@ aws-sign-v4 = { path = "./3rd/aws-sign-v4" }
 bstr = { path = "./3rd/bstr" }
 cranelift-codegen = { path = "./3rd/wasmtime/cranelift/codegen" }
 cranelift-frontend = { path = "./3rd/wasmtime/cranelift/frontend" }
-cranelift-interpreter = { path = "./3rd/wasmtime/cranelift/interpreter" }
-cranelift-reader = { path = "./3rd/wasmtime/cranelift/reader" }
+cranelift-module = { path = "./3rd/wasmtime/cranelift/module" }
+cranelift-object = { path = "./3rd/wasmtime/cranelift/object" }
 dlmalloc = { path = "./3rd/dlmalloc-rs" }
 futures = { path = "./3rd/futures-rs/futures" }
 futures-channel = { path = "./3rd/futures-rs/futures-channel" }

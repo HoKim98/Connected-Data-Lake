@@ -1,8 +1,8 @@
 //! Which rows stop the guest instead of answering, and on what.
 //!
-//! Almost every row of the registry writes a value for every input it can be
-//! given. Eleven rows have inputs with no answer, and on those inputs they
-//! stop the guest. **That is a property of the instruction**, so it is
+//! Almost every row of the registry writes a value for every input it is
+//! given. Eleven rows have inputs with an absent answer, and on those inputs
+//! they stop the guest. **That is a property of the instruction**, so it is
 //! declared beside the registry, and every stage that needs it reads it here.
 //!
 //! `Xadd32UoverflowTrap` and `Xadd64UoverflowTrap` carry `PackedRegisters`
@@ -16,21 +16,21 @@
 //!
 //! **A guarded or zero-based access stops on an address outside the memory
 //! it is held to.** That is [`crate::access::AddressFamily`]'s answer, and
-//! this module covers rows whose *operands* have no answer.
+//! this module covers rows whose *operands* have an absent answer.
 //!
-//! **An indirect transfer may reach nowhere.** Which rows transfer is
+//! **An indirect transfer reaches zero steps at times.** Which rows transfer is
 //! [`crate::transfer`]'s answer, and whether a particular target resolves is
 //! a property of the image.
 //!
-//! So a row answers here when the arithmetic it names has no result for some
-//! operand it can be handed, or when stopping is the whole of what it does.
+//! So a row answers here when the arithmetic it names has an absent result for
+//! some operand it is handed, or when stopping is the whole of what it does.
 
 use crate::executable::Opcode;
 
 /// What one row stops on.
 ///
 /// A closed name instead of a `bool`, because a consumer does different work
-/// for each: a row that always stops is written as a stop and nothing else, a
+/// for each: a row that always stops is written as a stop alone, a
 /// row that stops on overflow needs the check written around the sum it
 /// otherwise computes, and a row that stops on a zero divisor needs it
 /// written around the divisor before the division runs at all. Each consumer
@@ -39,7 +39,7 @@ use crate::executable::Opcode;
 pub enum Fault {
     /// The row stops at the place it is written, for every input.
     ///
-    /// It computes nothing and checks nothing: the stop *is* the
+    /// It computes zero values and checks zero conditions: the stop *is* the
     /// instruction. `Trap` is the row, and [`crate::signature`] hands it the
     /// counter it sits at so the stop names its own site.
     Always,
@@ -73,7 +73,7 @@ pub enum Fault {
 ///
 /// [`Fault`] says what a **row** stops on and answers for eleven rows. This
 /// says why the **guest** stopped, which is a wider set: a machine that has
-/// no spelling for a site stops there too, with no row stopping.
+/// zero spellings for a site stops there too, with zero rows stopping.
 ///
 /// [`Fault::reason`] is the bridge, so a machine holding a row's fault takes
 /// its code from the row, and a machine stopping at a site of its own has
@@ -87,7 +87,7 @@ pub enum Reason {
     /// is read at all.
     Trap = 0,
 
-    /// The machine has no spelling for the site and stopped there.
+    /// The machine has zero spellings for the site and stopped there.
     ///
     /// One, the value every compiled image carries for this reason.
     Unsupported = 1,
@@ -120,8 +120,8 @@ impl Reason {
         }
     }
 
-    /// Answers which reason one code names, or `None` for a code that names
-    /// none.
+    /// Answers which reason one code names, or `None` for a code outside the
+    /// reasons.
     ///
     /// The absence is the point: a guest handed a number outside this set was
     /// stopped for a reason this format leaves unstated, and a reader reports
@@ -145,7 +145,7 @@ impl Fault {
     /// The bridge from what a row states to what a guest reads, so every
     /// machine takes the number from here. A machine holding an opcode asks
     /// [`fault`] and then this; a machine stopping at a site of its own
-    /// reaches for [`Reason::Unsupported`], which no row answers.
+    /// reaches for [`Reason::Unsupported`], which every row leaves unanswered.
     #[inline]
     #[must_use]
     pub const fn reason(self) -> Reason {
@@ -158,7 +158,7 @@ impl Fault {
 }
 
 /// Answers what one row stops on, or `None` for a row that answers for every
-/// operand it can be handed.
+/// operand it is handed.
 ///
 /// Eleven rows answer. Every other row of the registry writes a value
 /// whatever it is given, which makes the absence here a statement a consumer

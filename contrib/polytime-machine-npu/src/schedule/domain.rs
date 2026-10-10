@@ -45,7 +45,7 @@ pub struct Object {
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum ElementKind {
+pub enum ElementKind {
     Bf16,
     F32,
     F64,
@@ -261,10 +261,7 @@ pub fn call(
     let accesses = accesses(read, op);
     // Pointer terms: the one unscaled term of each access base that is a
     // symbol or a load.
-    let mut pointers: BTreeMap<
-        X,
-        (i64, i64, BTreeSet<(u8, ElementKind)>, bool),
-    > = BTreeMap::new();
+    let mut pointers: BTreeSet<X> = BTreeSet::new();
     let mut pointer_loads: BTreeSet<X> = BTreeSet::new();
     let mut affines: Vec<(Mem, X, bool, Affine)> = Vec::new();
     for &(mem, address, write) in &accesses {
@@ -307,16 +304,11 @@ pub fn call(
         if let Ex::Load(..) = read.node(pointer) {
             pointer_loads.insert(pointer);
         }
-        pointers.entry(pointer).or_insert((
-            i64::MAX,
-            i64::MIN,
-            BTreeSet::new(),
-            false,
-        ));
+        pointers.insert(pointer);
     }
     // Extents: every symbol no pointer term is.
     let pointer_symbols: BTreeSet<Symbol> = pointers
-        .keys()
+        .iter()
         .filter_map(|&pointer| match read.node(pointer) {
             _ if pinned.contains(&pointer) => Some(Symbol::Value(pointer)),
             Ex::Entry(bank, register) => Some(Symbol::Entry(*bank, *register)),
@@ -332,7 +324,7 @@ pub fn call(
     // Objects in order: symbol pointers first (their cells hold the loaded
     // pointers), then loaded pointers by depth.
     let mut order: Vec<X> = pointers
-        .keys()
+        .iter()
         .copied()
         .filter(|pointer| !pointer_loads.contains(pointer))
         .collect();
@@ -355,7 +347,7 @@ pub fn call(
                 found.iter().all(|(term, _)| {
                     !matches!(read.node(*term), Ex::Load(..))
                         || order.contains(term)
-                        || !pointers.contains_key(term)
+                        || !pointers.contains(term)
                 })
             })
             .collect();
@@ -410,7 +402,7 @@ pub fn call(
         }
         for (term, factor) in found {
             if let Ex::Load(..) = read.node(term)
-                && (factor != 1 || !pointers.contains_key(&term))
+                && (factor != 1 || !pointers.contains(&term))
             {
                 scalar_cells.insert(term);
             }
@@ -508,19 +500,19 @@ pub fn call(
         let kind = read_as.iter().next().copied();
         match kind {
             Some((2, ElementKind::Bf16)) => {
-                for chunk in block.bytes[range.clone()].chunks_exact_mut(2) {
-                    chunk.copy_from_slice(&stream.bf16(values).to_le_bytes());
+                for chunk in block.bytes[range.clone()].as_chunks_mut::<2>().0 {
+                    *chunk = stream.bf16(values).to_le_bytes();
                 }
             }
             Some((4, ElementKind::F32)) => {
-                for chunk in block.bytes[range.clone()].chunks_exact_mut(4) {
-                    chunk.copy_from_slice(&stream.f32(values).to_le_bytes());
+                for chunk in block.bytes[range.clone()].as_chunks_mut::<4>().0 {
+                    *chunk = stream.f32(values).to_le_bytes();
                 }
             }
             Some((8, ElementKind::F64)) => {
-                for chunk in block.bytes[range.clone()].chunks_exact_mut(8) {
+                for chunk in block.bytes[range.clone()].as_chunks_mut::<8>().0 {
                     let value = f64::from(f32::from_bits(stream.f32(values)));
-                    chunk.copy_from_slice(&value.to_bits().to_le_bytes());
+                    *chunk = value.to_bits().to_le_bytes();
                 }
             }
             Some((1, _)) => {

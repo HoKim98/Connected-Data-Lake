@@ -160,26 +160,26 @@ impl Default for PMaputlState {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 pub struct DivLine {
     pub x: Fixed,
     pub y: Fixed,
     pub dx: Fixed,
     pub dy: Fixed,
 }
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 pub enum InterceptTarget {
     Line(LineId),
     Thing(MobjId),
 }
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 pub struct Intercept {
     pub frac: Fixed,
     pub target: InterceptTarget,
 }
 /// Which `GameState` field a vanilla-intercepts-overrun table entry
 /// (mis)writes into -- see `intercepts_memory_overrun()`.
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 pub enum OverrunTarget {
     None,
     LowFloor,
@@ -193,7 +193,7 @@ pub enum OverrunTarget {
     BmapOrgY,
     BmapHeight,
 }
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 pub struct InterceptsOverrun {
     pub len: i32,
     pub target: OverrunTarget,
@@ -548,7 +548,8 @@ pub fn block_things_iterator<F: FnMut(&mut GameState, MobjId) -> bool>(
             return false;
         }
         // Read after the callback on purpose (as vanilla does): the callback
-        // may have removed this mobj, whose bnext is still its old successor.
+        // sometimes removes this mobj, whose bnext still holds its old
+        // successor.
         cursor = state
             .world
             .p_mobj
@@ -655,10 +656,16 @@ pub fn traverse_intercepts<F: FnMut(&mut GameState, Intercept) -> bool>(
     let mut in_idx = 0_usize;
     for _ in 0..count {
         let mut dist = INT_MAX;
-        for scan_idx in 0..state.world.p_maputl.intercept_p {
-            if state.world.p_maputl.intercepts[scan_idx].frac < Fixed(dist) {
-                dist =
-                    (state.world.p_maputl.intercepts[scan_idx].frac).to_bits();
+        for (scan_idx, scan) in state
+            .world
+            .p_maputl
+            .intercepts
+            .iter()
+            .enumerate()
+            .take(state.world.p_maputl.intercept_p)
+        {
+            if scan.frac < Fixed(dist) {
+                dist = scan.frac.to_bits();
                 in_idx = scan_idx;
             }
         }
@@ -753,11 +760,9 @@ fn intercepts_overrun(
     let location = (num_intercepts - MAXINTERCEPTS_ORIGINAL - 1) * 12;
     // Vanilla's overrun corrupts adjacent memory with the raw in-memory
     // representation of `isaline`/`d` (a bool then a pointer-sized union);
-    // since this is an index now rather than a real heap address, the value
-    // plugged in here was already not byte-for-byte vanilla-compatible (this
-    // build's heap addresses never matched vanilla's either) -- substituting
-    // the index preserves "some plausible distinguishing value" and leaves
-    // the exact original corruption to vanilla.
+    // here `d` is an arena index in place of a heap address, which serves as
+    // a plausible distinguishing value and leaves the exact original
+    // corruption to vanilla.
     let (isaline, target_value) = match intercept.target {
         InterceptTarget::Line(id) => (true, id.0 as i32),
         InterceptTarget::Thing(id) => (false, id.raw_index() as i32),

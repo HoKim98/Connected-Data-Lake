@@ -10,14 +10,15 @@ use crate::target::{FirmwareTable, Target};
 static INSTALLED: RwLock<Option<Arc<Target>>> = RwLock::new(None);
 
 /// Makes `target` the target of every compile from here on.
-pub fn install(target: Target) {
+#[cfg(all(feature = "linux", target_os = "linux"))]
+pub(crate) fn install(target: Target) {
     if let Ok(mut slot) = INSTALLED.write() {
         *slot = Some(Arc::new(target));
     }
 }
 
 /// The installed target, else the RNGD architecture description.
-pub fn current() -> Arc<Target> {
+pub(crate) fn current() -> Arc<Target> {
     if let Some(target) = INSTALLED.read().ok().and_then(|slot| slot.clone()) {
         return target;
     }
@@ -25,7 +26,7 @@ pub fn current() -> Arc<Target> {
 }
 
 /// Firmware call cells of the current target.
-pub fn firmware() -> Result<FirmwareTable, String> {
+pub(crate) fn firmware() -> Result<FirmwareTable, String> {
     let target = current();
     target.firmware.clone().ok_or_else(|| {
         format!("target {} names no firmware cells", target.key())

@@ -163,8 +163,8 @@ fn masked_texturemid(state: &GameState, texnum: i32) -> Fixed {
     texturemid + p_setup.side(seg.sidedef).rowoffset
 }
 
-/// Draws the masked texture column `dc_x` of a drawseg, if it has not been
-/// drawn yet.
+/// Draws the masked texture column `dc_x` of a drawseg while it is still
+/// undrawn.
 fn render_masked_seg_column(
     state: &mut GameState,
     maskedtexturecol: ClipArray,
@@ -251,7 +251,7 @@ pub fn render_masked_seg_range(
 /// [`Fixed`] (16 fractional bits), so it is its own type: a height converts in
 /// with [`HeightFrac::from_height`] and a row comes out
 /// with [`HeightFrac::floor`] or [`HeightFrac::ceil`].
-#[derive(Clone, Copy, Debug, Default, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub struct HeightFrac(i32);
 
 impl HeightFrac {
@@ -349,7 +349,7 @@ fn wall_texture_column(state: &mut GameState) -> Fixed {
     let mut angle: usize = (state.render.r_segs.rw_centerangle
         + state.render.r_main.xtoviewangle[state.render.r_segs.rw_x.idx()])
     .fine();
-    // A column at a seg's clipped edge can land just outside the
+    // A column at a seg's clipped edge sometimes lands just outside the
     // front half-plane; vanilla reads past finetangent[] there.
     angle = angle.min(FINETANGENT_LEN - 1);
     let column = (state.render.r_segs.rw_offset
@@ -943,7 +943,7 @@ fn set_up_wall_texturing(state: &mut GameState, hyp: Fixed) {
     }
 }
 
-/// Clears the plane marks that cannot show, steps the wall's top and bottom
+/// Clears the plane marks that stay hidden, steps the wall's top and bottom
 /// down the columns, and finds the visplanes the wall's floor and ceiling
 /// belong to.
 fn mark_wall_planes(state: &mut GameState) {

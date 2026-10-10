@@ -16,7 +16,7 @@ version = { workspace = true }
 workspace = true
 
 [features]
-default = []
+default = ["std"]
 # The host runtime: sessions over the own module, and the claim of cards
 # through a polylogy claim (the namespace places them, the lease ledger
 # performs every hardware change) on a wasm-direct runtime with the default
@@ -28,6 +28,7 @@ linux = [
     "dep:polylogy-control",
     "dep:polylogy-graph",
     "dep:rayon",
+    "dep:ring",
     "polylogy/runtime",
     "polylogy-control/std",
     "polylogy-graph/std",
@@ -41,16 +42,13 @@ linux = [
 std = [
     "dep:polyasm",
     "dep:polyasm-format",
-    "dep:polytime",
     "dep:polytime-backend-interpret",
     "dep:polytime-core",
     "dep:polytime-machine-host",
-    "dep:polytime-machine-polyasm",
     "dep:serde-json",
     "dep:wasm-direct-fs",
 ]
-# Switches the `wasm-direct-core` tracing facade on. A measured build leaves
-# it off, so every event costs nothing there.
+# The machine's events reach the subscriber of `wasm-direct-core`.
 tracing = ["wasm-direct-core/tracing"]
 
 [dependencies]
@@ -61,10 +59,6 @@ polyasm-format = { workspace = true, optional = true, features = ["std"] }
 polylogy = { workspace = true, optional = true }
 polylogy-control = { workspace = true, optional = true }
 polylogy-graph = { workspace = true, optional = true }
-polytime = { workspace = true, optional = true, features = [
-    "runtime-interpreter",
-    "std",
-] }
 polytime-backend-interpret = { workspace = true, optional = true, features = [
     "std",
 ] }
@@ -72,15 +66,11 @@ polytime-core = { workspace = true, optional = true, features = ["std"] }
 polytime-machine-host = { workspace = true, optional = true, features = [
     "std",
 ] }
-polytime-machine-polyasm = { workspace = true, optional = true }
 rayon = { workspace = true, optional = true }
+ring = { workspace = true, optional = true, features = ["std"] }
 serde-json = { workspace = true, optional = true, features = ["std"] }
 wasm-direct-core = { workspace = true }
 wasm-direct-fs = { workspace = true, optional = true, features = [
     "std",
     "store",
 ] }
-
-[[example]]
-name = "discover"
-required-features = ["std"]

@@ -1,0 +1,1465 @@
+\chapter{PolyASM Architecture}\label{ch:architecture}
+
+This section describes the architecture of PolyASM\@.
+It also describes how a loader brings an image to a Machine and how the Machine runs a guest.
+
+PolyASM defines a single bytecode for every Machine.
+The compiler builds a guest written in plain Rust into an image of that bytecode.
+The image reaches each Machine through a target, and the target fixes the width of a pointer.
+Every Machine holds the same register files and the same linear memory for the guest.
+
+Section~\ref{sec:ar-targets} describes the two target models together with each target.
+The entities of a program follow in Section~\ref{sec:ar-entities}.
+Section~\ref{sec:ar-memory} describes the memory models of a guest.
+The processing of instructions and the arbitration of works follow in Section~\ref{sec:ar-processing}.
+Section~\ref{sec:ar-loading} describes the loading of an image.
+Return processing follows in Section~\ref{sec:ar-return}.
+Section~\ref{sec:ar-ends} describes the end of an image, of an invocation, and of a work.
+
+\def\arnoteone{\textsuperscript{1}}%
+\def\arnotetwo{\textsuperscript{2}}%
+\newenvironment{arbullets}{\itemize}{\enditemize}%
+\newenvironment{arletters}{\enumerate}{\endenumerate}%
+\section{PolyASM Target Architecture}\label{sec:ar-targets}
+
+A target serves as the interface of a guest to a Machine.
+This specification defines two target models.
+The first model fixes the width of a pointer, and the second model leaves that width open.
+Every image of a target follows the model of that target.
+
+Under the width-fixed target model, the width of a pointer holds fixed:
+
+\begin{arbullets}
+\item Across every record of the image.
+\item Across every Machine loading the image.
+\end{arbullets}
+
+Under the width-unfixed target model, each Machine fixes the width of a pointer at load.
+The image carries a complete compilation of the guest for each width.
+
+\subsection{Width-Fixed Target Architecture}\label{sec:ar-fixed}
+
+The 32-bit target and the 64-bit target support the width-fixed target model alone.
+
+A width-fixed image holds a single compilation of the guest.
+The compiler fixes every layout of a Rust body for the width of the target.
+Each pointer of the guest holds an address of that width.
+A work record carries each address, each size, and each alignment at that width.
+
+The width of an address belongs to the opcode of each memory instruction.
+The 32-bit address families build an address of 32 bits from the operands of the instruction.
+The 64-bit address families build an address of 64 bits from the same operands.
+A single image holds both families.
+Thus, a device naming 32 bits alone works on the same image as a processor naming 64 bits.
+
+The register files stay the same on both width-fixed targets.
+Each integer register holds 64 bits on the 32-bit target and on the 64-bit target.
+A guest pointer of 32 bits arrives in an integer register with zeros in the high word.
+Each atomic access reads the complete integer register and adds a signed displacement of 32 bits.
+
+The port of a width-fixed image answers the image in full.
+The width of that image governs every stage after the port.
+Each such stage keeps the rules of that width.
+
+\subsection{Width-Unfixed Target Architecture}\label{sec:ar-unfixed}
+
+The PolyASM target supports the width-unfixed target model alone.
+
+A Rust body fixes every layout at compile time.
+Thus, the compiler builds a guest of the PolyASM target once for each width.
+The image of the PolyASM target carries every such compilation in full.
+Each compilation sits in a port section of the image, with a port section for each width.
+Each port section holds a complete width-fixed image of that width.
+
+A port section opens with a single byte holding the width in bits.
+The width-fixed image of that width follows the byte.
+The widths 32 and 64 make up the defined values of that byte.
+The envelope of the ports holds zero function records and zero source records.
+The envelope declares the widest linear memory of the ports and leaves the entry to each port.
+The section table of the envelope holds port sections alone, ordered by width.
+
+The second compilation of a guest names the image of the first compilation as a companion.
+The compiler then bundles the two images into a single width-unfixed image.
+A width-unfixed image carries each width once.
+The bundle orders the ports by width.
+Thus, a set of compilations bundles to a single sequence of bytes in every order of arrival.
+
+The compiler completes a bundle with an error upon any of these conditions:
+
+\begin{arbullets}
+\item Two ports carry the same width.
+\item A port holds a width-unfixed image.
+\item The bundle holds zero ports.
+\end{arbullets}
+
+A port of a width-unfixed image to a width answers the width-fixed image of that width.
+That image matches the image the width-fixed build of that width writes.
+Every stage after the port reads a width-fixed image and keeps the rules of that width.
+
+A port of an image to a width answers these results:
+
+\begin{arletters}
+\item A width-fixed image ports to the image itself.
+\item A width-unfixed image with a port of that width ports to the image of that port.
+\item A width-unfixed image with zero ports of that width ports to an error.
+\end{arletters}
+
+A width-unfixed image names zero function records in the header.
+The same header names zero source records.
+The payload of such an image holds a complete table of port sections.
+Each port section of that table carries a defined width.
+Every such port opens with the format identifier of an image.
+A reader takes every other image as a width-fixed image.
+A port reads the section table once and copies zero bytes.
+The answer of a port forms a slice of the image.
+
+\subsection{Target Types}\label{sec:ar-types}
+
+Figure~\ref{fig:ar-types} shows the three target types.
+The PolyASM target leaves the width of a pointer to the Machine, as Section~\ref{sec:ar-type-polyasm} describes.
+The 32-bit target fixes that width at 32 bits, as Section~\ref{sec:ar-type-32} describes.
+The 64-bit target fixes that width at 64 bits, as Section~\ref{sec:ar-type-64} describes.
+
+\def\ardrawtypes{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0,0) rectangle (468,89.09);
+  \begin{scope}[nodes={anchor=base, inner sep=0pt, font=\specnarrowfont\fontsize{11bp}{13.2bp}\selectfont}]
+    \node at (222.10,12.95) {Target};
+    \node at (81.90,86.05) {PolyASM Target};
+    \node at (221.80,86.05) {32-Bit PolyASM Target};
+    \node at (371.20,86.05) {64-Bit PolyASM Target};
+  \end{scope}
+  \begin{scope}[spectree, line width=2.2bp, line cap=round]
+    \draw (222.10,23.75) -- (222.10,68.75);
+    \draw (210.60,23.75) -- (85.70,68.75);
+    \draw (235.80,23.75) -- (370.80,68.75);
+  \end{scope}
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Target Types\label{fig:ar-types}}
+\ardrawtypes%
+\end{specdrawing}
+
+The compiler names the target of each build.
+Every target shares the instruction sets, the register files, and the format of an image.
+The width of a target changes the width of each address and leaves each instruction set whole.
+A guest of every target reaches the instruction sets through the same intrinsic functions.
+
+A caller starts the works of an image through the work table of that image.
+Each work holds a record for each role of the work life cycle, as Section~\ref{sec:ar-records} describes.
+The caller enters each such record through the Machine the Placement of Polytime picks.
+The Machine then processes the instructions of the record.
+Section~\ref{sec:ar-ordering} defines how the Machine orders those instructions.
+
+The caller polls each started work until the work completes.
+The caller arbitrates across the started works by the scheme of Section~\ref{sec:ar-arbitration}.
+
+Upon completion of a record, the Machine presents the answer in the registers of the call.
+The declared returns of the function record fix the count of answer registers.
+Each poll of a work answers a poll outcome of a single byte.
+The caller uses the poll outcome to tie each completion to the started work.
+
+The caller reserves the memory of each work before starting the work.
+The Reserve role of the work answers the address of that memory for a size.
+Section~\ref{sec:ar-records} defines the roles of a work.
+
+\subsubsection{PolyASM Target}\label{sec:ar-type-polyasm}
+
+The PolyASM target leaves the width of a pointer to the Machine where an image lands.
+The image of the PolyASM target carries a port for each width, as Section~\ref{sec:ar-unfixed} describes.
+The loader ports the image to the width of the Machine before every other stage.
+Every image of the PolyASM target ports to the 32-bit target and to the 64-bit target.
+Every guest of the PolyASM target instantiates on both width-fixed targets within the limits of memory.
+
+Figure~\ref{fig:ar-two-ports} shows a width-unfixed image with two ports.
+The first port holds a 32-bit image with the domain of that image and the works of the guest.
+The second port holds a 64-bit image with the same parts.
+Each domain holds the records of a single width.
+Both ports publish the works of the same guest.
+A loader reaches the image from the top of the drawing and takes the port of a single width.
+
+\def\ardrawports{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0,0) rectangle (468,210.67);
+  \draw[line width=0.75bp, dash pattern=on 5.26bp off 3.75bp, rounded corners=3bp] (130.49,36.25) rectangle (336.76,211.13);
+  \draw[draw=specport, line width=2.15bp, {Triangle[length=7.17bp, width=7.17bp]}-{Triangle[length=7.17bp, width=7.17bp]}] (233.63,13.83) -- (233.63,49.70);
+  \node[anchor=base west, inner sep=0pt, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] at (221.78,9.55) {Loader};
+  \draw[speclink] (204.48,116.96) -- (204.48,161.81);
+  \draw[speclink] (305.37,116.96) -- (305.37,161.81);
+  \draw[speclink] (193.27,161.81) -- (318.82,161.81);
+  \draw[speclink] (256.05,161.81) -- (256.05,175.26);
+  \begin{scope}[draw=white, line width=1bp]
+    \filldraw[fill=specnavy, rounded corners=2bp] (137.22,58.67) -- (137.22,49.70) -- (327.79,49.70) -- (327.79,58.67) [sharp corners] -- cycle;
+    \filldraw[fill=specnavy, rounded corners=1bp] (137.22,58.67) rectangle (226.90,103.51);
+    \filldraw[fill=specnavy, rounded corners=1bp] (238.11,58.67) rectangle (327.79,103.51);
+    \foreach \x in {137.22, 182.06, 238.11, 282.95} \filldraw[fill=specnavy, rounded corners=1bp] (\x,103.51) rectangle +(44.84,15.70);
+    \filldraw[fill=specteal, rounded corners=1bp] (137.22,119.21) rectangle (182.06,150.60);
+    \filldraw[fill=specsteel, rounded corners=1bp] (238.11,119.21) rectangle (282.95,150.60);
+    \filldraw[fill=specorange, rounded corners=1bp] (233.63,170.77) rectangle (278.47,202.16);
+  \end{scope}
+  \begin{scope}[nodes={anchor=base, inner sep=0pt, text=white, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont}]
+    \node[font=\specnarrowfont\bfseries\fontsize{8.99bp}{10.8bp}\selectfont] at (182.06,78.67) {First Port};
+    \node[font=\specnarrowfont\fontsize{8.99bp}{10.8bp}\selectfont] at (182.06,89.48) {32-Bit Image};
+    \node[font=\specnarrowfont\bfseries\fontsize{8.99bp}{10.8bp}\selectfont] at (282.95,78.67) {Second Port};
+    \node[font=\specnarrowfont\fontsize{8.99bp}{10.8bp}\selectfont] at (282.95,89.48) {64-Bit Image};
+    \node at (159.64,114.15) {Domain}; \node at (204.48,114.15) {Works};
+    \node at (260.53,114.15) {Domain}; \node at (305.37,114.15) {Works};
+    \node at (159.64,133.00) {32-Bit}; \node at (159.64,142.57) {Records};
+    \node at (260.53,133.00) {64-Bit}; \node at (260.53,142.57) {Records};
+    \node at (256.05,184.72) {Guest}; \node at (256.05,194.32) {Works};
+  \end{scope}
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Width-Unfixed Image with Two Ports\label{fig:ar-two-ports}}
+\ardrawports%
+\end{specdrawing}
+
+\subsubsection{32-Bit PolyASM Target}\label{sec:ar-type-32}
+
+The 32-bit target fixes the width of a pointer at 32 bits.
+Each guest address of the target holds 4 bytes.
+A work record carries each address, each size, and each alignment at that width.
+Each integer register of the target holds 64 bits, the same as on every target.
+
+Examples of guests on the 32-bit target include the following:
+
+\begin{arbullets}
+\item A guest running on a device with 32-bit addresses alone.
+\item A guest rendering a game through a graphics processor.
+\item A guest serving a model through a single offloaded handler.
+\end{arbullets}
+
+A 32-bit image holds the 64-bit address families beside the 32-bit address families.
+The Machine reads the address width of each access from the opcode of the access.
+
+\subsubsection{64-Bit PolyASM Target}\label{sec:ar-type-64}
+
+The 64-bit target fixes the width of a pointer at 64 bits.
+Each guest address of the target holds 8 bytes.
+A work record carries each address, each size, and each alignment at that width.
+
+A guest on the packet path of a kernel takes the 64-bit target.
+The packet instructions read each end of the packet window at the complete address width.
+Section~\ref{sec:ar-packet-memory} defines the packet window.
+
+\subsubsection{Instruction Support Requirements}\label{sec:ar-instruction-support}
+
+Figure~\ref{fig:ar-instruction-support} defines the required and optional instruction families of each target.
+Each instruction set section of this specification defines the instructions of each family in full.
+A Machine provides each required family by emission or by the portable body of each instruction.
+The opcode registry names the register file of each operand for a Machine.
+
+\begin{spectable}{Instruction Support Requirements}{|L{100bp}|L{127.28bp}|C{44bp}|C{44bp}|C{44bp}|C{44bp}|}{\spechd{Instruction Family} & \spechd{Description} & \multicolumn{3}{c|}{\cellcolor{specshade}\textbf{Target Support Requirements\arnoteone}} & \spechd{Reference}\tabularnewline\hhline{|~|~|---|~|}
+\cellcolor{specshade} & \cellcolor{specshade} & \spechd{PolyASM Target} & \spechd{32-Bit Target} & \spechd{64-Bit Target} & \cellcolor{specshade}}\label{fig:ar-instruction-support}
+
+Integer Arithmetic & Computes on the integer register file. & \multicolumn{3}{c|}{M} &\ref{ch:base-instruction-set}\tabularnewline\cline{1-6}
+
+Floating-Point Arithmetic & Computes on the floating-point register file. & \multicolumn{3}{c|}{M} &\ref{ch:base-instruction-set}\tabularnewline\cline{1-6}
+
+Conversion & Moves values across the integer and floating-point files. & \multicolumn{3}{c|}{M} &\ref{ch:base-instruction-set}\tabularnewline\cline{1-6}
+
+Memory Access with 32-Bit Addresses & Moves values of every file to and from linear memory. & \multicolumn{3}{c|}{M} &\ref{ch:base-instruction-set}\tabularnewline\cline{1-6}
+
+Memory Access with 64-Bit Addresses & Moves values of every file to and from linear memory. & \multicolumn{3}{c|}{M} &\ref{ch:base-instruction-set}\tabularnewline\cline{1-6}
+
+Atomic Access & Reads and writes a cell of linear memory as a single step. & \multicolumn{3}{c|}{M} &\ref{ch:base-instruction-set}\tabularnewline\cline{1-6}
+
+Frame & Reserves and releases the frame of a record. & \multicolumn{3}{c|}{M} &\ref{ch:base-instruction-set}\tabularnewline\cline{1-6}
+
+Control Transfer & Moves control through a call, a branch, a jump, or a return. & \multicolumn{3}{c|}{M} &\ref{ch:base-instruction-set}\tabularnewline\cline{1-6}
+
+Fused Arithmetic and Branch & Does the work of two rows in a single row. & \multicolumn{3}{c|}{M} &\ref{ch:base-instruction-set}\tabularnewline\cline{1-6}
+
+Service & Requests a service through an eDMA ring. & \multicolumn{3}{c|}{M} &\ref{ch:system-instruction-set}\tabularnewline\cline{1-6}
+
+Vector Arithmetic & Computes on the packed values of the vector register file. & \multicolumn{3}{c|}{M} &\ref{ch:vector-instruction-set}\tabularnewline\cline{1-6}
+
+Packet & Reads packet storage beside linear memory. & \multicolumn{3}{c|}{M\arnotetwo} &\ref{ch:packet-instruction-set}\tabularnewline\cline{1-6}
+
+Elementary & Computes the elementary functions of the C library. & \multicolumn{3}{c|}{M} &\ref{ch:elementary-instruction-set}\tabularnewline\cline{1-6}
+
+Operator & Performs a common operation over a descriptor. & \multicolumn{3}{c|}{M} &\ref{ch:operator-instruction-set}\tabularnewline\cline{1-6}
+
+\specnotes{6}{\item O/M definition: O = Optional, M = Required. A spanning cell names the level for every target.
+\item A guest on the packet path of a kernel takes the 64-bit target.}
+\end{spectable}
+
+\subsubsection{Intrinsic Support Requirements}\label{sec:ar-intrinsic-support}
+
+Figure~\ref{fig:ar-intrinsic-support} defines the required and optional intrinsic families of each target.
+A guest reaches each instruction through the intrinsic function of that instruction.
+The compiler lowers each call of an intrinsic function to the instruction of that function.
+Every intrinsic function matches a single row of the opcode registry and a single emission of a Machine.
+
+An operator intrinsic reads a descriptor in linear memory.
+Each word of a descriptor holds a quadruple word with the least significant byte first.
+Thus, a guest writes the same descriptor bytes on all three targets.
+The descriptor register holds the address of the descriptor at the width of the image.
+
+Every operator intrinsic carries a portable body.
+The compiler writes the portable body into the image as the record of the row.
+Thus, the image carries the portable body of every row the image spells.
+A Machine with an engine for the row answers the descriptor with that engine.
+Every other Machine enters the record of the portable body.
+
+\begin{spectable}{Intrinsic Support Requirements}{|L{100bp}|L{127.28bp}|C{44bp}|C{44bp}|C{44bp}|C{44bp}|}{\spechd{Intrinsic Family} & \spechd{Description} & \multicolumn{3}{c|}{\cellcolor{specshade}\textbf{Target Support Requirements\arnoteone}} & \spechd{Reference}\tabularnewline\hhline{|~|~|---|~|}
+\cellcolor{specshade} & \cellcolor{specshade} & \spechd{PolyASM Target} & \spechd{32-Bit Target} & \spechd{64-Bit Target} & \cellcolor{specshade}}\label{fig:ar-intrinsic-support}
+
+Operator Intrinsic Functions & Read a descriptor in linear memory. & \multicolumn{3}{c|}{M} &\ref{ch:intrinsic-operation-set}\tabularnewline\cline{1-6}
+
+Elementary Intrinsic Functions & Read and write the floating-point register file. & \multicolumn{3}{c|}{M} &\ref{ch:intrinsic-operation-set}\tabularnewline\cline{1-6}
+
+Byte Run Intrinsic Functions & Move and fill counted runs of bytes. & \multicolumn{3}{c|}{M} &\ref{ch:intrinsic-operation-set}\tabularnewline\cline{1-6}
+
+Vector Intrinsic Functions & Read and write the vector register file. & \multicolumn{3}{c|}{M} &\ref{ch:intrinsic-operation-set}\tabularnewline\cline{1-6}
+
+Packet Intrinsic Functions & Read packet storage through the packet context. & \multicolumn{3}{c|}{M} &\ref{ch:intrinsic-operation-set}\tabularnewline\cline{1-6}
+
+\specnotes{6}{\item O/M definition: O = Optional, M = Required. A spanning cell names the level for every target.}
+\end{spectable}
+
+\subsubsection{Attribute Support Requirements}\label{sec:ar-attribute-support}
+
+Figure~\ref{fig:ar-attribute-support} defines the required and optional attributes of each target.
+The same figure defines the compiler hints of each target.
+If a guest marks a function with the offload attribute, then the image publishes that function as a work.
+The offload attribute extends the export attribute.
+The compiler and the loader add zero other publications and zero other symbols.
+The compiler records every work of an image in the work table of that image.
+A served model publishes a single work, the handler of the web requests of that model.
+The offload attribute marks that handler.
+The same image serves every target with zero change.
+
+A compiler hint marks a function or a closure of a guest.
+A compiler hint names the properties of the marked body, together with the placement of that body.
+A compiler hint selects zero instructions.
+The property marker hint names a property and a placement for the marked body.
+The condition hint asks the compiler for a condition on the marked body and on each body it calls.
+The compiler derives that condition and finishes the build for the code meeting the condition alone.
+The statement condition hint asks the same condition of a single expression.
+The compiler reads every hint at compile time and at load time.
+
+\begin{spectable}{Attribute Support Requirements}{|L{100bp}|L{127.28bp}|C{44bp}|C{44bp}|C{44bp}|C{44bp}|}{\spechd{Attribute} & \spechd{Description} & \multicolumn{3}{c|}{\cellcolor{specshade}\textbf{Target Support Requirements\arnoteone}} & \spechd{Reference}\tabularnewline\hhline{|~|~|---|~|}
+\cellcolor{specshade} & \cellcolor{specshade} & \spechd{PolyASM Target} & \spechd{32-Bit Target} & \spechd{64-Bit Target} & \cellcolor{specshade}}\label{fig:ar-attribute-support}
+
+Export Attribute & Publishes a function of the guest as a work. & \multicolumn{3}{c|}{M} &\ref{ch:exposure-operation-set}\tabularnewline\cline{1-6}
+
+Offload Attribute & Marks a work for the offload. & \multicolumn{3}{c|}{M} &\ref{ch:exposure-operation-set}\tabularnewline\cline{1-6}
+
+Property Marker Hint & Names a property and a placement for a function or a closure. & \multicolumn{3}{c|}{M} &\ref{ch:compiler-hint-operation-set}\tabularnewline\cline{1-6}
+
+Condition Hint & Asks a condition of a function or a closure. & \multicolumn{3}{c|}{M} &\ref{ch:compiler-hint-operation-set}\tabularnewline\cline{1-6}
+
+Statement Condition Hint & Asks a condition of a single expression. & \multicolumn{3}{c|}{M} &\ref{ch:compiler-hint-operation-set}\tabularnewline\cline{1-6}
+
+\specnotes{6}{\item O/M definition: O = Optional, M = Required. A spanning cell names the level for every target.}
+\end{spectable}
+
+\subsection{Register Files}\label{sec:ar-register-files}
+
+A register file holds the registers of a single class for a guest.
+A Machine holds each register file of a guest.
+Each register holds a single value.
+An instruction reads and writes each register at the width the opcode names.
+A row defines every bit of each register the row writes.
+A narrow answer fills the high bits of the register with zeros.
+Each register write replaces every bit of the register at every precision.
+
+The opcode of an instruction names the register file of each operand.
+The opcode registry declares that file for each operand of each row.
+A register number names a register of whichever file the operand names.
+Each register file holds 32 registers, the width of a register set word.
+
+Figure~\ref{fig:ar-register-map} describes the register file map of a Machine.
+The register file map stays the same on every target and on every Machine.
+
+\begin{spectable}{Register File Definition}{|C{38.04bp}|C{29.52bp}|C{48.75bp}|C{63.24bp}|C{52.10bp}|L{171.63bp}|}{\spechd{File} & \spechd{Size in Bytes} & \spechd{PolyASM Target\arnoteone} & \spechd{32-Bit Target\arnoteone} & \spechd{64-Bit Target\arnoteone} & \spechd{Name}}\label{fig:ar-register-map}
+
+0 & 8 & \multicolumn{3}{c|}{M} & Integer Register File: the integers and addresses of a guest.\tabularnewline\cline{1-6}
+
+1 & 8 & \multicolumn{3}{c|}{M} & Floating-Point Register File: the floating-point values of a guest.\tabularnewline\cline{1-6}
+
+2 & 16 & \multicolumn{3}{c|}{M} & Vector Register File: the packed values of a guest.\tabularnewline\cline{1-6}
+
+3 & 8 & \multicolumn{3}{c|}{M} & Frame: the stack slots of a record.\tabularnewline\cline{1-6}
+
+\specnotes{6}{\item O/M definition: O = Optional, M = Required. A spanning cell names the level for every target.}
+\end{spectable}
+
+The Size in Bytes column holds the size of a single register of the file.
+For the frame, the column holds the size of a single stack slot.
+
+This section uses the terms of Figure~\ref{fig:ar-register-terms} to describe each register file.
+Every Machine reads a reserved bit as `0'.
+The compiler writes `0' to every reserved bit.
+
+\begin{spectable}{Register File Terms}{|C{60bp}|D{386.48bp}|}{\spechd{Term} & \spechd{Description}}\label{fig:ar-register-terms}
+
+Read & The image holds the field, and the Machine reads the field.{} \tabularnewline\cline{1-2}
+
+Read Write & The instructions of the guest read and write the field.{} \tabularnewline\cline{1-2}
+
+Reset & The value of the field upon the opening of the environment of a guest.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The text names a field by the name of the field, followed by the name of the register file.
+For example, the text names the extent field of the frame as the Extent of the Frame.
+
+\subsubsection{Integer Register File}\label{sec:ar-integer-file}
+
+This register file holds the integer values, the addresses, and the branch conditions of a guest.
+Every address and every branch condition of a guest names this file.
+
+\begin{specproperty}{Integer Register File}\label{fig:ar-integer-file}
+63:32 & Read Write & 0 & \textbf{High Word:} this field holds bits 63 to 32 of the register value.
+A row of the 32-bit width writes zeros to these bits.
+\tabularnewline\cline{1-4}
+31:00 & Read Write & 0 & \textbf{Low Word:} this field holds bits 31 to 0 of the register value.
+A row of the 32-bit width reads and writes these bits alone.
+\tabularnewline\cline{1-4}
+\end{specproperty}
+
+Each integer row reads the operands at the width the opcode names.
+A row of the 32-bit width reads the low word of each operand.
+Such a row keeps zero carry bits beyond bit 31.
+A row of the 64-bit width reads the complete register.
+Each shift count reads modulo the width of the row.
+A condition reads at the width of the row reading the condition.
+
+Figure~\ref{fig:ar-integer-numbers} defines the role of each register number in the integer register file.
+
+\begin{specvalues}{Integer Register Numbers}[Description][52bp]\label{fig:ar-integer-numbers}
+0 to 14 & \textbf{Argument Registers:} a call places the integer arguments here.
+\tabularnewline\cline{1-2}
+15 & \textbf{Tail Call Register:} a tail call by address jumps through this register.
+\tabularnewline\cline{1-2}
+16 to 29 & \textbf{Saved Registers:} the frame save row preserves these registers.
+\tabularnewline\cline{1-2}
+30 & \textbf{Stack Pointer:} each frame row moves this register by the extent of the row.
+\tabularnewline\cline{1-2}
+31 & \textbf{Saved Register:} the frame save row preserves this register.
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+\subsubsection{Floating-Point Register File}\label{sec:ar-float-file}
+
+This register file holds the floating-point values of a guest.
+Each register holds a single value of single precision or of double precision.
+
+\begin{specproperty}{Floating-Point Register File}\label{fig:ar-float-file}
+63:32 & Read Write & 0 & \textbf{High Word:} this field holds bits 63 to 32 of a value of double precision.
+An answer of single precision writes zeros to these bits.
+\tabularnewline\cline{1-4}
+31:00 & Read Write & 0 & \textbf{Low Word:} this field holds a value of single precision.
+For a value of double precision, the field holds bits 31 to 0.
+\tabularnewline\cline{1-4}
+\end{specproperty}
+
+A call places the floating-point arguments of the called function in registers 0 to 15 of this file.
+A floating-point select leaves zeros in the high word upon choosing a value of single precision.
+The floating-point move carries the bits of the complete register.
+
+\subsubsection{Vector Register File}\label{sec:ar-vector-file}
+
+This register file holds the packed values of a guest.
+Each register holds 16 bytes.
+
+\begin{specproperty}{Vector Register File}\label{fig:ar-vector-file}
+127:64 & Read Write & 0 & \textbf{High Half:} this field holds bytes 15 to 8 of the packed value.
+\tabularnewline\cline{1-4}
+63:00 & Read Write & 0 & \textbf{Low Half:} this field holds bytes 7 to 0 of the packed value.
+\tabularnewline\cline{1-4}
+\end{specproperty}
+
+The opcode of each vector row names the width of a lane and the count of lanes.
+The lanes of each row fill the 16 bytes of the register.
+A call places the vector arguments of the called function in registers 0 to 15 of this file.
+The vector register file of a guest stays the same on every Machine and on every target.
+
+\subsubsection{Frame}\label{sec:ar-frame}
+
+The frame holds the stack slots of a record.
+Each stack slot holds 8 bytes.
+Six frame rows reserve or release the bytes of the frame, and each such row moves the stack pointer.
+Three rows reserve frame bytes: the frame push row, the frame save row, and the row growing the stack.
+Three rows release frame bytes: the frame drop row, the frame restore row, and the row shrinking the stack.
+The frame save row carries the frame word of Figure~\ref{fig:ar-frame}, as does the frame restore row.
+
+\begin{specproperty}{Frame}\label{fig:ar-frame}
+31:16 & Read & 0 & \textbf{Preserved Bank:} bit 0 names integer register 16.
+Each next bit names the next integer register.
+Each bit holding `1' asks the frame save row to store the register in the frame.
+The same bit asks the frame restore row to load the register back.
+Bit 14 names the stack pointer and stays reserved.
+\tabularnewline\cline{1-4}
+15:00 & Read & 0 & \textbf{Extent:} this field holds the count of frame bytes the row reserves or releases.
+\tabularnewline\cline{1-4}
+\end{specproperty}
+
+A body writing a saved register names that register in the Preserved Bank of the frame save row.
+The frame save row stores each named register in the frame, a stack slot apart, in descending order.
+The first slot sits next to the base, the stack pointer before the reservation.
+The frame restore row loads each named register back in the same order.
+
+A release names frame bytes the body reserved.
+A release beyond the frame bytes of the body forms a fault of the body.
+A release of zero bytes stays defined for each body.
+Thus, each body carries the frame drop row.
+A reservation overflowing the count of frame bytes faults the body as well.
+The stack pointer stays outside the Preserved Bank, because a restore of the stack pointer moves the frame base.
+
+\section{PolyASM Program Entities}\label{sec:ar-entities}
+
+This section describes the entities of a PolyASM program.
+The PolyASM program model includes the following entities:
+
+\begin{arbullets}
+\item Images: an image holds the bytecode of a guest for a target.
+\item Sections: a section holds a region of an image with a kind and a length.
+\item Functions: a function record holds the body and the signature of a function.
+\item Records: a record holds a body a caller enters from outside the body.
+\item Domains and capabilities: a domain holds the records of an image, and a capability names a lane.
+\end{arbullets}
+
+Figure~\ref{fig:ar-entities} shows the nesting of these entities within a width-fixed image.
+The loader reaches the image through the header at the top of the drawing.
+The entry of the header names the record where a run begins.
+Every stage names each entity by the ordinal of the entity.
+
+\def\ardrawentities{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0,0) rectangle (468,288.05);
+  \filldraw[specnest, fill=specouter] (143.10,0.62) rectangle (328.35,294.88);
+  \filldraw[specnest, fill=specdomain] (161.56,37.40) rectangle (309.76,271.89);
+  \draw[specnest] (235.70,28.21) -- (235.70,54.87);
+  \filldraw[specnest, fill=specrose] (180.15,46.60) rectangle (291.30,74.18);
+  \filldraw[specnest, fill=specgroup] (180.15,96.25) rectangle (291.30,248.90);
+  \filldraw[specnest, fill=specset] (190.68,103.15) rectangle (280.77,230.51);
+  \filldraw[specnest, fill=white] (198.74,121.25) rectangle (272.71,212.12);
+  \draw[specnest] (235.73,74.18) -- (235.73,121.26);
+  \filldraw[specnest, fill=specset] (216.93,0.62) rectangle (254.52,28.21);
+  \begin{scope}[nodes={anchor=base, inner sep=0pt}]
+    \node[font=\speccalibrifont\fontsize{10.46bp}{12.6bp}\selectfont] at (235.72,17.50) {Header};
+    \node[font=\speccalibrifont\fontsize{10.46bp}{12.6bp}\selectfont] at (235.72,63.53) {Entry};
+    \node[font=\speccalibrifont\fontsize{9.25bp}{11.1bp}\selectfont] at (235.72,169.61) {Instructions};
+    \node[font=\speccalibrifont\fontsize{9.25bp}{11.1bp}\selectfont] at (235.72,223.89) {Function Record 0};
+    \node[font=\speccalibrifont\fontsize{9.23bp}{11.1bp}\selectfont] at (235.72,242.31) {Function Records};
+    \node[font=\speccalibrifont\fontsize{9.23bp}{11.1bp}\selectfont] at (235.72,265.32) {Domain};
+    \node[font=\speccalibrifont\fontsize{12.31bp}{14.8bp}\selectfont] at (235.72,287.42) {Image};
+  \end{scope}
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Width-Fixed Image with a Single Function Record\label{fig:ar-entities}}
+\ardrawentities%
+\end{specdrawing}
+
+\subsection{Images}\label{sec:ar-images}
+
+An image forms a finished container of PolyASM bytecode for a loader to bring to a Machine.
+The header of an image opens the image and names the size of the linear memory of the guest.
+The records of the domain follow the header, and the section table follows the domain.
+Together, the two form the payload of the image.
+The format identifier marks the bytes of an image.
+
+Figure~\ref{fig:ar-header} defines the header of an image.
+The header holds 28 bytes.
+
+\begin{specbytes}{Image Header}\label{fig:ar-header}
+03:00 & \textbf{Format Identifier:} this field holds the four letters of the word Poly in uppercase.
+\tabularnewline\cline{1-2}
+07:04 & \textbf{Payload Length:} this field holds the count of bytes of the payload.
+\tabularnewline\cline{1-2}
+15:08 & \textbf{Memory Bytes:} this field holds the size of the linear memory of a single guest.
+\tabularnewline\cline{1-2}
+19:16 & \textbf{Entry:} this field holds the ordinal of the function record where a run begins.
+The value with all 32 bits set to `1' names zero entries.
+\tabularnewline\cline{1-2}
+23:20 & \textbf{Function Count:} this field holds the count of function records in the domain.
+\tabularnewline\cline{1-2}
+27:24 & \textbf{Source Count:} this field holds the count of source records in the domain.
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+The Memory Bytes field holds a length in bytes.
+Each thread runs a single guest, and each guest maps a linear memory of that length.
+Thus, the image publishes the size of the memory of a guest.
+The Machine picks the place of that memory.
+The linker decides the size of the linear memory, and the size stays fixed.
+Thus, the Memory Bytes field forms the single upper bound for every access of the guest.
+The Machine mapping the memory holds the size within $2^{48}$ bytes.
+
+For a loader, an image takes the first or the second of these forms:
+
+\begin{arletters}
+\item A width-fixed image.
+\item A width-unfixed image.
+\end{arletters}
+
+A width-fixed image holds a domain plus a section table, both from a single compilation.
+A width-unfixed image holds a domain of zero records plus a section table of port sections alone.
+Every port section of a width-unfixed image holds a width-fixed image.
+
+Figure~\ref{fig:ar-image-forms} summarizes each image form with the bond of that form to the ports.
+
+\begin{spectable}{Image Forms and Relationship to Ports}{|C{70bp}|D{311.68bp}|C{54bp}|}{\spechd{Image Form} & \spechd{Image bond to ports} & \spechd{Reference}}\label{fig:ar-image-forms}
+
+Width-Fixed & The image holds a single compilation. A port of the image answers the image itself. &\ref{sec:ar-fixed}\tabularnewline\cline{1-3}
+
+Width-Unfixed\arnoteone{} & The image holds a port section for each width. A port answers the image of a single width. &\ref{sec:ar-unfixed}\tabularnewline\cline{1-3}
+
+Port & The port holds a width-fixed image of a single width within a width-unfixed image. &\ref{sec:ar-unfixed}\tabularnewline\cline{1-3}
+
+\specnotes{3}{\item The width-unfixed image holds zero function records and zero source records.}
+\end{spectable}
+
+\subsection{Sections}\label{sec:ar-sections}
+
+A section forms a region of an image with a section kind and a length.
+The section table of an image lists each section of that image.
+The section table opens with the count of sections as a 32-bit value.
+Each section then holds a 16-bit kind, a 32-bit length, and the contents of that length.
+The header of each section thus holds 6 bytes.
+
+A section kind serves as a 16-bit value naming the contents of a section.
+The section kinds start at the value 2, and the kinds 0 and 1 stay reserved.
+A reader meeting a reserved section kind reports the section as an error.
+Figure~\ref{fig:ar-section-kinds} defines the section kinds.
+
+\begin{specvalues}{Section Kinds}[Description][52bp]\label{fig:ar-section-kinds}
+0 to 1 & Reserved
+\tabularnewline\cline{1-2}
+2 & \textbf{Native Intel 64 Code:} machine code for the Intel 64 architecture.
+\tabularnewline\cline{1-2}
+3 & \textbf{Native Arm Code:} machine code for the 64-bit Arm architecture.
+\tabularnewline\cline{1-2}
+4 & \textbf{Native Open Reduced Instruction Set Code:} machine code for that 64-bit architecture.
+\tabularnewline\cline{1-2}
+5 & \textbf{Work Life Cycle:} the work table of the image.
+\tabularnewline\cline{1-2}
+6 & \textbf{Polytime Executable:} the executable form Polytime writes for a Machine.
+\tabularnewline\cline{1-2}
+7 & \textbf{Port:} a width-fixed image after a byte holding the width.
+\tabularnewline\cline{1-2}
+8 & \textbf{C Code:} code in the C language for the image.
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+Every reader of an image reads the section table in these steps:
+
+\begin{steps}
+\item The reader takes the count of sections.
+\item The reader takes the kind and the length of each section.
+\item The reader reports a reserved section kind as an error.
+\item The reader advances by the length of each section to the next section.
+\item The reader reports bytes after the last section as an error.
+\end{steps}
+
+\subsection{Functions}\label{sec:ar-functions}
+
+A function record holds a single function of the guest.
+The domain of an image holds the function records by function ordinal.
+Each function record carries the following parts:
+
+\begin{arbullets}
+\item The name the function links under, together with the linkage of the name.
+\item The calling convention, the parameters, and the returns of the function.
+\item The alignment of the placement of the record.
+\item The addresses the linker binds within the encoded body.
+\item The framed stream of instructions the function runs.
+\item The offload request of the record, as the producer writes the request.
+\end{arbullets}
+
+An import record names a service operation the guest calls through the service instruction set.
+Each import record carries a name, a calling convention, the parameters, and the returns.
+An import record also carries a service identifier naming a registered service operation.
+
+A function ordinal serves as a 32-bit value naming a function record of an image.
+The ordinals start at 0 and end before the Function Count of the header.
+The value with all 32 bits set to `1' names zero functions.
+A linker reads that value as the ordinal a role keeps clear of.
+An image holds up to 65,535 function records.
+
+The offload request of a record holds the requested architecture and the requested attributes.
+The request takes two bytes.
+The request orders the search of the Placement of Polytime across the Machines.
+The attributes a Plugin of Polytime establishes then decide the Machine.
+The request forms the single dependence on hardware an image expresses.
+A single image thus serves every target.
+
+\subsection{Records}\label{sec:ar-records}
+
+A record holds a body of PolyASM IR a caller enters from outside the body.
+A record serves as the smallest unit of entry and as the unit of placement.
+Every function record of an image holds a record.
+The Placement of Polytime picks a Machine for each record, and the program follows the records.
+
+A work groups five records of an image under a single work identity.
+The work table of the image holds each work in ascending order of identity.
+Each work also carries the manifest bytes of the work.
+Figure~\ref{fig:ar-roles} defines the roles of the five records of a work.
+
+\begin{specvalues}{Work Life Cycle Roles}[Description][52bp]\label{fig:ar-roles}
+0 & \textbf{Reserve:} this record reserves the memory of the work for a size.
+\tabularnewline\cline{1-2}
+1 & \textbf{Start:} this record begins the work and answers a poll outcome.
+\tabularnewline\cline{1-2}
+2 & \textbf{Poll:} this record advances the work and answers a poll outcome.
+\tabularnewline\cline{1-2}
+3 & \textbf{Drop:} this record tears the work down.
+\tabularnewline\cline{1-2}
+4 & \textbf{Free:} this record releases the memory of the work.
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+The Reserve role answers the address of the memory of the work.
+Each other role takes that address.
+A work runs through the roles in ascending role values.
+The memory of a work comes from the heap of the guest.
+Thus, the work table also names the records reserving and freeing heap memory.
+The record reserving heap memory answers an address for a size and an alignment.
+The record freeing heap memory takes an address, a size, and an alignment.
+
+Each value a life cycle record takes holds an address, a size, or an alignment.
+Each such value takes the width of the image.
+A poll outcome holds a single byte.
+The loader thus reads the signature of each life cycle record from the width of the image.
+Every compiler lane holds each life cycle record to that signature.
+
+The manifest of a work holds text ending in a single zero byte.
+The manifest carries zero other zero bytes.
+A caller reads the manifest as the text before the first zero byte.
+
+Figure~\ref{fig:ar-record-kinds} summarizes each record kind with the bond of that kind to the caller.
+
+\begin{spectable}{Record Kinds and Relationship to Callers}{|C{70bp}|D{311.68bp}|C{54bp}|}{\spechd{Record Kind} & \spechd{Record bond to callers} & \spechd{Reference}}\label{fig:ar-record-kinds}
+
+Entry & The header names the record, and a run begins at the record. &\ref{sec:ar-images}\tabularnewline\cline{1-3}
+
+Life Cycle & The work table names the record under a work and a role. &\ref{sec:ar-records}\tabularnewline\cline{1-3}
+
+Called & Another record of the image enters the record through a call. &\ref{sec:ar-functions}\tabularnewline\cline{1-3}
+
+Portable Body\arnoteone{} & A Machine with zero engines for an operator row enters the record. &\ref{sec:ar-intrinsic-support}\tabularnewline\cline{1-3}
+
+\specnotes{3}{\item The compiler writes the portable body of every operator row the image spells.}
+\end{spectable}
+
+\subsection{Domains and Capabilities}\label{sec:ar-domains}
+
+This section describes the domain of an image and the capabilities of a body.
+The domain carries the records of the image.
+The capabilities name the lanes a body lowers onto.
+
+\subsubsection{Domain Overview}\label{sec:ar-domain-overview}
+
+The domain of an image holds the records the payload carries before the section table.
+The domain forms the smallest unit a reader of an image reads as a whole.
+A writer of an image and a reader of an image advance through the domain by the same sizes.
+
+A domain holds:
+
+\begin{arbullets}
+\item Zero or more function records.
+\item Zero or more source records.
+\end{arbullets}
+
+The header of a function record holds 36 bytes.
+The header of a source record holds 8 bytes: the length of the path and the length of the contents.
+The path and the contents of the source follow that header.
+The domain of a width-unfixed image holds zero function records and zero source records.
+
+A field of fixed width holds a reserved value where the image names zero items for the field.
+The decoder turns each reserved value into an answer of zero items.
+Every stage after the decoder thus reads ordinals with zero reserved values.
+
+\subsubsection{Capabilities}\label{sec:ar-capabilities}
+
+A capability names a lane the compiler lowers a body onto.
+A scope report of an image names a body together with the capabilities of that body.
+Each scope report holds 16 bytes.
+The compiler reads the same capability bits in the property rules and in the closure over calls.
+Thus, a capability a source requires matches the capability a body holds by number.
+
+Figure~\ref{fig:ar-capabilities} defines the capability bits.
+
+\begin{specbits}{Capability Bits}\label{fig:ar-capabilities}
+31:16 & Reserved
+\tabularnewline\cline{1-2}
+15 & \textbf{Compiler Bridge Lane:} if this bit holds `1', then the record crosses the bridge.
+\tabularnewline\cline{1-2}
+14 & \textbf{Packet Processor Lane:} if this bit holds `1', then the record lowers onto that processor.
+\tabularnewline\cline{1-2}
+13 & \textbf{Graphics Assembly Lane:} if this bit holds `1', then the record lowers to that assembly.
+\tabularnewline\cline{1-2}
+12 & \textbf{Data Path Lane:} if this bit holds `1', then the record lowers onto that accelerator.
+\tabularnewline\cline{1-2}
+11 & \textbf{Graphics Compute Lane:} if this bit holds `1', then the record lowers through that platform.
+\tabularnewline\cline{1-2}
+10 & \textbf{Native Lane:} if this bit holds `1', then the record runs on the native lowering.
+\tabularnewline\cline{1-2}
+09 & \textbf{Accelerator Lane:} if this bit holds `1', then a portable accelerator lane reaches the record.
+\tabularnewline\cline{1-2}
+08 & \textbf{Static Clock:} if this bit holds `1', then the timing of the record holds fixed.
+\tabularnewline\cline{1-2}
+07 & \textbf{Kernel Safe:} if this bit holds `1', then the record fits Linux kernel space.
+\tabularnewline\cline{1-2}
+06 & \textbf{Static Memory Bound:} if this bit holds `1', then the record stays within a fixed bound.
+\tabularnewline\cline{1-2}
+05 & \textbf{Static Memory:} if this bit holds `1', then the record addresses fixed memory alone.
+\tabularnewline\cline{1-2}
+04 & \textbf{Verilog Lane:} if this bit holds `1', then the record lowers to Verilog.
+\tabularnewline\cline{1-2}
+03 & \textbf{Express Data Path Lane:} if this bit holds `1', then the record runs on that path.
+\tabularnewline\cline{1-2}
+02 & \textbf{eBPF Lane:} if this bit holds `1', then the eBPF instruction set spells the record.
+\tabularnewline\cline{1-2}
+01 & \textbf{Rust Lane:} if this bit holds `1', then the record stays a Rust body.
+\tabularnewline\cline{1-2}
+00 & \textbf{WebAssembly Lane:} if this bit holds `1', then the record lowers to WebAssembly.
+\tabularnewline\cline{1-2}
+\end{specbits}
+
+The lane of bit 15 crosses into the compiler of the Low Level Virtual Machine project.
+The lane of bit 14 lowers onto a programmable processor of packets.
+The lane of bit 13 lowers to the virtual assembly of a graphics processor.
+The lane of bit 12 lowers onto an accelerator on the data path of a network.
+The lane of bit 11 lowers through the compute platform of a graphics processor.
+
+The hardware lanes cover the eBPF lane, the lane of the express data path, and the Verilog lane.
+The hardware lanes also take in the kernel safe bit and the accelerator lane.
+The device lanes of bits 11 to 14 join the hardware lanes as well.
+A backward branch takes every hardware lane away from a body.
+A clock with zero fixed bound takes the same lanes away.
+The accelerator lane and the device lanes address memory through pointers.
+
+The compiler derives the capabilities of each body from the code of the body.
+The compiler then joins the capabilities of the bodies a body calls.
+A body holds a lane where each called body holds that lane as well.
+The condition hint of Section~\ref{sec:ar-attribute-support} asks for a lane by the bit of the lane.
+The Placement of Polytime reads the same bits to pick a Machine for each record.
+
+\section{Memory Models}\label{sec:ar-memory}
+
+The PolyASM interface rests on two address spaces: linear memory and packet storage.
+A guest reads and writes linear memory through the memory instructions of the base instruction set.
+A guest reads packet storage through the packet instructions alone.
+The linear memory model follows in Section~\ref{sec:ar-linear-memory}.
+Section~\ref{sec:ar-packet-memory} defines the packet memory model.
+The attributes of each memory instruction follow in Section~\ref{sec:ar-memory-attributes}.
+
+Each guest holds a linear memory of the size the image header declares.
+The Machine holds every access within that size.
+Packet storage belongs to the packet context of a kernel, and the guest reads the storage through the context.
+Both address spaces keep the least significant byte first in the bytecode.
+Each 16-bit packet load reads the bytes in network order, as does each 32-bit packet load.
+
+\subsection{Linear Memory Model}\label{sec:ar-linear-memory}
+
+To set up the linear memory of a guest, the loader follows these steps:
+
+\begin{steps}
+\item The loader reads the Memory Bytes field of the image header.
+\item The loader maps a linear memory of that length for the guest, with a memory for each guest.
+\item The loader places the heap at the heap base the linker publishes, up to the heap end.
+\item The Machine places the stack window and sets the stack pointer to the base of that window.
+\item The Machine opens the environment of the guest with every register at the reset value.
+\end{steps}
+
+At the end of this process, the linear memory of the guest stands ready for the entry record.
+
+Each memory instruction builds the address of each access by the address family of the instruction.
+The Machine holds every access within the Memory Bytes of the image.
+An offset access carries zero guards.
+In the zero family, each access faults on a base register holding zero.
+The guarded family holds the address to a bound the instruction names.
+Thus, a Machine emits each guarded access with zero separate range guards.
+
+The heap base plus the heap end bound the single extent the allocator of the guest receives.
+The linker defines both symbols.
+A definition of either symbol in an input object stops the link.
+The grain of the heap follows the widest access of the guest.
+
+Each access reads or writes the bytes of the access in the byte order the opcode names.
+A narrow integer load fills the register with the sign the load read, or with zeros.
+The opcode of each load names the fill the load takes.
+A floating-point load keeps the width of the value.
+
+\subsection{Packet Memory Model}\label{sec:ar-packet-memory}
+
+Packet storage forms an address space beside the linear memory of a guest.
+Each packet load holds a fixed origin, a fixed byte order, and a fixed width.
+The packet context names the packet, distinct from every offset into linear memory.
+The origins and the fragments of a packet belong to that context.
+
+The absolute packet load carries a signed displacement of 32 bits.
+The register-based packet load reads a signed displacement of 64 bits from the offset register.
+The address arithmetic of a packet load stops before wrapping.
+Each of these conditions ends the running guest program with the result zero:
+
+\begin{arbullets}
+\item An underflow of the address arithmetic.
+\item An overflow of the address arithmetic.
+\item A load from an origin outside the context.
+\item A range outside packet storage.
+\end{arbullets}
+
+Such a condition ends the guest program, and the guest caller receives zero returns.
+
+A successful packet load fills the complete integer register with zeros beyond the bytes of the answer.
+Each packet load of two or four bytes reads the bytes in network order.
+The displacement and the tag of each packet instruction keep the least significant byte first.
+
+The data window of a packet spans from the data start to the data end.
+That window covers the contiguous readable bytes of the packet.
+Each window end holds the origin of a pointer and the complete address width.
+The fragments of a packet stay outside the window.
+
+\subsection{Memory Attributes}\label{sec:ar-memory-attributes}
+
+Each memory instruction carries five attributes.
+The attributes cover the address width, the access width, the byte order, the direction, and the address family.
+The opcode registry declares each attribute on the opcode of the instruction.
+A row leaving memory alone declares zero memory attributes.
+
+\subsubsection{Address Width}\label{sec:ar-address-width}
+
+The address width belongs to the opcode of each memory instruction.
+The 32-bit offset family and the 32-bit guarded families build an address of 32 bits.
+The 64-bit offset family and the 64-bit guarded family build an address of 64 bits.
+Both widths read the same operands to build the address.
+
+\subsubsection{Access Width}\label{sec:ar-access-width}
+
+The access width names the count of bytes each access moves.
+Each access moves a power of two bytes, from 1 byte to 64 bytes.
+Each 8-byte access moves a complete scalar register.
+The vector register carries each 16-byte access.
+A scalar register carries the accesses of 1, 2, 4, and 8 bytes.
+
+\subsubsection{Byte Order}\label{sec:ar-byte-order}
+
+The byte order names how the bytes of each access sit in memory.
+The bytecode stores each value of two or more bytes with the least significant byte first.
+An atomic row names the byte order of the access in the spelling of the row.
+
+\subsubsection{Direction}\label{sec:ar-direction}
+
+The direction names what each access does with the bytes.
+A read access leaves the bytes in place.
+Each write access writes the bytes and reads the bytes zero times.
+A read and write access reads, computes, and writes the same bytes as a single atomic step.
+
+\subsubsection{Address Family}\label{sec:ar-address-family}
+
+The address family names the way a memory instruction builds the address of each access.
+Figure~\ref{fig:ar-address-families} defines the address families.
+
+\begin{spectable}{Address Families}{|L{70bp}|D{311.68bp}|C{54bp}|}{\spechd{Family} & \spechd{Address and guard} & \spechd{Reference}}\label{fig:ar-address-families}
+
+Offset & A base register plus a signed displacement, with zero guards. &\ref{ch:base-instruction-set}\tabularnewline\cline{1-3}
+
+Zero & A base register plus a signed displacement, with a fault on a base of zero. &\ref{ch:base-instruction-set}\tabularnewline\cline{1-3}
+
+Guarded & A base register and a displacement, held to a bound the instruction names. &\ref{ch:base-instruction-set}\tabularnewline\cline{1-3}
+
+Indexed & A base register, an index register shifted by the scale of the row, and a displacement. &\ref{ch:base-instruction-set}\tabularnewline\cline{1-3}
+
+\end{spectable}
+
+The scale of an indexed row holds a shift count.
+A Machine writes the shift where the encoding of the Machine takes a shift.
+A Machine with a narrower set of shifts stops on such a row.
+
+Each guarded access packs three registers into a single operand word, as Figure~\ref{fig:ar-guarded-word} defines.
+The decoder unpacks the three registers into the register slots of the instruction.
+Thus, every register an instruction reads stands in a slot.
+Register allocation, step replacement, and the renumbering of registers walk the slots alone.
+
+\begin{specbits}{Guarded Address Word}\label{fig:ar-guarded-word}
+31 & Reserved
+\tabularnewline\cline{1-2}
+30:26 & \textbf{Base Register:} this field names the register holding the memory base.
+\tabularnewline\cline{1-2}
+25:21 & \textbf{Bound Register:} this field names the register holding the bound or the place of the bound.
+\tabularnewline\cline{1-2}
+20:16 & \textbf{Address Register:} this field names the register holding the guest address of the access.
+\tabularnewline\cline{1-2}
+15:00 & \textbf{Immediate:} this field holds the value the opcode of the row names for these bits.
+\tabularnewline\cline{1-2}
+\end{specbits}
+
+The opcode of a guarded row names the meaning of the Bound Register.
+In the guarded families of the first kind, the register holds the limit in bytes.
+In the guarded families of the second kind, the register holds the address of the limit.
+The instruction loads the limit from that address.
+A reader recovering registers reads both kinds alike.
+A reader emitting the guard reads the opcode to learn the kind.
+
+\section{Instruction Processing}\label{sec:ar-processing}
+
+This section describes how a Machine processes the instructions of a record.
+It also describes how a caller starts and polls the works of an image.
+
+A caller enters a record of an image after the loader completes the steps of Section~\ref{sec:ar-loading}.
+The caller starts a work after the Reserve role of the work answers the memory of the work.
+
+\subsection{Instruction Ordering Requirements}\label{sec:ar-ordering}
+
+A Machine processes the instructions of a record in program order.
+Each instruction observes the effects of every instruction before it in the record.
+A Machine reorders the instructions of a record where the reordered record answers the same values.
+
+A packet load keeps the place of the load in program order.
+The rule holds even where zero instructions read the answer of the load.
+The load ends the guest program on a range outside packet storage.
+Thus, the purity of a packet load toward linear memory leaves the load in place.
+
+A fused instruction completes both parts in order, as Section~\ref{sec:ar-fused} describes.
+An atomic instruction follows the rules of Section~\ref{sec:ar-atomic}.
+
+A condition forms an operand of the row reading the condition.
+Thus, a row reads the condition at the width of the row.
+A row naming zero widths reads the complete register as the condition.
+
+\subsection{Fused Instructions}\label{sec:ar-fused}
+
+A fused instruction does the work of two instructions in a single row.
+The opcode registry names, for each fused row, the two rows the fused row stands for.
+Figure~\ref{fig:ar-fused} defines the fused instructions.
+
+\begin{spectable}{Fused Instructions}{|L{110bp}|L{88bp}|L{88bp}|D{125.68bp}|}{\spechd{Fused Row} & \spechd{First Row} & \spechd{Second Row} & \spechd{Description}}\label{fig:ar-fused}
+
+Multiply and Add, 32-Bit & Multiply, 32-Bit & Add, 32-Bit & Adds a product to the third register.\tabularnewline\cline{1-4}
+
+Multiply and Add, 64-Bit & Multiply, 64-Bit & Add, 64-Bit & Adds a product to the third register.\tabularnewline\cline{1-4}
+
+Step and Branch, 32-Bit & Add Constant, 32-Bit & Branch If Different, 32-Bit & Steps a register and branches.\tabularnewline\cline{1-4}
+
+Step and Branch, 64-Bit & Add Constant, 64-Bit & Branch If Different, 64-Bit & Steps a register and branches.\tabularnewline\cline{1-4}
+
+Condition and Branch & Condition & Branch If & Branches on a condition.\tabularnewline\cline{1-4}
+
+\end{spectable}
+
+In a fused instruction, these requirements hold:
+
+\begin{arbullets}
+\item The Machine completes the two parts in sequence as a single unit.
+\item The first part writes the register the second part reads.
+\item A Machine owning a fused instruction writes the single instruction.
+\item A Machine with zero fused instructions writes both rows, the first part first.
+\end{arbullets}
+
+The step and branch row reads the step as a signed value of 32 bits.
+The row adds the step to the register and writes the sum back into that register.
+The row then branches where the sum differs from the constant the row holds for the branch.
+A subtracting row crosses into the step and branch row as an inverted step, because the fused row adds alone.
+A constant beyond the signed range of 32 bits names a step beyond the reach of the fused row.
+
+The condition and branch rows fold a condition into the branch following the condition.
+The fused row reads the operands of the condition at the place of the branch.
+The fold applies where the branch forms the sole reader of the condition.
+
+\subsection{Atomic Instructions}\label{sec:ar-atomic}
+
+An atomic instruction reads and writes a cell of linear memory as a single atomic step.
+The atomic instructions occupy a contiguous run of rows in the opcode registry, from the load to the fence.
+Figure~\ref{fig:ar-atomic} defines the atomic operations.
+
+\begin{spectable}{Atomic Operations}{|L{110bp}|C{60bp}|D{256.48bp}|}{\spechd{Operation} & \spechd{Direction} & \spechd{Description}}\label{fig:ar-atomic}
+
+Load & Read & Reads the cell as a single step.\tabularnewline\cline{1-3}
+
+Store & Write & Writes the cell as a single step and names zero destination registers.\tabularnewline\cline{1-3}
+
+Add & Read and Write & Answers the prior cell value after adding the register value to the cell.\tabularnewline\cline{1-3}
+
+Subtract & Read and Write & Answers the prior cell value after taking the register value from the cell.\tabularnewline\cline{1-3}
+
+And & Read and Write & Keeps the bits common to the cell and the register.\tabularnewline\cline{1-3}
+
+And Then Invert & Read and Write & Inverts the bits common to the cell and the register.\tabularnewline\cline{1-3}
+
+Or & Read and Write & Sets the bits present in the cell or in the register.\tabularnewline\cline{1-3}
+
+Exclusive Or & Read and Write & Sets the bits where the cell differs from the register.\tabularnewline\cline{1-3}
+
+Exchange & Read and Write & Answers the prior cell value after writing the register value to the cell.\tabularnewline\cline{1-3}
+
+Swap If Equal & Read and Write & Writes the register value to the cell where the cell holds the reference value.\tabularnewline\cline{1-3}
+
+Larger as Signed & Read and Write & Keeps the larger signed value of the cell and the register.\tabularnewline\cline{1-3}
+
+Smaller as Signed & Read and Write & Keeps the smaller signed value of the cell and the register.\tabularnewline\cline{1-3}
+
+Larger as Natural & Read and Write & Keeps the larger natural value of the cell and the register.\tabularnewline\cline{1-3}
+
+Smaller as Natural & Read and Write & Keeps the smaller natural value of the cell and the register.\tabularnewline\cline{1-3}
+
+Fence & Read and Write & Orders the atomic accesses before the fence ahead of the atomic accesses after it.\tabularnewline\cline{1-3}
+
+\end{spectable}
+
+Each atomic operation besides the fence takes seven spellings:
+
+\begin{arbullets}
+\item A cell of 8 bits.
+\item A cell of 16 bits, in either byte order.
+\item A cell of 32 bits, in either byte order.
+\item A cell of 64 bits, in either byte order.
+\end{arbullets}
+
+The opcode of an atomic row follows from the operation and the spelling of the row.
+The operations stand seven rows apart in the registry.
+
+An atomic address holds the complete integer register plus a signed displacement of 32 bits.
+A narrow guest pointer arrives in the register with zeros in the high word.
+A record holding an atomic instruction needs a Machine with an atomic instruction family.
+The Placement of Polytime puts such a record on a Machine with that family alone.
+
+\subsection{Work Arbitration}\label{sec:ar-arbitration}
+
+After a caller starts a work, the runtime polls the work until the work completes.
+A work stands in polling during each run of the Poll role of the work.
+A work completes upon a poll of the work answering the Ready outcome.
+Upon completion, the answer of the work stands in the memory of the work.
+
+Figure~\ref{fig:ar-poll-outcomes} defines the poll outcomes.
+
+\begin{specvalues}{Poll Outcomes}[Description][52bp]\label{fig:ar-poll-outcomes}
+0 & \textbf{Waiting:} the work waits for an event and asks for another poll.
+\tabularnewline\cline{1-2}
+1 & \textbf{Ready:} the work completed, and the answer stands in the memory of the work.
+\tabularnewline\cline{1-2}
+2 & \textbf{Stopped:} the work stopped at a fault, and the runtime ends the work.
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+Arbitration forms the method picking the work the runtime polls next.
+The runtime keeps the woken works in a queue in first-in, first-out order.
+The runtime polls the work at the head of the queue.
+A work joins the tail of the queue at the start and at each wake of the work.
+A poll of a completed work answers the Ready outcome and runs zero instructions.
+
+A guest wakes a work through the wake row of the service instruction set.
+The wake row names a work by the identity of the work.
+Another row wakes the running work.
+The guest reads the identity of the running work through the work read row.
+
+Figure~\ref{fig:ar-arbitration} shows the arbitration across four works.
+All works carry equal priority.
+
+\def\ardrawarbitration{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0,0) rectangle (468,118.25);
+  \foreach \y in {2.04, 33.72, 65.40, 97.07} {%
+    \filldraw[fill=specslot, draw=black, line width=0.57bp] (137.85,\y) rectangle (222.96,\y+21.12);
+    \foreach \x in {192.01, 195.88, 199.75, 203.62, 207.48, 211.35, 215.22, 219.09}
+      \draw[line width=0.57bp] (\x,\y) -- (\x,\y+21.12);
+  }
+  \begin{scope}[nodes={anchor=base west, inner sep=0pt, font=\specnarrowfont\fontsize{14.13bp}{17bp}\selectfont}]
+    \node at (104.29,16.83) {W0};
+    \node at (104.29,48.50) {W1};
+    \node at (104.29,80.18) {W2};
+    \node at (104.29,111.85) {W3};
+  \end{scope}
+  \node[specnode] (fifo) at (334.66,61.00) {FIFO};
+  \draw[specarb] (222.96,13.60) -- (312.00,45.80);
+  \draw[specarb] (222.96,44.28) -- (307.80,55.40);
+  \draw[specarb] (222.96,75.96) -- (307.80,66.00);
+  \draw[specarb] (222.96,107.63) -- (311.60,75.00);
+  \draw[line width=1.7bp, line cap=round, -{Triangle[length=15.1bp, width=10bp]}]
+    (277.20,12.80).. controls (262.50,14.00) and (252.00,72.00).. (281.40,107.60);
+\end{tikzpicture}%
+}
+\begin{specdrawing}{First-In, First-Out Work Arbitration\label{fig:ar-arbitration}}
+\ardrawarbitration%
+\end{specdrawing}
+
+\subsection{Live Works}\label{sec:ar-live}
+
+A work stays live under these conditions:
+
+\begin{arbullets}
+\item The caller started the work through the Start role.
+\item The last poll of the work answered the Waiting outcome.
+\item The caller holds the memory of the work.
+\end{arbullets}
+
+A started work ends the live span upon these actions of the caller:
+
+\begin{arbullets}
+\item The caller receives the Ready outcome for the work.
+\item The caller receives the Stopped outcome for the work.
+\item The caller drops a waiting work through the Drop role of the work.
+\item The caller ends the image holding the work, as Section~\ref{sec:ar-image-end} describes.
+\end{arbullets}
+
+At each of these events, the runtime ends the processing of that work.
+A drop of a waiting work runs the Drop role of the work.
+A live work keeps the memory of the work in the heap of the guest.
+The caller frees that memory through the Free role after the live span ends.
+A caller holding two or more works polls each live work by the arbitration of Section~\ref{sec:ar-arbitration}.
+The count of live works stays within the memory of the guest.
+Each work outside the live span runs zero instructions.
+The work table keeps the identity of every work for the next start of the work.
+
+\section{Image Loading}\label{sec:ar-loading}
+
+This section describes the procedure for loading an image.
+The loader brings each image to a Machine in the steps of Section~\ref{sec:ar-fixed-loading}.
+A width-unfixed image takes the steps of Section~\ref{sec:ar-unfixed-loading} first.
+
+\subsection{Width-Fixed Image Loading}\label{sec:ar-fixed-loading}
+
+The loader takes these steps to bring a width-fixed image to a Machine:
+
+\begin{steps}
+\item The loader reads the bytes of the image from storage.
+\item The port of the image to the width of the Machine answers the image in full.
+\item The loader reads the image header:
+
+\begin{steps}
+\item If the first four bytes differ from the format identifier, then the loader reports an error.
+\item Next, the loader takes the Payload Length, the Memory Bytes, and the Entry.
+\item Last, the loader takes the two record counts of the domain.
+\end{steps}
+\item The loader reads the function records of the domain, then the source records.
+\item The loader reads the section table and each section by kind:
+
+\begin{steps}
+\item A work life cycle section names the works plus the heap records of the image.
+\item A native code section carries machine code for the architecture the kind names.
+\item A reserved section kind stops the load with an error.
+\end{steps}
+\item The loader sets up the linear memory of the guest, as Section~\ref{sec:ar-linear-memory} describes.
+\item The Placement of Polytime picks the Machine of each record.
+\item The Backend of Polytime opens the records of the reach on each Machine.
+\item For a Machine lowering complete records, the warm-up steps through every work once:
+
+\begin{steps}
+\item Each Machine reads the calls each record takes.
+\item A device program compiles and loads within the warm-up and stays resident on the device.
+\end{steps}
+\item The caller reserves the memory of each work through the Reserve role.
+\item The caller starts each work through the Start role.
+\end{steps}
+
+After these steps, the image stands ready to run every work the caller starts.
+The caller then polls each started work, as Section~\ref{sec:ar-arbitration} describes.
+
+\subsection{Width-Unfixed Image Loading}\label{sec:ar-unfixed-loading}
+
+The loader selects the port of the width of the Machine before every other stage.
+First, the loader reads the width of the Machine instance.
+Next, the loader ports the image to that width.
+The loader then loads the port as a width-fixed image.
+Figure~\ref{fig:ar-loading-flow} shows the loading of a width-unfixed image as a ladder drawing.
+
+\def\ardrawflow{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0,0) rectangle (468,278.81);
+  \draw[speclife] (129.13,0.76) -- (129.13,277.67);
+  \draw[speclife] (315.80,0.76) -- (315.80,277.67);
+  \filldraw[fill=specfamilygray, draw=specbrace, line width=1bp] (129.13,103.66) rectangle (315.79,126.49);
+  \node[anchor=base, inner sep=0pt, font=\speccalibrifont\fontsize{8.98bp}{10.8bp}\selectfont] at (222.47,118.10) {PORT LOADED};
+  \draw[specmsg] (129.13,20.74) -- (315.80,26.45);
+  \draw[specmsg] (315.80,39.92) -- (129.59,45.00);
+  \draw[specmsg] (129.13,68.47) -- (315.80,74.18);
+  \draw[specmsg] (315.58,89.18) -- (129.38,94.25);
+  \draw[specmsg] (129.13,149.62) -- (315.80,155.32);
+  \draw[specmsg] (315.58,169.52) -- (129.38,174.60);
+  \draw[specmsg] (129.13,217.42) -- (315.80,223.13);
+  \draw[specmsg] (315.58,238.03) -- (129.38,243.11);
+  \begin{scope}[nodes={speclabel, anchor=base}]
+    \node at (222.47,16.98) {Instance Width Query};
+    \node at (222.47,35.85) {Width of the Machine};
+    \node at (222.47,64.72) {Port of That Width};
+    \node at (222.47,85.10) {Header and Domain Read};
+    \node at (222.47,145.86) {Reserve and Start Roles};
+    \node at (222.47,165.44) {Poll Outcome};
+    \node at (222.47,213.66) {Poll Role};
+    \node at (222.47,233.96) {Poll Outcome};
+  \end{scope}
+  \foreach \y in {186.80, 192.50, 198.30} \fill (223.70,\y) circle[radius=1.2bp];
+  \begin{scope}[nodes={anchor=base west, inner sep=0pt, font=\speccalibrifont\fontsize{9.73bp}{11.7bp}\selectfont}]
+    \node at (50.42,90.96) {Port of the};
+    \node at (45.89,102.97) {width selected};
+    \node[font=\speccalibrifont\bfseries\fontsize{9.73bp}{11.7bp}\selectfont] at (88.18,270.61) {LOADER};
+    \node[font=\speccalibrifont\bfseries\fontsize{9.73bp}{11.7bp}\selectfont] at (323.04,270.61) {MACHINE};
+    \node[font=\speccalibrifont\fontsize{8.98bp}{10.8bp}\selectfont] at (356.04,202.64) {While Waiting};
+  \end{scope}
+  \draw[draw=specbrace, line width=0.75bp] (319.49,146.40).. controls (342,146.40) and (348.01,150).. (348.01,165)
+    -- (348.01,236).. controls (348.01,250) and (342,254.36).. (319.49,254.36);
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Image Loading Flow\label{fig:ar-loading-flow}}
+\ardrawflow%
+\end{specdrawing}
+
+The loader takes these steps to bring a width-unfixed image to a Machine:
+
+\begin{steps}
+\item The loader reads the image header.
+\item A header naming zero records in the domain marks the image as width-unfixed.
+\item The loader reads the width of the Machine instance.
+\item The loader looks up the port section of that width:
+
+\begin{steps}
+\item If the image holds a port of that width, then the loader takes the image of that port.
+\item If the image holds zero ports of that width, then the loader reports an error.
+\end{steps}
+\item The loader keeps the port in the storage of the node under the width and the name of the image.
+\item The loader loads the port through steps 3 to 11 of Section~\ref{sec:ar-fixed-loading}.
+\end{steps}
+
+Each stage keying the products of the stage on an image keys a port the same way.
+Thus, the next load of the same port reuses the products of the first load.
+The port takes the place of the image for every stage after the port.
+Each such stage reads the width-fixed rules of the port.
+A loader holding a width-fixed image reaches step 3 of Section~\ref{sec:ar-fixed-loading} directly.
+
+\section{Return Processing}\label{sec:ar-return}
+
+This section describes the processing at the return of a record and at the exit of a guest.
+PolyASM holds two return processing mechanisms.
+The function return ends a single record, as Section~\ref{sec:ar-function-return} describes.
+The guest exit ends the guest program, as Section~\ref{sec:ar-guest-exit} describes.
+
+Figure~\ref{fig:ar-return-interactions} describes the events of return processing with the party of each event.
+
+\begin{spectable}{Return Processing Interactions}{|L{110bp}|C{60bp}|D{200.88bp}|C{54bp}|}{\spechd{Event} & \spechd{Party} & \spechd{Action} & \spechd{Reference}}\label{fig:ar-return-interactions}
+
+Frame restore & Machine & The frame restore row loads each saved register from the frame. &\ref{sec:ar-function-return}\tabularnewline\cline{1-4}
+
+Frame release & Machine & The frame drop row releases the frame of the record. &\ref{sec:ar-function-return}\tabularnewline\cline{1-4}
+
+Record return & Machine & The return row ends the record, and the registers of the call hold the answer. &\ref{sec:ar-function-return}\tabularnewline\cline{1-4}
+
+Entry return & Machine & The return of the entry record ends the guest program. &\ref{sec:ar-guest-exit}\tabularnewline\cline{1-4}
+
+Work completion & Runtime & The poll of the work answers the Ready outcome. &\ref{sec:ar-guest-exit}\tabularnewline\cline{1-4}
+
+Work exit & Runtime & The work exit row of the guest ends the running work. &\ref{sec:ar-guest-exit}\tabularnewline\cline{1-4}
+
+\end{spectable}
+
+\subsection{Function Return}\label{sec:ar-function-return}
+
+The return row names zero registers.
+A Machine reading the return row learns the end of the body.
+The declared returns of the function record fix the count of answer registers.
+A record returning the unit value carries the answer in zero registers.
+For declared returns with zero register counts, the Machine keeps every register the Machine holds.
+
+Before the return row, the body restores the saved registers the body writes.
+The frame restore row loads each register of the Preserved Bank back from the frame.
+The body then releases the frame, and the stack pointer returns to the base of the frame.
+The caller then resumes after the call.
+
+A body calling zero bodies serves as the called body of a caller.
+Thus, such a body preserves each saved register the body writes, the same as each other body.
+A body writing zero saved registers owes zero saved registers.
+
+\subsection{Guest Exit}\label{sec:ar-guest-exit}
+
+A guest program ends upon each of these events:
+
+\begin{arbullets}
+\item The entry record returns.
+\item A poll of a work answers the Ready outcome or the Stopped outcome.
+\item The guest issues the work exit row of the service instruction set, and the running work ends.
+\item A packet load meets a condition of Section~\ref{sec:ar-packet-memory}, and the program ends.
+\end{arbullets}
+
+At each of these events, the Machine ends the processing of the guest program.
+The answer of the program stands in the registers of the call or in the memory of the work.
+A packet load ending the program hands the result zero to the caller of the program.
+The guest caller within the program receives zero returns.
+A guest on the packet path of a kernel hands the result of the program to the kernel.
+
+The work exit row ends the running work at the place of the row.
+Every other work of the image stays live after that exit.
+The Machine keeps the linear memory of the guest for the other works of the image.
+The caller reads the outcome of the ended work through the next poll of that work.
+Each exit leaves the register files of the Machine for the next entry into a record.
+
+\section{Processing Ends}\label{sec:ar-ends}
+
+This section describes three ends: the end of an image, the end of an invocation, and the end of a work.
+
+\subsection{Image End}\label{sec:ar-image-end}
+
+These events start an Image End:
+
+\begin{arbullets}
+\item The caller releases the image after the last work completes.
+\item The caller releases the image during the live span of a work.
+\end{arbullets}
+
+An Image End consists of these actions:
+
+\begin{arbullets}
+\item The runtime drops each live work through the Drop role of the work.
+\item The runtime frees the memory of each work through the Free role.
+\item The loader releases the mapping of the linear memory of the guest.
+\item The caller returns each device of the image to Polylogy.
+\end{arbullets}
+
+Polylogy then offers every returned device to the next image.
+The port the loader keeps in the storage of the node outlives the image.
+The next load of the same image reuses that port.
+
+\subsection{Invocation End}\label{sec:ar-invocation-end}
+
+A fault ends the invocation of a record at the place of the fault.
+A faulting row computes zero values for the inputs of the fault and stops the guest.
+The Machine hands the guest a code for the reason of the stop.
+Every Machine takes that code from Figure~\ref{fig:ar-stop-reasons}.
+Thus, a guest reading a stop code reads the same meaning on every Machine.
+
+\begin{specvalues}{Stop Reason Codes}[Description][52bp]\label{fig:ar-stop-reasons}
+0 & \textbf{Stop Row:} the guest runs the stop row, whose whole meaning stops the guest.
+\tabularnewline\cline{1-2}
+1 & \textbf{Spelling Gap:} the Machine holds zero spellings for the place and stops there.
+\tabularnewline\cline{1-2}
+2 & \textbf{Overflow:} a sum leaves the width the row writes.
+\tabularnewline\cline{1-2}
+3 & \textbf{Zero Divisor:} a division asks for a quotient by zero.
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+The rows stopping on the operands include the following:
+
+\begin{arbullets}
+\item The stop row stops at the place of the row for every input.
+\item Each add row with an overflow guard stops on a carry from the top bit of the row width.
+\item Each quotient row and each modulus row stops on a divisor of zero at the width of the row.
+\end{arbullets}
+
+The guarded families stop each access on an address outside the memory of the access.
+In the zero family, each access stops on a base of zero.
+A reader receiving a code outside Figure~\ref{fig:ar-stop-reasons} reports the code as an open reason.
+
+\subsection{Work End}\label{sec:ar-work-end}
+
+The Drop role of a work starts a Work End.
+The caller drops a work after the Ready outcome, after the Stopped outcome, or during the live span.
+
+A Work End consists of these actions:
+
+\begin{arbullets}
+\item The Drop role tears the work down at the address of the work.
+\item The Free role releases the memory of the work at the same address.
+\item The runtime removes the work from the queue of Section~\ref{sec:ar-arbitration}.
+\item The caller reads zero outcomes from the work after the drop.
+\end{arbullets}
+
+A drop of a waiting work runs the Drop role of the work.
+The Free role takes the same address the Reserve role answered.
+The memory of the work returns to the heap of the guest.
+A Work End leaves every other work of the image live.
+The work table keeps the identity of the work for the next start of the work.
+The caller starts the next run of the work through the Reserve role, then the Start role.
+Section~\ref{sec:ar-fixed-loading} describes those two roles at load.

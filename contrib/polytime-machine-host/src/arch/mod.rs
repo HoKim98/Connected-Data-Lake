@@ -1,5 +1,5 @@
-//! One module per instruction set this machine can write, and nothing that
-//! writes for two.
+//! One module per instruction set this machine writes, each module writing
+//! for exactly one.
 //!
 //! Everything that knows how an instruction is *spelled* lives under here,
 //! one file per architecture: the opcode bytes, the operand byte and the
@@ -7,14 +7,14 @@
 //! move reads, the byte order a store leaves behind. Those are facts about
 //! the silicon and about nothing else.
 //!
-//! # Why a file and never a `cfg`
+//! # Why a file in place of a `cfg`
 //!
 //! A file that spelled two architectures would spell them apart with a
 //! `cfg`, and a `cfg` is the same defect this tree keeps removing: one body
 //! answering for two things and a branch inside it deciding which. Held
 //! apart as files, a second architecture is [`x86_64`]'s sibling rather than
-//! its `else`, and the answers it has not written are named by the compiler
-//! at the boundary rather than silently taken from the first one.
+//! its `else`, and the compiler names the answers it leaves unwritten at the
+//! boundary rather than silently taking them from the first one.
 //!
 //! # What stays outside
 //!

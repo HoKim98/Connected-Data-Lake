@@ -4,28 +4,25 @@ use crate::compiler::{
     device::NativeDeviceTask,
     device_pairwise,
     device_vector::NativeBinaryConfiguration,
-    isa::{
-        Condition, Label, RngdAssembler, TUC_YIELD_STACK_BYTES, TucCommand,
-        TucOperand, Width,
-    },
+    isa::{Condition, Label, RngdAssembler, TucCommand, TucOperand, Width},
 };
 use crate::consts::compiler::native_pairwise::FRAME_BYTES;
-pub use crate::consts::compiler::native_pairwise::{
+pub(crate) use crate::consts::compiler::native_pairwise::{
     STACK_BYTES, WORKSPACE_BYTES,
 };
 
 /// Integer RF slots. Input and output are BF16[group][2][pairs]; coefficients
 /// are BF16[pairs][2][2], shared by every group.
 #[derive(Copy, Clone, Debug)]
-pub struct PairwiseArguments {
-    pub input: u32,
-    pub coefficients: u32,
-    pub output: u32,
-    pub pairs: u32,
-    pub groups: u32,
+pub(crate) struct PairwiseArguments {
+    pub(crate) input: u32,
+    pub(crate) coefficients: u32,
+    pub(crate) output: u32,
+    pub(crate) pairs: u32,
+    pub(crate) groups: u32,
 }
 
-pub fn emit_callable(
+pub(crate) fn emit_callable(
     arguments: PairwiseArguments,
     workspace: u64,
 ) -> Result<NativeDeviceTask, String> {

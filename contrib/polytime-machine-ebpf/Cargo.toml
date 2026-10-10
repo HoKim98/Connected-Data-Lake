@@ -21,9 +21,6 @@ default = []
 # The options struct is a `clap` one, so the crate reads `std` in every
 # configuration; this feature forwards the choice to the crates below.
 std = ["polytime-core/std", "wasm-direct-core/std"]
-# Switches the spans of `::wasm_direct_core::tracing` on; a measuring build
-# leaves it off and every span costs nothing.
-tracing = ["wasm-direct-core/tracing"]
 
 [dependencies]
 clap = { workspace = true, features = ["derive", "env", "std"] }
@@ -34,10 +31,3 @@ polytime-core = { workspace = true }
 # to it, here on the dependency itself, so the empty default feature set
 # builds without E0152.
 wasm-direct-core = { workspace = true, features = ["foreign-lang-items"] }
-
-[dev-dependencies]
-criterion = { workspace = true }
-
-[[bench]]
-name = "emission"
-harness = false

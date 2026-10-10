@@ -7,8 +7,8 @@
 //! per aligned group of one, two or four processing elements: `npu{N}pe0`
 //! through `npu{N}pe7`, `npu{N}pe0-1` through `npu{N}pe6-7`, `npu{N}pe0-3`
 //! and `npu{N}pe4-7` (`npu_pe_ncdev.c:46-49`). `furiosa-smi info` opens the
-//! directory itself, so the directory belongs to the contract and not only
-//! its contents.
+//! directory itself, so the directory belongs to the interface beside its
+//! contents.
 //!
 //! The directory is a side effect of the device name. A device named
 //! `rngd!npu0mgmt` reaches `/dev` as `rngd/npu0mgmt`, because the device
@@ -23,137 +23,42 @@
 //! [`MINORS`] minors.
 //!
 //! Every operation here answers a Linux error number rather than a plain
-//! refusal, because the contract a vendor client depends on is the number
+//! fault, because the interface a vendor client depends on is the number
 //! `open`, `mmap` and `ioctl` return. A second opener of an element node must
 //! see `EBUSY`, an `O_NONBLOCK` opener of a channel must see `EINVAL`, and an
-//! `mmap` past the end of a BAR must see `EINVAL`. A refusal that collapsed
-//! all three into one code would not be the vendor contract.
+//! `mmap` past the end of a BAR must see `EINVAL`. The vendor interface keeps
+//! all three codes apart.
 //!
 //! No path here panics or calls into the kernel. The module holds its whole
 //! state in atomics, one record per bound function in pages the kernel half
 //! supplies as functions bind, so the kernel half is a shim that translates
 //! file operations into these calls.
 
+pub use crate::consts::node::{
+    ADMITTED, ALLOCATION_STATUS_BYTES, CHANNELS, CLASS_CHANNEL,
+    CLASS_MANAGEMENT, DIRECTORY, DMAR_SDK_REQUEST_BYTES, DRAM_BYTES,
+    ELEMENT_NODES, ELEMENTS, FIRMWARE_BYTES, FUNCTIONS, FUSION, HELD,
+    IOCTL_TYPE, MINORS, NO_ADDRESS, NO_BAR, NO_COMMAND, NO_OPERATION, NO_ROOM,
+    NODES, OUTSIDE, P2PMEM_BDF_BYTES, P2PMEM_INFO_BYTES, P2PMEM_OFFSET, PREFIX,
+    REMOTE_IOCTL_TYPE, TABLE, UNSERVED,
+};
+use crate::consts::node::{FIXED, FIXED_NODES};
 use core::sync::atomic::{AtomicU32, Ordering};
 
-/// The directory the vendor driver populates and `furiosa-smi info` opens.
-pub const DIRECTORY: &str = "/dev/rngd";
-
-/// The class carrying the management, BAR, mapping, peer-memory and element
-/// nodes. `npu_mgmt.h:56` names it, and `/sys/class/rngd_mgmt` is the path
-/// the live accelerator host shows.
-pub const CLASS_MANAGEMENT: &str = "rngd_mgmt";
-
-/// The class carrying the sixteen channel nodes, named by `npu_pdma.h:51`.
-pub const CLASS_CHANNEL: &str = "rngd_pdma";
-
-/// The device-name prefix every node carries. The `!` becomes `/` in `/dev`
-/// and stays `!` in sysfs.
-pub const PREFIX: &str = "rngd!npu";
-
-/// Minors each class reserves: the whole minor space of its major, so every
-/// bound function publishes its nodes.
-pub const MINORS: u32 = 1 << 20;
-
-/// The ioctl type letter every node's table answers, `'N'`. The request word
-/// this tree composes is `0xc000_4e00 | (size << 16) | number`, so the type
-/// occupies bits 15:8.
-pub const IOCTL_TYPE: u32 = 0x4e;
-/// The remote PDMA channel uses the separate `'R'` ioctl family.
-pub const REMOTE_IOCTL_TYPE: u32 = 0x52;
-
-/// Function indices one host publishes nodes for: the PCI segment's whole
-/// function space.
-pub const FUNCTIONS: usize = crate::table::SPAN;
-
-/// Processing elements one function carries, from `npu_fn_config.h:76`.
-pub const ELEMENTS: u32 = 8;
-
-/// Local PDMA channels one function carries, from the RNGD PCIe contract.
-pub const CHANNELS: u32 = 8;
-
-/// The physical function reserves the first 256 MiB of BAR4 for SoC shared
-/// memory. `npu_address_map.h:57-59` selects this offset for a PF.
-pub const P2PMEM_OFFSET: u64 = 256 << 20;
-
-/// The fixed RNGD DRAM span and its firmware reservation, in bytes.
-pub const DRAM_BYTES: u64 = 48 << 30;
-pub const FIRMWARE_BYTES: u64 = 512 << 20;
-
-/// The installed P2PMEM UAPI uses `_IOWR('N', 0, info)` and
-/// `_IOWR('N', 1, char[16])`.
-pub const P2PMEM_INFO_BYTES: u32 = 32;
-pub const P2PMEM_BDF_BYTES: u32 = 16;
-
-/// The official model SDK's dmar request word reserves eight 24-byte peer
-/// slots after the eight-byte header. The installed flexible-array C UAPI
-/// encodes the header alone; both words address the same bounded N/5 body.
-pub const DMAR_SDK_REQUEST_BYTES: u32 = 8 + 8 * 24;
-
-/// Processing elements one fused element node spans at most. The vendor
-/// node set of a function of `n` elements carries every aligned group of one,
-/// two and four elements and none wider (`npu_pe_ncdev.c:46-49`): four
-/// elements fill one cluster.
-pub const FUSION: u32 = 4;
-
-/// Element nodes one function publishes: one per aligned power-of-two group
-/// of at most [`FUSION`] of its [`ELEMENTS`] elements.
-pub const ELEMENT_NODES: usize = element_nodes();
-
-/// Character devices one function publishes besides its element nodes.
-const FIXED_NODES: usize = 22;
-
-/// Character devices one function publishes.
-pub const NODES: usize = FIXED_NODES + ELEMENT_NODES;
-
 /// Counts the aligned power-of-two groups [`element_nodes_table`] lays out.
-const fn element_nodes() -> usize {
+pub(crate) const fn element_nodes() -> usize {
     let mut count = 0;
     let mut width = 1;
-    while width <= FUSION && width <= ELEMENTS {
-        count += (ELEMENTS / width) as usize;
+    while width <= FUSION {
+        let mut lead = 0;
+        while lead + width <= ELEMENTS {
+            count += 1;
+            lead += width;
+        }
         width *= 2;
     }
     count
 }
-
-/// The allocation-status window an element node maps, in bytes.
-///
-/// `npu_pe_ncdev_mmap` admits exactly `PAGE_ALIGN(ALLOC_STATUS_SIZE)` at page
-/// offset zero. The vendor's `ALLOC_STATUS_SIZE` is referenced by the source
-/// index and defined nowhere in it, so this driver states its own: the twelve
-/// `u64` values `alloc_status_show` prints, plus the magic word and the
-/// sequence counter that guard them, is fourteen `u64` values. Every value in
-/// `(0, 4096]` page-aligns to one page, so the admitted mmap length is the
-/// same whichever of them the vendor chose.
-pub const ALLOCATION_STATUS_BYTES: u64 = 14 * 8;
-
-/// A BAR index no node carries.
-pub const NO_BAR: u8 = 0xff;
-
-/// Success.
-pub const ADMITTED: i32 = 0;
-
-/// `-ENXIO`, for a node index outside the published table.
-pub const NO_ADDRESS: i32 = -6;
-
-/// `-EBUSY`, for an element another opener already holds.
-pub const HELD: i32 = -16;
-
-/// `-ENODEV`, for an operation this class of node does not carry at all.
-pub const NO_OPERATION: i32 = -19;
-
-/// `-EINVAL`, for an argument outside the extent the contract admits.
-pub const OUTSIDE: i32 = -22;
-
-/// `-ENOTTY`, for an ioctl request no table of this node answers.
-pub const NO_COMMAND: i32 = -25;
-
-/// `-ENOSYS`, for a contract another stream of this driver owes.
-pub const UNSERVED: i32 = -38;
-
-/// `-ENOSPC`, for a caller buffer too small for the answer.
-pub const NO_ROOM: i32 = -28;
 
 /// The role one character device plays.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -205,10 +110,10 @@ pub enum Exclusion {
     /// Every opener is admitted and the driver keeps no count.
     Shared,
     /// Every opener is admitted and the driver counts them, so the last
-    /// release can tear down what the first opener built.
+    /// release tears down what the first opener built.
     Counted,
     /// Every opener is admitted, and an opener that asked for `O_NONBLOCK`
-    /// is refused.
+    /// fails.
     Blocking,
     /// One opener at a time holds every element the node covers.
     Element,
@@ -225,10 +130,10 @@ pub struct Node {
     /// The role the node plays.
     pub role: Role,
     /// The first ioctl number this driver's table answers, meaningful only
-    /// when `commands` is not zero.
+    /// when `commands` is above zero.
     pub base: u32,
     /// Ioctl numbers this driver's table answers, counting from `base`.
-    /// Zero names a family whose vendor table start is not recorded, and
+    /// Zero names a family whose vendor table start is unrecorded, and
     /// every request on such a node answers [`NO_COMMAND`].
     pub commands: u32,
     /// The BAR this node addresses, or [`NO_BAR`].
@@ -251,7 +156,7 @@ impl Node {
     }
 }
 
-const fn window(suffix: &'static str, bar: u8) -> Node {
+pub(crate) const fn window(suffix: &'static str, bar: u8) -> Node {
     Node {
         suffix,
         role: Role::Window,
@@ -264,7 +169,7 @@ const fn window(suffix: &'static str, bar: u8) -> Node {
     }
 }
 
-const fn channel(suffix: &'static str, remote: bool) -> Node {
+pub(crate) const fn channel(suffix: &'static str, remote: bool) -> Node {
     Node {
         suffix,
         role: if remote {
@@ -294,16 +199,8 @@ const fn element(elements: u8) -> Node {
     }
 }
 
-/// Every character device one function publishes, in publication order.
-///
-/// The order is this driver's, and the kernel half publishes the table from
-/// index zero upward, so a node's index is stable for the life of a build.
-/// The element nodes follow the fixed nodes in the vendor's order: single
-/// elements first, then each wider group from element zero upward.
-pub const TABLE: [Node; NODES] = element_nodes_table();
-
 /// Lays [`FIXED`] and then every aligned element group into one table.
-const fn element_nodes_table() -> [Node; NODES] {
+pub(crate) const fn element_nodes_table() -> [Node; NODES] {
     let mut table = [FIXED[0]; NODES];
     let mut index = 0;
     while index < FIXED_NODES {
@@ -311,10 +208,10 @@ const fn element_nodes_table() -> [Node; NODES] {
         index += 1;
     }
     let mut width = 1;
-    while width <= FUSION && width <= ELEMENTS {
+    while width <= FUSION {
         let mut lead = 0;
         while lead + width <= ELEMENTS {
-            table[index] = element((((1_u32 << width) - 1) << lead) as u8);
+            table[index] = element(((1_u8 << width) - 1) << lead);
             index += 1;
             lead += width;
         }
@@ -323,70 +220,19 @@ const fn element_nodes_table() -> [Node; NODES] {
     table
 }
 
-/// The character devices every function publishes besides its elements.
-const FIXED: [Node; FIXED_NODES] = [
-    Node {
-        suffix: "mgmt",
-        role: Role::Management,
-        // `npu_mgmt_adm_uapi.h` assigns command numbers 2, 3 and 4 to the
-        // admin queue, PE ATU mapping and function index respectively.
-        base: 2,
-        commands: 3,
-        bar: NO_BAR,
-        elements: 0,
-    },
-    window("bar0", 0),
-    window("bar2", 2),
-    window("bar4", 4),
-    channel("ch0", false),
-    channel("ch1", false),
-    channel("ch2", false),
-    channel("ch3", false),
-    channel("ch4", false),
-    channel("ch5", false),
-    channel("ch6", false),
-    channel("ch7", false),
-    channel("ch0r", true),
-    channel("ch1r", true),
-    channel("ch2r", true),
-    channel("ch3r", true),
-    channel("ch4r", true),
-    channel("ch5r", true),
-    channel("ch6r", true),
-    channel("ch7r", true),
-    Node {
-        suffix: "dmar",
-        role: Role::Mapping,
-        // npu_mgmt_uapi.h: _IOWR('N', 5, group_desc), _IO('N', 6).
-        base: 5,
-        commands: 2,
-        bar: NO_BAR,
-        elements: 0,
-    },
-    Node {
-        suffix: "p2pmem",
-        role: Role::PeerMemory,
-        // npu_p2pmem_uapi.h:23-36 assigns numbers zero and one.
-        base: 0,
-        commands: 2,
-        bar: 4,
-        elements: 0,
-    },
-];
-
-/// The refusal one operation answers, carrying the error number a vendor
-/// client sees and the contract that produced it.
+/// The fault one operation answers, carrying the error number a vendor
+/// client sees and the interface that produced it.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub struct Refusal {
+pub struct Fault {
     code: i32,
-    contract: &'static str,
+    interface: &'static str,
 }
 
-impl Refusal {
-    /// Names an error number and the contract that answered it.
+impl Fault {
+    /// Names an error number and the interface that answered it.
     #[must_use]
-    pub const fn new(code: i32, contract: &'static str) -> Self {
-        Self { code, contract }
+    pub const fn new(code: i32, interface: &'static str) -> Self {
+        Self { code, interface }
     }
 
     /// The error number a vendor client sees.
@@ -395,22 +241,22 @@ impl Refusal {
         self.code
     }
 
-    /// The contract this refusal names.
+    /// The interface this fault names.
     #[must_use]
-    pub const fn contract(&self) -> &'static str {
-        self.contract
+    pub const fn interface(&self) -> &'static str {
+        self.interface
     }
 }
 
 /// The answer shape every node operation carries.
-pub type Outcome<T> = Result<T, Refusal>;
+pub type Outcome<T> = Result<T, Fault>;
 
 /// Carries an answer with no value across the kernel boundary.
 #[must_use]
 const fn answer(outcome: Outcome<()>) -> i32 {
     match outcome {
         Ok(()) => ADMITTED,
-        Err(refusal) => refusal.code,
+        Err(fault) => fault.code,
     }
 }
 
@@ -421,24 +267,20 @@ struct Function {
     /// the same bitmap `pe_occupancy` publishes, one line per bit.
     elements: AtomicU32,
     /// Open files on each node, counted for every role. The mapping node
-    /// needs the count so the last release can drop the peer group, and the
-    /// others carry it because a driver that publishes an occupancy must be
-    /// able to answer who still holds a node.
+    /// needs the count so the last release drops the peer group, and the
+    /// others carry it because a driver that publishes an occupancy answers
+    /// who still holds a node.
     openers: [AtomicU32; NODES],
     /// Set once the kernel half has published this function's nodes.
     published: AtomicU32,
 }
 
-impl Function {
-    const EMPTY: Self = Self {
+fn empty_function() -> Function {
+    Function {
         elements: AtomicU32::new(0),
         openers: [const { AtomicU32::new(0) }; NODES],
         published: AtomicU32::new(0),
-    };
-}
-
-fn empty_function() -> Function {
-    Function::EMPTY
+    }
 }
 
 static STATE: crate::table::Table<Function> =
@@ -447,7 +289,7 @@ static STATE: crate::table::Table<Function> =
 fn state(chip: u32) -> Outcome<&'static Function> {
     STATE
         .ensure(chip)
-        .map_err(|_| Refusal::new(NO_ADDRESS, "/dev/rngd function index"))
+        .map_err(|_| Fault::new(NO_ADDRESS, "/dev/rngd function index"))
 }
 
 /// The number of character devices one function publishes.
@@ -464,17 +306,17 @@ pub fn node(index: usize) -> Outcome<Node> {
     TABLE
         .get(index)
         .copied()
-        .ok_or(Refusal::new(NO_ADDRESS, "/dev/rngd node index"))
+        .ok_or(Fault::new(NO_ADDRESS, "/dev/rngd node index"))
 }
 
-/// Marks one function's nodes published, refusing a second publication.
+/// Marks one function's nodes published, failing a second publication.
 pub fn publish(chip: u32) -> Outcome<()> {
     let function = state(chip)?;
     function
         .published
         .compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire)
         .map(|_| ())
-        .map_err(|_| Refusal::new(HELD, "/dev/rngd function already published"))
+        .map_err(|_| Fault::new(HELD, "/dev/rngd function already published"))
 }
 
 /// Marks one function's nodes withdrawn and clears every count it held.
@@ -488,21 +330,21 @@ pub fn withdraw(chip: u32) -> Outcome<()> {
     Ok(())
 }
 
-/// Admits one opener of a node, or refuses by the rule the node's class
+/// Admits one opener of a node, or fails by the rule the node's class
 /// carries.
 ///
 /// `nonblocking` reports whether the caller passed `O_NONBLOCK`, which the
-/// two channel classes refuse and every other class ignores.
+/// two channel classes fail and every other class ignores.
 pub fn open(chip: u32, index: usize, nonblocking: bool) -> Outcome<()> {
     let function = state(chip)?;
     let node = node(index)?;
     let opener = function
         .openers
         .get(index)
-        .ok_or(Refusal::new(NO_ADDRESS, "/dev/rngd node index"))?;
+        .ok_or(Fault::new(NO_ADDRESS, "/dev/rngd node index"))?;
     match node.exclusion() {
         Exclusion::Blocking if nonblocking => {
-            return Err(Refusal::new(OUTSIDE, "PDMA channel O_NONBLOCK"));
+            return Err(Fault::new(OUTSIDE, "PDMA channel O_NONBLOCK"));
         }
         Exclusion::Element => claim(function, node.elements)?,
         _ => {}
@@ -519,10 +361,10 @@ pub fn release(chip: u32, index: usize) -> Outcome<u32> {
     let opener = function
         .openers
         .get(index)
-        .ok_or(Refusal::new(NO_ADDRESS, "/dev/rngd node index"))?;
+        .ok_or(Fault::new(NO_ADDRESS, "/dev/rngd node index"))?;
     let held = opener.load(Ordering::Acquire);
     if held == 0 {
-        return Err(Refusal::new(OUTSIDE, "/dev/rngd release of an idle node"));
+        return Err(Fault::new(OUTSIDE, "/dev/rngd release of an idle node"));
     }
     if node.exclusion() == Exclusion::Element {
         function
@@ -534,7 +376,7 @@ pub fn release(chip: u32, index: usize) -> Outcome<u32> {
 
 /// Claims every element a node covers, all of them or none.
 ///
-/// The vendor takes one mutex, tests each covered element, refuses the whole
+/// The vendor takes one mutex, reads each covered element, fails the whole
 /// open when any is held, and only then marks them all. A compare-and-swap on
 /// the same bitmap answers with the same all-or-nothing rule and needs no
 /// lock.
@@ -543,10 +385,7 @@ fn claim(function: &Function, elements: u8) -> Outcome<()> {
     let mut held = function.elements.load(Ordering::Acquire);
     loop {
         if held & wanted != 0 {
-            return Err(Refusal::new(
-                HELD,
-                "processing element already in use",
-            ));
+            return Err(Fault::new(HELD, "processing element already in use"));
         }
         match function.elements.compare_exchange_weak(
             held,
@@ -574,7 +413,7 @@ pub fn openers(chip: u32, index: usize) -> Outcome<u32> {
         .openers
         .get(index)
         .map(|opener| opener.load(Ordering::Acquire))
-        .ok_or(Refusal::new(NO_ADDRESS, "/dev/rngd node index"))
+        .ok_or(Fault::new(NO_ADDRESS, "/dev/rngd node index"))
 }
 
 /// The bytes an `mmap` of a node admits, given the extent behind it.
@@ -585,8 +424,8 @@ pub fn openers(chip: u32, index: usize) -> Outcome<u32> {
 /// caller's page offset names and `length` is the bytes the caller asked for.
 ///
 /// The BAR rule is the vendor's, in its order: an offset past the end of the
-/// region is refused, and a length longer than what remains after the offset
-/// is refused. The element rule is the vendor's too: offset zero alone, and
+/// region fails, and a length longer than what remains after the offset
+/// fails. The element rule is the vendor's too: offset zero alone, and
 /// exactly one page-aligned allocation-status window.
 pub fn admit(
     index: usize,
@@ -599,21 +438,21 @@ pub fn admit(
         Role::Window => span(extent, offset, length, "BAR mmap"),
         Role::Element => {
             if offset != 0 {
-                return Err(Refusal::new(OUTSIDE, "element mmap page offset"));
+                return Err(Fault::new(OUTSIDE, "element mmap page offset"));
             }
             let admitted = page_align(ALLOCATION_STATUS_BYTES)?;
             if length != admitted {
-                return Err(Refusal::new(OUTSIDE, "element mmap length"));
+                return Err(Fault::new(OUTSIDE, "element mmap length"));
             }
             Ok(admitted)
         }
         Role::PeerMemory => span(extent, offset, length, "peer memory mmap"),
-        Role::Management => Err(Refusal::new(
+        Role::Management => Err(Fault::new(
             OUTSIDE,
-            "management mmap BAR selector is not recorded",
+            "management mmap BAR selector is unrecorded",
         )),
         Role::Channel | Role::RemoteChannel | Role::Mapping => {
-            Err(Refusal::new(NO_OPERATION, "this node carries no mmap"))
+            Err(Fault::new(NO_OPERATION, "this node carries no mmap"))
         }
     }
 }
@@ -625,12 +464,12 @@ pub fn p2pmem_extent(bar4_len: u64) -> Outcome<u64> {
     let size = bar4_len
         .min(DRAM_BYTES)
         .checked_sub(FIRMWARE_BYTES)
-        .ok_or(Refusal::new(OUTSIDE, "P2PMEM BAR4 too small"))?;
+        .ok_or(Fault::new(OUTSIDE, "P2PMEM BAR4 too small"))?;
     let end = P2PMEM_OFFSET
         .checked_add(size)
-        .ok_or(Refusal::new(OUTSIDE, "P2PMEM BAR4 overflow"))?;
+        .ok_or(Fault::new(OUTSIDE, "P2PMEM BAR4 overflow"))?;
     if size == 0 || end > bar4_len {
-        return Err(Refusal::new(OUTSIDE, "P2PMEM BAR4 extent"));
+        return Err(Fault::new(OUTSIDE, "P2PMEM BAR4 extent"));
     }
     Ok(size)
 }
@@ -640,7 +479,7 @@ pub fn p2pmem_extent(bar4_len: u64) -> Outcome<u64> {
 pub extern "C" fn rngd_node_p2pmem_extent(bar4_len: u64) -> i64 {
     match p2pmem_extent(bar4_len) {
         Ok(size) => i64::try_from(size).unwrap_or(i64::from(OUTSIDE)),
-        Err(refusal) => i64::from(refusal.code()),
+        Err(fault) => i64::from(fault.code()),
     }
 }
 
@@ -654,8 +493,8 @@ pub struct Bdf {
 }
 
 /// Parses the NUL-terminated BDF string copied from userspace. A full match
-/// is required so the kernel never resolves a different PCI function from a
-/// truncated or malformed address.
+/// is required so the kernel resolves the named PCI function alone, and a
+/// truncated or malformed address fails.
 pub fn parse_bdf(input: &[u8; 16]) -> Outcome<Bdf> {
     fn digit(byte: u8) -> Option<u32> {
         match byte {
@@ -691,7 +530,7 @@ pub fn parse_bdf(input: &[u8; 16]) -> Outcome<Bdf> {
             value = (value << 4) | nibble;
             *cursor += 1;
         }
-        Err(Refusal::new(OUTSIDE, "P2PMEM BDF component"))
+        Err(Fault::new(OUTSIDE, "P2PMEM BDF component"))
     }
     let mut cursor = 0;
     Ok(Bdf {
@@ -743,14 +582,14 @@ fn span(
     extent: u64,
     offset: u64,
     length: u64,
-    contract: &'static str,
+    interface: &'static str,
 ) -> Outcome<u64> {
     if offset > extent {
-        return Err(Refusal::new(OUTSIDE, contract));
+        return Err(Fault::new(OUTSIDE, interface));
     }
     let remaining = extent - offset;
     if length > remaining {
-        return Err(Refusal::new(OUTSIDE, contract));
+        return Err(Fault::new(OUTSIDE, interface));
     }
     Ok(length)
 }
@@ -759,13 +598,13 @@ fn span(
 /// `wasm-direct-core` reports for this target.
 fn page_align(bytes: u64) -> Outcome<u64> {
     let bytes = usize::try_from(bytes)
-        .map_err(|_| Refusal::new(OUTSIDE, "mmap extent exceeds an address"))?;
+        .map_err(|_| Fault::new(OUTSIDE, "mmap extent exceeds an address"))?;
     let pages = crate::pages(bytes);
     let aligned = pages
         .checked_mul(crate::PAGE)
-        .ok_or(Refusal::new(OUTSIDE, "mmap extent exceeds an address"))?;
+        .ok_or(Fault::new(OUTSIDE, "mmap extent exceeds an address"))?;
     u64::try_from(aligned)
-        .map_err(|_| Refusal::new(OUTSIDE, "mmap extent exceeds an address"))
+        .map_err(|_| Fault::new(OUTSIDE, "mmap extent exceeds an address"))
 }
 
 /// The ioctl type letter a request word carries, from bits 15:8.
@@ -805,7 +644,7 @@ pub fn argument_bytes(index: usize, number: u32) -> Outcome<u32> {
     let offset = number
         .checked_sub(node.base)
         .filter(|offset| *offset < node.commands)
-        .ok_or(Refusal::new(NO_COMMAND, "ioctl number outside this table"))?;
+        .ok_or(Fault::new(NO_COMMAND, "ioctl number outside this table"))?;
     match (node.role, offset) {
         (Role::Window, 0) => Ok(16),
         (Role::Window, 1) => Ok(20),
@@ -814,21 +653,21 @@ pub fn argument_bytes(index: usize, number: u32) -> Outcome<u32> {
         (Role::Management, 2) => Ok(0),
         (Role::Channel, 0 | 1) => Ok(24),
         (Role::Channel, 2) => Ok(16),
-        (Role::RemoteChannel, 0) => Ok(core::mem::size_of::<usize>() as u32),
+        (Role::RemoteChannel, 0) => Ok(usize::BITS / 8),
         (Role::Mapping, 0) => Ok(DMAR_SDK_REQUEST_BYTES),
         (Role::Mapping, 1) => Ok(0),
         (Role::PeerMemory, 0) => Ok(P2PMEM_INFO_BYTES),
         (Role::PeerMemory, 1) => Ok(P2PMEM_BDF_BYTES),
         (Role::Element, 0) => Ok(0),
-        _ => Err(Refusal::new(NO_COMMAND, "ioctl number outside this table")),
+        _ => Err(Fault::new(NO_COMMAND, "ioctl number outside this table")),
     }
 }
 
-/// Validates one ioctl request against a node's table and answers its number.
+/// Checks one ioctl request against a node's table and answers its number.
 ///
 /// The vendor checks the type letter, bounds the number between the node's
-/// table start and its table length, and dispatches. This adds one check the
-/// vendor does not make: a fixed descriptor requires its exact encoded size.
+/// table start and its table length, and dispatches. This adds one check of
+/// its own: a fixed descriptor requires its exact encoded size.
 /// The DMAR flexible-tail request admits the installed header size and the
 /// official SDK's full-capacity size; the kernel handler independently bounds
 /// `remote_num` before it reads or writes the trailing descriptors.
@@ -840,25 +679,22 @@ pub fn control(index: usize, request: u32) -> Outcome<u32> {
         IOCTL_TYPE
     };
     if request_type(request) != expected_type {
-        return Err(Refusal::new(NO_COMMAND, "ioctl type"));
+        return Err(Fault::new(NO_COMMAND, "ioctl type"));
     }
     let number = request_number(request);
     let last = node
         .base
         .checked_add(node.commands)
-        .ok_or(Refusal::new(NO_COMMAND, "ioctl table bound"))?;
+        .ok_or(Fault::new(NO_COMMAND, "ioctl table bound"))?;
     if node.commands == 0 || number < node.base || number >= last {
-        return Err(Refusal::new(
-            NO_COMMAND,
-            "ioctl number outside this table",
-        ));
+        return Err(Fault::new(NO_COMMAND, "ioctl number outside this table"));
     }
     let size = request_size(request);
     let expected = argument_bytes(index, number)?;
     let installed_flexible_header =
         node.role == Role::Mapping && number == 5 && size == 8;
     if size != expected && !installed_flexible_header {
-        return Err(Refusal::new(OUTSIDE, "ioctl argument size"));
+        return Err(Fault::new(OUTSIDE, "ioctl argument size"));
     }
     Ok(number)
 }
@@ -879,7 +715,7 @@ unsafe fn put(text: &str, buffer: *mut u8, capacity: usize) -> i32 {
     }
     // SAFETY: the caller states that `buffer` addresses `capacity` writable
     // bytes, the length check above keeps the copy inside that range, and the
-    // source is an immutable slice that cannot overlap it.
+    // source is an immutable slice apart from it.
     unsafe {
         core::ptr::copy_nonoverlapping(bytes.as_ptr(), buffer, bytes.len())
     };
@@ -926,7 +762,7 @@ unsafe fn put_number(value: u32, buffer: *mut u8, capacity: usize) -> i32 {
 pub extern "C" fn rngd_node_count(chip: u32) -> i32 {
     match count_nodes(chip) {
         Ok(count) => i32::try_from(count).unwrap_or(NO_ROOM),
-        Err(refusal) => refusal.code,
+        Err(fault) => fault.code,
     }
 }
 
@@ -947,7 +783,7 @@ pub unsafe extern "C" fn rngd_node_name(
 ) -> i32 {
     let node = match node(index) {
         Ok(node) => node,
-        Err(refusal) => return refusal.code,
+        Err(fault) => return fault.code,
     };
     if state(chip).is_err() {
         return NO_ADDRESS;
@@ -1028,7 +864,7 @@ pub unsafe extern "C" fn rngd_node_suffix(
         // SAFETY: the caller states that `buffer` addresses `capacity`
         // writable bytes.
         Ok(node) => unsafe { put_suffix(&node, buffer, capacity) },
-        Err(refusal) => refusal.code,
+        Err(fault) => fault.code,
     }
 }
 
@@ -1047,7 +883,7 @@ pub unsafe extern "C" fn rngd_node_class(
         // SAFETY: the caller states that `buffer` addresses `capacity`
         // writable bytes.
         Ok(node) => unsafe { put(node.role.class(), buffer, capacity) },
-        Err(refusal) => refusal.code,
+        Err(fault) => fault.code,
     }
 }
 
@@ -1077,7 +913,7 @@ pub extern "C" fn rngd_node_minors() -> u32 {
 pub extern "C" fn rngd_node_role(index: usize) -> i32 {
     match node(index) {
         Ok(node) => node.role.ordinal(),
-        Err(refusal) => refusal.code,
+        Err(fault) => fault.code,
     }
 }
 
@@ -1089,7 +925,7 @@ pub extern "C" fn rngd_node_base(chip: u32, index: usize) -> i64 {
     }
     match node(index) {
         Ok(node) => i64::from(node.base),
-        Err(refusal) => i64::from(refusal.code),
+        Err(fault) => i64::from(fault.code),
     }
 }
 
@@ -1098,7 +934,7 @@ pub extern "C" fn rngd_node_base(chip: u32, index: usize) -> i64 {
 pub extern "C" fn rngd_node_commands(index: usize) -> i32 {
     match node(index) {
         Ok(node) => i32::try_from(node.commands).unwrap_or(NO_ROOM),
-        Err(refusal) => refusal.code,
+        Err(fault) => fault.code,
     }
 }
 
@@ -1109,7 +945,7 @@ pub extern "C" fn rngd_node_bar(index: usize) -> i32 {
     match node(index) {
         Ok(node) if node.bar == NO_BAR => NO_ADDRESS,
         Ok(node) => i32::from(node.bar),
-        Err(refusal) => refusal.code,
+        Err(fault) => fault.code,
     }
 }
 
@@ -1118,7 +954,7 @@ pub extern "C" fn rngd_node_bar(index: usize) -> i32 {
 pub extern "C" fn rngd_node_elements(index: usize) -> i32 {
     match node(index) {
         Ok(node) => i32::from(node.elements),
-        Err(refusal) => refusal.code,
+        Err(fault) => fault.code,
     }
 }
 
@@ -1149,7 +985,7 @@ pub extern "C" fn rngd_node_open(
 pub extern "C" fn rngd_node_release(chip: u32, index: usize) -> i32 {
     match release(chip, index) {
         Ok(remaining) => i32::try_from(remaining).unwrap_or(NO_ROOM),
-        Err(refusal) => refusal.code,
+        Err(fault) => fault.code,
     }
 }
 
@@ -1158,7 +994,7 @@ pub extern "C" fn rngd_node_release(chip: u32, index: usize) -> i32 {
 pub extern "C" fn rngd_node_occupancy(chip: u32) -> i32 {
     match occupancy(chip) {
         Ok(bitmap) => i32::try_from(bitmap).unwrap_or(NO_ROOM),
-        Err(refusal) => refusal.code,
+        Err(fault) => fault.code,
     }
 }
 
@@ -1167,7 +1003,7 @@ pub extern "C" fn rngd_node_occupancy(chip: u32) -> i32 {
 pub extern "C" fn rngd_node_openers(chip: u32, index: usize) -> i32 {
     match openers(chip, index) {
         Ok(count) => i32::try_from(count).unwrap_or(NO_ROOM),
-        Err(refusal) => refusal.code,
+        Err(fault) => fault.code,
     }
 }
 
@@ -1181,16 +1017,16 @@ pub extern "C" fn rngd_node_window(
 ) -> i64 {
     match admit(index, extent, offset, length) {
         Ok(length) => i64::try_from(length).unwrap_or(i64::from(OUTSIDE)),
-        Err(refusal) => i64::from(refusal.code),
+        Err(fault) => i64::from(fault.code),
     }
 }
 
-/// Carries [`control`] to the kernel half, answering the validated number.
+/// Carries [`control`] to the kernel half, answering the checked number.
 #[unsafe(no_mangle)]
 pub extern "C" fn rngd_node_control(index: usize, request: u32) -> i32 {
     match control(index, request) {
         Ok(number) => i32::try_from(number).unwrap_or(NO_COMMAND),
-        Err(refusal) => refusal.code,
+        Err(fault) => fault.code,
     }
 }
 
@@ -1199,6 +1035,6 @@ pub extern "C" fn rngd_node_control(index: usize, request: u32) -> i32 {
 pub extern "C" fn rngd_node_argument_bytes(index: usize, number: u32) -> i32 {
     match argument_bytes(index, number) {
         Ok(bytes) => i32::try_from(bytes).unwrap_or(NO_ROOM),
-        Err(refusal) => refusal.code,
+        Err(fault) => fault.code,
     }
 }

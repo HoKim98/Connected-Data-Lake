@@ -1,6 +1,9 @@
 //! The generation loop: one prefill over the prompt, then one decode step per
-//! token, greedy selection under the template's grammar, and the requested
+//! token, the selection of each token under the template's grammar (greedy,
+//! or one draw of the request's `SamplingParams`), and the requested
 //! log-probability report of every selected token.
+
+use alloc::{collections::BTreeSet, vec::Vec};
 
 use wasm_direct_core::math::{
     kernel::code,
@@ -10,8 +13,9 @@ use wasm_direct_core::math::{
 use crate::{
     consts::request::TOP_LOGPROBS,
     model::Model,
+    request::Sampling,
     response::Finish,
-    sampling::{Bf16Table, Sample},
+    sampling::{self, Bf16Table, Draws, Sample},
     template::Grammar,
 };
 
@@ -46,6 +50,12 @@ pub struct Generation<'a, M: Model, G> {
     produced: usize,
     /// The report table and the alternatives per token it answers.
     report: Option<(Bf16Table, usize)>,
+    /// The selection of every token.
+    sampling: Sampling,
+    /// The draws of a sampled selection.
+    draws: Draws,
+    /// The prompt and generated tokens a repetition penalty covers.
+    seen: BTreeSet<usize>,
 }
 
 /// The last row of `logits` as `[vocab]`.
@@ -103,7 +113,85 @@ impl<'a, M: Model, G: Grammar> Generation<'a, M, G> {
             produced: 0,
             report: probabilities
                 .map(|count| (Bf16Table::allocated(TOP_LOGPROBS), count)),
+            sampling: Sampling::greedy(),
+            draws: Draws::new(0),
+            seen: BTreeSet::new(),
         })
+    }
+
+    /// This generation selecting each token by `sampling`: its draws start
+    /// at `sampling.seed`, and its repetition penalty covers `prompt`.
+    pub fn with_sampling(
+        mut self,
+        sampling: Sampling,
+        prompt: &[usize],
+    ) -> Self {
+        self.draws = Draws::new(sampling.seed.unwrap_or(0));
+        self.seen = if sampling.repetition_penalty == 1.0 {
+            BTreeSet::new()
+        } else {
+            prompt.iter().copied().collect()
+        };
+        self.sampling = sampling;
+        self
+    }
+
+    /// Whether the selection is the plain argmax: zero temperature, no
+    /// penalty, and no stop token held back.
+    fn argmax_only(&self) -> bool {
+        sampling::greedy(&self.sampling)
+            && self.sampling.repetition_penalty == 1.0
+            && self.produced >= self.sampling.min_tokens
+    }
+
+    /// `scores.masked_fill(~allowed, -inf)` over the grammar's tokens.
+    fn masked(&self, grammar: &G) -> Option<Tensor> {
+        let mut allowed = Tensor::empty(code::BOOL8, self.logits.sizes());
+        grammar.allowed(allowed.out())?;
+        let mut scores = Tensor::empty(code::BF16, self.logits.sizes());
+        op::where_scalar_other(
+            scores.out(),
+            allowed.view(),
+            self.logits.view(),
+            f64::NEG_INFINITY,
+        )
+        .ok()?;
+        Some(scores)
+    }
+
+    /// The token `sampling` takes over the grammar's or the open
+    /// vocabulary's scores: stop tokens held back below `min_tokens`, the
+    /// repetition penalty on every token seen, then the draw.
+    fn drawn(&mut self, masked: Option<&Tensor>) -> Option<usize> {
+        let extent = self.extent.min(self.logits.halves().len());
+        let row = match masked {
+            Some(masked) => masked.halves(),
+            None => self.logits.halves().get(..extent)?,
+        };
+        let mut scores = row
+            .iter()
+            .map(|&bits| sampling::widened(bits))
+            .collect::<Vec<_>>();
+        if self.produced < self.sampling.min_tokens {
+            for &stop in self.stops {
+                if let Some(score) = scores.get_mut(stop) {
+                    *score = f32::NEG_INFINITY;
+                }
+            }
+        }
+        let penalty = self.sampling.repetition_penalty;
+        if penalty != 1.0 {
+            for &token in &self.seen {
+                if let Some(score) = scores.get_mut(token) {
+                    *score = if *score > 0.0 {
+                        *score / penalty
+                    } else {
+                        *score * penalty
+                    };
+                }
+            }
+        }
+        sampling::draw(&scores, &self.sampling, &mut self.draws)
     }
 
     /// The next token, or what ends the generation; `None` on a failed
@@ -121,44 +209,50 @@ impl<'a, M: Model, G: Grammar> Generation<'a, M, G> {
             self.logits = last_row(logits)?;
             self.past += 1;
         }
-        let (token, masked) = match &self.grammar {
-            // scores.masked_fill(~allowed, -inf), then torch.argmax.
-            Some(grammar) => {
-                let mut allowed =
-                    Tensor::empty(code::BOOL8, self.logits.sizes());
-                grammar.allowed(allowed.out())?;
-                let mut scores = Tensor::empty(code::BF16, self.logits.sizes());
-                op::where_scalar_other(
-                    scores.out(),
-                    allowed.view(),
-                    self.logits.view(),
-                    f64::NEG_INFINITY,
-                )
-                .ok()?;
-                (argmax(scores.view())?, Some(scores))
+        let argmax_only = self.argmax_only();
+        let masked = match &self.grammar {
+            Some(grammar) => Some(self.masked(grammar)?),
+            None => None,
+        };
+        let token = if argmax_only {
+            match &masked {
+                // scores.masked_fill(~allowed, -inf), then torch.argmax.
+                Some(scores) => argmax(scores.view())?,
+                None => {
+                    let extent = self.extent.min(self.logits.halves().len());
+                    argmax(View::of(
+                        self.logits.halves().get(..extent)?,
+                        code::BF16,
+                    ))?
+                }
             }
-            None => {
-                let extent = self.extent.min(self.logits.halves().len());
-                let scores =
-                    View::of(self.logits.halves().get(..extent)?, code::BF16);
-                (argmax(scores)?, None)
-            }
+        } else {
+            self.drawn(masked.as_ref())?
         };
         if self.stops.contains(&token) {
             return Some(Step::Finish(Finish::Stop));
         }
+        let extent = self.extent.min(self.logits.halves().len());
         let sample = match (&mut self.report, masked) {
             (Some((table, count)), Some(masked)) => {
                 Some(table.report(masked.halves(), token, *count)?)
             }
-            (Some((table, count)), None) => Some(table.greedy(
+            (Some((table, count)), None) if argmax_only => Some(table.greedy(
                 self.logits.halves(),
                 token,
                 *count,
-                self.extent.min(self.logits.halves().len()),
+                extent,
+            )?),
+            (Some((table, count)), None) => Some(table.report(
+                self.logits.halves().get(..extent)?,
+                token,
+                *count,
             )?),
             (None, _) => None,
         };
+        if self.sampling.repetition_penalty != 1.0 {
+            self.seen.insert(token);
+        }
         if let Some(grammar) = &mut self.grammar {
             grammar.advance(token);
         }

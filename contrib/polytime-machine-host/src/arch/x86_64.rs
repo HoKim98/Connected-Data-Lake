@@ -3,21 +3,20 @@
 //!
 //! This module is the alphabet. Everything a body of [`crate::machine`] or
 //! [`crate::native`] writes is written in the names below: a register is a
-//! [`Register`] and never a number, an opcode is a [`Primary`] or an
-//! [`Escaped`] and never a byte literal at the site, the operand byte is a
+//! [`Register`] in place of a number, an opcode is a [`Primary`] or an
+//! [`Escaped`] in place of a byte literal at the site, the operand byte is a
 //! [`ModRm`] whose three fields are three named things, and the prefix that
 //! carries the upper bit of each of them is a [`Rex`] whose four slots are
 //! named for what they extend.
 //!
-//! # Why a number cannot be written down here apart from what it names
+//! # Why every number here travels with what it names
 //!
 //! [`Field`] is the three bits an operand byte carries a register in, and its
-//! one slot is private to this module. Nothing outside can build one, so
-//! nothing outside can name a register by writing a number; the only way to a
-//! `Field` is [`Register::field`], [`Vector::field`] or one of the opcode
-//! extensions, each of which was handed a name. That is what makes "no
-//! hardcoded register numbers" a fact the compiler holds rather than a rule a
-//! reader keeps.
+//! one slot is private to this module. Code outside reaches a `Field` through a
+//! name alone: the ways to one are [`Register::field`], [`Vector::field`] and
+//! the opcode extensions, each of which was handed a name. That is what makes
+//! "no hardcoded register numbers" a fact the compiler holds rather than a rule
+//! a reader keeps.
 //!
 //! The numbering itself is stated exactly once, as the discriminants of
 //! [`Register`], [`Vector`] and the extension enums, and both halves of a
@@ -35,11 +34,11 @@
 //!
 //! # What stays out
 //!
-//! Anything that reads a registry row. Which registers a row names, how wide
-//! it reads its operands, where a body is placed: those mean the same thing
-//! on every processor and belong above this module. A body that asks the
-//! registry a question does not live here, and a body that writes a byte does
-//! not live anywhere else.
+//! Anything that reads a registry row. Which registers a row names, how wide it
+//! reads its operands, where a body is placed: those mean the same thing on
+//! every processor and belong above this module. A body that asks the registry
+//! a question lives above this module, and a body that writes a byte lives here
+//! alone.
 //!
 //! # The one emitter this module exposes
 //!
@@ -104,8 +103,8 @@ pub(crate) const fn field_bits() -> u32 {
 
 /// The bits of a register's name one operand byte field carries.
 ///
-/// Derived from [`field_bits`] and never written beside it, because a mask
-/// written as its own number is the field width stated twice.
+/// Derived from [`field_bits`] in place of a number written beside it, because
+/// a mask written as its own number is the field width stated twice.
 #[inline]
 #[must_use]
 pub(crate) const fn field_mask() -> u8 {
@@ -114,9 +113,9 @@ pub(crate) const fn field_mask() -> u8 {
 
 /// How many registers of this processor's integer file a whole name reaches.
 ///
-/// Derived from [`field_bits`] and the one bit the prefix carries above it,
-/// and never written beside them, because a count written as its own number
-/// is the numbering stated twice.
+/// Derived from [`field_bits`] and the one bit the prefix carries above it, in
+/// place of a number written beside them, because a count written as its own
+/// number is the numbering stated twice.
 #[inline]
 #[must_use]
 pub(crate) const fn host_registers() -> usize {
@@ -125,8 +124,8 @@ pub(crate) const fn host_registers() -> usize {
 
 /// How many bytes one machine word of this processor occupies.
 ///
-/// Read off the type that is one, so the number is the language's own answer
-/// and not a figure standing beside it.
+/// Read off the type that is one, so the number is the language's own answer in
+/// place of a figure standing beside it.
 #[inline]
 #[must_use]
 pub(crate) const fn word_bytes() -> usize {
@@ -156,8 +155,8 @@ pub(crate) const fn vector_bytes() -> usize {
 /// decoded as one piece.
 ///
 /// A record that begins part way into one of these shares that piece with the
-/// tail of whatever was written before it, so what the front end can hold of
-/// a record's opening becomes a fact about the record's neighbour rather than
+/// tail of whatever was written before it, so what the front end holds of a
+/// record's opening becomes a fact about the record's neighbour rather than
 /// about the record.
 ///
 /// Four images say it, two spellings crossed with padding on and off, all
@@ -191,26 +190,26 @@ pub(crate) const fn displacement_bytes() -> usize {
 
 /// One general register of this processor's sixteen.
 ///
-/// Named as the instruction set names them, because these are the
-/// processor's and not this crate's: a reader holding a manual open reads
-/// the same names here. What each one is *used for* is [`register_file`] and
-/// its neighbours below, so a role that moves moves in one place and every
+/// Named as the instruction set names them, because these names belong to the
+/// processor, outside this crate's choosing: a reader holding a manual open
+/// reads the same names here. What each one is *used for* is [`register_file`]
+/// and its neighbours below, so a role that moves moves in one place and every
 /// site that named the role follows.
 ///
 /// The discriminant is the number the encoding gives the register, and it is
 /// the only place that number appears. [`Self::field`] and [`Self::extended`]
-/// are how a site reaches it, and neither hands back anything a site could
-/// have written itself.
+/// are how a site reaches it, and each hands back a named value in place of a
+/// number a site writes itself.
 #[derive(
-    Clone,
     Copy,
+    Clone,
     Debug,
+    PartialEq,
     Eq,
+    PartialOrd,
+    Ord,
     Hash,
     IntoPrimitive,
-    Ord,
-    PartialEq,
-    PartialOrd,
     TryFromPrimitive,
 )]
 #[repr(u8)]
@@ -278,9 +277,9 @@ impl Register {
 
     /// The three bits an operand byte names this register by.
     ///
-    /// The number arrives through the derived conversion and never through a
-    /// cast: a cast keeps answering the number a variant carried before it
-    /// was renumbered, and the derive moves both directions together.
+    /// The number arrives through the derived conversion in place of a cast: a
+    /// cast keeps answering the number a variant carried before it was
+    /// renumbered, and the derive moves both directions together.
     #[inline]
     #[must_use]
     pub(crate) fn field(self) -> Field {
@@ -340,18 +339,18 @@ impl Register {
 ///
 /// A separate type from [`Register`] because the two are separate files: a
 /// number naming one of these read against the other reaches a register the
-/// guest never wrote, and that is precisely the mistake a shared `u8` cannot
-/// be stopped from making.
+/// guest left unwritten, and two types close the mistake a shared `u8` leaves
+/// open.
 #[derive(
-    Clone,
     Copy,
+    Clone,
     Debug,
+    PartialEq,
     Eq,
+    PartialOrd,
+    Ord,
     Hash,
     IntoPrimitive,
-    Ord,
-    PartialEq,
-    PartialOrd,
     TryFromPrimitive,
 )]
 #[repr(u8)]
@@ -451,12 +450,11 @@ impl Vector {
 
 /// The three bits one field of an operand byte carries.
 ///
-/// Its slot is private to this module, so a site elsewhere cannot build one
-/// out of a number it wrote: the only ways in are [`Register::field`],
-/// [`Vector::field`] and the extension enums, and each of those was handed a
-/// name. That is the whole of why a register number cannot appear outside
-/// this file.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+/// Its slot is private to this module, so a site elsewhere builds one through a
+/// name alone: the ways in are [`Register::field`], [`Vector::field`] and the
+/// extension enums, and each of those was handed a name. That is the whole of
+/// why a register number stays inside this file.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Field {
     /// The three bits themselves.
     bits: u8,
@@ -468,7 +466,7 @@ pub(crate) struct Field {
 /// positional pair would let a caller hand the prefix's half where the
 /// operand byte's belongs — which answers a register in the wrong half of the
 /// file and assembles.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Named {
     /// The three bits the operand byte carries.
     pub(crate) field: Field,
@@ -482,11 +480,11 @@ pub(crate) struct Named {
 /// in an operand byte, which is why an instruction that dropped it names a
 /// different register and still assembles.
 #[derive(
-    Clone, Copy, Debug, Eq, IntoPrimitive, PartialEq, TryFromPrimitive,
+    Copy, Clone, Debug, PartialEq, Eq, IntoPrimitive, TryFromPrimitive,
 )]
 #[repr(u8)]
 pub(crate) enum Extended {
-    /// The first eight, which a prefix does not have to name.
+    /// The first eight, which a prefix leaves unnamed.
     Low = 0,
     /// The second eight, which only the prefix distinguishes.
     High = 1,
@@ -494,10 +492,9 @@ pub(crate) enum Extended {
 
 /// How wide the operands of one instruction are.
 ///
-/// A closed pair and never a `bool`, so a call site says `Quadword` rather
-/// than `true` and a reader never has to remember which way round the flag
-/// ran.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+/// A closed pair in place of a `bool`, so a call site says `Quadword` rather
+/// than `true` and a reader sees at the site which way round the flag ran.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) enum OperandSize {
     /// Four bytes, which the encoding takes when the prefix says nothing.
     Doubleword,
@@ -506,7 +503,7 @@ pub(crate) enum OperandSize {
 }
 
 /// Whether a prefix has to be written at all.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Presence {
     /// The prefix carries something, so it is written.
     Written,
@@ -540,7 +537,7 @@ impl Presence {
 /// register field, `index` for the scaled index, and `base` for the memory
 /// field. Handing over three [`Extended`] values in a row would let any two
 /// of them swap in silence, which is the whole reason this is a struct.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Rex {
     /// How wide the instruction's operands are.
     pub(crate) size: OperandSize,
@@ -687,7 +684,7 @@ fn slot_mask() -> u8 {
 }
 
 /// One prefix byte, and which of its slots is being read.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct PrefixSlot {
     /// The prefix byte.
     pub(crate) byte: u8,
@@ -707,10 +704,10 @@ fn slot_of(slot: PrefixSlot) -> Extended {
 
 /// One byte being read back as something this processor spells.
 ///
-/// A single named slot and not a bare `u8` at the call, for the reason every
-/// other argument here is named: a reader at the site sees which byte it
+/// A single named slot in place of a bare `u8` at the call, for the reason
+/// every other argument here is named: a reader at the site sees which byte it
 /// handed over.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Reading {
     /// The byte itself.
     pub(crate) byte: u8,
@@ -718,7 +715,7 @@ pub(crate) struct Reading {
 
 /// How the memory field of an operand byte is read.
 #[derive(
-    Clone, Copy, Debug, Eq, IntoPrimitive, PartialEq, TryFromPrimitive,
+    Copy, Clone, Debug, PartialEq, Eq, IntoPrimitive, TryFromPrimitive,
 )]
 #[repr(u8)]
 pub(crate) enum Mode {
@@ -749,7 +746,7 @@ const fn register_field_bit() -> u32 {
 }
 
 /// The operand byte, whose three fields are three named things.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ModRm {
     /// How the memory field is read.
     pub(crate) mode: Mode,
@@ -793,12 +790,12 @@ impl ModRm {
 
 /// How far apart the elements a scaled index steps over sit.
 ///
-/// The discriminant is the shift and not the factor, which is what a registry
-/// row states, so a row's scale arrives here through the derived conversion
-/// and a scale this processor cannot spell stops at that conversion rather
-/// than folding into one it can.
+/// The discriminant is the shift in place of the factor, which is what a
+/// registry row states, so a row's scale arrives here through the derived
+/// conversion and a scale outside this processor's spelling stops at that
+/// conversion rather than folding into one it spells.
 #[derive(
-    Clone, Copy, Debug, Eq, IntoPrimitive, PartialEq, TryFromPrimitive,
+    Copy, Clone, Debug, PartialEq, Eq, IntoPrimitive, TryFromPrimitive,
 )]
 #[repr(u8)]
 pub(crate) enum Scale {
@@ -827,7 +824,7 @@ const fn index_field_bit() -> u32 {
 }
 
 /// The byte that names a base, an index and how far apart the index steps.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Sib {
     /// How far apart the elements the index steps over sit.
     pub(crate) scale: Scale,
@@ -869,10 +866,10 @@ impl Sib {
 
 /// The memory field that says a scaled index byte follows the operand byte.
 ///
-/// The stack pointer's own field, which this encoding spends on saying "not
-/// this register, read the next byte instead". Stated here, beside the byte
-/// it announces, so a site forming an indexed address says what it means and
-/// no site anywhere writes the number.
+/// The stack pointer's own field, which this encoding spends on saying "skip
+/// this register, read the next byte instead". Stated here, beside the byte it
+/// announces, so a site forming an indexed address says what it means and no
+/// site anywhere writes the number.
 #[inline]
 #[must_use]
 pub(crate) fn scaled_index_follows() -> Field {
@@ -881,10 +878,10 @@ pub(crate) fn scaled_index_follows() -> Field {
 
 /// The memory field that says the address is measured from the instruction.
 ///
-/// The frame pointer's own field, which this encoding spends on saying "not
-/// this register, the next instruction's own address instead". It is how a
-/// body reaches a symbol it will be placed apart from without a table, and
-/// what fills the displacement is the linker.
+/// The frame pointer's own field, which this encoding spends on saying "skip
+/// this register, take the next instruction's own address instead". It is how a
+/// body reaches a symbol it will be placed apart from without a table, and what
+/// fills the displacement is the linker.
 #[inline]
 #[must_use]
 pub(crate) fn instruction_relative() -> Field {
@@ -898,7 +895,7 @@ pub(crate) fn instruction_relative() -> Field {
 /// field, so the field is what carries the operation. The discriminant is
 /// that field's own number and appears nowhere else.
 #[derive(
-    Clone, Copy, Debug, Eq, IntoPrimitive, PartialEq, TryFromPrimitive,
+    Copy, Clone, Debug, PartialEq, Eq, IntoPrimitive, TryFromPrimitive,
 )]
 #[repr(u8)]
 pub(crate) enum ArithmeticExtension {
@@ -933,7 +930,7 @@ impl ArithmeticExtension {
 
 /// One instruction of the shift group, named by the field it occupies.
 #[derive(
-    Clone, Copy, Debug, Eq, IntoPrimitive, PartialEq, TryFromPrimitive,
+    Copy, Clone, Debug, PartialEq, Eq, IntoPrimitive, TryFromPrimitive,
 )]
 #[repr(u8)]
 pub(crate) enum ShiftExtension {
@@ -974,7 +971,7 @@ impl ShiftExtension {
 /// vector shift be written where a general one is read and answer a different
 /// instruction without saying so.
 #[derive(
-    Clone, Copy, Debug, Eq, IntoPrimitive, PartialEq, TryFromPrimitive,
+    Copy, Clone, Debug, PartialEq, Eq, IntoPrimitive, TryFromPrimitive,
 )]
 #[repr(u8)]
 pub(crate) enum PackedShiftExtension {
@@ -1000,15 +997,15 @@ impl PackedShiftExtension {
 /// One instruction of the single-operand group, named by the field it
 /// occupies.
 #[derive(
-    Clone, Copy, Debug, Eq, IntoPrimitive, PartialEq, TryFromPrimitive,
+    Copy, Clone, Debug, PartialEq, Eq, IntoPrimitive, TryFromPrimitive,
 )]
 #[repr(u8)]
 pub(crate) enum UnaryExtension {
     /// Conjunction that keeps only the flags.
-    Test = 0,
+    FlagAnd = 0,
     /// Conjunction that keeps only the flags, at the field the manual gives
     /// it beside the first.
-    TestAlternate = 1,
+    FlagAndAlternate = 1,
     /// Bitwise complement.
     Not = 2,
     /// Arithmetic negation.
@@ -1037,7 +1034,7 @@ impl UnaryExtension {
 /// One instruction of the indirect transfer group, named by the field it
 /// occupies.
 #[derive(
-    Clone, Copy, Debug, Eq, IntoPrimitive, PartialEq, TryFromPrimitive,
+    Copy, Clone, Debug, PartialEq, Eq, IntoPrimitive, TryFromPrimitive,
 )]
 #[repr(u8)]
 pub(crate) enum TransferExtension {
@@ -1062,7 +1059,7 @@ impl TransferExtension {
 
 /// The field a one-operand move puts where a register would sit.
 #[derive(
-    Clone, Copy, Debug, Eq, IntoPrimitive, PartialEq, TryFromPrimitive,
+    Copy, Clone, Debug, PartialEq, Eq, IntoPrimitive, TryFromPrimitive,
 )]
 #[repr(u8)]
 pub(crate) enum MoveExtension {
@@ -1090,7 +1087,7 @@ impl MoveExtension {
 /// site reaching a move's field to write a set would be naming the wrong
 /// group to say the same number.
 #[derive(
-    Clone, Copy, Debug, Eq, IntoPrimitive, PartialEq, TryFromPrimitive,
+    Copy, Clone, Debug, PartialEq, Eq, IntoPrimitive, TryFromPrimitive,
 )]
 #[repr(u8)]
 pub(crate) enum SetExtension {
@@ -1111,14 +1108,14 @@ impl SetExtension {
 
 /// The field one ordering puts where a register would sit.
 ///
-/// The group [`Escaped::Fence`] names holds the orderings and several
-/// unrelated instructions besides, and what tells them apart is this field
-/// together with the operand byte naming a register rather than memory. Only
-/// the ordering a whole barrier is named here, because it is the only one of
-/// the group any row of the registry reaches; a second one added beside it is
-/// named where it is reached and not before.
+/// The group [`Escaped::Fence`] names holds the orderings and several unrelated
+/// instructions besides, and what tells them apart is this field together with
+/// the operand byte naming a register rather than memory. Only the ordering a
+/// whole barrier is named here, because it is the only one of the group any row
+/// of the registry reaches; a second one added beside it is named where it is
+/// first reached.
 #[derive(
-    Clone, Copy, Debug, Eq, IntoPrimitive, PartialEq, TryFromPrimitive,
+    Copy, Clone, Debug, PartialEq, Eq, IntoPrimitive, TryFromPrimitive,
 )]
 #[repr(u8)]
 pub(crate) enum FenceExtension {
@@ -1144,7 +1141,7 @@ impl FenceExtension {
 /// happens to be numbered zero, because a site writing a register's field
 /// there would be saying that the barrier reaches that register.
 #[derive(
-    Clone, Copy, Debug, Eq, IntoPrimitive, PartialEq, TryFromPrimitive,
+    Copy, Clone, Debug, PartialEq, Eq, IntoPrimitive, TryFromPrimitive,
 )]
 #[repr(u8)]
 pub(crate) enum FenceOperand {
@@ -1172,7 +1169,7 @@ impl FenceOperand {
 /// memory into the register. The discriminant is the byte and appears
 /// nowhere else.
 #[derive(
-    Clone, Copy, Debug, Eq, IntoPrimitive, PartialEq, TryFromPrimitive,
+    Copy, Clone, Debug, PartialEq, Eq, IntoPrimitive, TryFromPrimitive,
 )]
 #[repr(u8)]
 pub(crate) enum Primary {
@@ -1195,7 +1192,7 @@ pub(crate) enum Primary {
     /// Adds the memory field and the carry flag into the register field.
     ///
     /// Stated apart from [`Self::AddIntoRegister`] because the two are
-    /// different opcodes and not one opcode under a flag: a row adding a
+    /// different opcodes in place of one opcode under a flag: a row adding a
     /// value wider than a register adds its low half with the first and its
     /// high half with this one, and the carry between the two halves is the
     /// whole difference.
@@ -1239,7 +1236,7 @@ pub(crate) enum Primary {
     /// The byte-wide spelling of [`Self::CompareWithRegister`], stated apart
     /// for the reason [`Self::OrIntoRegisterByte`] is. A row ordering one byte
     /// against another writes this, and a row that reached for the wide
-    /// spelling would order four bytes of which three were never asked about.
+    /// spelling would order four bytes of which three lie outside the question.
     CompareWithRegisterByte = 0x3a,
     /// Widens the doubleword the memory field names into the register field,
     /// filling with its sign.
@@ -1259,7 +1256,7 @@ pub(crate) enum Primary {
     /// [`ArithmeticExtension`].
     ArithmeticByImmediateDoubleword = 0x81,
     /// Conjoins the two fields keeping only the flags.
-    TestRegisterAgainstMemory = 0x85,
+    FlagAndRegisterAgainstMemory = 0x85,
     /// Exchanges the low byte of the register field with the memory field.
     ///
     /// Stated apart from [`Self::Exchange`] for the reason
@@ -1276,9 +1273,9 @@ pub(crate) enum Primary {
     Exchange = 0x87,
     /// Writes the low byte of the register field into the memory field.
     ///
-    /// Stated apart from [`Self::Store`] because the two are different
-    /// opcodes and not one opcode at two widths: no prefix narrows a store to
-    /// a single byte, so a row writing one byte writes this and a row that
+    /// Stated apart from [`Self::Store`] because the two are different opcodes
+    /// in place of one opcode at two widths: the single-byte store is this
+    /// opcode alone, so a row writing one byte writes this and a row that
     /// reached for the wide spelling would write four.
     StoreByte = 0x88,
     /// Writes the register field into the memory field.
@@ -1368,7 +1365,7 @@ impl Primary {
 }
 
 /// The register one opcode carries in its own low bits.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Folded {
     /// The register the opcode's low bits name.
     pub(crate) register: Register,
@@ -1376,11 +1373,11 @@ pub(crate) struct Folded {
 
 /// One instruction's opcode, and the register field it was spelled with.
 ///
-/// Two of this processor's opcodes are groups: the operation is written in
-/// the register field of the operand byte and not in the opcode byte at all,
-/// so which operation such an instruction *is* cannot be read off the opcode
-/// alone. Named together, neither half can be handed where the other belongs.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+/// Two of this processor's opcodes are groups: the operation is written in the
+/// register field of the operand byte in place of the opcode byte, so which
+/// operation such an instruction *is* reads off the opcode and the field
+/// together. Named together, each half goes where it belongs alone.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Spelled {
     /// The opcode byte the instruction spelled.
     pub(crate) opcode: Primary,
@@ -1393,11 +1390,10 @@ pub(crate) struct Spelled {
 /// names and writes nothing back to it.
 ///
 /// This is the whole of what a landing needs to know about an opcode. A value
-/// that already sits in a host register may be named in the memory field of
-/// any instruction that only *reads* that field, and of no other: an
-/// instruction that writes its memory field, spelled against a register,
-/// writes the register and leaves the cell holding what it held, which is a
-/// guest that lost a store.
+/// that already sits in a host register is named in the memory field of exactly
+/// the instructions that only *read* that field: an instruction that writes its
+/// memory field, spelled against a register, writes the register and leaves the
+/// cell holding what it held, which is a guest that lost a store.
 ///
 /// The two groups are told apart by their extension, because seven of the
 /// eight operations each carries write the field and the eighth is a
@@ -1406,12 +1402,12 @@ pub(crate) struct Spelled {
 ///
 /// # Why the byte-wide spellings answer no
 ///
-/// They read one byte of the cell and write nothing, so by the rule above
-/// they would answer yes. What answers no for them is the other half of the
-/// spelling: four of this processor's sixteen registers name their own low
-/// byte only where a prefix is written, and read the *high* byte of another
-/// register where one is not. An instruction that carried no prefix, spelled
-/// against one of those four, would compare a byte the guest never named.
+/// They read one byte of the cell and write nothing, so by the rule above they
+/// would answer yes. What answers no for them is the other half of the
+/// spelling: four of this processor's sixteen registers name their own low byte
+/// only where a prefix is written, and read the *high* byte of another register
+/// where the prefix is absent. An instruction that carried no prefix, spelled
+/// against one of those four, would compare a byte the guest left unnamed.
 ///
 /// Written as a walk over the closed set of this processor's opcodes rather
 /// than as a list of the ones that answer, so an opcode added beside them is
@@ -1433,7 +1429,7 @@ pub(crate) fn reads_its_memory_field(spelled: Spelled) -> bool {
         | Primary::CompareWithRegister
         | Primary::CompareWithMemory
         | Primary::MultiplySignedByImmediate
-        | Primary::TestRegisterAgainstMemory => true,
+        | Primary::FlagAndRegisterAgainstMemory => true,
         Primary::ArithmeticByImmediateByte
         | Primary::ArithmeticByImmediateDoubleword => {
             spelled.extension == ArithmeticExtension::Compare.field()
@@ -1486,7 +1482,7 @@ pub(crate) const fn escape() -> u8 {
 ///
 /// Every one of these is written with [`escape`] ahead of it.
 #[derive(
-    Clone, Copy, Debug, Eq, IntoPrimitive, PartialEq, TryFromPrimitive,
+    Copy, Clone, Debug, PartialEq, Eq, IntoPrimitive, TryFromPrimitive,
 )]
 #[repr(u8)]
 pub(crate) enum Escaped {
@@ -1506,41 +1502,39 @@ pub(crate) enum Escaped {
     /// Reads a float out of the memory field and writes the whole number
     /// toward zero of it into the register field.
     ///
-    /// Toward zero and never toward the nearest: the rounding is part of the
-    /// opcode here and the neighbouring byte is the one that rounds, so a
-    /// row asking for truncation writes this and never that.
+    /// Toward zero in place of toward the nearest: the rounding is part of the
+    /// opcode here and the neighbouring byte is the one that rounds, so a row
+    /// asking for truncation writes this one alone.
     ///
-    /// A value the destination does not hold answers the number whose only
+    /// A value outside the destination's range answers the number whose only
     /// bit is the highest one, at whichever width the prefix asked for, and
     /// that answer is what a row checking its own range reads.
     ConvertFloatToIntegerTruncating = 0x2c,
-    /// Compares two floats under the predicate a byte after the operands
-    /// names, and writes a field of ones where it holds and nothing where it
-    /// does not.
+    /// Compares two floats under the predicate a byte after the operands names,
+    /// and writes a field of ones where it holds and zeros elsewhere.
     ///
-    /// The predicate travels as [`FloatPredicate`] and never as a number, and
-    /// what makes this the spelling a comparison row wants is that it needs
-    /// no flags and no branch: the answer is bits in a vector register, and
-    /// the orderedness a comparison against a value that is not a number
-    /// turns on is the predicate's own and not a second test.
+    /// The predicate travels as [`FloatPredicate`] in place of a number, and
+    /// what makes this the spelling a comparison row wants is that it needs no
+    /// flags and no branch: the answer is bits in a vector register, and the
+    /// orderedness a comparison against NaN turns on is the predicate's own,
+    /// one question in one byte.
     FloatCompareByPredicate = 0xc2,
     /// Says the opcode is read out of the three-byte space, one byte further
     /// on.
     ///
     /// Written after [`escape`] and followed by one [`Ternary`]. It is named
-    /// here, among the two-byte opcodes, because that is where the byte sits
-    /// in an instruction and not because it is one.
+    /// here, among the two-byte opcodes, because that is where the byte sits in
+    /// an instruction; the byte itself opens the three-byte space.
     ThreeByteSpace = 0x3a,
     /// Says the opcode is read out of the three-byte space whose instructions
     /// carry no byte after their operands, one byte further on.
     ///
-    /// Written after [`escape`] and followed by one [`Binary`]. It stands
-    /// apart from [`Self::ThreeByteSpace`] for the reason [`Binary`] stands
-    /// apart from [`Ternary`]: the two spaces number their opcodes
-    /// separately, so the byte that reaches one is not the byte that reaches
-    /// the other and neither is spelled by naming the other. It is named
-    /// here, among the two-byte opcodes, because that is where the byte sits
-    /// in an instruction and not because it is one.
+    /// Written after [`escape`] and followed by one [`Binary`]. It stands apart
+    /// from [`Self::ThreeByteSpace`] for the reason [`Binary`] stands apart
+    /// from [`Ternary`]: the two spaces number their opcodes separately, so
+    /// each space has its own entry byte and each is spelled by its own name.
+    /// It is named here, among the two-byte opcodes, because that is where the
+    /// byte sits in an instruction; the byte itself opens the three-byte space.
     BinaryThreeByteSpace = 0x38,
     /// Converts between the two floating precisions.
     ConvertFloatPrecision = 0x5a,
@@ -1590,7 +1584,7 @@ pub(crate) enum Escaped {
     CountSetBits = 0xb8,
     /// Reverses the bytes of the register the opcode's own low bits name.
     ReverseBytes = 0xc8,
-    /// Writes one where a condition holds and zero where it does not.
+    /// Writes one where a condition holds and zero elsewhere.
     SetOnCondition = 0x90,
     /// Moves the memory field into the register field where a condition
     /// holds.
@@ -1624,8 +1618,8 @@ pub(crate) enum Escaped {
     ///
     /// The one lane access this processor spells in two bytes; the byte and
     /// doubleword lanes are read out of a third opcode byte this alphabet
-    /// does not yet name, and naming them here at the two-byte spelling
-    /// would put a false fact in the one place a fact is stated.
+    /// leaves unnamed, and naming them here at the two-byte spelling would put
+    /// a false fact in the one place a fact is stated.
     ExtractLaneWord = 0xc5,
     /// Writes a word into the lane a lane index names of a vector register.
     InsertLaneWord = 0xc4,
@@ -1637,9 +1631,9 @@ pub(crate) enum Escaped {
     /// Answers, word by word, where the register field's word is the greater
     /// read as signed.
     ///
-    /// Stated apart from [`Self::PackedCompareGreaterByte`] and not reached
-    /// by adding to it, because the lane width is the opcode here: a row that
-    /// widened its lanes by arithmetic on a byte would name whichever
+    /// Stated apart from [`Self::PackedCompareGreaterByte`] in place of being
+    /// reached by adding to it, because the lane width is the opcode here: a
+    /// row that widened its lanes by arithmetic on a byte would name whichever
     /// instruction the sum landed on.
     PackedCompareGreaterWord = 0x65,
     /// Answers, doubleword by doubleword, where the register field's
@@ -1671,6 +1665,28 @@ pub(crate) enum Escaped {
     /// Shifts each word towards the high end by a count a second vector
     /// carries.
     PackedShiftLeftLogicalWord = 0xf1,
+    /// Shifts each doubleword towards the high end by a count a second
+    /// vector carries.
+    ///
+    /// The lane width is the opcode, so each width of
+    /// `core::polyasm::intrinsics::vector::simd_shl_scalar` names its own
+    /// byte here rather than an offset from the word's.
+    PackedShiftLeftLogicalDoubleword = 0xf2,
+    /// Shifts each quadword towards the high end by a count a second vector
+    /// carries.
+    PackedShiftLeftLogicalQuadword = 0xf3,
+    /// Shifts each doubleword towards the low end by a count a second vector
+    /// carries, filling with zero.
+    PackedShiftRightLogicalDoubleword = 0xd2,
+    /// Shifts each quadword towards the low end by a count a second vector
+    /// carries, filling with zero.
+    PackedShiftRightLogicalQuadword = 0xd3,
+    /// Shifts each doubleword towards the low end by a count a second vector
+    /// carries, filling with the sign.
+    ///
+    /// The quadword sibling belongs to the wide prefix this alphabet leaves
+    /// unspelled, so a signed quadword lane reaches the registry's rows.
+    PackedShiftRightArithmeticDoubleword = 0xe2,
     /// Narrows each word of two vectors to a byte, holding at the ends of
     /// what a byte reads as signed.
     ///
@@ -1700,12 +1716,11 @@ pub(crate) enum Escaped {
     /// Raises the invalid-opcode exception, and reaches nothing after it.
     ///
     /// The one instruction of this processor whose whole meaning is that
-    /// control does not continue. A row that has to stop a guest writes this
-    /// and not a return: a return hands the caller the next instruction after
-    /// the call, and a caller that was never written to read a status carries
-    /// on with whatever the call was supposed to have produced still
-    /// unproduced. What follows this byte is never reached, so there is
-    /// nothing for a caller to carry on with.
+    /// control stops. A row that has to stop a guest writes this in place of a
+    /// return: a return hands the caller the next instruction after the call,
+    /// and a caller written without a status read carries on with whatever the
+    /// call was supposed to have produced still unproduced. The bytes after
+    /// this one stay unreached, so a caller has nothing to carry on with.
     ///
     /// It is two bytes and it is the shortest such instruction this processor
     /// has, which matters where every stopped site in an image writes one.
@@ -1743,34 +1758,34 @@ impl Escaped {
 }
 
 /// The condition one opcode carries in its own low bits.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Conditioned {
     /// The condition the opcode's low bits name.
     pub(crate) condition: Condition,
 }
 
-/// One condition the flags may be read under.
+/// One condition the flags are read under.
 ///
 /// The discriminant is the number the opcode folds into its own low bits, and
 /// it appears nowhere else.
 #[derive(
-    Clone, Copy, Debug, Eq, IntoPrimitive, PartialEq, TryFromPrimitive,
+    Copy, Clone, Debug, PartialEq, Eq, IntoPrimitive, TryFromPrimitive,
 )]
 #[repr(u8)]
 pub(crate) enum Condition {
     /// The last comparison overflowed.
     Overflow = 0x0,
-    /// The last comparison did not overflow.
+    /// The last comparison left the overflow flag clear.
     NoOverflow = 0x1,
     /// Below, reading both as unsigned.
     Below = 0x2,
-    /// Not below, reading both as unsigned.
+    /// Above or equal, reading both as unsigned.
     NotBelow = 0x3,
     /// The two were equal.
     Equal = 0x4,
-    /// The two were not equal.
+    /// The two differ.
     NotEqual = 0x5,
-    /// Not above, reading both as unsigned.
+    /// Below or equal, reading both as unsigned.
     NotAbove = 0x6,
     /// Above, reading both as unsigned.
     Above = 0x7,
@@ -1784,9 +1799,9 @@ pub(crate) enum Condition {
     ParityOdd = 0xb,
     /// Less, reading both as signed.
     Less = 0xc,
-    /// Not less, reading both as signed.
+    /// Greater or equal, reading both as signed.
     NotLess = 0xd,
-    /// Not greater, reading both as signed.
+    /// Less or equal, reading both as signed.
     NotGreater = 0xe,
     /// Greater, reading both as signed.
     Greater = 0xf,
@@ -1801,7 +1816,7 @@ pub(crate) enum Condition {
 /// and a single type standing for both would let a site reach one by naming
 /// the other.
 #[derive(
-    Clone, Copy, Debug, Eq, IntoPrimitive, PartialEq, TryFromPrimitive,
+    Copy, Clone, Debug, PartialEq, Eq, IntoPrimitive, TryFromPrimitive,
 )]
 #[repr(u8)]
 pub(crate) enum Ternary {
@@ -1832,7 +1847,7 @@ impl Ternary {
 /// the same byte names one instruction in each, and a single type standing
 /// for both would let a site reach one by naming the other.
 #[derive(
-    Clone, Copy, Debug, Eq, IntoPrimitive, PartialEq, TryFromPrimitive,
+    Copy, Clone, Debug, PartialEq, Eq, IntoPrimitive, TryFromPrimitive,
 )]
 #[repr(u8)]
 pub(crate) enum Binary {
@@ -1841,10 +1856,10 @@ pub(crate) enum Binary {
     /// place names, and writing zero wherever that naming byte's highest bit
     /// stands.
     ///
-    /// The naming byte's highest bit is what makes this spell a row whose
-    /// bytes come from two vectors: a byte it must not take from this vector
-    /// is named with that bit set, so the instruction writes nothing there
-    /// and the other vector's answer is free to stand in its place.
+    /// The naming byte's highest bit is what makes this spell a row whose bytes
+    /// come from two vectors: a byte this vector leaves to the other is named
+    /// with that bit set, so the instruction writes nothing there and the other
+    /// vector's answer is free to stand in its place.
     PackedShuffleByte = 0x00,
 }
 
@@ -1858,33 +1873,31 @@ impl Binary {
     }
 }
 
-/// One reading a float comparison may be taken under.
+/// One reading a float comparison is taken under.
 ///
 /// The discriminant is the number the byte after the operands carries, and it
-/// appears nowhere else. Each name says what the comparison answers *and*
-/// what it answers where one side is not a number, because those are one
-/// question here rather than two: the ordered readings answer nothing at such
-/// a value and the unordered ones answer everything.
+/// appears nowhere else. Each name says what the comparison answers *and* what
+/// it answers where one side is NaN, because those are one question here rather
+/// than two: the ordered readings answer nothing at such a value and the
+/// unordered ones answer everything.
 #[derive(
-    Clone, Copy, Debug, Eq, IntoPrimitive, PartialEq, TryFromPrimitive,
+    Copy, Clone, Debug, PartialEq, Eq, IntoPrimitive, TryFromPrimitive,
 )]
 #[repr(u8)]
 pub(crate) enum FloatPredicate {
-    /// The two are equal, which nothing that is not a number is to anything.
+    /// The two are equal, which NaN is to nothing.
     Equal = 0x0,
     /// The left is below the right, and neither is other than a number.
     Less = 0x1,
     /// The left is at or below the right, and neither is other than a number.
     LessOrEqual = 0x2,
-    /// One of the two is not a number.
+    /// One of the two is NaN.
     Unordered = 0x3,
-    /// The two differ, which everything does from a value that is not a
-    /// number.
+    /// The two differ, which everything does from NaN.
     NotEqual = 0x4,
-    /// The left is not below the right, or one of them is not a number.
+    /// The left is at or above the right, or one of them is NaN.
     NotLess = 0x5,
-    /// The left is neither at nor below the right, or one of them is not a
-    /// number.
+    /// The left is above the right, or one of them is NaN.
     NotLessOrEqual = 0x6,
     /// Neither of the two is other than a number.
     Ordered = 0x7,
@@ -1902,7 +1915,7 @@ impl FloatPredicate {
 /// Which way a rounding instruction sends a value that lies between two whole
 /// ones.
 #[derive(
-    Clone, Copy, Debug, Eq, IntoPrimitive, PartialEq, TryFromPrimitive,
+    Copy, Clone, Debug, PartialEq, Eq, IntoPrimitive, TryFromPrimitive,
 )]
 #[repr(u8)]
 pub(crate) enum RoundingMode {
@@ -1920,11 +1933,11 @@ pub(crate) enum RoundingMode {
 /// Which bit of a rounding instruction's trailing byte keeps it from raising
 /// the flag a rounded value would otherwise raise.
 ///
-/// A rounding row is asked for a whole number and not for a report that the
-/// value it was handed was not one, so the flag is silenced. Stated as the
+/// A rounding row is asked for a whole number in place of a report that the
+/// value it was handed held a fraction, so the flag is silenced. Stated as the
 /// bit it is rather than folded into each [`RoundingMode`], because the mode
-/// and the silence are two facts and a mode added beside the four would have
-/// to remember to carry it.
+/// and the silence are two facts and a mode added beside the four would have to
+/// remember to carry it.
 #[inline]
 #[must_use]
 const fn rounding_silent_bit() -> u32 {
@@ -1932,7 +1945,7 @@ const fn rounding_silent_bit() -> u32 {
 }
 
 /// The byte a rounding instruction carries after its operands.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct RoundingImmediate {
     /// Which way a value between two whole ones is sent.
     pub(crate) mode: RoundingMode,
@@ -1953,7 +1966,7 @@ impl RoundingImmediate {
 /// prefix, which is why they are named for the operation they select rather
 /// than for what they once were.
 #[derive(
-    Clone, Copy, Debug, Eq, IntoPrimitive, PartialEq, TryFromPrimitive,
+    Copy, Clone, Debug, PartialEq, Eq, IntoPrimitive, TryFromPrimitive,
 )]
 #[repr(u8)]
 pub(crate) enum Selector {
@@ -1991,9 +2004,9 @@ pub(crate) const fn lock() -> u8 {
 /// spelling has no answer to give.
 ///
 /// [`Escaped::CountSetBits`] has no scanning spelling at all and is reached
-/// only through this byte, which is why the byte is named here rather than
-/// left for each row to write: an opcode that cannot be spelled without a
-/// prefix is an opcode whose prefix is part of naming it.
+/// only through this byte, which is why the byte is named here rather than left
+/// for each row to write: an opcode spelled only with a prefix is an opcode
+/// whose prefix is part of naming it.
 ///
 /// Stated apart from [`repeat`] and from [`Selector`] though all three are
 /// the same byte, for the reason those two are stated apart from each other.
@@ -2024,10 +2037,10 @@ pub(crate) const fn operand_word() -> u8 {
 
 /// The prefix that runs a string operation until the counter reaches nothing.
 ///
-/// It also stops early where the operation it carries compares — the
-/// comparing spelling repeats only while the two bytes agree — so one prefix
-/// serves the copy, the fill and the comparison, and which of the two rules
-/// applies is the opcode's and not this byte's.
+/// It also stops early where the operation it carries compares — the comparing
+/// spelling repeats only while the two bytes agree — so one prefix serves the
+/// copy, the fill and the comparison, and which of the two rules applies is the
+/// opcode's choice alone.
 ///
 /// Stated apart from [`Selector`] even though the two are the same byte.
 /// Before an opcode of the two-byte space that byte selects a scalar
@@ -2041,49 +2054,49 @@ pub(crate) const fn repeat() -> u8 {
 }
 
 /// One byte written on its own.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Byte {
     /// The byte itself.
     pub(crate) value: u8,
 }
 
 /// One byte of displacement written after an operand byte.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct DisplacementByte {
     /// The displacement itself.
     pub(crate) value: i8,
 }
 
 /// Four bytes of displacement written after an operand byte.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct DisplacementDoubleword {
     /// The displacement itself.
     pub(crate) value: i32,
 }
 
 /// One byte of immediate written after an instruction.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ImmediateByte {
     /// The immediate itself.
     pub(crate) value: i8,
 }
 
 /// Four bytes of immediate written after an instruction.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ImmediateDoubleword {
     /// The immediate itself.
     pub(crate) value: i32,
 }
 
 /// Eight bytes of immediate written after an instruction.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ImmediateQuadword {
     /// The immediate itself.
     pub(crate) value: i64,
 }
 
 /// One lane of a vector register, as an instruction names it.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Lane {
     /// Which lane of the register.
     pub(crate) index: u8,
@@ -2092,9 +2105,9 @@ pub(crate) struct Lane {
 /// The address one instruction forms, as a base register and a displacement.
 ///
 /// The mode the operand byte carries is read off the displacement rather than
-/// chosen by a caller, so an instruction never announces four bytes of
-/// displacement and writes one.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+/// chosen by a caller, so an instruction announces exactly the displacement
+/// bytes it writes.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Memory {
     /// The register the address is formed from.
     pub(crate) base: Register,
@@ -2137,10 +2150,9 @@ impl Memory {
 
 /// The host register the guest register file is entered through.
 ///
-/// A role and not a number. Every site that wants the file calls this, so the
-/// register the file lives in moves in one place, and a site that wanted some
-/// other register cannot reach this one by writing a figure that happens to
-/// match.
+/// A role in place of a number. Every site that wants the file calls this, so
+/// the register the file lives in moves in one place, and a site that wanted
+/// some other register reaches this one through its name alone.
 #[inline]
 #[must_use]
 pub(crate) const fn register_file() -> Register {
@@ -2149,9 +2161,9 @@ pub(crate) const fn register_file() -> Register {
 
 /// One slot of the guest register file, named by the register that indexes it.
 ///
-/// One named field and not a bare register, so a second thing added beside it
-/// cannot be filled by this one's value.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+/// One named field in place of a bare register, so a second thing added beside
+/// it keeps its own value.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Slot {
     /// The guest register whose cell of the file is wanted.
     pub(crate) guest: GuestRegister,
@@ -2167,19 +2179,19 @@ pub(crate) struct Slot {
 ///
 /// # Why a guest register is named in the alphabet
 ///
-/// It is not a registry row. What a *row* means — which of its operands is an
-/// address, how wide it reads, where a body is placed — stays above this
-/// module and always did. Where a guest register lives is the other kind of
-/// fact: it is this machine's own layout for the file it was lent, it is
-/// spelled in this processor's addressing and nothing else, and an
-/// architecture added beside this one answers it differently. So it stands
-/// with [`register_file`], which is the same fact said one register earlier.
+/// It stands outside the registry rows. What a *row* means — which of its
+/// operands is an address, how wide it reads, where a body is placed — stays
+/// above this module. Where a guest register lives is the other kind of fact:
+/// it is this machine's own layout for the file it was lent, it is spelled in
+/// this processor's addressing and nothing else, and an architecture added
+/// beside this one answers it differently. So it stands with [`register_file`],
+/// which is the same fact said one register earlier.
 ///
-/// # A piece, and never a frame
+/// # A piece, outside every frame
 ///
 /// It writes no byte and names no instruction. A row calls it to say *which
 /// address* it wants and then spells its own instruction around the answer;
-/// this cannot know which row asked and has nothing to branch on if it did.
+/// this sees the address alone, so it has nothing to branch on.
 #[inline]
 pub(crate) fn slot(slot: Slot) -> Result<Memory> {
     let Slot { guest } = slot;
@@ -2209,12 +2221,12 @@ pub(crate) fn slot(slot: Slot) -> Result<Memory> {
 /// One slot of the guest's floating bank, named by the register that indexes
 /// it.
 ///
-/// A type of its own beside [`Slot`] and not a second use of it, because the
-/// two banks are two runs of the same file: a floating register read against
-/// the integer run reaches the cell an integer register of that number
+/// A type of its own beside [`Slot`] in place of a second use of it, because
+/// the two banks are two runs of the same file: a floating register read
+/// against the integer run reaches the cell an integer register of that number
 /// occupies, which is the overlap [`crate::file::Region`] was written to make
 /// unspellable, and one struct standing for both banks would put it back.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct FloatingSlot {
     /// The guest floating register whose cell of the file is wanted.
     pub(crate) guest: GuestRegister,
@@ -2230,10 +2242,10 @@ pub(crate) struct FloatingSlot {
 /// so there. A file whose banks move moves here with them, and there is no
 /// figure standing beside the map for the two to disagree about.
 ///
-/// # A piece, and never a frame
+/// # A piece, outside every frame
 ///
-/// It writes no byte and names no instruction, for the reason [`slot`] does
-/// not: a row calls it to say which address it wants and spells its own
+/// It writes no byte and names no instruction, for the reason [`slot`] writes
+/// none: a row calls it to say which address it wants and spells its own
 /// instruction around the answer.
 #[inline]
 pub(crate) fn floating_slot(floating: FloatingSlot) -> Result<Memory> {
@@ -2284,7 +2296,7 @@ pub(crate) fn floating_slot(floating: FloatingSlot) -> Result<Memory> {
 /// one file, a vector register read against either of the narrower runs
 /// reaches a cell some other register occupies, and one struct standing for
 /// all three would put that overlap back.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct VectorSlot {
     /// The guest vector register whose cell of the file is wanted.
     pub(crate) guest: GuestRegister,
@@ -2298,23 +2310,22 @@ pub(crate) struct VectorSlot {
 /// [`crate::file::Region`], which is the one place this machine's file
 /// layout is written.
 ///
-/// # Why the bank is reached and not held
+/// # Why the bank is reached in the file, outside the silicon
 ///
 /// This processor names sixteen vector registers and the format names
-/// thirty-two per bank, so the bank does not fit in the silicon whatever is
-/// done with it: a machine holding guest vector registers in the chip's own
-/// would have to say, of each row, whether that row's registers were among
-/// the ones it held — and a row that asks such a question is a row with a
-/// branch in it. The chip's registers are therefore this machine's own
-/// working registers, named by [`vector_scratch`] and its neighbours, and
-/// the bank the guest addresses stays where the rest of the file is. No slot
-/// is dug for it: the run already exists and every other bank is reached the
-/// same way.
+/// thirty-two per bank, so the bank outgrows the silicon whatever is done with
+/// it: a machine holding guest vector registers in the chip's own would have to
+/// say, of each row, whether that row's registers were among the ones it held —
+/// and a row that asks such a question is a row with a branch in it. The chip's
+/// registers are therefore this machine's own working registers, named by
+/// [`vector_scratch`] and its neighbours, and the bank the guest addresses
+/// stays where the rest of the file is. No slot is dug for it: the run already
+/// exists and every other bank is reached the same way.
 ///
-/// # A piece, and never a frame
+/// # A piece, outside every frame
 ///
-/// It writes no byte and names no instruction, for the reason [`slot`] does
-/// not: a row calls it to say which address it wants and spells its own
+/// It writes no byte and names no instruction, for the reason [`slot`] writes
+/// none: a row calls it to say which address it wants and spells its own
 /// instruction around the answer.
 #[inline]
 pub(crate) fn vector_slot(vector: VectorSlot) -> Result<Memory> {
@@ -2374,10 +2385,10 @@ pub(crate) const fn scratch() -> Register {
 /// The host register a record spends a word of stack on where its seats
 /// leave the stack off the boundary a call needs.
 ///
-/// The eleventh, because what the word carries is never read and the
-/// platform lets a callee destroy it: this machine holds nothing in it
-/// between rows, and [`answer`] cannot serve because a return writes the
-/// status into it before the stack is given back.
+/// The eleventh, because the word it carries stays unread and the platform lets
+/// a callee destroy it: this machine holds nothing in it between rows, and
+/// [`answer`] stays clear of this role because a return writes the status into
+/// it before the stack is given back.
 #[inline]
 #[must_use]
 pub(crate) const fn padding() -> Register {
@@ -2392,10 +2403,10 @@ pub(crate) const fn padding() -> Register {
 /// than a second use of [`scratch`] because a row that folded the two would
 /// have formed its address and then written over it.
 ///
-/// It stands outside [`RESIDENCE`], so a guest register is never what a row
-/// finds here; and it is one of the registers this platform lets a body
-/// destroy, so a row that writes it writes it and nothing else, with no push
-/// and no pop around the address it forms.
+/// It stands outside [`RESIDENCE`], so a row finds here only what it put here;
+/// and it is one of the registers this platform lets a body destroy, so a row
+/// that writes it writes it and nothing else, with no push and no pop around
+/// the address it forms.
 #[inline]
 #[must_use]
 pub(crate) const fn address_scratch() -> Register {
@@ -2411,14 +2422,14 @@ pub(crate) const fn guest_frame() -> Register {
 
 /// The host register a body leaves its status in when it returns.
 ///
-/// Not this machine's choice either: a body is entered by the process that
-/// holds it, so what it answers in is the calling convention this platform
-/// runs, and a body that answered somewhere else would be read as whatever
-/// that register happened to hold. Stated apart from [`quotient`] even though
-/// both are the accumulator today, because they are two different facts —
-/// one is what a division is obliged to write into, the other is what a
-/// caller is obliged to read — and a machine that folded them would follow
-/// one of them when the other moved.
+/// Fixed by the platform: a body is entered by the process that holds it, so
+/// what it answers in is the calling convention this platform runs, and a body
+/// that answered somewhere else would be read as whatever that register
+/// happened to hold. Stated apart from [`quotient`] even though both are the
+/// accumulator, because they are two different facts — one is what a division
+/// is obliged to write into, the other is what a caller is obliged to read —
+/// and a machine that folded them would follow one of them when the other
+/// moved.
 #[inline]
 #[must_use]
 pub(crate) const fn answer() -> Register {
@@ -2427,9 +2438,8 @@ pub(crate) const fn answer() -> Register {
 
 /// The host register a variable shift is obliged to read its count from.
 ///
-/// Not a choice this machine makes: the encoding of a shift by a register
-/// names no register at all, so the count is wherever the instruction says it
-/// is.
+/// Fixed by the encoding: a shift by a register names no register at all, so
+/// the count is wherever the instruction says it is.
 #[inline]
 #[must_use]
 pub(crate) const fn shift_count() -> Register {
@@ -2438,13 +2448,12 @@ pub(crate) const fn shift_count() -> Register {
 
 /// The host register a repeated string operation counts down.
 ///
-/// Not a choice this machine makes. The encoding of a string operation names
-/// no register at all — the counter, the source and the destination are all
-/// implicit — so a body spelling one puts its values where the instruction
-/// already reads them. Stated apart from [`shift_count`] though both are the
-/// counter today, because they are two obligations of two different
-/// instructions and a machine that folded them would follow one when the
-/// other moved.
+/// Fixed by the encoding. A string operation names no register at all — the
+/// counter, the source and the destination are all implicit — so a body
+/// spelling one puts its values where the instruction already reads them.
+/// Stated apart from [`shift_count`] though both are the counter, because they
+/// are two obligations of two different instructions and a machine that folded
+/// them would follow one when the other moved.
 #[inline]
 #[must_use]
 pub(crate) const fn string_count() -> Register {
@@ -2503,11 +2512,11 @@ pub(crate) const fn second_scratch() -> Register {
 /// A multiplication whose operand byte names one value reads the other out of
 /// the accumulator and answers twice a register wide, low half in the
 /// accumulator and high half here. Stated apart from [`remainder`] though both
-/// are the data register today, because they are two different obligations of
-/// two different instructions — one is where a division leaves what it could
-/// not divide, the other is where a multiplication leaves what did not fit —
-/// and a row that named the remainder to reach a product's high half would be
-/// writing down a fact that is not true of it.
+/// are the data register, because they are two different obligations of two
+/// different instructions — one is where a division leaves its remainder, the
+/// other is where a multiplication leaves its high half — and a row that named
+/// the remainder to reach a product's high half would be writing down a false
+/// fact about it.
 #[inline]
 #[must_use]
 pub(crate) const fn product_high() -> Register {
@@ -2549,7 +2558,7 @@ pub(crate) const fn vector_mask() -> Vector {
     Vector::Xmm2
 }
 
-/// How many guest registers one record may seat.
+/// How many guest registers one record seats at most.
 ///
 /// Read off [`RESIDENCE`] rather than written beside it, so the pool is the
 /// one statement of the width.
@@ -2562,9 +2571,9 @@ pub(crate) const fn residence() -> usize {
 /// Whether a host register a seat sits in is one the record has to give back
 /// to whoever entered it.
 ///
-/// A closed pair and never a `bool`, so the site that reads it says which of
+/// A closed pair in place of a `bool`, so the site that reads it says which of
 /// the two it meant.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Keeping {
     /// The platform lets a callee destroy it, so a record that seats it owes
     /// its caller nothing and spells no push.
@@ -2577,9 +2586,9 @@ pub(crate) enum Keeping {
 /// Whether the registers a record pushes leave the host stack where the
 /// platform requires it at a call.
 ///
-/// A closed pair and never a `bool`, so the site that reads it says which of
+/// A closed pair in place of a `bool`, so the site that reads it says which of
 /// the two it meant.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Padding {
     /// An even number is pushed, so the stack stands where the record was
     /// entered with it and every call this body makes is aligned.
@@ -2620,9 +2629,9 @@ pub(crate) const fn keeping(register: Register) -> Keeping {
 /// Whether an access through the guest's linear memory is spelled as one
 /// indexed instruction or as an addition and an access.
 ///
-/// A closed pair and never a `bool`, so the site that reads it says which of
+/// A closed pair in place of a `bool`, so the site that reads it says which of
 /// the two it meant.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Folding {
     /// One instruction, the base of the memory and the guest's address named
     /// together in the scaled index byte.
@@ -2633,7 +2642,7 @@ pub(crate) enum Folding {
 }
 
 /// One access this machine makes through the guest's linear memory.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Reached {
     /// The opcode the access is spelled with.
     pub(crate) primary: Primary,
@@ -2649,11 +2658,11 @@ pub(crate) struct Reached {
 
 /// Whether a record takes an odd number of the bank it has to give back.
 ///
-/// A closed pair and never a `bool`, so the site that reads it says which of
+/// A closed pair in place of a `bool`, so the site that reads it says which of
 /// the two it meant.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Banking {
-    /// It does not: the last seat of an odd bank is left empty, and
+    /// It takes an even number: the last seat of an odd bank is left empty, and
     /// [`Assembler::aligns`] spells nothing.
     Evened,
     /// It takes every seat the offer reaches, and pays the word where the
@@ -2662,7 +2671,7 @@ pub(crate) enum Banking {
 }
 
 /// One record's offer, and whether this machine evens the bank it takes.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Evening {
     /// Whether an odd bank is evened.
     pub(crate) banking: Banking,
@@ -2674,7 +2683,7 @@ pub(crate) struct Evening {
 /// callee give back.
 ///
 /// Read off the pool and [`keeping`] rather than written down, so a pool
-/// reordered or widened is answered by this walk and not by a number that
+/// reordered or widened is answered by this walk in place of a number that
 /// would have gone stale beside it.
 #[inline]
 #[must_use]
@@ -2710,7 +2719,7 @@ pub(crate) fn owing(taken: usize) -> usize {
 /// itself ranks last: [`::polytime_core::machine::Residence`] arrives worth
 /// first, [`::polytime_core::machine::Seat::unwritten`] before
 /// [`::polytime_core::machine::Seat::touches`], so what is dropped here is the
-/// cheapest seat the record offered and never a seat somebody picked.
+/// cheapest seat the record offered, apart from every seat somebody picked.
 #[inline]
 #[must_use]
 pub(crate) fn evened(evening: Evening) -> usize {
@@ -2727,9 +2736,9 @@ pub(crate) fn evened(evening: Evening) -> usize {
 
 /// How many times a call site pays what its seats owe the file.
 ///
-/// A closed pair and never a `bool`, so the site that reads it says which of
+/// A closed pair in place of a `bool`, so the site that reads it says which of
 /// the two it meant.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Paying {
     /// Twice: once before the row forms the callee's arguments, and once at
     /// the transfer itself.
@@ -2742,14 +2751,15 @@ pub(crate) enum Paying {
 /// Whether a call site names the reader it hands the file to, or hands it to
 /// every register there is.
 ///
-/// A closed pair and never a `bool`, so the site that reads it says which of
+/// A closed pair in place of a `bool`, so the site that reads it says which of
 /// the two it meant.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Narrowing {
     /// It names it, and a seat holding a cell past the callee's last
     /// argument owes that callee nothing.
     Named,
-    /// It does not, and every leaving pays for the whole file.
+    /// It hands the file to every register, and every leaving pays for the
+    /// whole file.
     Whole,
 }
 
@@ -2757,11 +2767,11 @@ pub(crate) enum Narrowing {
 /// at all.
 ///
 /// The bound is carried as the last guest register the callee's arguments
-/// occupy, and absent where the callee takes none — [`Option`] and never a
-/// number standing for nothing, because a call of no arguments and a call
-/// this walk could not bound are the two facts [`Reader::Nothing`] and
+/// occupy, and absent where the callee takes none — an [`Option`] in place of a
+/// number standing for nothing, because a call of no arguments and a call this
+/// walk leaves unbounded are the two facts [`Reader::Nothing`] and
 /// [`Reader::Whole`] are parted for.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Narrowed {
     /// Whether this machine reads a call site's bound.
     pub(crate) narrowing: Narrowing,
@@ -2773,14 +2783,13 @@ pub(crate) struct Narrowed {
 /// How far the body one call site enters reaches into the guest file.
 ///
 /// **Where an opcode's own arity becomes a bound.** Every direct entry this
-/// emitter writes moves the caller's arguments into the file's first
-/// registers itself, one row a register, so the number of registers a callee
-/// reads is the number of arguments the row carries and no lookup of the
-/// callee's declaration can disagree with the rows already spelled beside
-/// this call. A row that cannot say — an indirect entry, an entry into the
-/// host — passes nothing and is answered [`Reader::Whole`], which is what
-/// [`owed`] answers [`housed`](::polytime_core::machine::housed) for arm for
-/// arm.
+/// emitter writes moves the caller's arguments into the file's first registers
+/// itself, one row a register, so the number of registers a callee reads is the
+/// number of arguments the row carries, and every lookup of the callee's
+/// declaration agrees with the rows already spelled beside this call. A row
+/// that leaves its reader unnamed — an indirect entry, an entry into the host —
+/// passes nothing and is answered [`Reader::Whole`], which is what [`owed`]
+/// answers [`housed`](::polytime_core::machine::housed) for arm for arm.
 #[inline]
 #[must_use]
 pub(crate) const fn narrowed(narrowed: Narrowed) -> Reader {
@@ -2794,7 +2803,7 @@ pub(crate) const fn narrowed(narrowed: Narrowed) -> Reader {
 
 /// One reader a leaving hands the file to, and what the host register a seat
 /// sits in does across that leaving.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Narrowable {
     /// Whether the platform makes the body entered give the host register
     /// back.
@@ -2805,27 +2814,26 @@ pub(crate) struct Narrowable {
     pub(crate) reader: Reader,
 }
 
-/// Whether a cell's debt is one a bound on the reader may forgive at all.
+/// Whether a cell's debt is one a bound on the reader forgives at all.
 ///
-/// A closed pair and never a `bool`, so the site that reads it says which of
+/// A closed pair in place of a `bool`, so the site that reads it says which of
 /// the two it meant.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Forgiving {
     /// It is: the cell is one of the working registers below the bank, which
-    /// no body entered may keep and every body entered writes before it
-    /// reads.
+    /// every body entered treats as its own and writes before it reads.
     Allowed,
-    /// It is not, whatever the bound says.
+    /// It stays owed, whatever the bound says.
     Never,
 }
 
-/// Whether a cell's debt is one a bound on the reader may forgive.
+/// Whether a cell's debt is one a bound on the reader forgives.
 ///
-/// **What [`Reader::Upto`] does not say and a machine acting on it alone
-/// would.** The bound counts the registers the callee's *arguments* occupy,
-/// and every register above the count answers as one no road out of the call
-/// can name. Two kinds of cell stand above that count and are read by every
-/// callee there is.
+/// **What [`Reader::Upto`] leaves unsaid and a machine acting on it alone would
+/// assume.** The bound counts the registers the callee's *arguments* occupy,
+/// and every register above the count answers as one that every road out of the
+/// call leaves unnamed. Two kinds of cell stand above that count and are read
+/// by every callee there is.
 ///
 /// The first is [`::polyasm_format::executable::STACK_POINTER`]. A body reads
 /// it to open its own frame before it does anything else, and it is the cell
@@ -2835,16 +2843,15 @@ pub(crate) enum Forgiving {
 /// forgave its write-back would hand every callee the stack pointer of some
 /// earlier moment.
 ///
-/// The second is the bank [`::polyasm_format::saved::naming`] carves out of
-/// the file's upper half. The promise a caller collects there is the callee's
-/// own frame-save word, and a callee that promises reads the cell to save it
-/// before it writes anything of its own. A cell in the bank is therefore read
-/// by the very body the bound says cannot name it.
+/// The second is the bank [`::polyasm_format::saved::naming`] carves out of the
+/// file's upper half. The promise a caller collects there is the callee's own
+/// frame-save word, and a callee that promises reads the cell to save it before
+/// it writes anything of its own. A cell in the bank is therefore read by the
+/// very body the bound says stops short of it.
 ///
-/// What is left is the working half below the bank and above the arguments,
-/// and that is the whole of what a bound may forgive. The five seats a call
-/// of this image writes back are `R11` through `R15`, every one of them
-/// there.
+/// What is left is the working half below the bank and above the arguments, and
+/// that is the whole of what a bound forgives. The five seats a call of this
+/// image writes back are `R11` through `R15`, every one of them there.
 ///
 /// [`::polyasm_format::saved::naming`] answers nothing for both kinds — the
 /// bank's floor is below every working register and the stack pointer is the
@@ -2865,20 +2872,18 @@ pub(crate) fn forgiving(cell: GuestRegister) -> Forgiving {
 /// How far a reader reaches for one seat, once what the leaving does to the
 /// host register the seat sits in is taken into account.
 ///
-/// **The miscompile a narrowing walks into where this is not asked.** A debt
-/// forgiven is a cell left holding the elder value and a register left
+/// **The miscompile a narrowing walks into where this question goes unasked.**
+/// A debt forgiven is a cell left holding the elder value and a register left
 /// holding the true one, and that trade is only a trade where the register
-/// survives the leaving. Five of [`RESIDENCE`] are registers the platform
-/// makes the callee give back and they do survive it; [`Register::R10`] is
-/// not, and a callee destroys it. Forgiving its debt would leave the true
-/// value in neither place — the cell unwritten because the reader was said
-/// not to reach it, the register overwritten because the platform let the
-/// callee have it — and every road past the call would read a number nobody
-/// wrote.
+/// survives the leaving. Five of [`RESIDENCE`] are registers the platform makes
+/// the callee give back and they do survive it; [`Register::R10`] is a register
+/// a callee destroys. Forgiving its debt would leave the true value in neither
+/// place — the cell unwritten because the reader was said to stop short of it,
+/// the register overwritten because the platform let the callee have it — and
+/// every road past the call would read a number nobody wrote.
 ///
-/// So a seat this machine cannot keep across the leaving keeps paying
-/// whatever the reader reads, and the narrowing reaches exactly the seats it
-/// can be true for.
+/// So a seat this machine loses across the leaving keeps paying whatever the
+/// reader reads, and the narrowing reaches exactly the seats it holds true for.
 #[inline]
 #[must_use]
 pub(crate) fn narrowable(narrowable: Narrowable) -> Reader {
@@ -2895,9 +2900,9 @@ pub(crate) fn narrowable(narrowable: Narrowable) -> Reader {
 
 /// Whether this machine takes the seats a record offers it.
 ///
-/// A closed pair and never a `bool`, so the site that reads it says which of
+/// A closed pair in place of a `bool`, so the site that reads it says which of
 /// the two it meant.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Residency {
     /// Every register a record offers is seated.
     Offered,
@@ -2907,30 +2912,29 @@ pub(crate) enum Residency {
 
 /// Whether the host register a seat holds still carries what its cell does.
 ///
-/// A closed pair and never a `bool`, so the site that reads it says which of
+/// A closed pair in place of a `bool`, so the site that reads it says which of
 /// the two it meant.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Freshness {
-    /// The register carries the cell's value, so a read may be served from
-    /// it.
+    /// The register carries the cell's value, so a read is served from it.
     Fresh,
-    /// It does not, so a read is spelled against the cell until the register
-    /// is read back.
+    /// It lags the cell, so a read is spelled against the cell until the
+    /// register is read back.
     Stale,
 }
 
 /// One guest register seated in a host register for the length of a record.
 ///
-/// The cell travels as its whole address and not as a number, because that is
-/// the form every row hands [`Assembler::address`] and recognising the pair
-/// is the whole of what a residence does.
+/// The cell travels as its whole address in place of a number, because that is
+/// the form every row hands [`Assembler::address`] and recognising the pair is
+/// the whole of what a residence does.
 ///
 /// # Why the cell stays authoritative and the register is the copy
 ///
 /// A cell written at half a word leaves the half above it holding what an
-/// earlier write put there, and a host register written at half a word has
-/// that half cleared, so a machine holding the register authoritative cannot
-/// spell a narrow write at all.
+/// earlier write put there, and a host register written at half a word has that
+/// half cleared, so a machine holding the register authoritative spells every
+/// write at the whole width.
 ///
 /// Held this way every write is spellable. Every write is spelled against
 /// the cell exactly as it was before, the cell is right on every road at
@@ -2939,14 +2943,14 @@ pub(crate) enum Freshness {
 /// the traffic is: the guest stack pointer is read a thousand nine hundred
 /// and ninety-nine times against eight writes across the four hottest bodies
 /// of this image.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Housed {
     /// The guest register whose cell the host register stands for.
     ///
     /// Carried beside the address because a debt is forgiven by *number*:
     /// [`owed`] asks whether the reader's own declaration reaches this
     /// register, and an address is a displacement that only this machine's
-    /// layout can turn back into one.
+    /// layout turns back into one.
     pub(crate) cell: GuestRegister,
     /// The address of the cell the host register stands for.
     pub(crate) memory: Memory,
@@ -2958,59 +2962,52 @@ pub(crate) struct Housed {
     pub(crate) written: Written,
     /// Which of the two the value lives in.
     ///
-    /// **The field the seven written cells wait on.** Every point that hands
-    /// the file to somebody else used to name [`Home::CellMirrored`] where it
-    /// stood, so [`housed`](::polytime_core::machine::housed) could answer
-    /// [`Settled::EndedOwing`] at none of them and no seat could ever hold
-    /// a value the cell did not. A seat that is [`Home::Register`] owes
-    /// the cell a write at each of those points, and the owing is what
-    /// lets a cell the record *writes* be seated at all: the write goes to
-    /// the register, and the file learns of it once, where somebody else
-    /// could read it.
+    /// **The field the seven written cells wait on.** Each point that hands
+    /// the file to somebody else reads this field, so
+    /// [`housed`](::polytime_core::machine::housed) answers
+    /// [`Settled::EndedOwing`] wherever a seat holds a value its cell lacks. A
+    /// seat that is [`Home::Register`] owes the cell a write at each of those
+    /// points, and the owing is what lets a cell the record *writes* be seated
+    /// at all: the write goes to the register, and the file learns of it once,
+    /// where somebody else reads it.
     pub(crate) home: Home,
 }
 
 /// Whether any step of the record writes the cell a seat stands for.
 ///
-/// A closed pair and never a `bool`, so the site that reads it says which of
-/// the two it meant. It is the walk's answer and never this machine's: a
-/// machine emits one step at a time and cannot see forward, so *no step of
-/// this record writes this cell* is a fact only a walk over the whole record
-/// can state.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+/// A closed pair in place of a `bool`, so the site that reads it says which of
+/// the two it meant. It is the walk's answer alone: a machine emits one step at
+/// a time and sees that step, so *no step of this record writes this cell* is a
+/// fact only a walk over the whole record states.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Written {
     /// No step does, so the value read where the record opens is the value
     /// every reader wants on every road to the end, and no landing has to
     /// drop the seat.
     Never,
-    /// One may, so the seat is dropped where the cell is written and read
-    /// back at the next reader.
+    /// Some step writes it, so the seat is dropped where the cell is written
+    /// and read back at the next reader.
     ///
-    /// No seat is handed out under it today, and the count is why. Seated
-    /// alongside the unwritten ones, `Dlmalloc::free` grew two hundred and
-    /// four instructions and eighty-seven file touches while `malloc` gained
-    /// three instructions for nine hundred and forty-four touches saved: a
-    /// cell some step writes is dropped at every write and at every landing,
-    /// and the read back at the next reader is the very instruction the row
-    /// would have spelled with no seat at all. Seating only the unwritten
-    /// ones turned `free`'s two hundred and four into five and its
-    /// eighty-seven into two hundred and sixty-two saved.
+    /// No seat is handed out under it: a cell some step writes is dropped at
+    /// every write and at every landing, and the read back at the next reader
+    /// is the very instruction the row spells with no seat at all, so seating
+    /// it costs more file touches than it saves.
     ///
     /// It is named rather than deleted because it is what the walk's
     /// [`::polytime_core::machine::Seat::unwritten`] parts *from*, and a
-    /// machine that carried only the one arm could not say which question it
-    /// had been answered.
+    /// machine that carried only the one arm would leave unsaid which question
+    /// it had been answered.
     Maybe,
 }
 
 /// One seated cell being read out of the file, said in the two things a read
 /// needs and nothing else.
 ///
-/// Parted from [`Sitting`] because a read is the one direction that does not
-/// care which guest register the cell belongs to: a write-back is forgiven by
-/// register *number* and a read never is, so a site that opened a read had no
-/// number to give and would have had to invent one.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+/// Parted from [`Sitting`] because a read is the one direction indifferent to
+/// which guest register the cell belongs to: a write-back is forgiven by
+/// register *number* and a read always reaches the cell, so a site that opened
+/// a read had no number to give and would have had to invent one.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Fetching {
     /// The address of the cell.
     pub(crate) memory: Memory,
@@ -3023,7 +3020,7 @@ pub(crate) struct Fetching {
 /// The two travel together because a debt is decided by both and a site that
 /// named one without the other would be asking
 /// [`housed`](::polytime_core::machine::housed)'s question again.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Settling {
     /// What reached the housed cells.
     pub(crate) leaving: Leaving,
@@ -3032,7 +3029,7 @@ pub(crate) struct Settling {
 }
 
 /// One seat, named by every half of what it is.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Sitting {
     /// The guest register whose cell this is.
     pub(crate) cell: GuestRegister,
@@ -3048,12 +3045,12 @@ pub(crate) struct Sitting {
 
 /// Whether the cell one address names is seated in a host register.
 ///
-/// A closed pair beside [`Located`] and not a fourth arm of it, because the
-/// two are answered from different things and one of them can answer no: a
-/// window is a permission the walk handed down and rests on the bytes already
-/// written, and a residence is a fact about the whole record that no byte can
-/// end.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+/// A closed pair beside [`Located`] in place of a fourth arm of it, because the
+/// two are answered from different things and one of them answers no: a window
+/// is a permission the walk handed down and rests on the bytes already written,
+/// and a residence is a fact about the whole record that holds through every
+/// byte.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Residing {
     /// The cell is where the file holds it.
     Elsewhere,
@@ -3065,41 +3062,41 @@ pub(crate) enum Residing {
 /// Whether a round trip whose cell comes out cleared is spelled as one write
 /// of nothing into the half above the value.
 ///
-/// A closed pair and never a `bool`, so the site that reads it says which of
+/// A closed pair in place of a `bool`, so the site that reads it says which of
 /// the two it meant.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Topping {
-    /// It is, wherever the contract answers that the two leave one cell.
+    /// It is, wherever the agreement answers that the two leave one cell.
     Cleared,
-    /// It is not, and both rows of every such round trip are spelled.
+    /// It is left as it stands, and both rows of every such round trip are
+    /// spelled.
     Nothing,
 }
 
 /// One cell whose upper half is to be written at nothing.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Topped {
-    /// The address of the cell, which is where its *value* begins and not
-    /// where the half above it does.
+    /// The address of the cell, which is where its *value* begins.
     pub(crate) memory: Memory,
 }
 
-/// Whether a seat has to be read back before the instruction now being
-/// spelled can be served from it.
+/// Whether a seat has to be read back before the instruction now being spelled
+/// is served from it.
 ///
-/// A closed pair and never a `bool`, so the site that reads it says which of
+/// A closed pair in place of a `bool`, so the site that reads it says which of
 /// the two it meant.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Refill {
     /// The register already carries the cell, so nothing stands before the
     /// instruction.
     Standing,
-    /// It does not, so one read of the cell is opened at the head of the
+    /// It lags the cell, so one read of the cell is opened at the head of the
     /// instruction.
     Needed,
 }
 
 /// One instruction whose memory field is a seated cell.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Homing {
     /// Everything already written about the instruction.
     pub(crate) asking: Asking,
@@ -3112,7 +3109,7 @@ pub(crate) struct Homing {
 }
 
 /// One instruction that needs a read of its cell opened before it.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Refilling {
     /// The byte the instruction began at.
     pub(crate) began: usize,
@@ -3126,8 +3123,8 @@ pub(crate) struct Refilling {
     pub(crate) refill: Refill,
 }
 
-/// How many bytes of one instruction can stand written before its address is
-/// asked for.
+/// How many bytes of one instruction stand written, at most, before its address
+/// is asked for.
 ///
 /// The prefix, the byte that says the opcode is read out of the two-byte
 /// space, and the opcode. Nothing else is written before an address, and a
@@ -3144,7 +3141,7 @@ pub(crate) const fn head_bytes() -> usize {
 ///
 /// The three travel together because the rewriting needs all of them: what
 /// the prefix said, where it was said, and what it has to say now.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Reprefixing {
     /// The prefix the instruction was spelled with.
     pub(crate) prefix: Rex,
@@ -3156,14 +3153,13 @@ pub(crate) struct Reprefixing {
 
 /// The bytes into which one record's instructions are written.
 ///
-/// It holds a caller's slice and how much of it is spent, because a machine
-/// can be hardware and hardware has no heap: every answer is written into
+/// It holds a caller's slice and how much of it is spent, because a machine is
+/// sometimes hardware and hardware has no heap: every answer is written into
 /// what the caller lent and its length is returned.
 ///
-/// Both slots are public and there is no `fn new`, so a site that stands one
-/// up writes the two names and cannot hand the length where the bytes belong.
-/// The prefix of the instruction being spelled, and where that instruction
-/// began.
+/// Both slots are public and there is no `fn new`, so a site that stands one up
+/// writes the two names and hands each value to its own name. The prefix of the
+/// instruction being spelled, and where that instruction began.
 ///
 /// The prefix is written first and names the upper bit of the operand byte's
 /// register field, so it is the only place the *whole* name of that register
@@ -3175,7 +3171,7 @@ pub(crate) struct Reprefixing {
 /// Where the instruction began travels beside it because both facts are the
 /// same call's, and because the only question this is asked is whether the
 /// instruction before this one ended exactly here.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Prefixed {
     /// The prefix the instruction being spelled carries.
     pub(crate) prefix: Rex,
@@ -3192,7 +3188,7 @@ pub(crate) struct Prefixed {
 /// has — and this is where it has them.
 ///
 /// [`Emitter::forwarded`]: ::polytime_core::machine::Emitter::forwarded
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Held {
     /// The address of the cell that was written.
     pub(crate) memory: Memory,
@@ -3201,9 +3197,9 @@ pub(crate) struct Held {
     /// How wide the write was.
     ///
     /// A cell is one machine word and a store narrower than one leaves the
-    /// upper half of it holding whatever an earlier store put there. So a
-    /// read wider than the write reads bytes the register never held, and the
-    /// width the write was made at is the only thing that says so.
+    /// upper half of it holding whatever an earlier store put there. So a read
+    /// wider than the write reads bytes the register lacks, and the width the
+    /// write was made at is the only thing that says so.
     pub(crate) size: OperandSize,
     /// How much of the emission was written when that instruction ended.
     pub(crate) ended: usize,
@@ -3211,7 +3207,7 @@ pub(crate) struct Held {
     ///
     /// What tells the step directed next from a step further along, which is
     /// the whole of when the widened permission has to be asked for: the step
-    /// directed next reaches the cell under either arm of the contract, and
+    /// directed next reaches the cell under either arm of the agreement, and
     /// every step after it reaches the cell only under the wider one.
     pub(crate) stepped: usize,
 }
@@ -3220,8 +3216,8 @@ pub(crate) struct Held {
 ///
 /// Two [`OperandSize`]s in a positional list would let a caller hand the read
 /// where the write belongs, which answers *covered* for exactly the pair that
-/// is not.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+/// falls short.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Covering {
     /// The width the cell was written at.
     pub(crate) written: OperandSize,
@@ -3232,7 +3228,7 @@ pub(crate) struct Covering {
 /// Whether every byte a read names was put there by the write.
 ///
 /// A whole word covers both widths. Half a word covers the half that was
-/// written and does not cover the word, because the upper half of that cell
+/// written and falls short of the word, because the upper half of that cell
 /// still holds what an earlier store left and no register holds it.
 #[inline]
 #[must_use]
@@ -3245,7 +3241,7 @@ pub(crate) const fn covers(covering: Covering) -> bool {
     }
 }
 
-/// The instruction that is not written, and where it would have begun.
+/// The instruction that stays unwritten, and where it would have begun.
 ///
 /// A move of a register onto itself at the full width of the machine leaves
 /// every bit of that register as it found it, so the bytes that spell it are
@@ -3253,10 +3249,10 @@ pub(crate) const fn covers(covering: Covering) -> bool {
 /// them, the emission is wound back to where the instruction began and the
 /// next one is written there.
 ///
-/// The width is not carried, because this stands for the one width at which a
-/// move onto the same register writes nothing: the narrower one clears the
-/// upper half of its register, which is a value and not silence.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+/// The width stays out, because this stands for the one width at which a move
+/// onto the same register writes nothing: the narrower one clears the upper
+/// half of its register, which is a value in place of silence.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Withdrawn {
     /// How much of the emission was written before the instruction began.
     pub(crate) began: usize,
@@ -3265,19 +3261,19 @@ pub(crate) struct Withdrawn {
 /// What put an end to a value standing in the host register it was written
 /// out of.
 ///
-/// The window a forwarded cell is answered out of is not a distance. It opens
-/// where a cell is written out of a register and closes at the first thing
-/// that makes the register stop holding what the cell holds, and the whole of
-/// the contract is that this list is closed and every arm of it is named. A
-/// machine that said "one instruction" would be naming the commonest ending
-/// rather than the rule, and would have nothing to say the day the walk names
-/// a cell two steps back.
+/// The window a forwarded cell is answered out of is a list of endings, apart
+/// from any distance. It opens where a cell is written out of a register and
+/// closes at the first thing that makes the register stop holding what the cell
+/// holds, and the whole of the agreement is that this list is closed and every
+/// arm of it is named. A machine that said "one instruction" would be naming
+/// the commonest ending rather than the rule, and would have nothing to say
+/// once the walk names a cell two steps back.
 ///
 /// Every one of these is decided by reading back bytes this emitter already
 /// wrote, or by a boundary the emitter is told about. None of them is decided
 /// by a row: the five hundred and fifty spellings write the instructions they
 /// were always going to write, and this reads them.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Ending {
     /// A later instruction wrote the register itself, which is what the first
     /// instruction of almost every row does.
@@ -3291,8 +3287,8 @@ pub(crate) enum Ending {
     /// A step other steps reach begins here, or control leaves for one. What
     /// stands in a register on one road says nothing about the other.
     Landing,
-    /// A call to a body of this image, which may write anything the platform
-    /// lets a callee write.
+    /// A call to a body of this image, which writes anything the platform lets
+    /// a callee write.
     Called,
     /// A call through a pointer, which reaches a body outside this image.
     Hosted,
@@ -3300,11 +3296,12 @@ pub(crate) enum Ending {
     Returned,
     /// A guard's stop, after which nothing runs.
     Trapped,
-    /// A record opened or closed, which is a boundary between bodies and not
-    /// an instruction at all.
+    /// A record opened or closed, which is a boundary between bodies in place
+    /// of an instruction.
     Record,
-    /// A spelling this reader does not read back. It ends the walk rather than
-    /// being guessed at, because a guess here is a guest that lost a value.
+    /// A spelling outside what this reader reads back. It ends the walk rather
+    /// than being guessed at, because a guess here is a guest that lost a
+    /// value.
     Unread,
 }
 
@@ -3314,18 +3311,18 @@ impl Ending {
     /// [`Overwritten`] names two writes because a permission rests on two
     /// things, and this machine sees seven endings that are neither: control
     /// arriving and leaving, a call, a return, a stop, a body boundary, and a
-    /// spelling it cannot read back. Those answer [`Overwritten::Parted`],
-    /// which is the arm that says *the window ended and no write ended it*.
+    /// spelling outside what it reads back. Those answer
+    /// [`Overwritten::Parted`], which is the arm that says *the window ended
+    /// and no write ended it*.
     ///
-    /// [`None`] is never answered here, and that is the whole of this
-    /// function's job. `None` says **nothing was written**, and
-    /// [`Forwarding::stands`] grants a permission on it at the step directed
-    /// next — so one rule decides every one of them, and this hands it the
-    /// word it needs.
+    /// [`None`] stays unanswered here, and that is the whole of this function's
+    /// job. `None` says **nothing was written**, and [`Forwarding::stands`]
+    /// grants a permission on it at the step directed next — so one rule
+    /// decides every one of them, and this hands it the word it needs.
     ///
-    /// The answer is an [`Overwritten`] and never an [`Option`] of one: every
+    /// The answer is an [`Overwritten`] in place of an [`Option`] of one: every
     /// ending is an ending, so there is no absence here to spell. The absence
-    /// the contract does carry is *no ending at all*, and that one belongs to
+    /// the agreement does carry is *no ending at all*, and that one belongs to
     /// [`Vouched::Intact`], where it is spelled.
     ///
     /// Written as a walk over the closed set, so an ending added beside these
@@ -3350,16 +3347,14 @@ impl Ending {
 
 /// Whether a value still stands in the register it was written out of.
 ///
-/// A closed pair and never a `bool`, because the interesting half carries the
-/// reason: a canary that reads this holds the *contract* and not merely its
-/// outcome, and a reading that only said no would leave every ending looking
-/// alike.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+/// A closed pair in place of a `bool`, because the interesting half carries the
+/// reason: a canary that reads this holds the *agreement* beside its outcome,
+/// and a reading that only said no would leave every ending looking alike.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Vouched {
-    /// It does, so an address naming that cell may be spelled against the
-    /// register.
+    /// It does, so an address naming that cell is spelled against the register.
     Intact,
-    /// It does not, and this is what ended it.
+    /// It ended, and this is what ended it.
     Ended(Ending),
 }
 
@@ -3367,7 +3362,7 @@ pub(crate) enum Vouched {
 /// directed next after it.
 ///
 /// One, stated as what it is rather than written at the site that compares
-/// against it, because a number at that site is the contract's own shape
+/// against it, because a number at that site is the agreement's own shape
 /// spelled a second time.
 #[inline]
 #[must_use]
@@ -3378,10 +3373,11 @@ pub(crate) const fn one_step() -> usize {
 /// How this machine satisfies itself that a value still stands in the host
 /// register it was written out of.
 ///
-/// A closed pair and never a `bool`. The two are not degrees of one thing:
-/// one is a position and the other is a reading, and a site that took them
-/// for degrees would think the second is the first with a wider number.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+/// A closed pair in place of a `bool`. The two are two kinds of thing, apart
+/// from degrees of one: one is a position and the other is a reading, and a
+/// site that took them for degrees would think the second is the first with a
+/// wider number.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Vouching {
     /// The store ended at the very byte this instruction begins at, so
     /// nothing at all stands between the two and nothing needs reading.
@@ -3393,19 +3389,19 @@ pub(crate) enum Vouching {
 
 /// How many of one row's addresses a forwarding permission reaches.
 ///
-/// A closed pair and never a `bool`, so the site that reads it says which of
-/// the two it meant. What the machine can vouch for decides it: adjacency
-/// alone could only ever cover a row's first address, and a walk over the
-/// bytes between covers every one of them.
+/// A closed pair in place of a `bool`, so the site that reads it says which of
+/// the two it meant. What the machine vouches for decides it: adjacency alone
+/// covers a row's first address at most, and a walk over the bytes between
+/// covers every one of them.
 ///
-/// Named for the reach and not for the seating, because
-/// [`::polytime_core::machine::Seated`] is the contract's own word for what
-/// stands above a value in a cell and the two are not one thing: this is a
-/// count of addresses and that is a statement about bits.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+/// Named for the reach in place of the seating, because
+/// [`::polytime_core::machine::Seated`] is the agreement's own word for what
+/// stands above a value in a cell and the two are two things: this is a count
+/// of addresses and that is a statement about bits.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Reaches {
-    /// The first, and the permission is spent there whether or not it
-    /// matched.
+    /// The first, and the permission is spent there whether it matched or
+    /// missed.
     First,
     /// Every one, each vouched for by the bytes standing between the store
     /// and it.
@@ -3416,7 +3412,7 @@ pub(crate) enum Reaches {
 ///
 /// The whole of how long an instruction is, which is the whole of how a
 /// reader walking forward finds the next one.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Shape {
     /// An operand byte and the address it forms, and nothing after it.
     Address,
@@ -3432,7 +3428,7 @@ pub(crate) enum Shape {
 }
 
 /// Which of an instruction's fields names the register it writes.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Wrote {
     /// No register at all. The instruction keeps only flags, or writes a cell
     /// of memory and no register.
@@ -3440,7 +3436,7 @@ pub(crate) enum Wrote {
     /// The operand byte's register field.
     RegisterField,
     /// The operand byte's memory field, which names a register only where the
-    /// mode says the field is the value and not an address.
+    /// mode says the field is the value itself in place of an address.
     MemoryField,
     /// The register the opcode's own low bits name.
     FoldedRegister,
@@ -3449,8 +3445,8 @@ pub(crate) enum Wrote {
 /// One instruction's length and the register it writes, together.
 ///
 /// Two answers about one instruction, named rather than paired, because a
-/// reader that took them positionally could step forward by the wrong one.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+/// reader that took them positionally would step forward by the wrong one.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Form {
     /// What follows the opcode byte.
     pub(crate) shape: Shape,
@@ -3459,7 +3455,7 @@ pub(crate) struct Form {
 }
 
 /// What one spelling is to a reader walking forward over emitted bytes.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Spelling {
     /// An instruction this reader reads back, and its form.
     Read(Form),
@@ -3472,15 +3468,15 @@ pub(crate) enum Spelling {
 /// Written as a walk over the closed set of this processor's opcodes, so an
 /// opcode added beside them is named here by the compiler rather than falling
 /// into whichever answer a wildcard happened to carry. The safe fall is
-/// [`Ending::Unread`]: a spelling this reader cannot take apart ends the
-/// window, and ending a window costs an addressing this machine would have
-/// had while reading one wrongly costs the guest a value.
+/// [`Ending::Unread`]: a spelling outside what this reader takes apart ends the
+/// window, and ending a window costs an addressing this machine would have had
+/// while reading one wrongly costs the guest a value.
 ///
-/// The byte-wide spellings are read back like their wide twins here and not
-/// stopped at, because what stops them at the other end is the *reading* of a
-/// held cell and not the walking past one: an instruction between the store
-/// and the read may be as narrow as it likes so long as the register it
-/// writes is not the one being held.
+/// The byte-wide spellings are read back like their wide twins here and walked
+/// past, because what stops them at the other end is the *reading* of a held
+/// cell, apart from the walking past one: an instruction between the store and
+/// the read is as narrow as it likes so long as the register it writes is some
+/// register other than the one being held.
 #[inline]
 #[must_use]
 pub(crate) fn spelling(spelled: Spelled) -> Spelling {
@@ -3508,7 +3504,7 @@ pub(crate) fn spelling(spelled: Spelled) -> Spelling {
         Primary::CompareWithMemory
         | Primary::CompareWithRegister
         | Primary::CompareWithRegisterByte
-        | Primary::TestRegisterAgainstMemory => Spelling::Read(Form {
+        | Primary::FlagAndRegisterAgainstMemory => Spelling::Read(Form {
             shape: Shape::Address,
             wrote: Wrote::Nothing,
         }),
@@ -3609,7 +3605,7 @@ pub(crate) fn trailing(trailing: Trailing) -> usize {
 }
 
 /// One instruction's shape, and how wide its prefix said its operands are.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Trailing {
     /// What the opcode carries after its own byte.
     pub(crate) shape: Shape,
@@ -3618,7 +3614,7 @@ pub(crate) struct Trailing {
 }
 
 /// The operand byte of one instruction already written, by where it sits.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Addressing {
     /// The byte the operand byte occupies.
     pub(crate) at: usize,
@@ -3626,11 +3622,10 @@ pub(crate) struct Addressing {
 
 /// How wide a displacement is spelled.
 ///
-/// A closed set and never a count, because the narrow spelling carries its
-/// sign and the wide one does not have to: the two are read back differently
-/// and a number saying only how many bytes would let one be read as the
-/// other.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+/// A closed set in place of a count, because the narrow spelling carries its
+/// sign and the wide one needs none: the two are read back differently and a
+/// number saying only how many bytes would let one be read as the other.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Spread {
     /// None, which is the distance nought from the base register.
     Nothing,
@@ -3654,7 +3649,7 @@ impl Spread {
 }
 
 /// One displacement already written, by where it sits and how wide it is.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Displaced {
     /// The byte the displacement begins at.
     pub(crate) at: usize,
@@ -3664,10 +3659,10 @@ pub(crate) struct Displaced {
 
 /// One address read back out of the bytes an instruction was written into.
 ///
-/// Named slots and not a triple, because two of the three are numbers and a
-/// reader that swapped them would name a cell of the file that is real and is
-/// not the one written.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+/// Named slots in place of a triple, because two of the three are numbers and a
+/// reader that swapped them would name a real cell of the file other than the
+/// one written.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Formed {
     /// The three bits of the base register the address is formed from.
     pub(crate) base: Field,
@@ -3678,7 +3673,7 @@ pub(crate) struct Formed {
 }
 
 /// What ended one window, said at a boundary no instruction spells.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Ended {
     /// The ending itself.
     pub(crate) ending: Ending,
@@ -3686,7 +3681,7 @@ pub(crate) struct Ended {
 
 /// One register a value has to still stand in, and the bytes it has to have
 /// stood through.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Surviving {
     /// The register the value was written out of.
     pub(crate) register: Register,
@@ -3701,7 +3696,7 @@ pub(crate) struct Surviving {
 
 /// One instruction of already-written bytes, and the register it is held
 /// against.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Walking {
     /// The byte the instruction begins at.
     pub(crate) at: usize,
@@ -3712,7 +3707,7 @@ pub(crate) struct Walking {
 }
 
 /// What one step of a walk over written bytes found.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Walked {
     /// One instruction that left the register alone, and the byte the next
     /// instruction begins at.
@@ -3724,10 +3719,10 @@ pub(crate) enum Walked {
 /// Where the value one operand names is read from.
 ///
 /// The closed pair [`Assembler::address`] branches on, and the only branch of
-/// its kind in this module: a row asks for the address of a cell and this
-/// says whether the address has to be spelled at all, because the value may
-/// already sit in the very register the row is reading it into.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+/// its kind in this module: a row asks for the address of a cell and this says
+/// whether the address has to be spelled at all, because the value sometimes
+/// already sits in the very register the row is reading it into.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Located {
     /// Nowhere but the file, so the address is spelled and memory is read.
     Filed(Memory),
@@ -3741,35 +3736,35 @@ pub(crate) enum Located {
 
 /// Whether the register a fetched cell was read into still carries it.
 ///
-/// **The machine's own half of a question the contract answers about
-/// something else.** [`Standing::UntilCellWritten`] says a write of the
-/// carrier does not end the permission, and it is right for what it was
-/// written for: a value that arrives in the file and is written back with
-/// `subq $imm,disp(%rdi)` has no carrier, so no carrier write can destroy it.
+/// **The machine's own half of a question the agreement answers about something
+/// else.** [`Standing::UntilCellWritten`] says a write of the carrier leaves
+/// the permission standing, and it is right for what it was written for: a
+/// value that arrives in the file and is written back with `subq
+/// $imm,disp(%rdi)` has no carrier, so no carrier write reaches it.
 ///
 /// This machine's second slot does have one — the register its own fetch read
 /// the cell into — and a later write of that register destroys the value
-/// exactly as it would a store's. So the contract is asked about the
+/// exactly as it would a store's. So the agreement is asked about the
 /// *permission* and this is asked beside it about the *register*. A machine
-/// that let the first answer the second forwards out of a clobbered register,
-/// and `regex-stage-2` faulted on exactly that.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+/// that let the first answer the second would forward out of a clobbered
+/// register.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Carried {
     /// The register still holds what the fetch put in it.
     Standing,
-    /// It does not, whatever the permission says about the cell.
+    /// The register lost it, whatever the permission says about the cell.
     Lost,
 }
 
 /// Which of the two openings this machine writes a carrier down for.
 ///
-/// A closed pair and never a `bool`, so the site that reads it says which of
-/// the two it meant. The two are not degrees of one thing: a store's carrier
-/// is a value the machine chose a register for, and a load's carrier is a
-/// value that arrived in the file and was fetched, and
-/// [`::polytime_core::machine::Opened`] is the contract's word for the
+/// A closed pair in place of a `bool`, so the site that reads it says which of
+/// the two it meant. The two are two kinds, apart from degrees of one thing: a
+/// store's carrier is a value the machine chose a register for, and a load's
+/// carrier is a value that arrived in the file and was fetched, and
+/// [`::polytime_core::machine::Opened`] is the agreement's word for the
 /// difference.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Recording {
     /// A load of a cell is written down beside a store of one, each in a slot
     /// of its own.
@@ -3781,11 +3776,10 @@ pub(crate) enum Recording {
 
 /// Whether a round trip of one cell is spelled at all.
 ///
-/// A closed pair and never a `bool`, so the site that reads it says which of
-/// the two it meant, and so a third arm — a fold that keeps the load and
-/// drops only the store — could be added without every caller silently
-/// taking one of these.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+/// A closed pair in place of a `bool`, so the site that reads it says which of
+/// the two it meant, and so a third arm — a fold that keeps the load and drops
+/// only the store — joins with every caller naming the arm it takes.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Withdrawing {
     /// A round trip whose cell comes out holding what it held is wound back,
     /// and neither of its two rows is spelled.
@@ -3804,7 +3798,7 @@ pub(crate) enum Withdrawing {
 /// is answered out of the emitted bytes alone. Nothing here needs a
 /// permission, because the load it withdraws is one this machine planted
 /// itself.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Reseated {
     /// The two rows part the cell, so both stand and the address is spelled.
     Standing,
@@ -3818,41 +3812,41 @@ pub(crate) enum Reseated {
     /// **The arm that needs no `before`.** Winding a narrow read and a whole
     /// write back to *nothing* is only right where the half above the value
     /// already stood at zero, and that is a fact about the cell this machine
-    /// can answer at a fifth of the sites and no more: every landing, call
-    /// and record boundary drops the bank, and the first round trip of a cell
-    /// after one of those is answered [`Seated::Kept`], which costs the fold.
+    /// answers at a fifth of the sites and no more: every landing, call and
+    /// record boundary drops the bank, and the first round trip of a cell after
+    /// one of those is answered [`Seated::Kept`], which costs the fold.
     ///
     /// A row that *clears the half itself* is the same cell on every road.
     /// [`kept`] says so — a fold whose replacement clears and whose standing
     /// rows clear leaves one cell whatever stood before — so the judgement is
-    /// still the contract's and what changed is the row offered to it. Two
-    /// instructions and thirteen bytes become one instruction and ten, and
-    /// the read of the cell goes away with them.
+    /// still the agreement's and what changes is the row offered to it. Two
+    /// instructions and thirteen bytes become one instruction and ten, and the
+    /// read of the cell goes away with them.
     Topped(Withdrawn),
 }
 
 /// The instruction this emitter spelled last, in the three things a fold has
 /// to know about it.
 ///
-/// One record and not two, because the two questions asked of it are asked at
-/// the same site about the same instruction and need the same facts: a store
+/// One record in place of two, because the two questions asked of it are asked
+/// at the same site about the same instruction and need the same facts: a store
 /// putting a cell straight back needs the cell the row before it read and the
-/// register it read it into, and a store whose cell comes out cleared needs
-/// the width that row wrote its register at. A machine holding those apart
-/// would answer one of them about an instruction the other never saw.
+/// register it read it into, and a store whose cell comes out cleared needs the
+/// width that row wrote its register at. A machine holding those apart would
+/// answer one of them about an instruction the other missed.
 ///
 /// Every field is read against [`Prefixed::began`] of the store, so a record
-/// left standing by some instruction further back cannot be mistaken for the
-/// row immediately before: a stale record's `ended` is not the byte the store
-/// begins at, and nothing else is asked of it.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+/// left standing by some instruction further back stays apart from the row
+/// immediately before: a stale record's `ended` is some byte other than where
+/// the store begins, and nothing else is asked of it.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Preceding {
     /// The cell of the register file it read into that register, where it
     /// read one.
     ///
-    /// An [`Option`] and not a cell standing for nowhere, because an
+    /// An [`Option`] in place of a cell standing for nowhere, because an
     /// instruction that read no cell of the file read *no* cell and the file
-    /// has a real cell at every address a number could name.
+    /// has a real cell at every address a number names.
     pub(crate) read: Option<Memory>,
     /// The host register it wrote.
     pub(crate) register: Register,
@@ -3866,21 +3860,21 @@ pub(crate) struct Preceding {
 
 /// What stands above the value in every cell of the guest's integer bank.
 ///
-/// **The invariant [`::polytime_core::machine::Seated`] names, held as a
-/// value for as many cells as the specification says the bank has.** One cell
-/// was not enough and the count says by how much: over the image this seat
-/// inherited, a machine holding only the cell it wrote last could answer the
-/// question at 4,819 of the 28,146 round trips that ask it, and one holding a
-/// seat per cell answers 20,473 of them.
+/// **The invariant [`::polytime_core::machine::Seated`] names, held as a value
+/// for as many cells as the specification says the bank has.** One cell falls
+/// short and the count says by how much: over the image this seat inherited, a
+/// machine holding only the cell it wrote last answers the question at 4,819 of
+/// the 28,146 round trips that ask it, and one holding a seat per cell answers
+/// 20,473 of them.
 ///
 /// # Why every seat is dropped at a join
 ///
-/// Two roads into one row are two seatings, and a machine that carried the
-/// road it happened to spell would be answering about the road the guest did
-/// not come by. So a landing, a record boundary and a call each drop the
-/// whole bank back to [`Seated::Kept`], which is the answer that costs a fold
-/// and never a value.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+/// Two roads into one row are two seatings, and a machine that carried the road
+/// it happened to spell would be answering about the road the guest skipped. So
+/// a landing, a record boundary and a call each drop the whole bank back to
+/// [`Seated::Kept`], which is the answer that costs a fold and keeps every
+/// value.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Seats {
     /// One answer per cell of the bank, by the number of the register that
     /// names it.
@@ -3906,7 +3900,7 @@ impl Seats {
     /// register, which is [`slot`] read the other way around. An address
     /// against any other base, or one reaching past the bank into the one
     /// beside it, names no cell here and is answered as absent rather than
-    /// folded onto a cell it is not.
+    /// folded onto some other cell.
     #[inline]
     #[must_use]
     pub(crate) fn cell(memory: Memory) -> Option<usize> {
@@ -3945,31 +3939,31 @@ impl Seats {
 /// Where each register of this processor's integer file was last left holding
 /// a value whose upper half stands at zero.
 ///
-/// **One slot per register and not one slot in all, which is the whole
-/// difference between this and the record that was tried and rejected.** A
-/// single slot is evicted by the next narrow write of any *other* register,
-/// and the rows this is read for put two and three registers to work between
-/// the write and the store — so a single slot answers *nothing is known* at
-/// almost every store that is not the row after its own load.
+/// **One slot per register in place of one slot in all, which is the whole
+/// difference between this and a single-slot record.** A single slot is evicted
+/// by the next narrow write of any *other* register, and the rows this is read
+/// for put two and three registers to work between the write and the store — so
+/// a single slot answers *nothing is known* at almost every store other than
+/// the row after its own load.
 ///
 /// # Why nothing here is ever invalidated
 ///
-/// It is not a note about the present. Each slot says *this register stood
-/// narrow at this byte*, which was true when it was written and stays true;
-/// whether it is still true where a store reads it is decided by walking the
-/// bytes between, which is the same walk [`Assembler::vouched`] does for a
-/// forwarded cell and stops at the first spelling that writes the register.
+/// It is a note about a byte, apart from the present. Each slot says *this
+/// register stood narrow at this byte*, which was true when it was written and
+/// stays true; whether it is still true where a store reads it is decided by
+/// walking the bytes between, which is the same walk [`Assembler::vouched`]
+/// does for a forwarded cell and stops at the first spelling that writes the
+/// register.
 ///
-/// That is what makes a missed write safe. A row this reader never saw — an
+/// That is what makes a missed write safe. A row this reader skipped — an
 /// immediate folded into its opcode, a widening spelled behind the escape —
 /// leaves its slot holding an older byte, and the walk from that byte crosses
-/// the row it missed and stops. A record that had to be invalidated at
-/// every write would have to see every write; this one has to see none of
-/// them.
+/// the row it missed and stops. A record that had to be invalidated at every
+/// write would have to see every write; this one has to see none of them.
 ///
-/// Every slot is dropped at a join, for the reason [`Seats`] are: a walk
-/// cannot cross a byte two roads reach.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+/// Every slot is dropped at a join, for the reason [`Seats`] are: a walk stops
+/// at a byte two roads reach.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Clearings {
     /// The byte after the row that left each register narrow, absent where no
     /// such row has been read since the last join.
@@ -4022,10 +4016,10 @@ impl Clearings {
 
 /// One register, and the byte the row that left it narrow ended at.
 ///
-/// Named slots and not a pair, because one of the two is a register and the
-/// other is a position and a caller that handed them positionally would
-/// record a byte against the register that never stood there.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+/// Named slots in place of a pair, because one of the two is a register and the
+/// other is a position and a caller that handed them positionally would record
+/// a byte against a register that stood elsewhere.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Clearing {
     /// The register that was left holding a value whose upper half is zero.
     pub(crate) register: Register,
@@ -4035,10 +4029,10 @@ pub(crate) struct Clearing {
 
 /// One cell of the bank, and what a row left standing above its value.
 ///
-/// Named slots and not a pair, because both halves of it are answers about
+/// Named slots in place of a pair, because both halves of it are answers about
 /// the same write and a caller that handed them positionally would seat one
 /// cell with another's answer.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Seat {
     /// The cell that was written.
     pub(crate) memory: Memory,
@@ -4051,7 +4045,7 @@ pub(crate) struct Seat {
 ///
 /// Three things a positional list would let a caller reorder in silence, two
 /// of which are `Option`s of different types only by luck.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Asking {
     /// The address the instruction is forming.
     pub(crate) address: Address,
@@ -4081,11 +4075,11 @@ pub(crate) struct Assembler<'bytes> {
     pub(crate) held: Option<Held>,
     /// The cell of the guest register file this emitter *read* last.
     ///
-    /// [`::polytime_core::machine::Sharing`] states that the two may not
-    /// share, and [`Standing`] is what says which of the two a permission
-    /// belongs to: a permission that rests on the cell alone was opened by a
-    /// load and is answered out of here, and every other permission was
-    /// opened by a store and is answered out of [`Self::held`].
+    /// [`::polytime_core::machine::Sharing`] states that the two stay apart,
+    /// and [`Standing`] is what says which of the two a permission belongs to:
+    /// a permission that rests on the cell alone was opened by a load and is
+    /// answered out of here, and every other permission was opened by a store
+    /// and is answered out of [`Self::held`].
     ///
     /// What it is for is a value that arrives by *being loaded*. The guest
     /// stack pointer is the whole of the case: `Dlmalloc::free` reads it two
@@ -4100,18 +4094,18 @@ pub(crate) struct Assembler<'bytes> {
     /// spelled before it.
     ///
     /// Written by [`Emitter::forwarded`] at every step, which is why it is
-    /// held in a field and never cleared by a row: absence is said as often
-    /// as presence is.
+    /// held in a field that rows leave alone: absence is said as often as
+    /// presence is.
     ///
     /// [`Emitter::forwarded`]: ::polytime_core::machine::Emitter::forwarded
     pub(crate) forwarded: Option<Forwarding>,
     /// How many steps this emitter has been directed.
     ///
     /// Counted where the directive arrives and nowhere else, because the
-    /// directive is the one thing said at every step whether or not it
-    /// carries a permission. What reads it is [`Held::stepped`], which is
-    /// this number at the moment a cell was written, and the difference
-    /// between the two is the only distance the contract draws.
+    /// directive is the one thing said at every step, with or without a
+    /// permission. What reads it is [`Held::stepped`], which is this number at
+    /// the moment a cell was written, and the difference between the two is
+    /// the only distance the agreement draws.
     pub(crate) stepped: usize,
     /// How the machine satisfies itself that a held value still stands.
     ///
@@ -4125,10 +4119,10 @@ pub(crate) struct Assembler<'bytes> {
     /// register.
     ///
     /// Two questions are answered out of it and both need the same three
-    /// facts, which is why it is one record and not two: whether the store
-    /// now being spelled is putting straight back the cell the row before it
-    /// took, and whether the register that store writes out of holds a value
-    /// whose upper half stands at zero.
+    /// facts, which is why it is one record in place of two: whether the
+    /// store now being spelled is putting straight back the cell the row
+    /// before it took, and whether the register that store writes out of
+    /// holds a value whose upper half stands at zero.
     ///
     /// A row that wrote no register at all leaves this empty, so a store
     /// following one is answered as though nothing were known — which is what
@@ -4146,11 +4140,11 @@ pub(crate) struct Assembler<'bytes> {
     /// What ended the window most recently, where one has ended.
     ///
     /// Absent until one has, because an emitter that has opened no window has
-    /// closed none and a filled cell would name a reason nothing happened
-    /// for. Read by the canaries that hold the contract: an ending is the
-    /// only thing that separates a fold this machine declined from a fold it
-    /// never had the chance at, and a reading that saw only the bytes could
-    /// not tell the two apart.
+    /// closed none and a filled cell would name a reason nothing happened for.
+    /// Read by the canaries that hold the agreement: an ending is the only
+    /// thing that separates a fold this machine declined from a fold it had no
+    /// chance at, and a reading that saw only the bytes would see the two
+    /// alike.
     pub(crate) ended: Option<Ending>,
     /// The byte the row being spelled began at.
     ///
@@ -4165,10 +4159,10 @@ pub(crate) struct Assembler<'bytes> {
     /// `malloc-4-kib-zeroed` both did, six runs of six, while every other
     /// name of the set ran clean.
     ///
-    /// The first instruction of a row cannot be inside any such span, because
-    /// a row has to spell an instruction before it can jump over one. So this
-    /// is written at every step directive and read where the room is opened,
-    /// and nothing else is asked of it.
+    /// The first instruction of a row lies outside every such span, because a
+    /// row has to spell an instruction before it jumps over one. So this is
+    /// written at every step directive and read where the room is opened, and
+    /// nothing else is asked of it.
     pub(crate) row: usize,
     /// Whether a round trip whose cell comes out cleared is spelled as one
     /// write of nothing into the half above the value.
@@ -4190,14 +4184,12 @@ pub(crate) struct Assembler<'bytes> {
     /// **The one cell that keeps a debt paid narrowly from being read back
     /// widely.** [`Self::settles`] and [`Self::resumes`] are one arrangement
     /// seen from both sides, and they are only that while they are asked the
-    /// same question: a cell written out because the callee could read it is
-    /// read back because the callee could write it, and a cell left standing
-    /// because the callee could not name it is left standing on the way back
-    /// for the same reason. Two sites naming the reader separately is two
-    /// chances to name it differently, and the wide reading of a narrow
-    /// payment loads an elder cell over the register holding the true value —
-    /// `malloc-4-kib-uninit-1000-x` and `malloc-4-kib-zeroed-1000-x` both
-    /// answered 139 that way.
+    /// same question: a cell written out because the callee reads it is read
+    /// back because the callee writes it, and a cell left standing because the
+    /// callee stops short of it is left standing on the way back for the same
+    /// reason. Two sites naming the reader separately is two chances to name
+    /// it differently, and the wide reading of a narrow payment loads an
+    /// elder cell over the register holding the true value.
     ///
     /// So the reader travels in one direction only. [`Self::leaves`] writes
     /// it here and [`Self::returns`] takes it, and there is no second place
@@ -4235,10 +4227,9 @@ impl Assembler<'_> {
 
     /// Writes the prefix, where it carries anything.
     ///
-    /// A prefix naming the low half of every field on a doubleword
-    /// instruction says what its absence says, so it is not written: the byte
-    /// it would spend is spent once per instruction of every program this
-    /// tree compiles.
+    /// A prefix naming the low half of every field on a doubleword instruction
+    /// says what its absence says, so it stays unwritten: the byte it would
+    /// spend is spent once per instruction of every program this tree compiles.
     #[inline]
     pub(crate) fn rex(&mut self, prefix: Rex) -> Result<()> {
         self.prefixed = Some(Prefixed {
@@ -4253,7 +4244,7 @@ impl Assembler<'_> {
         }
     }
 
-    /// Writes the prefix whether or not it carries anything.
+    /// Writes the prefix whether it carries anything or nothing.
     ///
     /// The spelling a byte-wide operand needs: without the prefix the low
     /// byte of four of the registers is read as the high byte of another,
@@ -4307,18 +4298,18 @@ impl Assembler<'_> {
     /// Writes down a row that spells its operands against registers alone.
     ///
     /// Called with the operand byte still unwritten, so the byte before this
-    /// emitter's position is the opcode and the row can be read back out of
-    /// what is already there — the same reading [`Self::address`] does, from
-    /// the same two bytes.
+    /// emitter's position is the opcode and the row reads back out of what is
+    /// already there — the same reading [`Self::address`] does, from the same
+    /// two bytes.
     ///
-    /// # What a spelling this reader cannot take apart does here
+    /// # What a spelling outside this reader's reach does here
     ///
     /// It drops the record of the last row and leaves every seat of the bank
     /// standing, which is the opposite of what the same spelling does at an
-    /// address, and the reason is the mode: a row spelling its operands
-    /// against registers writes no cell of the guest file at all, whatever
-    /// else it does. The endings that mean *another body runs* are named
-    /// apart and drop the bank, because the body that runs is not this one.
+    /// address, and the reason is the mode: a row spelling its operands against
+    /// registers writes no cell of the guest file at all, whatever else it
+    /// does. The endings that mean *another body runs* are named apart and drop
+    /// the bank, because the body that runs is some other body.
     #[inline]
     fn directed(&mut self, operand: ModRm) {
         let (Some(prefixed), Mode::Direct) = (self.prefixed, operand.mode)
@@ -4475,9 +4466,9 @@ impl Assembler<'_> {
     /// Writes the operand byte, the scaled index and the displacement one
     /// address needs.
     ///
-    /// The three travel together because the encoding does not let them come
-    /// apart: which of them appear is read off the address, and a site that
-    /// chose them separately could announce one and write another.
+    /// The three travel together because the encoding keeps them together:
+    /// which of them appear is read off the address, and a site that chose them
+    /// separately would announce one and write another.
     #[inline]
     pub(crate) fn address(&mut self, address: Address) -> Result<()> {
         let prefixed = self.prefixed.take();
@@ -4655,11 +4646,9 @@ impl Assembler<'_> {
     /// **The fault this exists for.** The platform requires the stack aligned
     /// to sixteen bytes at every call, and a record that pushed an odd number
     /// of registers stands eight bytes off it for the whole of its body. The
-    /// body runs anyway; what does not is the first host row reached from it
-    /// that spells an aligned move. `ReverseInner::search` seats guest
-    /// registers zero, one and two in `%rbx`, `%r12` and `%r13` — three, an
-    /// odd number — and the host it calls faulted on
-    /// `movaps %xmm0,0x850(%rsp)` with `yield-now-by-host` answering 139.
+    /// body runs anyway; what faults is the first host row reached from it that
+    /// spells an aligned move, such as `movaps %xmm0,0x850(%rsp)` reached from
+    /// a record seating three guest registers.
     #[inline]
     #[must_use]
     fn padding(&self) -> Padding {
@@ -4680,8 +4669,8 @@ impl Assembler<'_> {
     ///
     /// Directed once, after every seat of the record is taken, so the word is
     /// the last thing pushed and [`Self::restores`] takes it back first. The
-    /// register is a caller-saved one this machine holds nothing in, so what
-    /// the word carries is never read.
+    /// register is a caller-saved one this machine holds nothing in, so the
+    /// word it carries stays unread.
     #[inline]
     pub(crate) fn aligns(&mut self) -> Result<()> {
         match self.padding() {
@@ -4695,7 +4684,7 @@ impl Assembler<'_> {
     ///
     /// Directed at the byte a return is spelled on and nowhere else. A stop
     /// asks for nothing here: an invalid opcode reaches nothing after it, so
-    /// the stack it leaves standing is never read.
+    /// the stack it leaves standing stays unread.
     #[inline]
     pub(crate) fn restores(&mut self) -> Result<()> {
         self.floating_restore()?;
@@ -4759,10 +4748,10 @@ impl Assembler<'_> {
     ///
     /// [`Self::fetch`] the other way, and the whole of what
     /// [`Settled::EndedOwing`] asks for. A seat that is [`Home::Register`]
-    /// holds a value the cell does not, so every point that could let
-    /// somebody else read the cell — a call, a return, a stop, a transfer of
-    /// control, the record's own ending — is preceded by this, and nothing
-    /// downstream of it can read a number nobody wrote.
+    /// holds a value the cell lacks, so every point that lets somebody else
+    /// read the cell — a call, a return, a stop, a transfer of control, the
+    /// record's own ending — is preceded by this, and everything downstream of
+    /// it reads a number somebody wrote.
     #[inline]
     fn keep(&mut self, sitting: Sitting) -> Result<()> {
         let Sitting {
@@ -4789,25 +4778,22 @@ impl Assembler<'_> {
     /// Pays what the seats owe the file where somebody else reads it, and
     /// marks every one of them stale.
     ///
-    /// The answer is [`housed`](::polytime_core::machine::housed)'s and not
-    /// this machine's, so an arm added to [`Home`] or [`Leaving`] is named
-    /// there rather than falling to a comparison written here.
+    /// The answer is [`housed`](::polytime_core::machine::housed)'s alone, so
+    /// an arm added to [`Home`] or [`Leaving`] is named there rather than
+    /// falling to a comparison written here.
     ///
-    /// **The home is the seat's own and no longer a constant.** It was
-    /// written [`Home::CellMirrored`] at every one of these points, which is
-    /// a true statement about every seat handed out so far and a false one
-    /// about the arrangement: a constant there makes
-    /// [`housed`](::polytime_core::machine::housed) answer
-    /// [`Settled::Ended`] whatever the seat is, so a seat holding a value the
-    /// cell does not could never be handed out, and the seven cells the walk
-    /// calls written — 3,736 of the 4,251 file touches the two hot bodies
-    /// have left — had no road into a register. The seat carries its home now
-    /// and the debt is spelled here.
+    /// **The home is the seat's own.** A constant [`Home::CellMirrored`] at
+    /// these points would make [`housed`](::polytime_core::machine::housed)
+    /// answer [`Settled::Ended`] whatever the seat is, so a seat holding a
+    /// value its cell lacks would stay unseated, and the seven cells the walk
+    /// calls written — 3,736 of the 4,251 file touches the two hot bodies have
+    /// left — would have no road into a register. The seat carries its home and
+    /// the debt is spelled here.
     ///
-    /// What does not change is the copy. Every register of [`RESIDENCE`] is
-    /// one the platform lets a callee destroy, so what stands in it once
-    /// control comes back is the callee's, and a read served from it after
-    /// that would read a number nobody wrote.
+    /// What stays the same is the copy. Every register of [`RESIDENCE`] is one
+    /// the platform lets a callee destroy, so what stands in it once control
+    /// comes back is the callee's, and a read served from it after that would
+    /// read a number nobody wrote.
     #[inline]
     pub(crate) fn leaves(&mut self, settling: Settling) -> Result<()> {
         self.settles(settling)?;
@@ -4912,16 +4898,15 @@ impl Assembler<'_> {
     /// Pays what the seats owe before a call forms the callee's arguments,
     /// where this machine still spells that payment.
     ///
-    /// **The row that paid twice.** A call of arguments is two leavings in
-    /// this emitter and always was: one written where the row opens, before
-    /// a single argument is formed, and one written at the transfer. The
-    /// second is the call; the first is not a leaving at all. Nothing stands
-    /// between them but rows this machine wrote itself — one load and one
-    /// store a register, into the file both sides read — and no road out of
-    /// them reaches anything that could read a cell.
+    /// **The row that paid twice.** A call of arguments is two leavings in this
+    /// emitter: one written where the row opens, before a single argument is
+    /// formed, and one written at the transfer. The second is the call; the
+    /// first leaves nothing. Only rows this machine wrote itself stand between
+    /// them — one load and one store a register, into the file both sides read
+    /// — and no road out of them reaches anything that reads a cell.
     ///
-    /// [`Self::settles`] does not ask whether it has already paid, so both
-    /// wrote out every seat holding a value the cell did not: measured over
+    /// [`Self::settles`] skips the question of whether it has already paid, so
+    /// both wrote out every seat holding a value its cell lacked: measured over
     /// the standing image, the six seats of [`RESIDENCE`] are written back to
     /// the file two hundred and thirty-five thousand nine hundred and
     /// ninety-four times against thirty-one thousand and sixty-nine calls,
@@ -4929,13 +4914,13 @@ impl Assembler<'_> {
     ///
     /// What the first one bought was staleness: every seat is marked stale by
     /// [`Self::leaves`], so the argument rows behind it read the file rather
-    /// than the register. That is a cost and never a gain. An argument read
-    /// out of a seat is a register named in an operand byte, and a seated
-    /// cell an argument row *writes* is answered by [`Self::residing`] the
-    /// same way with the leaving gone: a seat holding the value is written in
-    /// the register and paid once at the transfer, and a seat mirroring its
-    /// cell is dropped there and the store goes to the file, which is where
-    /// the callee reads it.
+    /// than the register. That is a pure cost. An argument read out of a seat
+    /// is a register named in an operand byte, and a seated cell an argument
+    /// row *writes* is answered by [`Self::residing`] the same way with the
+    /// leaving gone: a seat holding the value is written in the register and
+    /// paid once at the transfer, and a seat mirroring its cell is dropped
+    /// there and the store goes to the file, which is where the callee reads
+    /// it.
     ///
     /// [`Self::residing`]: Assembler::residing
     #[inline]
@@ -4946,31 +4931,29 @@ impl Assembler<'_> {
         }
     }
 
-    /// Reads back every seat a call could have written behind this machine's
-    /// back.
+    /// Reads back every seat a call reaches behind this machine's back.
     ///
     /// A seat that is [`Home::Register`] handed the cell its value before the
-    /// call, and the body entered may have written that cell — every guest
-    /// register is the callee's to write. So the cell is authoritative across
-    /// the call in both directions and the register is read back here,
-    /// whatever the platform did to the register itself.
+    /// call, and the body entered owns that cell — every guest register is the
+    /// callee's to write. So the cell is authoritative across the call in both
+    /// directions and the register is read back here, whatever the platform did
+    /// to the register itself.
     ///
     /// **Read back exactly what was written out and nothing else.** The debt
-    /// and this are one arrangement seen from both sides: a cell handed to
-    /// the callee is the callee's to change, so it is read back; a cell the
-    /// callee's own declaration cannot name was never written out, so the
-    /// cell still holds the elder value and reading it back would put that
-    /// elder value into a register holding the true one. So this asks
-    /// [`owed`] the same question [`Self::settles`] asked, with the same
-    /// reader, and reads back the seats that answered
-    /// [`Settled::EndedOwing`].
+    /// and this are one arrangement seen from both sides: a cell handed to the
+    /// callee is the callee's to change, so it is read back; a cell outside the
+    /// callee's own declaration stayed in its register, so the cell still holds
+    /// the elder value and reading it back would put that elder value into a
+    /// register holding the true one. So this asks [`owed`] the same question
+    /// [`Self::settles`] asked, with the same reader, and reads back the seats
+    /// that answered [`Settled::EndedOwing`].
     #[inline]
     pub(crate) fn resumes(&mut self, settling: Settling) -> Result<()> {
         self.data_literal = None;
-        // Any call can replace a previously narrow guest cell with a full
-        // 64-bit value. Indirect calls do not pass through pending()'s
-        // direct-call invalidation, so discard width proofs at this shared
-        // return boundary before reloading authoritative cells.
+        // Any call replaces a narrow guest cell with a full 64-bit value.
+        // Indirect calls bypass pending()'s direct-call invalidation, so drop
+        // the width records at this shared return boundary before reloading
+        // authoritative cells.
         self.seats = Seats::joined();
         self.clearings = Clearings::joined();
         self.floating_reload()?;
@@ -5024,20 +5007,20 @@ impl Assembler<'_> {
     /// out. What *does* end there is this machine's ability to say which
     /// road the file was last written on, so a seat that is
     /// [`Home::Register`] hands the cell its value before the transfer and
-    /// every road out of the row carries a file somebody else can read.
+    /// every road out of the row carries a file somebody else reads.
     ///
     /// Sixty-four rows transfer control and none of them paid anything:
     /// `Jump`, `BrTable32` and the sixty-two `BrIf*`. They pay here.
     ///
-    /// **The reader is asked for and no longer assumed.** [`owed`] is
+    /// **The reader is asked for.** [`owed`] is
     /// [`housed`](::polytime_core::machine::housed) narrowed by the one fact
-    /// the housing cannot carry: how far into the file the body this
-    /// leaving hands it to actually reaches. A call of two arguments names
-    /// `R0` and `R1` and nothing above them, so a seat holding `R5` across
-    /// it owed a write-back to a reader the format says does not exist.
-    /// Reached with [`Reader::Whole`] this answers
-    /// [`housed`](::polytime_core::machine::housed) arm for arm, so a row that
-    /// cannot name its reader keeps paying exactly what it paid.
+    /// the housing lacks: how far into the file the body this leaving hands it
+    /// to actually reaches. A call of two arguments names `R0` and `R1` and
+    /// nothing above them, so a seat holding `R5` across it owes nothing to a
+    /// reader the format says stops at `R1`. Reached with [`Reader::Whole`]
+    /// this answers [`housed`](::polytime_core::machine::housed) arm for arm,
+    /// so a row that leaves its reader unnamed keeps paying exactly what it
+    /// paid.
     #[inline]
     pub(crate) fn settles(&mut self, settling: Settling) -> Result<()> {
         self.floating_repair()?;
@@ -5090,20 +5073,17 @@ impl Assembler<'_> {
     /// no step writes has one value for the whole record, so one read here
     /// puts it back and every road past this point carries it again.
     ///
-    /// **The leaving is taken and never named again.** What this owes is
-    /// decided by the reader [`Self::leaves`] was given, and a site that
-    /// named it a second time here could name it differently — which is the
-    /// wide reading of a narrow payment [`Self::settling`] exists to make
+    /// **The leaving is taken once and named once.** What this owes is decided
+    /// by the reader [`Self::leaves`] was given, and a site that named it a
+    /// second time here would risk naming it differently — which is the wide
+    /// reading of a narrow payment [`Self::settling`] exists to make
     /// unspellable. A return with no leaving behind it is a defect of the row
     /// that wrote it and stops with a named error, because the alternative is a
     /// machine guessing at a debt.
     #[inline]
     pub(crate) fn returns(&mut self) -> Result<()> {
         let Some(settling) = self.settling.take() else {
-            bail!(
-                InvalidInput,
-                "a record comes back from an entry it never left for"
-            )
+            bail!(InvalidInput, "a record returns with no leaving open")
         };
         self.resumes(settling)?;
         for seat in self.housed {
@@ -5131,25 +5111,22 @@ impl Assembler<'_> {
     /// the byte that row ends on.
     ///
     /// **The hole this closes.** A write of a seated cell leaves the register
-    /// holding the elder value, and the repair used to stand at the next
-    /// *reader* of the cell: one load per stretch that reads it at all, and
-    /// none where nothing reads it. That is the right count and the wrong
-    /// place. The reader is reached on one road; a branch spelled between the
-    /// write and that reader carries the elder value to a landing this
-    /// emitter has already decided is fresh, because a landing keeps a
-    /// [`Written::Never`] seat rather than dropping it.
+    /// holding the elder value, and a repair at the next *reader* of the cell
+    /// spends one load per stretch that reads it at all and none where nothing
+    /// reads it. That is the right count and the wrong place. The reader is
+    /// reached on one road; a branch spelled between the write and that reader
+    /// carries the elder value to a landing this emitter has already decided is
+    /// fresh, because a landing keeps a [`Written::Never`] seat rather than
+    /// dropping it.
     ///
-    /// `Dlmalloc::malloc` is that branch. The frame it opens subtracts its
-    /// extent from guest register thirty, the request-size test three
-    /// instructions later leaves for the large-request road, and the seat
-    /// stood eleven thousand six hundred and sixty-four bytes above the cell
-    /// on every one of the two hundred and forty-one allocations
-    /// `malloc-4-kib-uninit-1000-x` makes before the heap it wrote into
-    /// answered `psize >= size + min_overhead` false.
+    /// `Dlmalloc::malloc` is that branch: the frame it opens subtracts its
+    /// extent from guest register thirty, and the request-size check three
+    /// instructions later leaves for the large-request road with the seat
+    /// holding the elder value.
     ///
-    /// Read back where the write ends and the register parts from the cell
-    /// for the length of one row on every road, so no landing and no jump can
-    /// carry the elder value. The count does not change in either hot body:
+    /// Read back where the write ends and the register parts from the cell for
+    /// the length of one row on every road, so every landing and every jump
+    /// carries the true value. The count stays the same in both hot bodies:
     /// each frame row is followed by a reader of the cell, so the load this
     /// opens is the load the reader would have opened.
     #[inline]
@@ -5172,14 +5149,13 @@ impl Assembler<'_> {
         Ok(())
     }
 
-    /// Drops the seats a landing cannot vouch for, and keeps the ones it
-    /// needs not.
+    /// Drops the seats a landing leaves unvouched, and keeps the rest.
     ///
-    /// **Where the whole cost of a residence was.** A landing is reached from
-    /// roads this straight line cannot see, so a seat whose cell some step
-    /// writes holds one road's value and is dropped here — the next reader
-    /// reads it back, which is the very instruction it would have spelled
-    /// with no seat at all.
+    /// **Where the whole cost of a residence lies.** A landing is reached from
+    /// roads outside this straight line, so a seat whose cell some step writes
+    /// holds one road's value and is dropped here — the next reader reads it
+    /// back, which is the very instruction it would have spelled with no seat
+    /// at all.
     ///
     /// A seat the walk marks [`Written::Never`] owes none of that. No step of
     /// the record writes the cell, the only thing that ever writes the
@@ -5217,8 +5193,8 @@ impl Assembler<'_> {
     ///
     /// Three things have to hold, and every answer here is safe: a machine that
     /// answers [`Residing::Elsewhere`] spells exactly the instruction it
-    /// spelled before a seat existed, which is why every answer this can give
-    /// is a correct one.
+    /// spelled before a seat existed, which is why every answer this gives is a
+    /// correct one.
     ///
     /// - A seat names the cell. Nothing else is a residence.
     /// - The register still carries what the cell holds. It stops carrying it
@@ -5226,11 +5202,11 @@ impl Assembler<'_> {
     ///   [`Self::returns`] reads it back.
     /// - The instruction reads its memory field and writes nothing to it, which
     ///   [`reads_its_memory_field`] answers over the closed set of this
-    ///   processor's opcodes and an opcode this reader cannot take apart
-    ///   answers as a write.
+    ///   processor's opcodes, and an opcode outside this reader's reach answers
+    ///   as a write.
     ///
     /// A write is spelled against the cell and leaves the copy stale. It is
-    /// spelled whole and it is not folded: the cell is authoritative on every
+    /// spelled whole and unfolded: the cell is authoritative on every
     /// road, so the instruction the row wrote is the right instruction
     /// whatever width it carries — which is the whole reason the cell keeps
     /// the value and the register only copies it.
@@ -5311,7 +5287,7 @@ impl Assembler<'_> {
     /// again after it — so the instruction keeps every byte it had and only
     /// its position moves.
     ///
-    /// # Why the span this opens cannot be jumped into
+    /// # Why the span this opens stays closed to jumps
     ///
     /// Control enters a record's bytes at a landing and nowhere else, and
     /// [`Self::leaves`] marks every seat stale at each of them. So a stretch
@@ -5489,7 +5465,7 @@ impl Assembler<'_> {
     /// Whether the store now being spelled and the row immediately before it
     /// leave the cell they both name exactly as they found it.
     ///
-    /// **The normalisation this machine plants and then does not need.** A
+    /// **The normalisation this machine plants and then winds back.** A
     /// guest cell is a machine word and a thirty-two bit value fills half of
     /// it, so a row that widens such a value reads the low half — which
     /// clears the half above it in the host register — and writes the whole
@@ -5497,25 +5473,24 @@ impl Assembler<'_> {
     /// rows leave it at zero, which is what it already held, and the pair
     /// says nothing at all.
     ///
-    /// Whether it says nothing is not decided here: the three statements go
-    /// to [`kept`], which walks the closed product of them, and the fold
-    /// stands only where that answers [`Kept::Whole`]. The one this machine
-    /// has to produce is `before` — what stood above the value when the pair
-    /// began — and it is read out of [`Assembler::seats`], which answers
-    /// [`Seated::Kept`] for every cell it cannot vouch for. That answer is
+    /// Whether it says nothing is decided elsewhere: the three statements go to
+    /// [`kept`], which walks the closed product of them, and the fold stands
+    /// only where that answers [`Kept::Whole`]. The one this machine has to
+    /// produce is `before` — what stood above the value when the pair began —
+    /// and it is read out of [`Assembler::seats`], which answers
+    /// [`Seated::Kept`] for every cell outside its vouching. That answer is
     /// safe and costs the fold.
     ///
     /// # Why no permission is asked for
     ///
-    /// [`Assembler::located`] answers only where the walk handed this machine
-    /// a permission naming a cell, because what it is doing is *reading a
-    /// value out of a register the walk vouched for*. Nothing of the sort is
-    /// happening here. The load being wound back is one this machine planted
-    /// itself one instruction ago, the store being wound back is the one it
-    /// is spelling now, and both facts are in the bytes already written. A
-    /// fold laid on the forwarding path would be asking the walk's permission
-    /// for a question the walk was never asked — which is how the guest stack
-    /// pointer's window came out byte for byte identical on both arms.
+    /// [`Assembler::located`] answers only where the walk handed this machine a
+    /// permission naming a cell, because what it is doing is *reading a value
+    /// out of a register the walk vouched for*. Here the question is a
+    /// different one. The load being wound back is one this machine planted
+    /// itself one instruction ago, the store being wound back is the one it is
+    /// spelling now, and both facts are in the bytes already written. A fold
+    /// laid on the forwarding path would be asking the walk's permission for a
+    /// question the walk leaves to this machine.
     ///
     /// # What the widths say
     ///
@@ -5595,12 +5570,12 @@ impl Assembler<'_> {
     ///
     /// **This is the difference between winding two rows back to nothing and
     /// winding them back to something.** [`Reseated::Withdrawn`] leaves the
-    /// emitter standing at the byte the pair began, so every byte a carrier
-    /// or a clearing names is *ahead* of it and the walk that reads those
-    /// bytes back stops on the position alone. This writes seven bytes into
-    /// that same room, so the byte a carrier names lands in the *middle* of
-    /// an instruction that was never there when the carrier was written, and
-    /// a walk from it decodes bytes nobody spelled.
+    /// emitter standing at the byte the pair began, so every byte a carrier or
+    /// a clearing names is *ahead* of it and the walk that reads those bytes
+    /// back stops on the position alone. This writes seven bytes into that same
+    /// room, so the byte a carrier names lands in the *middle* of an
+    /// instruction written after the carrier, and a walk from it decodes bytes
+    /// nobody spelled.
     ///
     /// So the carrier a load left, the load slot beside it and every clearing
     /// go, which is the same answer [`Assembler::end`] gives at a boundary and
@@ -5660,22 +5635,22 @@ impl Assembler<'_> {
     ///
     /// The byte before an operand byte is that operand byte's opcode: this
     /// processor spells prefixes, then the escape, then the opcode, then the
-    /// operand byte, and nothing stands between the last two. So the one
-    /// thing a row does not hand [`Self::address`] — whether the memory it
-    /// names is being read or written — is already written down one byte
-    /// back, and reading it there is what keeps five hundred and fifty bodies
-    /// from having to say it a second time.
+    /// operand byte, and nothing stands between the last two. So the one thing
+    /// a row leaves out of [`Self::address`] — whether the memory it names is
+    /// being read or written — is already written down one byte back, and
+    /// reading it there is what keeps five hundred and fifty bodies from having
+    /// to say it a second time.
     ///
-    /// # Why the position is checked and not only the byte
+    /// # Why the position is checked beside the byte
     ///
     /// An opcode read out of the two-byte space is a byte that follows the
-    /// escape, and the numbers of the two spaces are two numberings: the
-    /// second byte of a widening is the number of some entirely different
-    /// one-byte opcode, and a landing that read it as one would be answering
-    /// about an instruction nobody spelled. A one-byte opcode sits exactly
-    /// one prefix past where the instruction began and an escaped one never
-    /// does, so the distance is the whole of the difference and it is checked
-    /// here rather than trusted.
+    /// escape, and the numbers of the two spaces are two numberings: the second
+    /// byte of a widening is the number of some entirely different one-byte
+    /// opcode, and a landing that read it as one would be answering about an
+    /// instruction nobody spelled. A one-byte opcode sits exactly one prefix
+    /// past where the instruction began and an escaped one sits further, so the
+    /// distance is the whole of the difference and it is checked here rather
+    /// than trusted.
     #[inline]
     #[must_use]
     fn opcode(&self, prefixed: Prefixed) -> Option<Primary> {
@@ -5691,17 +5666,17 @@ impl Assembler<'_> {
 
     /// Where the value one address names is read from.
     ///
-    /// Every one of the following has to hold before an address is answered
-    /// out of a register, and each closes a way the answer could be wrong:
+    /// Every one of the following has to hold before an address is answered out
+    /// of a register, and each closes a way the answer would go wrong:
     ///
     /// - The walk named a cell for this step, and said how far its permission
-    ///   reaches. The permission is *read* here and not spent, because what
-    ///   makes a later address in the same body safe is no longer its position:
-    ///   the bytes between the write and this read are walked and the register
-    ///   is vouched for, so an address that comes second in a row reaches the
-    ///   cell exactly when the first one did not write over it. Spending the
-    ///   permission at the first address would turn down every row whose
-    ///   forwarded operand is not the one it loads first.
+    ///   reaches. The permission is *read* here and kept, because what makes a
+    ///   later address in the same body safe is the walk over the bytes between
+    ///   the write and this read, which vouches for the register, so an address
+    ///   that comes second in a row reaches the cell exactly when the first one
+    ///   left it unwritten. Spending the permission at the first address would
+    ///   turn down every row whose forwarded operand comes after the one it
+    ///   loads first.
     /// - The cell it named is of the integer file. The other two banks are
     ///   written out of vector registers and read back by other opcodes, and
     ///   [`Bank`] travelling with the cell is what lets this say so instead of
@@ -5715,12 +5690,12 @@ impl Assembler<'_> {
     ///   [`slot`] every row reaches it through.
     /// - This emitter wrote that cell, and the instruction it wrote it with
     ///   ended exactly where this instruction began. Anything at all between
-    ///   the two is an instruction that may have written the register.
+    ///   the two counts as a write of the register.
     /// - The write that filled the cell was at least as wide as this read. A
     ///   cell is one machine word; a write of half a word leaves the upper half
     ///   of it holding what an earlier store put there, and no register holds
     ///   that, so a whole-word read of a half-word write would read bytes the
-    ///   register never carried.
+    ///   register lacks.
     /// - The half of the file the register sits in is the half the prefix
     ///   already names for the memory field. Three of the four bits of that
     ///   field's name are written in the operand byte and the fourth is written
@@ -5732,10 +5707,10 @@ impl Assembler<'_> {
     ///
     /// An address that survives all of the above is spelled against the
     /// register instead of against memory, which is [`Located::Registered`]:
-    /// the operand byte names a register in both fields, the displacement is
-    /// not written, and no cell is read. That is the answer for a comparison
-    /// against the file, for a widening of it, and for a read of one cell
-    /// into a register that is not the one it was written out of.
+    /// the operand byte names a register in both fields, the displacement stays
+    /// unwritten, and no cell is read. That is the answer for a comparison
+    /// against the file, for a widening of it, and for a read of one cell into
+    /// a register other than the one it was written out of.
     ///
     /// One shape of it is answered differently. Where the instruction is a
     /// load and the register it reads into is the very register the cell was
@@ -5745,34 +5720,32 @@ impl Assembler<'_> {
     /// every bit as it found it, which is [`Located::Withdrawn`]: the
     /// emission is wound back to where the instruction began and nothing is
     /// spelled at all. At half that width it clears the upper half of its
-    /// register, which is a value the read was asked for and not silence, so
-    /// it is spelled like any other.
-    /// # What this cannot reach, and the cell that proves it
+    /// register, which is a value the read was asked for in place of silence,
+    /// so it is spelled like any other.
+    ///
+    /// # What this leaves unreached, and the cell that shows it
     ///
     /// Nothing here is asked at all unless the walk handed this machine a
     /// permission naming the cell. The pair this machine writes down is the
-    /// *second* half of the answer and never the first: a cell standing in a
+    /// *second* half of the answer, after the first: a cell standing in a
     /// register buys nothing where no permission names it.
     ///
     /// The guest stack pointer is where that shows. It is slot thirty of the
     /// file, `Dlmalloc::free` reads it 267 times and `malloc` 947, and each
-    /// body writes it exactly twice — the frame taken at the top and given
-    /// back at the bottom, both spelled as an immediate added to memory
-    /// rather than a register stored into it. So 265 and 945 of those reads
-    /// read one value that never changes while they run, and not one of them
-    /// is closed.
+    /// body writes it exactly twice — the frame taken at the top and given back
+    /// at the bottom, both spelled as an immediate added to memory rather than
+    /// a register stored into it. So 265 and 945 of those reads read one value
+    /// that stays fixed while they run, and every one of them stays open.
     ///
-    /// It is not the width and not the displacement, and both were read out
-    /// rather than argued: the cell at `0xe8` needs the same four-byte
-    /// displacement and the seating handle closed eleven of its reads, and
-    /// this cell is read at both widths. It was also given a standing pair of
-    /// its own — a second slot recording what a load leaves, kept beside the
-    /// store's so neither evicts the other — and the two images came out
-    /// **byte for byte identical**, `free` still reading the file 743 times
-    /// and the cell still read 269 times on both arms. A window that is never
-    /// named is never taken.
+    /// Width and displacement leave it open alike: the cell at `0xe8` needs the
+    /// same four-byte displacement and the seating handle closes eleven of its
+    /// reads, and this cell is read at both widths. A standing pair of its own
+    /// — a second slot recording what a load leaves, kept beside the store's so
+    /// neither evicts the other — leaves both images byte for byte identical,
+    /// `free` reading the file 743 times and the cell read 269 times on both
+    /// arms. A window stays closed until something names it.
     ///
-    /// So this cell cannot be closed here. What has to name it is the walk.
+    /// So this cell stays open here. What has to name it is the walk.
     #[inline]
     #[must_use]
     fn located(&mut self, asking: Asking) -> Located {
@@ -5895,8 +5868,8 @@ impl Assembler<'_> {
 
     /// Records a landing without taking the pair this machine holds.
     ///
-    /// A landing spells no bytes at all, so there is nothing here for this
-    /// machine to read back and nothing it can answer out of the emission.
+    /// A landing spells no bytes at all, so this machine has nothing here to
+    /// read back and nothing to answer out of the emission.
     /// What it would be answering is which roads reach the byte and what
     /// stands in a register on each, and that is the walk's question: the
     /// walk holds the whole body and names the cell a step reads, and this
@@ -5910,7 +5883,7 @@ impl Assembler<'_> {
     /// the pair reads it back out of the file in three, turning a rename into
     /// a store the next turn's load forwards from.
     ///
-    /// # Why the load's slot is taken here and the store's is not
+    /// # Why the load's slot is taken here and the store's elsewhere
     ///
     /// A landing spells no bytes, so [`Self::vouched`] — which reads the
     /// emission back instruction by instruction — walks straight past it and
@@ -5938,19 +5911,19 @@ impl Assembler<'_> {
     /// Whether the value this emitter wrote into a host register is still
     /// standing there where the instruction now being spelled reads it.
     ///
-    /// This is the contract in one function. The window opened where the
+    /// This is the agreement in one function. The window opened where the
     /// store ended and the question is what has been written since, so the
     /// answer is taken from the bytes themselves: the emission between the
     /// two points is walked instruction by instruction, and the walk stops at
     /// the first spelling that ends the window and names which ending it was.
     ///
-    /// # Why the bytes and not a note kept beside them
+    /// # Why the bytes, in place of a note kept beside them
     ///
-    /// A note would have to be written by whoever spelled the instruction,
-    /// and the instructions are spelled by five hundred and fifty bodies that
-    /// this contract is not allowed to touch. The bytes are already there and
-    /// they are the only record of what was written that cannot disagree with
-    /// what was written.
+    /// A note would have to be written by whoever spelled the instruction, and
+    /// the instructions are spelled by five hundred and fifty bodies that this
+    /// agreement leaves untouched. The bytes are already there and they are the
+    /// only record of what was written that always agrees with what was
+    /// written.
     ///
     /// # Why it costs nothing worth counting
     ///
@@ -5963,11 +5936,11 @@ impl Assembler<'_> {
     /// # Why landing exactly matters
     ///
     /// The walk steps forward by each instruction's own length, so a length
-    /// read wrongly puts the next reading at a byte that is not an
-    /// instruction. Overshooting the point the read begins at is therefore
-    /// stopped with a named error rather than rounded to it: a chain that does
-    /// not land exactly where the instruction being spelled begins was not
-    /// the chain that was written.
+    /// read wrongly puts the next reading at a byte inside some instruction.
+    /// Overshooting the point the read begins at is therefore stopped with a
+    /// named error rather than rounded to it: a chain that lands anywhere other
+    /// than where the instruction being spelled begins is some chain other than
+    /// the one that was written.
     #[inline]
     #[must_use]
     fn vouched(&self, surviving: Surviving) -> Vouched {
@@ -5991,9 +5964,9 @@ impl Assembler<'_> {
 
     /// One instruction of the bytes already written, read back.
     ///
-    /// Bytes that run out mid-instruction are the same answer as bytes this
-    /// reader does not take apart, because both are a spelling it cannot
-    /// account for and both have to end the window.
+    /// Bytes that run out mid-instruction are the same answer as bytes outside
+    /// this reader's reach, because both are a spelling it fails to account for
+    /// and both have to end the window.
     #[inline]
     #[must_use]
     fn walked(&self, walking: Walking) -> Walked {
@@ -6124,12 +6097,12 @@ impl Assembler<'_> {
     /// mode and the memory field and nothing else, so an address whose
     /// spelling changes changes on both sides at once.
     ///
-    /// The one shape that is read here and never written is the address whose
+    /// The one shape that is read here and left unwritten is the address whose
     /// base is a displacement from the instruction itself: the memory field
     /// names the base pointer under the mode that spells no displacement, and
-    /// four bytes follow all the same. No row of this emitter forms one, and
-    /// a reader that assumed so would walk into the middle of an instruction
-    /// the day one did.
+    /// four bytes follow all the same. No row of this emitter forms one, and a
+    /// reader that assumed so would walk into the middle of an instruction once
+    /// one did.
     #[inline]
     #[must_use]
     fn addressed(&self, addressing: Addressing) -> Option<Formed> {
@@ -6184,7 +6157,7 @@ impl Assembler<'_> {
     /// address nothing names.
     ///
     /// An address spelling no displacement is the distance nought from its
-    /// base, which is a real answer here and not an absence: it is the
+    /// base, which is a real answer here in place of an absence: it is the
     /// address the base register itself holds.
     #[inline]
     #[must_use]
@@ -6275,11 +6248,11 @@ impl Assembler<'_> {
     /// held, which is zero exactly where the row before it wrote that
     /// register at the narrow width; and every other whole-width write of a
     /// cell — the arithmetic that carries into the upper half among them —
-    /// leaves an answer this machine cannot state and drops the seat.
+    /// leaves an answer outside this machine's reach and drops the seat.
     ///
-    /// A spelling this reader does not take apart drops every seat of the
-    /// bank rather than the one cell, because what it cannot take apart it
-    /// cannot bound either.
+    /// A spelling outside this reader's reach drops every seat of the bank
+    /// rather than the one cell, because what it fails to take apart it fails
+    /// to bound either.
     ///
     /// This is called before [`Self::precede`] and reads what that wrote at
     /// the row before, which is the whole of the order between them.
@@ -6351,15 +6324,15 @@ impl Assembler<'_> {
     /// register.
     ///
     /// What the next instruction asks of it is whether it stands immediately
-    /// before, which is a byte and not a note: the record carries the byte
+    /// before, which is a byte in place of a note: the record carries the byte
     /// the instruction began at and the byte after its last, and a store
     /// beginning anywhere else is answered as though nothing were known.
     ///
     /// The byte after the last is this emitter's own position plus whatever
     /// the opcode carries after its address, which [`trailing`] reads off the
     /// shape the opcode was classified as. It is spelled out rather than
-    /// taken to be the position, because a row carrying an immediate has not
-    /// finished writing itself when this runs and a record that named the
+    /// taken to be the position, because a row carrying an immediate is still
+    /// writing itself when this runs and a record that named the
     /// position would say the row ended four bytes before it did — losing the
     /// fold for every row that widens a constant into a register and stores
     /// it, which is the commonest producer of a cleared cell there is.
@@ -6526,14 +6499,13 @@ impl Assembler<'_> {
     ///
     /// # Why the seats of the bank are dropped at a call
     ///
-    /// A called body writes the guest's registers, and this emitter is not
-    /// spelling that body. So every statement [`Assembler::seats`] holds
-    /// about what stands above a value is a statement about bytes on the
-    /// other side of a call, and none of them survives it. Which of the
-    /// transfers this hole belongs to is read back out of the byte before it
-    /// rather than announced, for the reason every other reading in this
-    /// machine is: the byte is already there and cannot disagree with what
-    /// was written.
+    /// A called body writes the guest's registers, and that body is spelled
+    /// elsewhere. So every statement [`Assembler::seats`] holds about what
+    /// stands above a value is a statement about bytes on the other side of a
+    /// call, and none of them survives it. Which of the transfers this hole
+    /// belongs to is read back out of the byte before it rather than announced,
+    /// for the reason every other reading in this machine is: the byte is
+    /// already there and always agrees with what was written.
     #[inline]
     pub(crate) fn pending(&mut self) -> Result<Transfer> {
         let patch = self.written;
@@ -6562,7 +6534,7 @@ impl Assembler<'_> {
     /// Fills in the displacement of one jump whose landing is now a byte.
     ///
     /// The displacement a jump carries is measured from the end of the
-    /// instruction and not from its start, which is the one thing about this
+    /// instruction rather than its start, which is the one thing about this
     /// encoding a reader gets wrong; it is stated here, once.
     #[inline]
     pub(crate) fn resolve(&mut self, resolved: Resolved) -> Result<()> {
@@ -6581,8 +6553,8 @@ impl Assembler<'_> {
         let Some(reach) = landing.checked_sub(after) else {
             bail!(
                 Unsupported,
-                "a jump at byte {after} could not measure the landing at byte \
-                 {landing}"
+                "a jump at byte {after} reaches past the measurable range to \
+                 byte {landing}"
             )
         };
         let reach = i32::try_from(reach).map_err(|_| {
@@ -6611,11 +6583,11 @@ impl Assembler<'_> {
 
 /// One address, and the register field the operand byte carries beside it.
 ///
-/// The register field is a [`Field`] and not a [`Register`], because half the
-/// instructions that form an address put an opcode extension there and the
-/// other half put a register; both arrive as a field, and neither can be
-/// written as a number.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+/// The register field is a [`Field`] in place of a [`Register`], because half
+/// the instructions that form an address put an opcode extension there and the
+/// other half put a register; both arrive as a field, and each is written as a
+/// name.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Address {
     /// The register field of the operand byte.
     pub(crate) register: Field,
@@ -6631,74 +6603,26 @@ pub(crate) struct Address {
 /// carrying an optional index would make every site that formed an address
 /// say whether it had one.
 ///
-/// # What the standing image spells instead, counted
+/// # What it folds
 ///
-/// `Dlmalloc::malloc` is 9,227 instructions with the residence on, and two
-/// populations are more than half of it: 3,860 register-to-register moves
-/// (41.8%) and 1,354 additions of [`linear_memory`] into a scratch register
-/// (14.7%). They are mostly one shape seen twice. The guest's pointers are
-/// narrow and its linear memory has a base, so every access through a seated
-/// cell is spelled
-///
-/// ```text
-/// mov %r10d,%eax      ; the seated cell, truncated to the guest's width
-/// add %rsi,%rax       ; plus the base of the linear memory
-/// mov ...(%rax),%rdx  ; the access
-/// ```
-///
-/// and the first two of those three are what this operand exists to remove:
-/// `mov ...(%rsi,%r10,1),%rdx` is the same address in one instruction with no
-/// dependent pair in front of it. Counted over the two hot bodies of the
-/// standing image, `mov %r10d,%eax` stands 629 times in `malloc` and 177 in
-/// `free`, `mov %r10d,%r11d` 316 more, and `add %rsi,%rax` and
-/// `add %rsi,%r11` 770 and 584 — against **thirty** rows in each body that
-/// already spell `(%rsi,%rbp,1)`, which is the frame path and the only place
-/// the fold is reached today.
+/// The guest's pointers are narrow and its linear memory has a base, so an
+/// access through a seated cell spells a truncating move, an addition of
+/// [`linear_memory`] and the access itself. This operand spells the same
+/// address in one instruction, `mov ...(%rsi,%r10,1),%rdx`, with no
+/// dependent pair in front of it.
 ///
 /// # What the fold needs before it is safe
 ///
-/// The truncation is not decoration. `%r10d` writes the low half and clears
+/// The truncation carries meaning: `%r10d` writes the low half and clears
 /// the high one, and an index register the processor reads whole is a
 /// different address wherever the seated cell carries anything above the
-/// guest's width. So the fold is exactly as sound as the answer to *is this
-/// register's upper half zero*, and that answer is already kept:
-/// [`Clearings`] records the row after which each host register was last left
-/// narrow. A fold spelled where [`Clearings`] cannot vouch for the index is
-/// a guest reading somewhere else.
-///
-/// # The half of it that needs no new fact at all
-///
-/// The three rows are two folds and only one of them asks anything. Every
-/// load and store of the guest is spelled the shape
-/// [`Emitter::emit_XLoad32LeO32`] spells:
-///
-/// ```text
-/// mov <base cell>(%rdi),%eax   ; the guest's address, narrow
-/// add %rsi,%rax                ; plus the base of the linear memory
-/// mov ...(%rax),%eax           ; the access
-/// mov %eax,<value cell>(%rdi)  ; the answer
-/// ```
-///
-/// Dropping the **first** row is what needs the index's upper half vouched
-/// for, because that row is the truncation. Dropping the **second** needs
-/// nothing: `mov ...(%rsi,%rax,1),%eax` computes the same address as
-/// `add %rsi,%rax` followed by `mov ...(%rax),%eax`, and the only two things
-/// the addition leaves behind are the sum in the scratch register — which the
-/// access overwrites one row later — and the flags, which no row of this
-/// family reads. One instruction of four, asked of nothing.
-///
-/// Counted: `add %rsi,%rax` and `add %rsi,%r11` stand **1,354** times in
-/// `Dlmalloc::malloc` and **402** in `Dlmalloc::free`, which is 14.7% and
-/// 13.7% of the two bodies.
-///
-/// It is a hundred and forty-five rows and not one, because a row is an emit
-/// method and this tree writes no helper between them. Each has to be read
-/// for the one thing the fold takes away — a later row of the same method
-/// reading the summed register or the flags — which is why the count above is
-/// the size of the work and not the size of a patch.
-///
-/// [`Emitter::emit_XLoad32LeO32`]: emitter::Emission
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+/// guest's width. So dropping the truncating move is exactly as sound as
+/// the answer to *is this register's upper half zero*, and [`Clearings`]
+/// keeps that answer: it records the row after which each host register
+/// was last left narrow. Dropping the addition needs no new fact: it leaves
+/// behind the sum in the scratch register, which the access overwrites one
+/// row later, and the flags, which no row of this family reads.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct IndexedAddress {
     /// The register field of the operand byte.
     pub(crate) register: Field,

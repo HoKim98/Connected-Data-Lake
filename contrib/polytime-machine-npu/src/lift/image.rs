@@ -1,10 +1,10 @@
 //! Opening one `.poly` container as a linked, decoded image.
 
-use polytime::{Runtime, RuntimeImage};
+use polytime_core::ir::{Image, LinkedBytes};
 
 /// The linked image of one container, linked under the heap ceiling its
 /// pointer width names.
-pub fn open(bytes: &[u8]) -> Result<RuntimeImage, String> {
+pub fn open(bytes: &[u8]) -> Result<Image, String> {
     let envelope = polytime_core::portable::container::decode(bytes)
         .map_err(|error| format!("container: {error:?}"))?;
     let width = envelope
@@ -20,7 +20,9 @@ pub fn open(bytes: &[u8]) -> Result<RuntimeImage, String> {
     let heap_end =
         polytime_machine_host::portable::memory::stack_base_for(width)
             .map(|edge| edge.min(u64::from(u32::MAX)));
-    Runtime::<(), (), (), ()>::default()
-        .image(bytes, heap_end)
-        .map_err(|error| format!("image: {error:?}"))
+    Image::try_linked(LinkedBytes {
+        bytes: bytes.to_vec(),
+        heap_end,
+    })
+    .map_err(|error| format!("image: {error:?}"))
 }

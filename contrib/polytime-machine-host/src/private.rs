@@ -2,10 +2,11 @@
 //!
 //! Each dense cell contains one full native word and one initialization word.
 //! The record entrance initializes only the latter. A restore of an undefined
-//! cell executes the architecture's invalid-instruction trap; it cannot read a
-//! previous invocation's word. Calls, including recursive and indirect calls,
-//! create fresh native stack extents and restore the caller's private base.
-//! Guest frame operations never move this base or address these cells.
+//! cell executes the architecture's invalid-instruction trap, so a previous
+//! invocation's word stays out of reach. Calls, including recursive and
+//! indirect calls, create fresh native stack extents and restore the caller's
+//! private base. Guest frame operations leave this base and these cells
+//! alone.
 //!
 //! The layout is fixed-capacity and allocates no compiler heap storage. Native
 //! stack demand is at most 2048 private bytes per invocation, separate from the
@@ -17,7 +18,7 @@ use polytime_core::Result;
 use wasm_direct_core::error::{bail, error};
 
 /// One native invocation admits 128 densely assigned identities. The wire
-/// identity retains all sixteen bits; its magnitude does not consume space.
+/// identity retains all sixteen bits; its magnitude consumes zero space.
 #[derive(Debug)]
 pub(crate) struct Layout {
     slots: [Option<Slot>; 128],

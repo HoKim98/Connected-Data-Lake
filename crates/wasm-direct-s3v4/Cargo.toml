@@ -29,9 +29,6 @@ std = [
     "wasm-direct-http/std",
 ]
 
-# Tracing
-tracing = ["wasm-direct-core/tracing", "wasm-direct-http/tracing"]
-
 [dependencies]
 wasm-direct-core = { workspace = true, features = ["alloc"] }
 wasm-direct-http = { workspace = true }

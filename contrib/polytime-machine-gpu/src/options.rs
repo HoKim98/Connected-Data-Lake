@@ -1,6 +1,6 @@
 //! Every choice this machine lets a caller make.
 //!
-//! Three of these fields are the ones PolyASM cannot carry. A record says
+//! Three of these fields lie outside what PolyASM carries. A record says
 //! what one thread does; how many threads take it, whether they agree at a
 //! branch, and how far an atomic's ordering has to reach are decisions
 //! nothing upstream of a machine has anywhere to put. They are options here
@@ -19,10 +19,10 @@ use ::clap::Parser;
     command(next_help_heading = "Polytime GPU machine")
 )]
 pub struct GpuMachineOptions {
-    /// Whether a branch is written as if the lanes of a warp may disagree.
+    /// Whether a branch is written as if the lanes of a warp disagree.
     ///
     /// A transfer every lane agrees on is `bra.uni` and costs one instruction;
-    /// one they may disagree on is `bra` and costs a reconvergence. Nothing in
+    /// one where they disagree is `bra` and costs a reconvergence. Nothing in
     /// a PolyASM step says which it is (a step is written for one thread and
     /// says nothing about the others), so a machine must assume the expensive
     /// one. Turning this off writes the uniform form, which is correct only
@@ -40,7 +40,7 @@ pub struct GpuMachineOptions {
     ///
     /// A `.local` array is per-thread, so this is spent once for every
     /// resident thread rather than once for the launch. A body that reserves
-    /// more than this ends with an error here, where the error can say the
+    /// more than this ends with an error here, where the error says the
     /// number.
     #[cfg_attr(feature = "clap", arg(
         long = "machine-gpu-frame-bytes",
@@ -62,9 +62,9 @@ pub struct GpuMachineOptions {
     /// PTX names a scope on every atomic and every fence (`cta`, `gpu` or
     /// `sys`), and the difference between them is most of what an atomic
     /// costs. [`::polytime_core::capability::Ordering`] says whether
-    /// fences are needed and never how far they must reach, and a PolyASM
+    /// fences are needed and leaves how far they reach unsaid, and a PolyASM
     /// atomic carries no scope either, so this is a caller's answer to a
-    /// question the program never asked.
+    /// question the program leaves open.
     #[cfg_attr(feature = "clap", arg(
         long = "machine-gpu-scope",
         env = "POLYTIME_MACHINE_GPU_SCOPE",
@@ -84,7 +84,7 @@ pub struct GpuMachineOptions {
     ///
     /// It reaches the emitted PTX as a `.maxntid` directive, which is what
     /// lets the assembler budget registers. It comes from here because it
-    /// comes from nowhere else: a record does not carry it.
+    /// comes from nowhere else: a record carries none of it.
     #[cfg_attr(feature = "clap", arg(
         long = "machine-gpu-threads",
         env = "POLYTIME_MACHINE_GPU_THREADS",

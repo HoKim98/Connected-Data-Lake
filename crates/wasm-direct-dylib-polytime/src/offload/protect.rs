@@ -32,6 +32,10 @@ use std::{
     thread_local,
 };
 
+use wasm_direct_core::primitive::{
+    ShortPrimitive, SignedPrimitive, SplitPrimitive, U64Primitive,
+};
+
 use super::Execution;
 use crate::consts::offload::protect::REOPEN_LIMIT;
 pub(super) use crate::consts::offload::protect::{
@@ -91,7 +95,7 @@ impl PageTable {
     /// Count one single step over `page` within device call interval
     /// `interval`; answers whether the step stays within the budget.
     pub fn take_step(&self, page: usize, interval: u64) -> bool {
-        let interval = (interval as u32) << 16;
+        let interval = interval.low_half() << 16;
         let held = self.steps[page].load(Ordering::Acquire);
         let count = if held & 0xffff_0000 == interval {
             held & 0xffff
@@ -111,7 +115,7 @@ impl PageTable {
         }
     }
 
-    /// The guest may write `pages` from now on: they carry a fresh open
+    /// The guest writes `pages` freely from now on: they carry a fresh open
     /// sequence number.
     pub fn stamp(&self, pages: core::ops::Range<usize>) {
         let seq = self.open_seq.fetch_add(1, Ordering::AcqRel) + 1;
@@ -167,12 +171,9 @@ pub(super) fn busy() -> bool {
     BUSY.get() > 0
 }
 
-/// `POLYTIME_HOST_VISIBILITY_TRACE` reports each guest fault.
+/// `--polytime-host-visibility-trace` reports each guest fault.
 pub(super) fn tracing() -> bool {
-    static TRACE: OnceLock<bool> = OnceLock::new();
-    *TRACE.get_or_init(|| {
-        std::env::var_os("POLYTIME_HOST_VISIBILITY_TRACE").is_some()
-    })
+    crate::settings::settings().host_visibility_trace
 }
 
 /// Guest faults resolved by a D2H, pages the runtime opened for itself, and
@@ -205,22 +206,27 @@ pub(super) fn protect(
 ) -> bool {
     PROTECTS.fetch_add(1, Ordering::Relaxed);
     SITES[site].fetch_add(1, Ordering::Relaxed);
-    let address = base + first as u64 * PAGE;
+    let address = base + first.to_u64() * PAGE;
     let protection = match state {
         CLOSED => libc::PROT_NONE,
         SEALED => libc::PROT_READ,
         _ => libc::PROT_READ | libc::PROT_WRITE,
     };
+    let (Ok(address), Ok(page)) =
+        (usize::try_from(address), usize::try_from(PAGE))
+    else {
+        return false;
+    };
     unsafe {
         libc::mprotect(
-            address as *mut c_void,
-            pages * PAGE as usize,
+            core::ptr::with_exposed_provenance_mut(address),
+            pages * page,
             protection,
         ) == 0
     }
 }
 
-/// Executions whose guest memory may carry closed pages.
+/// Executions whose guest memory carries closed pages at times.
 static REGISTRY: [AtomicPtr<Execution>; 8] =
     [const { AtomicPtr::new(core::ptr::null_mut()) }; 8];
 
@@ -308,7 +314,7 @@ pub(super) unsafe fn step(
         return false;
     }
     let mut stepped = STEPPED.get();
-    stepped[count] = (execution as *const Execution as usize, page);
+    stepped[count] = (core::ptr::from_ref(execution).expose_provenance(), page);
     STEPPED.set(stepped);
     STEPPED_COUNT.set(count + 1);
     STEPS.fetch_add(1, Ordering::Relaxed);
@@ -324,16 +330,16 @@ cfg_select! {
             }
             unsafe {
                 (*context.cast::<libc::ucontext_t>()).uc_mcontext.gregs
-                    [libc::REG_EFL as usize] |= 0x100
+                    [libc::REG_EFL.to_usize()] |= 0x100
             };
             true
         }
-    },
+    }
     _ => {
         unsafe fn trace_next(_context: *mut c_void) -> bool {
             false
         }
-    },
+    }
 }
 
 cfg_select! {
@@ -348,7 +354,9 @@ cfg_select! {
             if context.is_null() {
                 return None;
             }
-            let site = unsafe { instruction(context) } as *const u8;
+            let site = core::ptr::with_exposed_provenance::<u8>(
+                unsafe { instruction(context) }.to_usize(),
+            );
             // Only the instruction's own bytes are read.
             let byte = |at: usize| unsafe { site.add(at).read() };
             let mut at = 0;
@@ -372,9 +380,7 @@ cfg_select! {
             if (0x40..=0x4F).contains(&byte(at)) {
                 at += 1;
             }
-            let gather = |opcode: u8| {
-                matches!(opcode, 0x90..=0x93 | 0xA0..=0xA3 | 0xC6 | 0xC7)
-            };
+            let gather = |opcode: u8| matches!(opcode, 0x90..=0x93 | 0xA0..=0xA3 | 0xC6 | 0xC7);
             match byte(at) {
                 0x6C..=0x6F | 0xA4..=0xA7 | 0xAA..=0xAF | 0xD8..=0xDF => None,
                 0xC4 => (!(byte(at + 1) & 0x1F == 2 && gather(byte(at + 3))))
@@ -389,14 +395,14 @@ cfg_select! {
                 _ => Some(8),
             }
         }
-    },
+    }
     _ => {
         pub(super) unsafe fn access_width(
             _context: *mut c_void,
         ) -> Option<u64> {
             None
         }
-    },
+    }
 }
 
 unsafe extern "C" fn on_trap(
@@ -410,7 +416,8 @@ unsafe extern "C" fn on_trap(
     }
     unsafe { clear_trace(context) };
     for &(execution, page) in &STEPPED.get()[..count] {
-        unsafe { &*(execution as *const Execution) }.close_stepped(page);
+        unsafe { &*core::ptr::with_exposed_provenance::<Execution>(execution) }
+            .close_stepped(page);
     }
 }
 
@@ -422,13 +429,13 @@ cfg_select! {
             }
             unsafe {
                 (*context.cast::<libc::ucontext_t>()).uc_mcontext.gregs
-                    [libc::REG_EFL as usize] &= !0x100
+                    [libc::REG_EFL.to_usize()] &= !0x100
             };
         }
-    },
+    }
     _ => {
         unsafe fn clear_trace(_context: *mut c_void) {}
-    },
+    }
 }
 
 /// Install the fault handler once per process; the handler it replaces
@@ -438,8 +445,8 @@ pub(super) fn install() -> Result<(), String> {
     INSTALLED
         .get_or_init(|| unsafe {
             for (signal, handler, previous) in [
-                (libc::SIGSEGV, on_fault as *const () as usize, &PREVIOUS),
-                (libc::SIGTRAP, on_trap as *const () as usize, &PREVIOUS_TRAP),
+                (libc::SIGSEGV, self::handler(on_fault), &PREVIOUS),
+                (libc::SIGTRAP, self::handler(on_trap), &PREVIOUS_TRAP),
             ] {
                 let mut held = MaybeUninit::<libc::sigaction>::zeroed();
                 if libc::sigaction(signal, core::ptr::null(), held.as_mut_ptr())
@@ -469,12 +476,28 @@ pub(super) fn install() -> Result<(), String> {
         .clone()
 }
 
+/// The `sa_sigaction` word of one signal handler.
+#[expect(
+    clippy::as_conversions,
+    reason = "a signal handler reaches the kernel as an address word, which a \
+              function pointer gives through a cast alone"
+)]
+fn handler(
+    handler: unsafe extern "C" fn(
+        libc::c_int,
+        *mut libc::siginfo_t,
+        *mut c_void,
+    ),
+) -> libc::sighandler_t {
+    handler as libc::sighandler_t
+}
+
 unsafe extern "C" fn on_fault(
     signal: libc::c_int,
     info: *mut libc::siginfo_t,
     context: *mut c_void,
 ) {
-    let address = unsafe { (*info).si_addr() } as u64;
+    let address = unsafe { (*info).si_addr() }.addr().to_u64();
     let site = unsafe { instruction(context) };
     for execution in registered() {
         match execution.resolve_fault(address, site, context) {
@@ -499,15 +522,16 @@ cfg_select! {
             }
             unsafe {
                 (*context.cast::<libc::ucontext_t>()).uc_mcontext.gregs
-                    [libc::REG_RIP as usize] as u64
+                    [libc::REG_RIP.to_usize()]
+                .to_unsigned()
             }
         }
-    },
+    }
     _ => {
         unsafe fn instruction(_context: *mut c_void) -> u64 {
             0
         }
-    },
+    }
 }
 
 unsafe fn restore_default(signal: libc::c_int) {

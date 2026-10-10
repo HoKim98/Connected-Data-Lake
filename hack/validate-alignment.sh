@@ -7,179 +7,427 @@
 set -o nounset -o pipefail
 
 # Reports every ordering and column-alignment violation in the repository,
-# and every practice its rules forbid.
+# and every practice that AGENTS.md, the user's standing orders, the agent
+# memory notes and the hooks of `.claude/hooks` and `~/.claude/hooks`
+# forbid.
 #
 # Usage: hack/<this script> [path...]
 #
-# Each argument names a file or a directory; the default is the whole
-# repository. Each report line reads `<path>:<line>: <kind>: <message>`, with
-# line 0 for a finding over a whole file or directory, the report count goes
-# to stderr, and the exit status is 1 on any report and 0 on zero reports.
+# Each argument names a file or a directory of the repository; the default
+# is the whole repository. Each report line reads
+# `<path>:<line>: <kind>: <message>`, with line 0 for a finding over a whole
+# file or directory, the report count goes to stderr, and the exit status is
+# 1 on any report, 2 on an argument outside the repository and 0 on zero
+# reports.
 #
-# The ordering rules codify the orderings of the core crate (its manifest and
-# its sources), and a rule stands over any line of that crate that departs
-# from it:
+# Scope: the files the repository owns, and every path the scan reads lies
+# inside the repository. The line kinds skip `3rd/`, `benchmarks/`,
+# `.claude/`, `data/`, `build/`, every `target/`, `node_modules/`, `.git/`,
+# `__pycache__/`, `.venv/` and `vendor*/` directory, the `t[e]sts/` and
+# `benches/` directories of a crate (the `harness` kind reports each as a
+# whole) and generated sources; the kinds that name their files read those
+# as well. The tree, manifest, submodule and version control kinds read the
+# whole repository and report the lines under the scanned paths, and `3rd/`
+# takes the kinds that concern the 3rd/ repositories; the work tree and fork
+# scans of a 3rd/ repository run when a scanned path reaches it. The
+# Markdown kinds leave the user's instruction files at the root
+# (`AGENTS.md`, `CLAUDE.md`, `PROMPT.md`, `_PROMPT.md`, `_USER_FEEDBACK.md`)
+# in the user's own words.
 #
-# - TOML: keys sorted within each block of consecutive key lines (a blank line
-#   or a comment line starts a new block). `[package]` holds `name` alone in
-#   its first block, a blank line, then the other keys sorted. `[features]`
-#   leads with `default` and then `full`, the block of `default` lists the
-#   platform tiers `alloc`, `std`, `standalone` in tier order before its other
-#   features, and an aggregate `<prefix>-full` directly follows `<prefix>` and
-#   leads its `<prefix>-*` family. The targets `[lib]`, `[[bin]]`,
-#   `[[bench]]` and `[[example]]` lead with `name`. Section headings
-#   (the first comment line of a group, such as `# Compatibility / Wasmer`)
-#   sort case-insensitively within a table, and a group that opens with a key
-#   line starts a new run of them. String arrays sorted, commented-out entries
-#   counted at their place, a blank line starting a new group and entries with
-#   trailing comments sorted apart from plain entries; arrays whose order
-#   carries meaning (commands, arguments, authors) keep theirs. Inline-table
-#   keys follow the core order `package`, `path`, `git`, `branch`, `tag`,
-#   `rev`, `version`, `registry`, `workspace`, `default-features`, `optional`,
-#   `features`, `level`, `priority`, `check-cfg`, other keys sorted after
-#   them. Cargo manifest tables follow the core manifest order (package,
-#   lints, lib, bin, features, build-dependencies, dependencies, target
-#   dependencies, dev-dependencies, bench, example) with the workspace tables,
-#   profiles and patches placed around it and every other table after them,
-#   sorted by name; other TOML files sort their tables by name. Trailing
-#   comments of a block share one column, one space after its widest line.
-# - Sorting of TOML, pattern files and `.gitmodules` compares bytes, with `/`
-#   and `?` (path and feature separators) first.
-# - `.gitmodules`: sections sorted by name, keys sorted within a section.
-# - `.gitignore` and the other pattern files: lines sorted within each block,
-#   a `!pattern` line directly after the pattern it re-includes, and section
-#   headings sorted the way TOML sorts them.
-# - Rust: `rustfmt --check` with the repository `.rustfmt.toml` file by file,
-#   plus the orderings rustfmt leaves to the author: derive lists in the core
-#   order (`Copy`, `Clone`, `Debug`, `Default`, `PartialEq`, `Eq`,
-#   `PartialOrd`, `Ord`, `H[a]sh`, then serde `Serialize`, `Deserialize`, then
-#   the zerocopy family `KnownLayout`, `Immutable`, `FromZeros`,
-#   `TryFromBytes`, `FromBytes`, `IntoBytes`, `Unaligned`, then every other
-#   derive macro in the author's order, and `TryDefault` last; each name read
-#   at its last path segment; `derive_const` lists alike), pipes of a table
-#   in consecutive comment lines (`//`, `///`, `//!`) at one display column
-#   per column, consecutive `#![feature(..)]` names sorted,
-#   consecutive `mod` items sorted inside brace macros, consecutive `use`
-#   items sorted inside brace macros other than `cfg_select!` (rustfmt orders
-#   those), and each module of a `consts.rs` listing use items, then
-#   constants, then nested modules sorted by name. Rust names compare in the
-#   Rust style version order (`_` first, digits by value).
-# - Markdown: table pipes at one display column per column (wide CJK
-#   characters count two), `-` for unordered lists, `N.` for ordered lists
-#   numbered in sequence or all alike, one space after a marker, and nested
-#   items at the parent's content column.
+# Orderings codify the orderings of the core crate (its manifest and its
+# sources), and a rule stands over any line of that crate that departs from
+# it. Sorting compares bytes, with `/` and `?` (path and feature separators)
+# first; Rust names compare in the Rust style version order (`_` first,
+# digits by value).
 #
-# The practice rules codify AGENTS.md, the repository hooks and the user's
-# standing orders, each kind named beside its rule:
+# - `toml-key`: keys sort within each block of consecutive key lines, a
+#   blank or comment line starting a new block. `[package]` holds `name`
+#   alone in its first block, a blank line, then the other keys.
+#   `[features]` leads with `default`, then `full`; the block of `default`
+#   lists the platform tiers `alloc`, `std`, `standalone` in tier order
+#   before its other features, and an aggregate `<prefix>-full` directly
+#   follows `<prefix>` and leads its family. `[lib]`, `[[bin]]`, `[[bench]]`
+#   and `[[example]]` lead with `name`.
+# - `toml-heading`: section headings (the first comment line of a group,
+#   such as `# Compatibility / Wasmer`) sort case-insensitively within a
+#   table, and a group that opens with a key line starts a new run.
+# - `toml-array`: string arrays sort, commented-out entries counting at
+#   their place, a blank line starting a new group and entries with
+#   trailing comments sorting apart; arrays whose order carries meaning
+#   (commands, arguments, authors) keep theirs.
+# - `toml-inline`: inline-table keys follow the core order `package`,
+#   `path`, `git`, `branch`, `tag`, `rev`, `version`, `registry`,
+#   `workspace`, `default-features`, `optional`, `features`, `level`,
+#   `priority`, `check-cfg`, the other keys sorted after them.
+# - `toml-table`: Cargo manifest tables follow the core manifest order
+#   (package, lints, lib, bin, features, build-dependencies, dependencies,
+#   target dependencies, dev-dependencies, bench, example) with the
+#   workspace tables, profiles and patches around it and every other table
+#   after them, sorted by name; other TOML files sort their tables by name.
+# - `toml-comment`: trailing comments of a block share one column, one
+#   space after its widest line.
+# - `gitmodules`: `.gitmodules` sorts its sections by name and the keys of
+#   each section, every line at the first column.
+# - `pattern-order`, `pattern-negation`, `pattern-heading`: `.gitignore` and
+#   the other pattern files sort their lines within each block, a
+#   `!pattern` line sits directly after the pattern it re-includes, and
+#   section headings sort the way TOML headings sort.
+# - `rustfmt`: `rustfmt --check` with the repository `.rustfmt.toml`, file
+#   by file, holds every Rust source.
+# - `derive`: derive lists follow the core order `Copy`, `Clone`, `Debug`,
+#   `Default`, `PartialEq`, `Eq`, `PartialOrd`, `Ord`, `H[a]sh`, then serde
+#   `Serialize`, `Deserialize`, then the zerocopy family `KnownLayout`,
+#   `Immutable`, `FromZeros`, `TryFromBytes`, `FromBytes`, `IntoBytes`,
+#   `Unaligned`, then every other derive macro in the author's order, and
+#   `TryDefault` last, each name read at its last path segment;
+#   `derive_const` lists alike.
+# - `feature`: consecutive `#![feature(..)]` names sort, and the crate-root
+#   `cfg_attr(.., feature(..))` lines lead them.
+# - `mod-order`, `use-order`: consecutive `mod` items sort inside brace
+#   macros, and consecutive `use` items inside brace macros other than
+#   `cfg_select!` (rustfmt orders those).
+# - `consts-order`: each module of a `consts.rs` lists use items, then
+#   constants, then nested modules sorted by name.
+# - `md-table`: Markdown table pipes stand at one display column per
+#   column, wide CJK characters counting two.
+# - `md-list`: `-` marks unordered items and `N.` ordered ones, numbered in
+#   sequence or all alike; one space follows a marker, and a nested item
+#   starts at its parent's content column.
 #
-# - Workspace manifests: a workspace member writes every dependency as
+# Workspaces and manifests:
+#
+# - `member-dependency`: a workspace member writes every dependency as
 #   `{ workspace = true }`, with `features`, `optional` and
 #   `default-features` beside it, and the `[workspace.dependencies]` of its
-#   workspace root defines it; the root exclude list and `3rd/` stay outside
-#   (`member-dependency`). Member manifests leave `homepage` to the root
-#   `[workspace.package]` (`member-homepage`), and every in-tree crate of a
-#   `[workspace.dependencies]` table has a member that depends on it
-#   (`unused-crate`). `crates/wasm-direct-core` alone depends on `tracing`
-#   (`tracing-dependency`). Manifest paths stay clear of `3rd/contrib`, which
-#   stays empty (`third-contrib`), and `polytime-llvm-aot`,
-#   `polytime-pe-emulate` and `poolmap` stay removed from the tree and every
-#   manifest (`removed-crate`). Each `examples/**/guest` depends on
-#   `wasm-direct-core` as a plain dependency, and an optional
-#   `wasm-direct-core` lives in `contrib/polyasm` and `crates/wasm-direct-*`
-#   alone (`guest-core`). `examples/<kind>/guest` is
+#   workspace root defines it; the root exclude list and `3rd/` stand
+#   outside.
+# - `member-homepage`: member manifests leave `homepage` to the root
+#   `[workspace.package]`.
+# - `unused-crate`: every in-tree crate of a `[workspace.dependencies]`
+#   table has a member that depends on it.
+# - `unused-dependency`: every external entry of a
+#   `[workspace.dependencies]` table has a member that depends on it, and
+#   every patch serves the build (zero `[[patch.unused]]` in a Cargo.lock).
+# - `unused-member`: every library member of the root workspace serves a
+#   manifest, a cdylib or staticlib load, a toolchain script of
+#   `hack/polytime` or a compiler manifest of 3rd/rust;
+#   polytime-backend-pulley, wasm-direct-store and wasm-direct-utils stand
+#   free of the rule.
+# - `workspace-member`: every package under `contrib/`, `crates/`,
+#   `examples/`, `models/`, `scenarios/` and `services/` is a member of the
+#   root workspace, by a members glob or a path dependency of a member.
+# - `tracing-dependency`: `crates/wasm-direct-core` alone depends on
+#   `tracing`, any `tracing-*` crate or `openark-core`.
+# - `tracing-feature`: a crate keeps a `tracing*` feature for the items it
+#   gates on it (its subscriber items).
+# - `third-contrib`: `3rd/contrib` stays absent, and manifest paths stay
+#   clear of it.
+# - `removed-crate`: `polytime-llvm-aot`, `polytime-pe-emulate` and
+#   `poolmap` stay removed from the tree and from every manifest.
+# - `guest-core`: each `examples/**/guest` depends on `wasm-direct-core` as
+#   a plain dependency, and an optional `wasm-direct-core` lives in
+#   `contrib/polyasm` and `crates/wasm-direct-*` alone.
+# - `example-name`: `examples/<kind>/guest` is
 #   `wasm-direct-example-<kind>-guest` and `examples/<kind>/runner` is
-#   `wasm-direct-example-<kind>`, `<kind>` joining the path below `examples/`
-#   with `-`, dots included (`example-name`).
-# - Targets: bin targets (`[[bin]]`, `src/bin/`) live in `examples/*/runner`
-#   and `examples/*/*/runner` alone, eBPF programs under `ebpf/` aside
-#   (`bin-target`), and a runner depends on
-#   `clap` and parses its command line through a `#[derive(Parser)]` struct
-#   in `src/main.rs` (`runner-clap`).
-# - Submodules and version control: every `3rd/` entry is a `.gitmodules`
-#   submodule at an existing path, and a fork reads
-#   `git@github.com:ulagbulag/polyasm-<name>.git` on branch `feat/polyasm`
-#   (`submodule`). `Cargo.ci.toml` serves each `3rd/` package of the root
-#   `[patch.crates-io]` from `https://github.com/ulagbulag/polyasm-<name>` on
-#   `feat/polyasm` (`ci-source`). Version control runs in the `3rd/`
-#   repositories alone: shell scripts, the Justfile, Python and Rust sources
-#   call zero version control commands (`git-call`), and the repository's
-#   `.git` holds zero `*.lock` files (`git-lock`).
-# - Rust practices: `#[path]` lives in `contrib/polyasm` alone (`path-attr`).
-#   The runner's top-level clap struct reads the environment and the command
-#   line through `env =` on its derive fields (`env-read`): `std::env` reads
-#   (`var`, `var_os`, `vars`, `vars_os`, `args`, `args_os`, `set_var`,
-#   `remove_var`, `temp_dir`, `home_dir`, imported names alike),
-#   `/proc/self/environ`, `/proc/self/cmdline` and `/proc/cmdline` literals,
-#   `*from_env` and `*from_environment` readers and clap parses of a fixed
-#   argument array report everywhere, and a clap builder `.env(name)` or a
-#   clap parse reports outside `examples/**/runner`; build scripts read
-#   cargo's environment. Tracing reaches code through
-#   `::wasm_direct_core::tracing` outside wasm-direct-core (`tracing-path` for
-#   `use tracing`, `extern crate tracing`, `::tracing::` and a bare
-#   `tracing::` path, which names the facade once a use item or a
-#   `mod tracing` binds that name; `unsaid` for a crate's own `unsaid` or
-#   `quiet` helper). Output goes through the same facade (`print` for
-#   `print!`, `println!`, `eprint!`, `eprintln!`, `dbg!` and `stdout()` or
-#   `stderr()` handles); build scripts, tracing subscriber and layer impls,
-#   and the print, panic and error modules of wasm-direct-core write
-#   directly. A named `const` lives in `consts.rs` (`const-place`);
-#   associated consts, `const _`, const generics, const fn and macro
-#   templates stay in place. `cfg_select!` chooses between configurations
-#   (`cfg-macro` for `cfg!`). Exposure goes through `#[export]` or
-#   `#[offload]` (`exposure`); `no_mangle` and `export_name` attributes stay
-#   in examples/furiosa-npu-driver-rngd, wasm-direct-core, wasm-direct-http,
-#   wasm-direct-fio, wasm-direct-bindgen, wasm-direct-http-bindgen and the
-#   UEFI `efi_main` entry. `sandbox_export_fn.rs` emits one body for every
-#   target (`export-cfg` for a target cfg).
-# - Harness (AGENTS.md): harness code stays out of the repository
-#   (`harness`): a crate's `t[e]sts/` and `benches/` directories,
-#   `[[t[e]st]]` and `[[bench]]` targets, `#[t[e]st]` attributes, `t[e]st`
-#   cfg predicates, `mod t[e]sts`, `t[o]do!` and `T[O]DO` comments in Rust;
-#   experiments live in `benchmarks/<kind>-<datetime>`.
-# - Banned words (AGENTS.md): paths stay clear of the word list
-#   (`banned-name`: `t[e]st`, `f[i]xture`, `v[a]lidat*`, `v[e]rif*`,
-#   `p[r]oof`, `e[v]idence`, `c[o]ntract` and the rest), with algorithm names
-#   such as `s[h]a256`, the S3 operation names under `models/s3` and
-#   `services/s3`, and this script aside. Data reaches a Rust crate at
-#   run time, and `include_s[t]r!` and `include_b[y]tes!` stay out of the
-#   code (`include-macro`). Markdown spells each of `include_s[t]r`,
-#   `include_b[y]tes`, `h[a]sh`, `v[a]lidate`, `v[e]rify`, `p[r]oof`,
-#   `e[v]idence`, `f[i]xture`, `t[e]st`, `v[e]rsioning`, `h[i]story`,
-#   `l[i]neage`, `t[o]do`, `r[e]produce`, `c[o]ntract` and their Korean
-#   names zero times as a word, code included (`md-word`); s[h]a d[i]gests of
-#   external data and the `r[e]produce.py` scripts under `benchmarks/` keep
-#   their names.
-# - Wording (AGENTS.md): Markdown prose and Rust doc comments (`///`, `//!`)
-#   state what holds in direct positive sentences. `md-wording` and
-#   `doc-wording` report the negative forms (`않`, `아니`, `아닌`, `없다`,
-#   `못하`, `수 없`, `not`, `never`, `cannot`, `n't`) and the hedged and
-#   detached forms (`수 있`, `해당하`, `라고 말하`, `것 같`, `듯하`, `can`,
-#   `could`, `may`, `might`, `probably`, `perhaps`, `somewhat`); code spans,
-#   link targets, URLs and fenced examples stay outside the prose.
-# - Time (AGENTS.md): Markdown documents hold present-tense knowledge.
-#   `md-time` reports dates and date stamps on every line (`YYYY-MM-DD`,
-#   `-YYYYMMDD/`, `YYYY년`), relative time words (`now`, `currently`,
-#   `previously`, `no longer`, `지금`, `이제`, `현재 트리`, `이전에`), diary
-#   narration (`was`, `were`, `had been`, `I traced`, `the fifth VM`,
-#   `round 2`, Hangul tense on a syllable closing on ㅆ other than `있`,
-#   `라운드`, `회차`) and change sections (`Changelog`, `Release notes`,
-#   `변경 이[력]`).
-# - Arrogant wording: every text file spells the r[e]fus family zero times
-#   (`arrogant-word`); the errno names `ECONNR[E]FUSED`,
-#   `ConnectionR[e]fused`, `ConnectionR[e]fusedError` and
-#   "Connection r[e]fused" keep their spelling.
+#   `wasm-direct-example-<kind>`, `<kind>` joining the path below
+#   `examples/` with `-`, dots included.
+# - `root-manifest`: the root `[workspace]` members and exclude lists and
+#   the in-tree `[workspace.dependencies]` paths keep the entries of the
+#   indexed manifest and grow for a brand-new crate alone.
+# - `new-crate`: a package manifest or a bin source outside the root index
+#   goes to the main session, which sorts the user's additions from agent
+#   additions.
+# - `tree-removal`: the tree keeps every file the root index holds (harness
+#   code, build products and the removed crates aside), the files and
+#   crates the user restored stay in place, and the restored crates stay
+#   workspace members.
+# - `vendored-crate`: a vendored crate lives in its upstream clone under
+#   `3rd/<original_name>`, and every patch reaches that clone.
+# - `ci-source`: `Cargo.ci.toml` serves each `3rd/` package of the root
+#   `[patch.crates-io]` from `https://github.com/ulagbulag/polyasm-<name>`
+#   on branch `feat/polyasm`.
 #
-# Scope: repository-owned files. The scan skips `3rd/`, `benchmarks/`,
-# `.claude/`, `data/`, `build/`, every `target/`, `node_modules/`, `.git/`,
-# `__pycache__/`, `.venv/` and `vendor*/` directory, and generated sources.
-# The `arrogant-word` scan reads `benchmarks/`, `.claude/`, `data/` and
-# generated sources as well. The workspace manifest, target, submodule and
-# version control kinds, `banned-name` and the `harness` directories and
-# targets read the whole tree of this scope, the `3rd/` entries,
-# `.gitmodules` and the repository `.git` outside `.git/modules`, and report
-# the lines under the scanned paths. The Markdown kinds leave the user's
-# instruction files at the root (`AGENTS.md`, `CLAUDE.md`, `PROMPT.md`,
-# `_PROMPT.md`, `_USER_FEEDBACK.md`) in the user's own words.
+# Targets:
+#
+# - `bin-target`: bin targets (`[[bin]]`, `src/bin/`) live in
+#   `examples/*/runner` and `examples/*/*/runner` alone, the eBPF programs
+#   of `ebpf/` aside.
+# - `runner-clap`: a runner depends on `clap` and parses its command line
+#   through a `#[derive(Parser)]` struct in `src/main.rs`.
+# - `runner-observe`: a runner whose sources emit facade events installs
+#   the subscriber through `EDMABuilder::observe` with its clap
+#   `OpenArkArgs`, boots a runtime, or flattens `RuntimeBuilder`.
+# - `python-lane`: a RustPython example guest is `.py` alone, and the Python
+#   runner defaults to `Backend::Llvm` and the `polyasm-stage1-llvm`
+#   toolchain.
+#
+# Architecture:
+#
+# - `component-crate`: each frontend, plugin, backend and machine crate of
+#   `contrib/polytime-*` implements its own polytime-core trait,
+#   polytime-machine-device aside.
+# - `component-impl`: a component trait impl lives in the crates of its
+#   kind; polytime-core holds traits, shared types, `()` identity impls and
+#   generic forwarders.
+# - `component-copy`: the component boundaries exist once, as the traits of
+#   polytime-core.
+# - `redistribution`: contrib/polytime redistributes every polytime-* crate
+#   (an optional `{ workspace = true }` dependency, a feature naming
+#   `dep:<crate>` and a `pub use`), and an `examples/**/runner` composes
+#   each one in `polytime::Runtime`; polytime-backend-pulley stands free of
+#   the rule.
+# - `runtime-bypass`: a consumer reaches a component through
+#   `polytime::Runtime` and a `polytime` dependency, and imports zero
+#   component trait of polytime-core.
+# - `runtime-unit`: a Runtime composed from component crates takes the
+#   place of `Runtime<(), (), (), ()>` beside hand-run components.
+# - `guest-device`: a guest is plain device-agnostic code: its code,
+#   literals, comments, manifest dependencies and Python sources name zero
+#   device, device command or runtime internal.
+# - `guest-storage`: guest storage goes through wasm-direct-fs; `std::fs`
+#   and the `fs` of wasm-direct-core stay outside the guest.
+# - `runner-device`: a runner passes availability and settings, and the
+#   machine crate lowers, assembles, loads and launches.
+# - `polylogy-host`: the polylogy crates are guests and reach the host
+#   through wasm-direct-core operations.
+# - `hardware-control`: every hardware control (module, PCI and IPMI tools,
+#   writes to the PCI control files of sysfs, host card enumeration) goes
+#   through contrib/polylogy-*.
+# - `model-crate`: model code lives in `services/ai-inference/<model>`
+#   alone: tokenizer, checkpoint and template modules stay out of the other
+#   example and contrib crates, and `services/ai-inference` holds one crate
+#   per model.
+# - `model-service`: a service crate is its model code plus one
+#   `cdl_model_ai_inference::serve!` call, its one exposure the handler
+#   that macro registers, and models/ai-inference holds the registration
+#   macro.
+# - `model-name`: the compiler, the runtime and the polytime, polylogy and
+#   polyasm crates carry zero model names.
+# - `edf-route`: the own EDF/FXB output route stays out of the tree;
+#   official EDF task binaries serve as the reference.
+# - `host-interface`: host interfaces outside the sanctuary build on the
+#   `wasm-direct::*` namespaces the sanctuary declares.
+# - `module-tree`: every source file under the `src/` of a crate belongs to
+#   the module tree its crate roots reach.
+# - `compiler-glue`, `compiler-spawn`: the PolyASM files of 3rd/rust hold
+#   glue alone, the lowering to PolyASM wire values living in the frontend
+#   crates, and the compiler links those crates as libraries.
+# - `polyasm-intrinsic`: every guest-visible PolyASM intrinsic lives in
+#   `core::polyasm::intrinsics`, pairs one to one with an
+#   `Emitter::emit_<Row>` method, and that method carries its default
+#   (fallback) body.
+# - `polyasm-target`: rustc_target carries the `polyasm`, `polyasm32` and
+#   `polyasm64` targets, and `supported_targets!` lists them.
+# - `placement-attr`: the open math module and the guests bind by zero
+#   symbol names (`inline(never)`, `used`, `no_mangle`, `export_name`,
+#   `link_name`); the compiler places each call.
+#
+# Rust practices:
+#
+# - `path-attr`: `#[path]` lives in `contrib/polyasm` alone.
+# - `env-read`: the top-level clap struct of a runner reads the environment
+#   and the command line through `env =` on its derive fields. `std::env`
+#   reads (`var`, `var_os`, `vars`, `vars_os`, `args`, `args_os`,
+#   `set_var`, `remove_var`, `temp_dir`, `home_dir`, imported names alike),
+#   the `/proc/self/environ`, `/proc/self/cmdline` and `/proc/cmdline`
+#   literals, `*from_env` and `*from_environment` readers and clap parses of
+#   a fixed argument array report everywhere, and a clap builder
+#   `.env(name)` or a clap parse reports outside the entry files of
+#   executables (`examples/**/runner`, `src/main.rs`, `src/bin/`); build
+#   scripts read the environment of cargo.
+# - `env-macro`: `env!` and `option_env!` read the names of cargo and the
+#   `rustc-env=` names of the build script alone; every other value reaches
+#   code through a clap env field and travels as a parameter.
+# - `guest-env`: values reach our own programs as arguments and stdin, and
+#   child environment variables carry the names of the toolchain alone.
+# - `python-env`: a Python guest takes its settings as arguments.
+# - `tracing-path`: tracing reaches code through
+#   `::wasm_direct_core::tracing` outside wasm-direct-core (`use tracing`,
+#   `extern crate tracing`, `::tracing::` and a bare `tracing::` path, which
+#   names the facade once a use item or a `mod tracing` binds that name).
+# - `tracing-gate`: facade events run with zero `cfg(feature = "tracing")`
+#   gate around them.
+# - `unsaid`: the tracing facade of wasm-direct-core holds the one helper
+#   for tracing-only values; the `unsaid` and `quiet` helpers of other
+#   crates stay out.
+# - `print`: output goes through the same facade (`print!`, `println!`,
+#   `eprint!`, `eprintln!`, `dbg!` and `stdout()` or `stderr()` handles);
+#   build scripts, tracing subscriber and layer impls, and the print, panic
+#   and error modules of wasm-direct-core write directly.
+# - `const-place`: a named `const` lives in the `consts.rs` of its crate;
+#   associated consts, `const _`, const generics, const fn and macro
+#   templates stay in place.
+# - `cfg-macro`, `cfg-pair`: `cfg_select!` chooses between configurations,
+#   in place of `cfg!` and of paired `#[cfg(P)]` and `#[cfg(not(P))]`
+#   items, statements and match arms.
+# - `macro-rules`: a declarative macro is a `pub macro` item (decl_macro),
+#   in place of `macro_rules!`.
+# - `exposure`: exposure goes through `#[export]` or `#[offload]`;
+#   `no_mangle` and `export_name` attributes stay in
+#   examples/furiosa-npu-driver-rngd, wasm-direct-core, wasm-direct-http,
+#   wasm-direct-fio, wasm-direct-bindgen, wasm-direct-http-bindgen and the
+#   UEFI `efi_main` entry.
+# - `export-cfg`: `sandbox_export_fn.rs` emits one body for every target,
+#   with zero target cfg.
+# - `include-macro`: data reaches a crate at run time; `include_s[t]r!` and
+#   `include_b[y]tes!` stay out of the code.
+# - `harness`: harness code stays out of the repository (AGENTS.md): the
+#   `t[e]sts/` and `benches/` directories of a crate, `[[t[e]st]]` and
+#   `[[bench]]` targets, `#[t[e]st]` attributes, `t[e]st` cfg predicates,
+#   `mod t[e]sts`, `t[o]do!` and `T[O]DO` comments; experiments live in
+#   `benchmarks/<kind>-<datetime>`.
+#
+# Words (AGENTS.md) spell the word list zero times: `t[e]st`, `f[i]xture`,
+# `v[a]lidat*`, `v[e]rif*`, `p[r]oof`, `e[v]idence`, `c[o]ntract`,
+# `h[i]story`, `l[i]neage`, `v[e]rsioning`, `t[o]do`, `r[e]produce`,
+# `d[i]gest`, `h[a]sh`, `s[h]a`, `include_s[t]r`, `include_b[y]tes` and
+# their Korean names:
+#
+# - `banned-name`: paths stay clear of the word list; algorithm names such
+#   as `s[h]a256`, the S3 operation names under `models/s3` and
+#   `services/s3`, and this script keep their names.
+# - `code-word`: the Rust identifiers the repository defines, comments and
+#   literals; byte and C strings carry data, and external names keep their
+#   spelling (paths of crates outside the workspace, the H[a]sh family of
+#   std, the methods of external trait impls, the s[h]a algorithms of
+#   external data, the names external specifications define, and the S3
+#   operation names of the S3 crates).
+# - `text-word`: the comments, strings and defined names of scripts,
+#   manifests and configuration; the manifest keys of cargo, external
+#   packages and their features, Ansible module parameters and external
+#   commands keep their spelling.
+# - `md-word`: Markdown as words, code included; s[h]a d[i]gests of
+#   external data and the `r[e]produce.py` scripts of `benchmarks/` keep
+#   their names.
+#
+# Wording (AGENTS.md):
+#
+# - `md-wording`, `doc-wording`, `comment-wording`, `message-wording`:
+#   Markdown prose, Rust doc comments (`///`, `//!`), the plain comments of
+#   Rust, scripts, manifests and configuration, Python docstrings, and the
+#   literals of tracing events, panics, error details and clap help texts
+#   state what holds in direct positive sentences, with zero negative forms
+#   (`않`, `아니`, `아닌`, `없다`, `못하`, `수 없`, `not`, `never`, `cannot`,
+#   `n't`) and zero hedged or detached forms (`수 있`, `해당하`,
+#   `라고 말하`, `것 같`, `듯하`, `can`, `could`, `may`, `might`,
+#   `probably`, `perhaps`, `somewhat`); code spans, link targets, URLs and
+#   fenced examples stand outside the prose.
+# - `arrogant-word`: every text file spells the r[e]fus family zero times;
+#   the errno names `ECONNR[E]FUSED`, `ConnectionR[e]fused`,
+#   `ConnectionR[e]fusedError` and "Connection r[e]fused" keep their
+#   spelling.
+#
+# Time (AGENTS.md):
+#
+# - `md-time`: Markdown documents hold present-tense knowledge: zero dates
+#   and date stamps on any line (`YYYY-MM-DD`, `-YYYYMMDD/`, `YYYY년`), zero
+#   relative time words (`now`, `currently`, `previously`, `no longer`,
+#   `지금`, `이제`, `현재 트리`, `이전에`), zero diary narration (`was`,
+#   `were`, `had been`, `I traced`, `the fifth VM`, `round 2`, Hangul tense
+#   on a syllable closing on ㅆ other than `있`, `라운드`, `회차`) and zero
+#   change sections (`Changelog`, `Release notes`, `변경 이[력]`).
+# - `doc-time`: comments of every form hold zero dates, timestamps and
+#   calendar words (`today`, `yesterday`, `tomorrow`, `오늘`, `어제`); the
+#   Unix epoch names a format.
+# - `diary-file`: text documents (`.txt`, `.rst`, `.adoc`) take the
+#   `md-time` forms, and the repository keeps zero journal, log or change
+#   files.
+#
+# Version control and the 3rd/ repositories:
+#
+# - `git-call`: version control runs in the `3rd/` repositories alone; shell
+#   scripts, the Justfile, Python and Rust sources, experiment scripts and
+#   the hooks call zero version control commands outside
+#   `g[i]t -C <...>/3rd/<name>`, override the repository location zero times
+#   (`--g[i]t-dir`, `--work-tree`, `G[I]T_DIR` and its kin) and spell the
+#   command name whole, as one word.
+# - `git-lock`: the repository's `.git` holds zero `*.lock` files.
+# - `submodule`: every `3rd/` entry is a `.gitmodules` submodule at an
+#   existing `3rd/<name>` path, and a fork reads
+#   `git@github.com:ulagbulag/polyasm-<name>.git` on branch `feat/polyasm`.
+# - `submodule-index`: the root index holds one gitlink per `.gitmodules`
+#   section, at `3rd/<name>` alone, and zero regular `3rd/` entries.
+# - `third-commit`: a `feat/polyasm` submodule sits on `feat/polyasm` with
+#   one signed commit over its upstream base, authored and committed by the
+#   user, its message `feat: add support for polyasm` and the user's
+#   Signed-off-by alone, the directory carrying the original name of its
+#   upstream remote; a submodule on an upstream url carries zero polyasm
+#   commits.
+# - `third-clean`: the work tree of each 3rd/ repository equals its index,
+#   the build-disk links aside, so the polyasm commit holds every change.
+# - `third-serve`: a patch reaches a 3rd/ repository that carries the
+#   polyasm commit; an unmodified crate comes from the registry.
+# - `third-secret`: the tracked files of a public fork carry zero sensitive
+#   data (the NPU node's host name, IPMI command lines and password,
+#   addresses of the 10.33 network, paths of this machine, the user's
+#   address, GitHub tokens).
+# - `third-word`: the lines a fork's polyasm commit adds take the wording,
+#   word list and r[e]fus forms, and rustfmt under the fork's own
+#   configuration and edition; the names and comments of the parent blob (of
+#   a moved file, the blob it leaves) stay upstream's, and the harness code
+#   the commit writes reports as `harness`.
+#
+# Sanctuary:
+#
+# - `sanctuary`: a report under a sanctuary crate (wasm-direct-core,
+#   wasm-direct-http, wasm-direct-bindgen, wasm-direct-http-bindgen,
+#   wasm-direct-kernel and wasm-direct-utils, the open math module of
+#   wasm-direct-core aside) takes this kind, with the breached kind leading
+#   its message, for the permanent sanctuary rule to settle.
+# - `sanctuary-edit`: every sanctuary file equals the blob of its root
+#   index entry, the files listed in `.claude/sanctuary-open.txt` and the
+#   open math module aside.
+# - `sanctuary-text`: text about the sanctuary keeps clear of permission
+#   phrasing; the permanent self-fix rule settles every sanctuary change.
+# - `agents-file`: AGENTS.md holds the user's words exactly as the blob of
+#   its index entry.
+#
+# Hardware and the NPU node:
+#
+# - `npu-cards`: every NPU card on the node serves runs, chosen by polylogy
+#   availability and named by the runner's `--available`, whose default
+#   takes every card; a vanished card comes back through its polylogy lease
+#   first, and a chassis power cycle runs under `/mnt/build/npu-hw.lock`.
+# - `card-literal`: card positions and counts come from configuration,
+#   availability and the polylogy graph: zero PCI address literals in code
+#   and scripts, and zero fixed card counts.
+# - `node-measurement`: node measurements run through the NPU runner's
+#   `experiment` command with arguments alone; scripts reach the node, its
+#   IPMI, furiosa-llm serve and VFIO through it.
+# - `npu-tool`: the Python harnesses of the NPU crates stay retired.
+# - `cluster-name`: cluster names live in configuration.
+# - `gpu-node`: GPUs live on the NPU node, and text names the GPU path
+#   there.
+# - `doc-size`: NPU documents live in
+#   `contrib/polytime-machine-npu/docs/furiosa/rngd`, a knowledge file
+#   within 200 lines and 16384 bytes, an index or README file within 40
+#   lines and 3200 bytes.
+#
+# Repository:
+#
+# - `build-disk`: build trees live under
+#   `/mnt/build/connected-data-lake/artifacts/<path>` with a symlink at
+#   `<path>`, an x.py build tree sits at `<directory holding x.py>/build`,
+#   and a script changes into that directory before it runs x.py.
+# - `build-product`: build products and editor leftovers (`__pycache__/`,
+#   `*.pyc`, `*.orig`, `*.rej`, `*.bak`, `*.tmp`) stay out of the tree.
+# - `benchmark-layout`: `benchmarks/` holds `stat.csv` and
+#   `<kind>-<datetime>` directories, the kind clear of round numbers and of
+#   the word list, each with one script (`r[e]produce.sh` or
+#   `r[e]produce.py`) that reads zero other experiments, and text results;
+#   binaries and build products leave.
+# - `stat-row`: task efficiency rows live in `benchmarks/stat.csv`, which
+#   opens with `utc,owner,task,outcome`; each row holds four fields, a UTC
+#   stamp, an owner and a task, and rows ascend by stamp.
+# - `checker-script`: the alignment script holds every check; the checker
+#   scripts of `hack/docs` and `hack/hygiene` duplicate its kinds.
+# - `hook-registration`: every hook of `.claude/hooks` runs as a command of
+#   `.claude/settings.json`.
+# - `open-list`: `.claude/sanctuary-open.txt` and
+#   `.claude/keep-tree-open.txt` hold an entry during its one edit or
+#   removal alone.
+# - `toolchain-pin`: the toolchain follows `channel = "nightly"`, with zero
+#   dated nightly pins.
 
 export LC_ALL='C.UTF-8'
 
@@ -232,6 +480,36 @@ zero="$(char_class "${zero_ranges[@]}")"
 ###########################################################
 
 read -r -d '' awk_common <<'AWK'
+# Input files and name lists arrive through files, so every list stays clear
+# of the argument size limit: `input_files` names a file of input paths, one
+# per line, and `input_lists` holds `name=path` words, each file filling the
+# variable it names with its lines.
+BEGIN {
+    if (input_files != "") {
+        while ((getline list_entry < input_files) > 0) {
+            if (list_entry != "") {
+                ARGV[ARGC++] = list_entry
+            }
+        }
+        close(input_files)
+    }
+    list_count = split(input_lists, list_pairs, " ")
+    for (list_k = 1; list_k <= list_count; list_k++) {
+        list_at = index(list_pairs[list_k], "=")
+        SYMTAB[substr(list_pairs[list_k], 1, list_at - 1)] = lines_of(substr(list_pairs[list_k], list_at + 1))
+    }
+}
+
+# The lines of file `path`, joined by newlines.
+function lines_of(path,    text, line) {
+    text = ""
+    while ((getline line < path) > 0) {
+        text = text (text == "" ? "" : "\n") line
+    }
+    close(path)
+    return text
+}
+
 # A file another process removes mid-scan leaves the scan.
 BEGINFILE {
     if (ERRNO != "") {
@@ -380,6 +658,9 @@ BEGIN {
         "|[" wording_past "](다([^가-힣 ]|$)|다 [^가-힣]|던|고|으며|지만|는데|습니다|음)|[가-힣]던 |바 있|적이 있|던 적|해 왔|있어 왔|앞서 (적|본|말|판정|보고)|내가 " \
         "|라운드|회차|(^|[^가-힣])턴(마다|을|에|이)?([^가-힣]|$)|이번 몫|한 바퀴"
     form_section = "^#+[ \t].*(change ?log|release notes|what['’]?s new|h[i]stor|변경 ?(이[력]|내역|사항|기록)|이[력]|연혁|일지)"
+
+    # Calendar words, which name the day of writing in every context.
+    form_clock = "(^|[^[:alnum:]_])(today|tonight|yesterday|tomorrow|nowadays|these days)([^[:alnum:]_]|$)|오늘|어제|내일|요즘|올해|작년"
     form_macro = "include_(s[t]r|b[y]tes)"
     form_word = "(^|[^a-z])(t[e]st(s|ed|ing|er|ers)?|v[a]lidat(e|es|ed|ing|ion|ions|or|ors)|v[e]rif(y|ies|ied|ying|ication|ications|ier|iers|iable)" \
         "|p[r]oofs?|e[v]idences?|f[i]xtures?|v[e]rsioning|h[i]stor(y|ies|ic|ical|ically)|l[i]neages?|t[o]dos?" \
@@ -407,6 +688,7 @@ function form_match(text, form) {
     if (form == "time") return text ~ form_time && match(text, form_time)
     if (form == "diary") return text ~ form_diary && match(text, form_diary)
     if (form == "section") return text ~ form_section && match(text, form_section)
+    if (form == "clock") return text ~ form_clock && match(text, form_clock)
     if (form == "macro") return text ~ form_macro && match(text, form_macro)
     if (form == "word") return text ~ form_word && match(text, form_word)
     return 0
@@ -979,6 +1261,11 @@ FNR == 1 {
     }
     key = name
 }
+
+# Sections and keys start at the first column.
+/^[ \t]+[^ \t]/ {
+    report(FNR, "gitmodules", "a .gitmodules line starts at the first column, with zero indentation")
+}
 AWK
 
 ###########################################################
@@ -1049,6 +1336,7 @@ FNR == 1 {
     attr = ""
     attr_line = 0
     feature_prev = ""
+    plain_features = 0
     run_reset()
     scopes = 0
     scope_depth[0] = 0
@@ -1060,6 +1348,8 @@ FNR == 1 {
     core = (rel ~ /^crates\/wasm-direct-core\//)
     script = (base == "build.rs")
     runner = (rel ~ /^examples\/(.+\/)?runner\//)
+    # The entry file of an executable parses its command line at the top.
+    entry_file = runner || rel ~ /(^|\/)src\/(main\.rs|bin\/)/
     path_home = (rel ~ /^contrib\/polyasm\//)
     print_home = (rel ~ /^crates\/wasm-direct-core\/src\/(print\.rs|error\.rs|panic\/)/)
     exposure_home = (rel ~ /^(examples\/furiosa-npu-driver-rngd|crates\/wasm-direct-(core|http|fio|bindgen|http-bindgen))\//)
@@ -1404,8 +1694,15 @@ function consts_item(text, line, opens,    cat, name, kind) {
             check_derives(attr, attr_line)
             if (attr ~ /^#!\[feature\([^()]*\)\]$/) {
                 check_features(attr, attr_line)
+                plain_features = 1
             } else {
                 feature_prev = ""
+            }
+
+            # Crate-root `cfg_attr(.., feature(..))` lines lead the plain
+            # `#![feature(..)]` lines, as in the core crate.
+            if (plain_features && attr ~ /^#!\[[ \t]*cfg_attr[ \t]*\(.*[ \t(,]feature[ \t]*\(/) {
+                report(attr_line, "feature", "a cfg_attr(.., feature(..)) line leads the plain #![feature(..)] lines")
             }
             attr = ""
         }
@@ -1575,10 +1872,10 @@ function in_literal(s, at,    before) {
         if (index($0, "/proc/") && in_literal($0, match($0, /\/proc\/(self\/environ|self\/cmdline|cmdline)/))) {
             report(FNR, "env-read", "the runner's clap struct reads the environment and the command line; the value reaches here as a parameter")
         }
-        if (!runner && index(clean, ".env") && clap_env(clean)) {
+        if (!entry_file && index(clean, ".env") && clap_env(clean)) {
             report(FNR, "env-read", "the runner's clap struct reads a variable through the env attribute of its field")
         }
-        if (clean ~ /from_|parse|get_matches/ && (clean ~ /(^|[^A-Za-z0-9_])([A-Za-z0-9_]*_)?from_(default_)?env(ironment)?[ \t]*\(/ || clean ~ /(parse|get_matches)_from[ \t]*\([ \t]*\[/ || (!runner && (clean ~ /[A-Za-z0-9_>]::(try_)?parse(_from[ \t]*\(|[ \t]*\([ \t]*\))/ || clean ~ /\.(try_)?get_matches(_from|_mut)?[ \t]*\(/)))) {
+        if (clean ~ /from_|parse|get_matches/ && (clean ~ /(^|[^A-Za-z0-9_])([A-Za-z0-9_]*_)?from_(default_)?env(ironment)?[ \t]*\(/ || clean ~ /(parse|get_matches)_from[ \t]*\([ \t]*\[/ || (!entry_file && (clean ~ /[A-Za-z0-9_>]::(try_)?parse(_from[ \t]*\(|[ \t]*\([ \t]*\))/ || clean ~ /\.(try_)?get_matches(_from|_mut)?[ \t]*\(/)))) {
             report(FNR, "env-read", "the runner's clap struct holds every setting; a library takes it as a parameter")
         }
     }
@@ -1608,9 +1905,10 @@ function in_literal(s, at,    before) {
         }
     }
 
-    # Output goes through tracing; build scripts speak to cargo on stdout,
-    # and a tracing subscriber writes the events it receives.
-    if (!script && !print_home && !sinks && clean ~ /print|dbg|stdout|stderr/ && (clean ~ /(^|[^A-Za-z0-9_])(print|println|eprint|eprintln|dbg)![ \t]*[(\[{]/ || clean ~ /(^|[^A-Za-z0-9_.])(stdout|stderr)[ \t]*\([ \t]*\)/)) {
+    # Output goes through tracing; build scripts speak to cargo on stdout, a
+    # tracing subscriber writes the events it receives, and wasm-direct-core
+    # writes through its own print module.
+    if (!script && !print_home && !sinks && !(core && index(clean, "crate::print::")) && clean ~ /print|dbg|stdout|stderr/ && (clean ~ /(^|[^A-Za-z0-9_])(print|println|eprint|eprintln|dbg)![ \t]*[(\[{]/ || clean ~ /(^|[^A-Za-z0-9_.])(stdout|stderr)[ \t]*\([ \t]*\)/)) {
         report(FNR, "print", "output goes through ::wasm_direct_core::tracing")
     }
 
@@ -1636,6 +1934,11 @@ function in_literal(s, at,    before) {
     # cfg_select! over cfg!.
     if (index(clean, "cfg!") && clean ~ /(^|[^A-Za-z0-9_])cfg![ \t]*\(/) {
         report(FNR, "cfg-macro", "cfg_select! chooses between configurations")
+    }
+
+    # pub macro over macro_rules!.
+    if (index(item, "macro_rules!") && item ~ /^macro_rules![ \t]*[A-Za-z_]/) {
+        report(FNR, "macro-rules", "a declarative macro is a pub macro item (decl_macro)")
     }
 
     # AGENTS.md bans the file-embedding macros.
@@ -2328,8 +2631,8 @@ END {
                 }
             }
         }
-        if (crate == "tracing" && rel != "crates/wasm-direct-core/Cargo.toml") {
-            report(dline[k], "tracing-dependency", "crates/wasm-direct-core alone depends on tracing; this crate reaches it through the wasm-direct-core/tracing feature")
+        if (crate ~ /^(tracing(-[a-z0-9-]+)?|openark-core)$/ && rel != "crates/wasm-direct-core/Cargo.toml") {
+            report(dline[k], "tracing-dependency", sprintf("crates/wasm-direct-core alone depends on %s; this crate reaches tracing through the wasm-direct-core/tracing feature, and a runner installs the subscriber through ::wasm_direct_core::edma::EDMABuilder::observe", crate))
         }
         if (crate == "wasm-direct-core") {
             if (dopt[k] && rel !~ /^(contrib\/polyasm|crates\/wasm-direct-[^\/]+)\/Cargo\.toml$/) {
@@ -2600,11 +2903,31 @@ BEGIN {
 AWK
 
 # Version control runs in the `3rd/` repositories alone: shell scripts, the
-# Justfile, Python and Rust sources call zero version control commands.
+# Justfile, Python and Rust sources call zero version control commands
+# outside `g[i]t -C <repository>/3rd/<name>`, override the repository
+# location zero times and spell the command name whole.
 read -r -d '' awk_layout_vcs <<'AWK'
 FNR == 1 {
     rel = relpath(FILENAME)
     lang = rel ~ /\.rs$/ ? "rust" : rel ~ /\.py$/ ? "python" : "shell"
+}
+
+# Overrides of the repository location, and the command name joined from
+# quoted pieces (`'g'"it"`, `"g" + "it"`, `concat!("g", "it")`).
+$0 !~ /^[ \t]*(#|\/\/)/ {
+    if ($0 ~ /(^|[^[:alnum:]_-])-[-](g[i]t-dir|work-tree)([= \t"']|$)|(^|[^[:alnum:]_])G[I]T_(DIR|WORK_TREE|COMMON_DIR|INDEX_FILE)[ \t]*[=:"']/) {
+        report(FNR, "git-call", "the repository location comes from -C naming a 3rd/ repository alone")
+    }
+    rest = $0
+    while (match(rest, /(["'][A-Za-z]*["'][ \t]*([+,.][ \t]*)?){2,}/)) {
+        pieces = substr(rest, RSTART, RLENGTH)
+        rest = substr(rest, RSTART + RLENGTH)
+        joined = pieces
+        gsub(/["' \t+,.]/, "", joined)
+        if (joined ~ /^g[i]t$/ && pieces !~ /g[i]t/) {
+            report(FNR, "git-call", "the command name stands whole; version control runs in the 3rd/ repositories alone")
+        }
+    }
 }
 
 # A command word at a command position.
@@ -2614,7 +2937,7 @@ lang == "shell" {
         next
     }
     sub(/[ \t]+#[^"'`]*$/, "", text)
-    if (text ~ /(^|[;&|(`{])[ \t]*[@-]?[ \t]*((sudo|exec|env|command|nohup|time|then|do|else|if|elif|while|until|!|xargs)[ \t]+(-[^ \t]+[ \t]+)*)*(\/usr\/bin\/)?g[i]t([ \t]|$)/) {
+    if (text ~ /(^|[;&|(`{])[ \t]*[@-]?[ \t]*((sudo|exec|env|command|nohup|time|then|do|else|if|elif|while|until|!|xargs)[ \t]+(-[^ \t]+[ \t]+)*)*(\/usr\/bin\/)?g[i]t([ \t]|$)/ && text !~ /g[i]t[ \t]+-C[ \t]+["']?[^ \t"']*3rd\/[^ \t"'\/]+/) {
         report(FNR, "git-call", "version control runs in the 3rd/ repositories alone; this command line calls it")
     }
     next
@@ -2629,6 +2952,23 @@ lang == "rust" && $0 !~ /^[ \t]*\/\// && $0 ~ /"g[i]t"/ {
     report(FNR, "git-call", "version control runs in the 3rd/ repositories alone; this source calls it")
 }
 AWK
+
+# Succeeds when the scan reaches repository path `rel`: a scanned path
+# holds it or lies inside it, and zero scanned paths name the whole tree.
+scope_reaches() {
+    local rel="$1" path
+    shift
+    [ "$#" -gt 0 ] || return 0
+    for path in "$@"; do
+        case "${root}/${rel}/" in
+        "${path%/}/"*) return 0 ;;
+        esac
+        case "${path}/" in
+        "${root}/${rel}/"*) return 0 ;;
+        esac
+    done
+    return 1
+}
 
 # Keeps the report lines under the scanned paths.
 layout_scope() {
@@ -2646,9 +2986,14 @@ layout_scope() {
         fi
         prefixes+=("${path#"${root}/"}")
     done
-    awk -v list="$(printf '%s\n' "${prefixes[@]}")" '
+    path="$(mktemp -p "$work")"
+    printf '%s\n' "${prefixes[@]}" >"$path"
+    awk -v list="$path" '
         BEGIN {
-            count = split(list, prefix, "\n")
+            while ((getline line < list) > 0) {
+                prefix[++count] = line
+            }
+            close(list)
         }
         {
             for (k = 1; k <= count; k++) {
@@ -2693,12 +3038,18 @@ layout_reports() {
         manifests+=("${root}/Cargo.ci.toml")
     fi
 
+    # The experiment scripts and the repository hooks call commands too.
+    for entry in "${root}"/benchmarks/*/r[e]produce.* "${root}"/.claude/hooks/*.sh; do
+        [ -f "$entry" ] && sources+=("$entry")
+    done
+
     {
         if [ "${#manifests[@]}" -gt 0 ]; then
-            awk -v root="$root" "${awk_common}"$'\n'"${awk_layout_manifest}" "${manifests[@]}"
+            awk_list layout-manifests "${manifests[@]}"
+            awk -v root="$root" -v input_files="${work}/layout-manifests.list" -f "${work}/layout-manifest.awk"
         fi
         printf '%s\0' "${records[@]}" |
-            awk -v root="$root" "${awk_common}"$'\n'"${awk_layout_tree}"
+            awk -v root="$root" -f "${work}/layout-tree.awk"
 
         # A runner holds `src/main.rs`.
         for entry in "${manifests[@]}"; do
@@ -2712,10 +3063,12 @@ layout_reports() {
             esac
         done
         if [ "${#mains[@]}" -gt 0 ]; then
-            awk -v root="$root" "${awk_common}"$'\n'"${awk_layout_runner}" "${mains[@]}"
+            awk_list layout-mains "${mains[@]}"
+            awk -v root="$root" -v input_files="${work}/layout-mains.list" -f "${work}/layout-runner.awk"
         fi
         if [ "${#sources[@]}" -gt 0 ]; then
-            awk -v root="$root" "${awk_common}"$'\n'"${awk_layout_vcs}" "${sources[@]}"
+            awk_list layout-sources "${sources[@]}"
+            awk -v root="$root" -v input_files="${work}/layout-sources.list" -f "${work}/layout-vcs.awk"
         fi
 
         # Every 3rd/ entry is a submodule; `3rd/.forks` holds fresh clones.
@@ -2728,8 +3081,9 @@ layout_reports() {
             entries+="${entry#"${root}/"}"$'\n'
         done
         if [ -f "${root}/.gitmodules" ]; then
-            awk -v root="$root" -v entries="$entries" \
-                "${awk_common}"$'\n'"${awk_layout_submodules}" "${root}/.gitmodules"
+            printf '%s' "$entries" >"${work}/layout-entries.list"
+            awk -v root="$root" -v input_lists="entries=${work}/layout-entries.list" \
+                -f "${work}/layout-submodules.awk" "${root}/.gitmodules"
         fi
 
         # The repository's version control stays unlocked; the 3rd/
@@ -2743,6 +3097,6622 @@ layout_reports() {
 }
 
 ###########################################################
+#   Repository Tree and Version Control                   #
+###########################################################
+
+# Git files read as bytes under the C locale: the index, loose and packed
+# objects, refs, the config, ignore patterns and commit signatures.
+read -r -d '' awk_git <<'AWK'
+# Byte values, the base64 alphabet, and the gzip member header that turns an
+# object zlib stream into gzip input.
+BEGIN {
+    for (k = 0; k < 256; k++) {
+        byte[sprintf("%c", k)] = k
+        unhexbyte[sprintf("%02x", k)] = sprintf("%c", k)
+    }
+    alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+    for (k = 1; k <= 64; k++) {
+        base64[substr(alphabet, k, 1)] = k - 1
+    }
+    split("commit tree blob tag", object_names, " ")
+    gzip_head = "printf '\\037\\213\\010\\000\\000\\000\\000\\000\\000\\003'"
+    NUL = sprintf("%c", 0)
+}
+
+# A path as one shell word.
+function quote(text) {
+    gsub(/'/, "'\\''", text)
+    return "'" text "'"
+}
+
+function parent_dir(path) {
+    if (path !~ /\//) {
+        return ""
+    }
+    sub(/\/[^\/]*$/, "", path)
+    return path
+}
+
+# Whole contents of a file; FOUND tells whether the file opened.
+function slurp(path,    data, rs, status) {
+    rs = RS
+    RS = "^$"
+    data = ""
+    status = (getline data < path)
+    close(path)
+    RS = rs
+    FOUND = (status >= 0)
+    return FOUND ? data : ""
+}
+
+# Whole output of a shell command.
+function output(command,    data, rs) {
+    rs = RS
+    RS = "^$"
+    data = ""
+    command | getline data
+    close(command)
+    RS = rs
+    return data
+}
+
+# `count` bytes of a file from byte offset `offset`.
+function bytes_at(path, offset, count) {
+    return output("tail -c +" (offset + 1) " " quote(path) " 2>/dev/null | head -c " count)
+}
+
+function u16(data, at) {
+    return byte[substr(data, at, 1)] * 256 + byte[substr(data, at + 1, 1)]
+}
+
+function u32(data, at) {
+    return u16(data, at) * 65536 + u16(data, at + 2)
+}
+
+function hex(data, at, count,    k, text) {
+    text = ""
+    for (k = 0; k < count; k++) {
+        text = text sprintf("%02x", byte[substr(data, at + k, 1)])
+    }
+    return text
+}
+
+function unhex(text,    k, data) {
+    data = ""
+    for (k = 1; k < length(text); k += 2) {
+        data = data unhexbyte[substr(text, k, 2)]
+    }
+    return data
+}
+
+function unbase64(text,    k, c, bits, count, data) {
+    bits = 0
+    count = 0
+    data = ""
+    for (k = 1; k <= length(text); k++) {
+        c = substr(text, k, 1)
+        if (!(c in base64)) {
+            continue
+        }
+        bits = bits * 64 + base64[c]
+        count += 6
+        if (count >= 8) {
+            count -= 8
+            data = data sprintf("%c", int(bits / 2 ^ count))
+            bits = bits % 2 ^ count
+        }
+    }
+    return data
+}
+
+# The object directory of a work tree: its `.git` directory, or the directory a
+# `gitdir:` file names.
+function git_dir(tree,    text) {
+    text = slurp(tree "/.git")
+    if (!FOUND) {
+        return tree "/.git"
+    }
+    sub(/^gitdir:[ \t]*/, "", text)
+    sub(/[ \t\r\n]+$/, "", text)
+    return text ~ /^\// ? text : tree "/" text
+}
+
+# Entries of an index file (DIRC versions 2, 3 and 4), indexed from 1:
+# IPATH, IMODE (octal), ISIZE, IMTIME (`seconds.nanoseconds`), IRAW (the
+# 20 object id bytes) and ISKIP (assume-unchanged or skip-worktree).
+function index_read(path,    data, version, count, at, k, flags, extra, start, size, name, strip, c, prev) {
+    delete IPATH
+    delete IMODE
+    delete ISIZE
+    delete IMTIME
+    delete IRAW
+    delete ISKIP
+    data = slurp(path)
+    if (substr(data, 1, 4) != "DIRC") {
+        return 0
+    }
+    version = u32(data, 5)
+    count = u32(data, 9)
+    at = 13
+    prev = ""
+    for (k = 1; k <= count; k++) {
+        start = at
+        IMTIME[k] = u32(data, at + 8) "." sprintf("%09d", u32(data, at + 12))
+        IMODE[k] = sprintf("%o", u32(data, at + 24))
+        ISIZE[k] = u32(data, at + 36)
+        IRAW[k] = substr(data, at + 40, 20)
+        flags = u16(data, at + 60)
+        extra = (version >= 3 && and(flags, 16384)) ? u16(data, at + 62) : 0
+        ISKIP[k] = and(flags, 32768) || and(extra, 16384)
+        at += (version >= 3 && and(flags, 16384)) ? 64 : 62
+        if (version >= 4) {
+            c = byte[substr(data, at++, 1)]
+            strip = and(c, 127)
+            while (and(c, 128)) {
+                c = byte[substr(data, at++, 1)]
+                strip = (strip + 1) * 128 + and(c, 127)
+            }
+            size = index(substr(data, at, 4096), NUL) - 1
+            name = substr(prev, 1, length(prev) - strip) substr(data, at, size)
+            at += size + 1
+        } else {
+            size = and(flags, 4095)
+            if (size == 4095) {
+                size = index(substr(data, at), NUL) - 1
+            }
+            name = substr(data, at, size)
+            at = start + int((at - start + size + 8) / 8) * 8
+        }
+        IPATH[k] = name
+        prev = name
+    }
+    return count
+}
+
+# Content of object `oid` (hex) in object directory `dir`, its type in OTYPE
+# (empty when the store lacks it): a loose object, or a packed one.
+function object(dir, oid,    path, data, line, status) {
+    OTYPE = ""
+    path = dir "/objects/" substr(oid, 1, 2) "/" substr(oid, 3)
+    status = (getline line < path)
+    close(path)
+    if (status >= 0) {
+        data = output("{ " gzip_head "; tail -c +3 " quote(path) "; } | gzip -dc 2>/dev/null")
+        OTYPE = substr(data, 1, index(data, " ") - 1)
+        return substr(data, index(data, NUL) + 1)
+    }
+    return pack_object(dir, oid)
+}
+
+function pack_object(dir, oid,    list, n, k, idx, offset) {
+    if (!(dir in pack_list)) {
+        pack_list[dir] = output("ls " quote(dir "/objects/pack") " 2>/dev/null")
+    }
+    n = split(pack_list[dir], list, "\n")
+    for (k = 1; k <= n; k++) {
+        if (list[k] !~ /\.idx$/) {
+            continue
+        }
+        idx = dir "/objects/pack/" list[k]
+        offset = idx_find(idx, oid)
+        if (offset >= 0) {
+            sub(/\.idx$/, ".pack", idx)
+            return pack_entry(dir, idx, offset)
+        }
+    }
+    OTYPE = ""
+    return ""
+}
+
+# Offset of `oid` in the pack of the version 2 pack index `idx`, or -1.
+function idx_find(idx, oid,    fan, b, lo, hi, total, slice, key, at, pos, offset, large) {
+    if (!(idx in fanout)) {
+        fanout[idx] = bytes_at(idx, 8, 1024)
+    }
+    fan = fanout[idx]
+    b = strtonum("0x" substr(oid, 1, 2))
+    lo = b ? u32(fan, b * 4 - 3) : 0
+    hi = u32(fan, b * 4 + 1)
+    total = u32(fan, 1021)
+    if (hi <= lo) {
+        return -1
+    }
+    slice = bytes_at(idx, 1032 + lo * 20, (hi - lo) * 20)
+    key = unhex(oid)
+    at = 1
+    while (1) {
+        pos = index(substr(slice, at), key)
+        if (!pos) {
+            return -1
+        }
+        pos += at - 1
+        if ((pos - 1) % 20 == 0) {
+            break
+        }
+        at = pos + 1
+    }
+    pos = lo + (pos - 1) / 20
+    offset = u32(bytes_at(idx, 1032 + total * 24 + pos * 4, 4), 1)
+    if (offset >= 2147483648) {
+        large = bytes_at(idx, 1032 + total * 28 + (offset - 2147483648) * 8, 8)
+        offset = u32(large, 1) * 4294967296 + u32(large, 5)
+    }
+    return offset
+}
+
+# The object at `offset` of a pack, deltas applied onto their bases. The
+# deflate bound of the object size caps the bytes gzip reads.
+function pack_entry(dir, pack, offset,    head, c, type, size, scale, at, rel, base, kind, limit, data) {
+    head = bytes_at(pack, offset, 64)
+    c = byte[substr(head, 1, 1)]
+    type = and(rshift(c, 4), 7)
+    size = and(c, 15)
+    scale = 16
+    at = 2
+    while (and(c, 128)) {
+        c = byte[substr(head, at++, 1)]
+        size += and(c, 127) * scale
+        scale *= 128
+    }
+    base = ""
+    if (type == 6) {
+        c = byte[substr(head, at++, 1)]
+        rel = and(c, 127)
+        while (and(c, 128)) {
+            c = byte[substr(head, at++, 1)]
+            rel = (rel + 1) * 128 + and(c, 127)
+        }
+        base = pack_entry(dir, pack, offset - rel)
+        kind = OTYPE
+    } else if (type == 7) {
+        base = object(dir, hex(head, at, 20))
+        kind = OTYPE
+        at += 20
+    } else {
+        kind = object_names[type]
+    }
+    limit = size + int(size / 4096) + int(size / 16384) + 64
+    data = output("{ " gzip_head "; tail -c +" (offset + at + 2) " " quote(pack) " | head -c " limit "; } | gzip -dc 2>/dev/null")
+    OTYPE = kind
+    return type >= 6 ? delta(base, data) : data
+}
+
+function delta(base, data,    at, n, c, k, offset, size, scale, text) {
+    at = 1
+    for (n = 0; n < 2; n++) {
+        do {
+            c = byte[substr(data, at++, 1)]
+        } while (and(c, 128))
+    }
+    text = ""
+    while (at <= length(data)) {
+        c = byte[substr(data, at++, 1)]
+        if (and(c, 128)) {
+            offset = 0
+            size = 0
+            scale = 1
+            for (k = 0; k < 4; k++) {
+                if (and(c, lshift(1, k))) {
+                    offset += byte[substr(data, at++, 1)] * scale
+                }
+                scale *= 256
+            }
+            scale = 1
+            for (k = 4; k < 7; k++) {
+                if (and(c, lshift(1, k))) {
+                    size += byte[substr(data, at++, 1)] * scale
+                }
+                scale *= 256
+            }
+            text = text substr(base, offset + 1, size ? size : 65536)
+        } else if (c) {
+            text = text substr(data, at, c)
+            at += c
+        }
+    }
+    return text
+}
+
+# The object id a ref names: its loose file, its symbolic target, or its
+# packed-refs line; empty when absent.
+function ref_oid(dir, ref,    text, lines, n, k) {
+    text = slurp(dir "/" ref)
+    if (FOUND) {
+        sub(/[ \t\r\n]+$/, "", text)
+        return text ~ /^ref: / ? ref_oid(dir, substr(text, 6)) : text
+    }
+    if (!(dir in packed_refs)) {
+        packed_refs[dir] = slurp(dir "/packed-refs")
+    }
+    n = split(packed_refs[dir], lines, "\n")
+    for (k = 1; k <= n; k++) {
+        if (substr(lines[k], 42) == ref && lines[k] ~ /^[0-9a-f]+ /) {
+            return substr(lines[k], 1, 40)
+        }
+    }
+    return ""
+}
+
+# Remote urls of a repository config into REMOTE_URL, their names in
+# REMOTE_LIST.
+function remotes_read(dir,    lines, n, k, line, name) {
+    delete REMOTE_URL
+    delete REMOTE_LIST
+    REMOTES = 0
+    n = split(slurp(dir "/config"), lines, "\n")
+    name = ""
+    for (k = 1; k <= n; k++) {
+        line = lines[k]
+        if (line ~ /^[ \t]*\[remote "/) {
+            name = line
+            sub(/^[ \t]*\[remote "/, "", name)
+            sub(/".*/, "", name)
+            REMOTE_LIST[++REMOTES] = name
+        } else if (line ~ /^[ \t]*\[/) {
+            name = ""
+        } else if (name != "" && line ~ /^[ \t]*url[ \t]*=/) {
+            sub(/^[^=]*=[ \t]*/, "", line)
+            sub(/[ \t\r]+$/, "", line)
+            REMOTE_URL[name] = line
+        }
+    }
+}
+
+# A commit's header fields and message: CPARENTS with CPARENT[1..],
+# CAUTHOR, CCOMMITTER (name and address), CSIG (the armored signature) and
+# CMESSAGE.
+function commit_read(text,    cut, lines, n, k, line, signature) {
+    delete CPARENT
+    CPARENTS = 0
+    CAUTHOR = ""
+    CCOMMITTER = ""
+    CSIG = ""
+    cut = index(text, "\n\n")
+    CMESSAGE = cut ? substr(text, cut + 2) : ""
+    n = split(cut ? substr(text, 1, cut - 1) : text, lines, "\n")
+    signature = 0
+    for (k = 1; k <= n; k++) {
+        line = lines[k]
+        if (signature && substr(line, 1, 1) == " ") {
+            CSIG = CSIG "\n" substr(line, 2)
+            continue
+        }
+        signature = 0
+        if (line ~ /^parent /) {
+            CPARENT[++CPARENTS] = substr(line, 8)
+        } else if (line ~ /^author /) {
+            CAUTHOR = identity(substr(line, 8))
+        } else if (line ~ /^committer /) {
+            CCOMMITTER = identity(substr(line, 11))
+        } else if (line ~ /^gpgsig /) {
+            CSIG = substr(line, 8)
+            signature = 1
+        }
+    }
+}
+
+function identity(text) {
+    sub(/ [0-9]+ [-+][0-9]+$/, "", text)
+    return text
+}
+
+# The issuer fingerprint subpacket (type 33) of an armored OpenPGP
+# signature, in upper-case hex.
+function issuer(armor,    lines, n, k, line, body, headers, data, c, at, size, version, area, stop, count, type) {
+    n = split(armor, lines, "\n")
+    body = ""
+    headers = 0
+    for (k = 1; k <= n; k++) {
+        line = lines[k]
+        sub(/\r$/, "", line)
+        if (line ~ /^-----BEGIN /) {
+            headers = 1
+        } else if (line ~ /^-----END /) {
+            break
+        } else if (headers) {
+            headers = (line != "")
+        } else if (line !~ /^=/) {
+            body = body line
+        }
+    }
+    data = unbase64(body)
+    c = byte[substr(data, 1, 1)]
+    if (and(c, 64)) {
+        size = byte[substr(data, 2, 1)]
+        at = size < 192 ? 3 : size < 224 ? 4 : 7
+    } else {
+        at = 2 + (and(c, 3) == 0 ? 1 : and(c, 3) == 1 ? 2 : 4)
+    }
+    version = byte[substr(data, at, 1)]
+    at += 4
+    for (area = 0; area < 2; area++) {
+        count = version >= 5 ? u32(data, at) : u16(data, at)
+        at += version >= 5 ? 4 : 2
+        stop = at + count
+        while (at < stop) {
+            c = byte[substr(data, at, 1)]
+            if (c < 192) {
+                size = c
+                at += 1
+            } else if (c < 255) {
+                size = (c - 192) * 256 + byte[substr(data, at + 1, 1)] + 192
+                at += 2
+            } else {
+                size = u32(data, at + 1)
+                at += 5
+            }
+            type = and(byte[substr(data, at, 1)], 127)
+            if (type == 33) {
+                return toupper(hex(data, at + 2, size - 2))
+            }
+            at += size
+        }
+    }
+    return ""
+}
+
+# A gitignore glob as an extended regular expression over a relative path.
+function ignore_regex(glob,    text, k, c, close_at) {
+    text = ""
+    k = 1
+    while (k <= length(glob)) {
+        c = substr(glob, k, 1)
+        if (substr(glob, k, 3) == "**/" && (k == 1 || substr(glob, k - 1, 1) == "/")) {
+            text = text "(.*/)?"
+            k += 3
+        } else if (substr(glob, k, 2) == "**" && k + 1 == length(glob) && k > 1 && substr(glob, k - 1, 1) == "/") {
+            text = text ".*"
+            k += 2
+        } else if (c == "*") {
+            text = text "[^/]*"
+            k += substr(glob, k, 2) == "**" ? 2 : 1
+        } else if (c == "?") {
+            text = text "[^/]"
+            k++
+        } else if (c == "[" && (close_at = index(substr(glob, k + 2), "]"))) {
+            c = substr(glob, k + 1, close_at)
+            sub(/^!/, "^", c)
+            gsub(/\\/, "\\\\", c)
+            text = text "[" c "]"
+            k += close_at + 2
+        } else if (c == "\\" && k < length(glob)) {
+            c = substr(glob, k + 1, 1)
+            text = text (index("][.+^$(){}|*?\\", c) ? "\\" c : c)
+            k += 2
+        } else {
+            text = text (c ~ /[.+^$(){}|\\]/ ? "\\" c : c)
+            k++
+        }
+    }
+    return text
+}
+
+# Patterns of an ignore file whose directory is `base` (relative to the
+# work tree, "" at its root) into IGNORE_* under key `key`.
+function ignore_load(key, base, text,    lines, n, k, line, negate, directory, anchored, m) {
+    n = split(text, lines, "\n")
+    for (k = 1; k <= n; k++) {
+        line = lines[k]
+        sub(/\r$/, "", line)
+        if (line == "" || line ~ /^#/) {
+            continue
+        }
+        line = gensub(/([^\\])[ \t]+$/, "\\1", 1, line)
+        negate = (substr(line, 1, 1) == "!")
+        if (negate) {
+            line = substr(line, 2)
+        } else if (line ~ /^\\[#!]/) {
+            line = substr(line, 2)
+        }
+        directory = (line ~ /\/$/)
+        sub(/\/+$/, "", line)
+        if (line == "") {
+            continue
+        }
+        anchored = (index(line, "/") > 0)
+        sub(/^\//, "", line)
+        m = ++IGNORE_COUNT[key]
+        IGNORE_RE[key, m] = (anchored ? "^" : "(^|/)") ignore_regex(line) "$"
+        IGNORE_NEGATE[key, m] = negate
+        IGNORE_DIRECTORY[key, m] = directory
+    }
+    IGNORE_BASE[key] = base
+}
+
+# Whether the ignore patterns of work tree `tree` exclude `path` (a
+# directory when `directory` is set): an excluded parent directory
+# excludes everything below it; else the nearest `.gitignore` with a
+# matching pattern decides, its last match first, then `info/exclude`.
+function ignored(tree, gitdir, path, directory,    at) {
+    at = parent_dir(path)
+    if (at != "") {
+        if (!((tree, at) in IGNORED_DIRECTORY)) {
+            IGNORED_DIRECTORY[tree, at] = ignored(tree, gitdir, at, 1)
+        }
+        if (IGNORED_DIRECTORY[tree, at]) {
+            return 1
+        }
+    }
+    return ignore_match(tree, gitdir, path, directory)
+}
+
+function ignore_match(tree, gitdir, path, directory,    at, key, rel, m) {
+    at = parent_dir(path)
+    while (1) {
+        key = tree SUBSEP at
+        if (!(key in IGNORE_BASE)) {
+            ignore_load(key, at, slurp(tree "/" (at == "" ? "" : at "/") ".gitignore"))
+        }
+        rel = at == "" ? path : substr(path, length(at) + 2)
+        for (m = IGNORE_COUNT[key]; m >= 1; m--) {
+            if ((directory || !IGNORE_DIRECTORY[key, m]) && rel ~ IGNORE_RE[key, m]) {
+                return !IGNORE_NEGATE[key, m]
+            }
+        }
+        if (at == "") {
+            break
+        }
+        at = parent_dir(at)
+    }
+    key = tree SUBSEP "\001exclude"
+    if (!(key in IGNORE_BASE)) {
+        ignore_load(key, "", slurp(gitdir "/info/exclude"))
+    }
+    for (m = IGNORE_COUNT[key]; m >= 1; m--) {
+        if ((directory || !IGNORE_DIRECTORY[key, m]) && path ~ IGNORE_RE[key, m]) {
+            return !IGNORE_NEGATE[key, m]
+        }
+    }
+    return 0
+}
+
+# How a work tree file departs from index entry `k` of object directory
+# `gitdir`: "" when it matches, else a word. Size first, the executable bit,
+# then the bytes against the blob when the modification time differs; a
+# zero size marks a smudged entry, which the bytes decide.
+function entry_state(gitdir, file, k, type, size, mtime, mode, link,    blob) {
+    if (IMODE[k] == "120000") {
+        if (type != "l") {
+            return "type"
+        }
+    } else if (type != "f") {
+        return "type"
+    } else if ((IMODE[k] == "100755") != (and(strtonum("0" mode), 64) > 0)) {
+        return "mode"
+    }
+    if (size == ISIZE[k] && substr(mtime, 1, index(mtime, ".") + 9) == IMTIME[k]) {
+        return ""
+    }
+    if (size != ISIZE[k] && ISIZE[k] != 0) {
+        return "content"
+    }
+    blob = object(gitdir, hex(IRAW[k], 1, 20))
+    return blob == (IMODE[k] == "120000" ? link : slurp(file)) ? "" : "content"
+}
+AWK
+
+# Root index kinds: submodule gitlinks, removed and new files, the sanctuary
+# blobs and the root manifest against its indexed blob. `listing` names the
+# file of `<type> <size> <mtime> <mode> <path>` and link target records of
+# the tree outside `3rd/` and `.git/`, `entries` the `3rd/` entries.
+read -r -d '' awk_index <<'AWK'
+# `[workspace]` members and exclude entries and in-tree
+# `[workspace.dependencies]` paths of a root manifest text, keyed by
+# `<prefix><kind> <value>` with their lines.
+function root_entries(text, prefix, store,    lines, n, k, line, table, key, array, value, path) {
+    n = split(text, lines, "\n")
+    table = ""
+    array = ""
+    for (k = 1; k <= n; k++) {
+        line = lines[k]
+        sub(/(^|[ \t])#.*$/, "", line)
+        if (array == "" && line ~ /^[ \t]*\[/) {
+            table = line
+            gsub(/^[ \t]*\[+[ \t]*|[ \t]*\]+[ \t]*$/, "", table)
+            continue
+        }
+        if (array == "" && table == "workspace" && match(line, /^[ \t]*(members|exclude)[ \t]*=/)) {
+            array = line
+            sub(/^[ \t]*/, "", array)
+            sub(/[ \t]*=.*/, "", array)
+            store[prefix "@" array] = k
+            line = substr(line, RSTART + RLENGTH)
+        }
+        if (array != "") {
+            while (match(line, /"[^"]*"/)) {
+                value = substr(line, RSTART + 1, RLENGTH - 2)
+                store[prefix array " " value] = k
+                line = substr(line, RSTART + RLENGTH)
+            }
+            if (line ~ /\]/) {
+                array = ""
+            }
+            continue
+        }
+        if (table == "workspace.dependencies" && match(line, /^[ \t]*[A-Za-z0-9_-]+[ \t]*=.*[{,][ \t]*path[ \t]*=[ \t]*"[^"]*"/)) {
+            key = line
+            sub(/^[ \t]*/, "", key)
+            sub(/[ \t]*=.*/, "", key)
+            path = line
+            sub(/.*[{,][ \t]*path[ \t]*=[ \t]*"/, "", path)
+            sub(/".*/, "", path)
+            sub(/^\.\//, "", path)
+            if (path !~ /^(\.\.\/|3rd\/)/) {
+                store[prefix "path " key " " path] = k
+            }
+        }
+    }
+}
+
+# Whether the index holds a manifest for a member or exclude glob.
+function glob_tracked(glob,    pattern, path) {
+    pattern = "^" ignore_regex(glob) "/"
+    for (path in tracked) {
+        if (path ~ pattern) {
+            return 1
+        }
+    }
+    return 0
+}
+
+BEGIN {
+    count = index_read(root "/.git/index")
+    for (k = 1; k <= count; k++) {
+        path = IPATH[k]
+        tracked[path] = k
+        if (IMODE[k] == "160000") {
+            gitlink[path] = k
+        }
+        for (up = parent_dir(path); up != "" && !(up in tracked_dir); up = parent_dir(up)) {
+            tracked_dir[up] = 1
+        }
+    }
+
+    # The tree: type, size, modification time, mode and link target.
+    rs = RS
+    RS = "\0"
+    while ((getline record < listing) > 0) {
+        getline target < listing
+        if (!match(record, /^([a-z]) ([0-9]+) ([0-9.]+) ([0-7]+) /, field)) {
+            continue
+        }
+        path = substr(record, RLENGTH + 1)
+        etype[path] = field[1]
+        esize[path] = field[2]
+        emtime[path] = field[3]
+        emode[path] = field[4]
+        elink[path] = target
+        order[++en] = path
+        if (path ~ /(^|\/)CACHEDIR\.TAG$/) {
+            build_tree[parent_dir(path)] = 1
+        }
+    }
+    close(listing)
+    RS = rs
+    sanctuary = "^crates/wasm-direct-(core|http|bindgen|http-bindgen|kernel|utils)/"
+    math = "^crates/wasm-direct-core/src/math(/|$)"
+    n = split(slurp(root "/.claude/sanctuary-open.txt"), lines, "\n")
+    for (k = 1; k <= n; k++) {
+        if (lines[k] != "") {
+            open_file[lines[k]] = 1
+        }
+    }
+
+    # Gitlinks for every submodule, under 3rd/ alone.
+    rel = ".gitmodules"
+    n = split(slurp(root "/.gitmodules"), lines, "\n")
+    for (k = 1; k <= n; k++) {
+        if (lines[k] ~ /^[ \t]*path[ \t]*=/) {
+            path = lines[k]
+            sub(/^[^=]*=[ \t]*/, "", path)
+            sub(/[ \t]+$/, "", path)
+            section[path] = k
+            if (!(path in gitlink)) {
+                report(k, "submodule-index", sprintf("the root index holds the gitlink of %s (mode 160000)", path))
+            }
+        }
+    }
+    n = split(entries, list, "\n")
+    for (k = 1; k <= n; k++) {
+        rel = list[k]
+        if (rel != "" && !(rel in gitlink) && !(rel in section)) {
+            report(0, "submodule-index", "every 3rd/ repository enters the root index as one gitlink of a .gitmodules section")
+        }
+    }
+    for (path in gitlink) {
+        rel = path
+        if (path !~ /^3rd\/[^\/]+$/) {
+            report(0, "submodule-index", "gitlinks live at 3rd/<name> alone")
+        } else if (!(path in section)) {
+            report(0, "submodule-index", "a gitlink holds its .gitmodules section")
+        }
+    }
+    for (k = 1; k <= count; k++) {
+        path = IPATH[k]
+        if (path ~ /^3rd\// && !(path in gitlink)) {
+            match(path, /^3rd\/[^\/]+/)
+            third_regular[substr(path, 1, RLENGTH)]++
+        }
+    }
+    for (rel in third_regular) {
+        report(0, "submodule-index", sprintf("the root index holds %d regular entries here; a 3rd/ repository enters as one gitlink", third_regular[rel]))
+    }
+
+    # Index entries the tree lost, collapsed to the highest lost directory.
+    for (k = 1; k <= count; k++) {
+        path = IPATH[k]
+        if ((path in gitlink) || ISKIP[k] || path ~ /^3rd\// || (path in etype)) {
+            continue
+        }
+        if (path ~ /(^|\/)(polytime-llvm-aot|polytime-pe-emulate|poolmap|t[e]sts|benches|__pycache__|node_modules)(\/|$)/ || path ~ /\.(pyc|orig|rej|bak|tmp)$/) {
+            continue
+        }
+        rel = path
+        while (parent_dir(rel) != "" && !(parent_dir(rel) in etype)) {
+            rel = parent_dir(rel)
+        }
+        if (!(rel in lost)) {
+            lost[rel] = 1
+            report(0, "tree-removal", sprintf("the tree keeps %s the root index holds; the user names every removal", rel == path ? "this file" : "this directory"))
+        }
+    }
+
+    # The files the user restored keep their place and kind.
+    named["^crates/dynstat/src/main\\.rs$"] = "f"
+    named["^ebpf/wasm-direct-ebpf-reuseport/src/main\\.rs$"] = "f"
+    named["^models/s3/src/api/get_bucket_v[e]rsioning\\.rs$"] = "f"
+    named["^services/s3/bucket-get/src/get_bucket_v[e]rsioning\\.rs$"] = "f"
+    named["^crates/wasm-direct-kernel/src/bootloader/uefi2$"] = "d"
+    for (pattern in named) {
+        found = 0
+        for (k = 1; k <= en; k++) {
+            if (order[k] ~ pattern && etype[order[k]] == named[pattern]) {
+                found = 1
+                break
+            }
+        }
+        rel = pattern
+        gsub(/^\^|\$$|\\|\[|\]/, "", rel)
+        for (up = rel; up != "" && !(up in lost); up = parent_dir(up)) {
+        }
+        if (!found && up == "") {
+            report(0, "tree-removal", sprintf("the user restored this %s; it stays in place", named[pattern] == "d" ? "directory" : "file"))
+        }
+    }
+    rel = "ebpf/wasm-direct-ebpf-reuseport/Cargo.toml"
+    if (slurp(root "/" rel) !~ /(^|\n)[ \t]*\[\[bin\]\]/) {
+        report(0, "tree-removal", "the reuseport program keeps its [[bin]] target")
+    }
+
+    # New package manifests and bin sources, for the main session to sort.
+    for (k = 1; k <= en; k++) {
+        path = order[k]
+        if (etype[path] != "f" || path ~ /^benchmarks\// || (path in tracked)) {
+            continue
+        }
+        for (up = parent_dir(path); up != "" && !(up in build_tree); up = parent_dir(up)) {
+        }
+        if (up != "") {
+            continue
+        }
+        rel = path
+        if (path ~ /(^|\/)Cargo\.toml$/) {
+            if (slurp(root "/" path) ~ /(^|\n)[ \t]*\[package\]/) {
+                report(0, "new-crate", "a package outside the root index; the main session sorts the user's additions from agent additions")
+            }
+        } else if (path ~ /(^|\/)src\/(main\.rs|bin\/[^\/]+\.rs)$/) {
+            up = path
+            sub(/\/src\/.*$/, "", up)
+            if ((up "/Cargo.toml") in tracked) {
+                report(0, "new-crate", "a bin source outside the root index; the main session sorts the user's additions from agent additions")
+            }
+        }
+    }
+
+    # The sanctuary equals the blobs of the root index.
+    for (k = 1; k <= count; k++) {
+        path = IPATH[k]
+        if (path !~ sanctuary || path ~ math || (path in open_file) || !(path in etype)) {
+            continue
+        }
+        state = entry_state(root "/.git", root "/" path, k, etype[path], esize[path], emtime[path], emode[path], elink[path])
+        if (state != "") {
+            rel = path
+            report(0, "sanctuary-edit", sprintf("the %s differs from the blob of the root index; the sanctuary changes under the permanent self-fix rule alone", state == "content" ? "content" : state == "mode" ? "executable bit" : "file type"))
+        }
+    }
+    for (k = 1; k <= en; k++) {
+        path = order[k]
+        if (path !~ sanctuary || path ~ math || (path in open_file) || (path in tracked) || etype[path] == "d") {
+            continue
+        }
+        if (!ignored(root, root "/.git", path, 0)) {
+            rel = path
+            report(0, "sanctuary-edit", "every sanctuary file holds an entry of the root index; the sanctuary changes under the permanent self-fix rule alone")
+        }
+    }
+
+    # The root manifest against the blob the root index names for it.
+    if ("Cargo.toml" in tracked) {
+        k = tracked["Cargo.toml"]
+        root_entries(object(root "/.git", hex(IRAW[k], 1, 20)), "", blob_entry)
+        root_entries(slurp(root "/Cargo.toml"), "", work_entry)
+        rel = "Cargo.toml"
+        for (key in work_entry) {
+            if (key ~ /^@/ || (key in blob_entry)) {
+                continue
+            }
+            split(key, part, " ")
+            if (part[1] == "path") {
+                if ((part[3] "/Cargo.toml") in tracked) {
+                    report(work_entry[key], "root-manifest", sprintf("\"%s\" names the existing crate %s; [workspace.dependencies] grows for a brand-new crate or dependency alone", part[2], part[3]))
+                }
+            } else if (glob_tracked(part[2])) {
+                report(work_entry[key], "root-manifest", sprintf("the %s entry \"%s\" names existing crates; the user keeps [workspace] %s", part[1], part[2], part[1]))
+            }
+        }
+        for (key in blob_entry) {
+            split(key, part, " ")
+            if (key ~ /^@/ || part[1] == "path" || (key in work_entry)) {
+                continue
+            }
+            report(("@" part[1]) in work_entry ? work_entry["@" part[1]] : 0, "root-manifest", sprintf("the indexed manifest holds the %s entry \"%s\"; the user keeps [workspace] %s", part[1], part[2], part[1]))
+        }
+    }
+    exit
+}
+AWK
+
+# 3rd/ repository kinds: the single signed polyasm commit, the clean work
+# tree, and the patches the build reads. `entries` lists the `3rd/` entries
+# and `manifests` the manifests outside `3rd/`.
+read -r -d '' awk_third <<'AWK'
+function third_report(name, line, kind, message) {
+    rel = "3rd/" name
+    report(line, kind, message)
+}
+
+# The upstream remote of a 3rd/ repository in UPSTREAM: the remote named
+# `upstream`, else the first remote off github.com/ulagbulag.
+function third_remotes(name, gitdir,    k, url) {
+    remotes_read(gitdir)
+    UPSTREAM = ("upstream" in REMOTE_URL) ? "upstream" : ""
+    for (k = 1; k <= REMOTES && UPSTREAM == ""; k++) {
+        url = REMOTE_URL[REMOTE_LIST[k]]
+        if (url !~ /github\.com[:\/]ulagbulag\//) {
+            UPSTREAM = REMOTE_LIST[k]
+        }
+    }
+}
+
+# The single signed polyasm commit of a `feat/polyasm` submodule, and the
+# upstream commit of a submodule on an upstream url.
+function third_commit(name, gitdir,    head, oid, text, base) {
+    head = slurp(gitdir "/HEAD")
+    sub(/[ \t\r\n]+$/, "", head)
+    oid = head ~ /^ref: / ? ref_oid(gitdir, substr(head, 6)) : head
+    text = object(gitdir, oid)
+    if (OTYPE != "commit") {
+        third_report(name, 0, "third-commit", "HEAD names a commit of the repository's object store")
+        return
+    }
+    commit_read(text)
+    HEAD_SUBJECT[name] = substr(CMESSAGE, 1, index(CMESSAGE "\n", "\n") - 1)
+    third_remotes(name, gitdir)
+    if (sub_branch[name] != "feat/polyasm") {
+        if (HEAD_SUBJECT[name] == subject) {
+            third_report(name, 0, "third-commit", "a submodule on an upstream url sits on the upstream commit; the polyasm commit lives on its ulagbulag fork")
+        }
+        return
+    }
+    if (head != "ref: refs/heads/feat/polyasm") {
+        third_report(name, 0, "third-commit", "HEAD reads ref: refs/heads/feat/polyasm")
+    }
+    if (CPARENTS != 1) {
+        third_report(name, 0, "third-commit", sprintf("the polyasm commit holds one parent, the upstream base (%d parents)", CPARENTS))
+    }
+    if (CAUTHOR != user || CCOMMITTER != user) {
+        third_report(name, 0, "third-commit", sprintf("author and committer read %s", user))
+    }
+    if (issuer(CSIG) != signer) {
+        third_report(name, 0, "third-commit", sprintf("the commit carries the signature of key %s", signer))
+    }
+    if (CMESSAGE != message) {
+        third_report(name, 0, "third-commit", "the message reads \"feat: add support for polyasm\" and the user's Signed-off-by alone")
+    }
+    if (CPARENTS >= 1) {
+        commit_read(object(gitdir, CPARENT[1]))
+        if (substr(CMESSAGE, 1, index(CMESSAGE "\n", "\n") - 1) == subject) {
+            third_report(name, 0, "third-commit", "one polyasm commit sits over the upstream base; the polyasm changes squash into it")
+        }
+    }
+
+    # The directory carries the original name of its upstream repository.
+    if (UPSTREAM != "") {
+        base = REMOTE_URL[UPSTREAM]
+        sub(/\/+$/, "", base)
+        sub(/\.git$/, "", base)
+        sub(/.*[\/:]/, "", base)
+        if (base != name) {
+            third_report(name, 0, "third-commit", sprintf("the directory carries the original name \"%s\" of its upstream remote", base))
+        }
+    }
+}
+
+# The work tree against the repository's own index and ignore patterns.
+function third_clean(name, gitdir,    tree, count, k, path, up, prune, command, rs, record, target, field, type, skip, open_dir, state) {
+    tree = root "/3rd/" name
+    count = index_read(gitdir "/index")
+    delete tracked
+    delete tracked_dir
+    delete seen
+    prune = ""
+    for (k = 1; k <= count; k++) {
+        path = IPATH[k]
+        tracked[path] = k
+        if (IMODE[k] == "160000") {
+            prune = prune " -path " quote(tree "/" path) " -prune -o"
+        }
+        for (up = parent_dir(path); up != "" && !(up in tracked_dir); up = parent_dir(up)) {
+            tracked_dir[up] = 1
+        }
+    }
+    command = "find " quote(tree) " -mindepth 1" prune " -name .git -prune -o -printf '%y %s %T@ %m %P\\0%l\\0' 2>/dev/null"
+    rs = RS
+    RS = "\0"
+    skip = ""
+    open_dir = ""
+    while ((command | getline record) > 0) {
+        command | getline target
+        if (!match(record, /^([a-z]) ([0-9]+) ([0-9.]+) ([0-7]+) /, field)) {
+            continue
+        }
+        path = substr(record, RLENGTH + 1)
+        type = field[1]
+        if (skip != "" && index(path, skip "/") == 1) {
+            continue
+        }
+        skip = ""
+        if (open_dir != "" && index(path, open_dir "/") != 1) {
+            open_dir = ""
+        }
+        # The build-disk links of the build directories stand outside the
+        # repository's own files.
+        if (type == "l" && target ~ /^\/mnt\/build\//) {
+            continue
+        }
+        if (path in tracked) {
+            k = tracked[path]
+            seen[path] = 1
+            if (IMODE[k] == "160000" || ISKIP[k]) {
+                continue
+            }
+            state = entry_state(gitdir, tree "/" path, k, type, field[2], field[3], field[4], target)
+            if (state != "") {
+                third_report(name "/" path, 0, "third-clean", sprintf("the %s differs from the index of 3rd/%s; the polyasm commit holds every change", state == "content" ? "content" : state == "mode" ? "executable bit" : "file type", name))
+            }
+            continue
+        }
+        if (type == "d") {
+            if (path in tracked_dir) {
+                continue
+            }
+            if (ignored(tree, gitdir, path, 1)) {
+                skip = path
+            } else if (open_dir == "") {
+                open_dir = path
+            }
+            continue
+        }
+        if (ignored(tree, gitdir, path, 0)) {
+            continue
+        }
+        third_report(name "/" (open_dir != "" ? open_dir : path), 0, "third-clean", sprintf("the index of 3rd/%s holds every file outside its ignore patterns; the polyasm commit holds every change", name))
+        if (open_dir != "") {
+            skip = open_dir
+            open_dir = ""
+        }
+    }
+    close(command)
+    RS = rs
+    for (k = 1; k <= count; k++) {
+        path = IPATH[k]
+        if (!(path in seen) && IMODE[k] != "160000" && !ISKIP[k]) {
+            third_report(name "/" path, 0, "third-clean", sprintf("the work tree of 3rd/%s keeps every file of its index", name))
+        }
+    }
+}
+
+BEGIN {
+    subject = "feat: add support for polyasm"
+    user = "Ho Kim <ho.kim@ulagbulag.io>"
+    message = subject "\n\nSigned-off-by: " user "\n"
+    signer = "C1BAF628A05ADA10023CDC7492D99E8FE190A578"
+
+    n = split(slurp(root "/.gitmodules"), lines, "\n")
+    for (k = 1; k <= n; k++) {
+        if (lines[k] ~ /^[ \t]*\[submodule /) {
+            name = ""
+        } else if (lines[k] ~ /^[ \t]*path[ \t]*=[ \t]*3rd\//) {
+            name = lines[k]
+            sub(/^[^=]*=[ \t]*3rd\//, "", name)
+            sub(/[ \t]+$/, "", name)
+            sub_line[name] = k
+            if (branch != "") {
+                sub_branch[name] = branch
+            }
+        } else if (lines[k] ~ /^[ \t]*branch[ \t]*=/) {
+            branch = lines[k]
+            sub(/^[^=]*=[ \t]*/, "", branch)
+            sub(/[ \t]+$/, "", branch)
+            if (name != "") {
+                sub_branch[name] = branch
+            }
+        }
+        if (lines[k] ~ /^[ \t]*\[submodule /) {
+            branch = ""
+        }
+    }
+
+    # A run with `clean` set walks that one work tree, each in a process
+    # of its own; the run without it reads every commit and [patch] entry.
+    if (clean != "") {
+        third_clean(clean, git_dir(root "/3rd/" clean))
+        exit
+    }
+    n = split(entries, list, "\n")
+    for (k = 1; k <= n; k++) {
+        name = list[k]
+        sub(/^3rd\//, "", name)
+        if (name == "") {
+            continue
+        }
+        gitdir = git_dir(root "/3rd/" name)
+        HEAD_SUBJECT[name] = ""
+        if (name in sub_line) {
+            third_commit(name, gitdir)
+        }
+    }
+
+    # [patch] entries reach repositories that carry the polyasm commit.
+    n = split(manifests, list, "\n")
+    for (k = 1; k <= n; k++) {
+        rel = list[k]
+        if (rel == "") {
+            continue
+        }
+        m = split(slurp(root "/" rel), text, "\n")
+        table = ""
+        for (j = 1; j <= m; j++) {
+            if (text[j] ~ /^[ \t]*\[/) {
+                table = text[j]
+                continue
+            }
+            if (table ~ /^[ \t]*\[patch\./ && match(text[j], /path[ \t]*=[ \t]*"[^"]*3rd\/[^\/"]+/)) {
+                name = substr(text[j], RSTART, RLENGTH)
+                sub(/.*3rd\//, "", name)
+                if ((name in HEAD_SUBJECT) && HEAD_SUBJECT[name] != subject) {
+                    report(j, "third-serve", sprintf("3rd/%s carries zero polyasm commits; an unmodified crate comes from the registry", name))
+                }
+            }
+        }
+    }
+    exit
+}
+AWK
+
+# Manifest kinds over the parse of `awk_layout_manifest`, which runs first
+# in the same program: workspace membership and use, tracing features, the
+# polytime redistribution, Runtime bypasses, model code and vendored copies.
+read -r -d '' awk_workspace <<'AWK'
+FNR == 1 {
+    wsp_table = ""
+    wsp_stmt = ""
+    wsp_blank = ""
+    wsp_depth = 0
+}
+
+{
+    toml_code($0)
+    if (wsp_stmt == "") {
+        if (BLANK ~ /^[ \t]*$/) {
+            next
+        }
+        wsp_line = FNR
+    }
+    wsp_stmt = wsp_stmt " " CODE
+    wsp_blank = wsp_blank " " BLANK
+    wsp_depth += depth_of(BLANK)
+    if (wsp_depth <= 0) {
+        wsp_statement(wsp_stmt, wsp_blank, wsp_line)
+        wsp_stmt = ""
+        wsp_blank = ""
+        wsp_depth = 0
+    }
+}
+
+function wsp_statement(code, blank, line,    eq, key, value, vblank, n, j, path) {
+    if (blank ~ /^[ \t]*\[/) {
+        wsp_table = blank
+        gsub(/^[ \t]*\[+[ \t]*|[ \t]*\]+[ \t]*$/, "", wsp_table)
+        table_line[rel, wsp_table] = line
+        return
+    }
+    eq = index(blank, "=")
+    if (!eq) {
+        return
+    }
+    key = unquote(substr(code, 1, eq - 1))
+    value = trim(substr(code, eq + 1))
+    vblank = trim(substr(blank, eq + 1))
+    if (wsp_table == "workspace" && key == "members") {
+        while (match(value, /"[^"]*"/)) {
+            ws_member[dir, ++ws_members[dir]] = substr(value, RSTART + 1, RLENGTH - 2)
+            value = substr(value, RSTART + RLENGTH)
+        }
+    } else if (wsp_table == "features") {
+        feature_at[rel, key] = line
+        feature_value[rel, key] = value
+        feature_list[rel] = feature_list[rel] SUBSEP key
+    } else if (wsp_table == "lib" && key == "crate-type") {
+        lib_type[rel] = value
+    } else if (wsp_table ~ /^patch\./ && vblank ~ /^\{/) {
+        n = inline_items(value, vblank)
+        for (j = 1; j <= n; j++) {
+            if (ITEM_KEY[j] == "path") {
+                patches++
+                patch_file[patches] = rel
+                patch_line[patches] = line
+                patch_path[patches] = wsp_join(dir, unstring(ITEM_VALUE[j]))
+            }
+        }
+    }
+}
+
+# A path below `base` with `.` and `..` segments resolved.
+function wsp_join(base, path,    parts, n, k, stack, depth, joined) {
+    if (base != "") {
+        path = base "/" path
+    }
+    n = split(path, parts, "/")
+    depth = 0
+    for (k = 1; k <= n; k++) {
+        if (parts[k] == "" || parts[k] == ".") {
+            continue
+        }
+        if (parts[k] == "..") {
+            depth -= depth > 0
+            continue
+        }
+        stack[++depth] = parts[k]
+    }
+    joined = ""
+    for (k = 1; k <= depth; k++) {
+        joined = joined (k > 1 ? "/" : "") stack[k]
+    }
+    return joined
+}
+
+# The workspace a package directory belongs to: the nearest workspace root
+# whose exclude list leaves it in, or `-`.
+function wsp_root(path,    at, below, k, excluded) {
+    at = path
+    while (1) {
+        if (at in isws) {
+            below = at == "" ? path : substr(path, length(at) + 2)
+            excluded = 0
+            for (k = 1; at != path && k <= excl_n[at]; k++) {
+                if (below == excl[at, k] || index(below, excl[at, k] "/") == 1) {
+                    excluded = 1
+                }
+            }
+            if (!excluded) {
+                return at
+            }
+        }
+        if (at == "") {
+            return "-"
+        }
+        at = dirname(at)
+    }
+}
+
+function wsp_glob(glob) {
+    gsub(/\./, "\\.", glob)
+    gsub(/\*/, "[^/]*", glob)
+    gsub(/\?/, "[^/]", glob)
+    return "^" glob "$"
+}
+
+# Every line of a file, into WSP_LINE[1..]; returns the count.
+function wsp_lines(path,    n, line) {
+    delete WSP_LINE
+    n = 0
+    while ((getline line < path) > 0) {
+        WSP_LINE[++n] = line
+    }
+    close(path)
+    return n
+}
+
+# A use tree flattened into its paths, appended to WSP_USE[1..WSP_USES].
+function wsp_flatten(prefix, tree,    k, c, level, part, inner) {
+    gsub(/[ \t]/, "", tree)
+    if (!match(tree, /\{.*\}$/)) {
+        WSP_USE[++WSP_USES] = prefix tree
+        return
+    }
+    inner = substr(tree, RSTART + 1, RLENGTH - 2)
+    prefix = prefix substr(tree, 1, RSTART - 1)
+    level = 0
+    part = ""
+    for (k = 1; k <= length(inner) + 1; k++) {
+        c = substr(inner, k, 1)
+        if ((c == "," && level == 0) || k > length(inner)) {
+            if (part != "") {
+                wsp_flatten(prefix, part)
+            }
+            part = ""
+            continue
+        }
+        level += (c == "{") - (c == "}")
+        part = part c
+    }
+}
+
+END {
+    # Package directories, their workspace and membership.
+    for (k = 1; k <= fn; k++) {
+        rel = files[k]
+        if (!haspkg[rel]) {
+            continue
+        }
+        path = dirname(rel)
+        pkg_file[path] = rel
+        pkg_ws[path] = wsp_root(path)
+    }
+    for (k = 1; k <= wn; k++) {
+        ws_path[wroot[k], wname[k]] = wpath[k]
+    }
+    for (path in pkg_ws) {
+        w = pkg_ws[path]
+        below = w == "" ? path : substr(path, length(w) + 2)
+        for (k = 1; k <= ws_members[w]; k++) {
+            if (below ~ wsp_glob(ws_member[w, k])) {
+                member[path] = 1
+            }
+        }
+    }
+    do {
+        grew = 0
+        for (k = 1; k <= dn; k++) {
+            path = dirname(dfile[k])
+            w = pkg_ws[path]
+            if (!member[path] || !dws[k] || ws_path[w, dname[k]] == "") {
+                continue
+            }
+            target = wsp_join(w, ws_path[w, dname[k]])
+            if ((target in pkg_ws) && pkg_ws[target] == w && !member[target]) {
+                member[target] = 1
+                grew = 1
+            }
+        }
+    } while (grew)
+
+    # Every package directory under the crate trees is a root member.
+    for (path in pkg_ws) {
+        if (path ~ /^(contrib|crates|examples|models|scenarios|services)\// && pkg_ws[path] == "" && !member[path]) {
+            rel = pkg_file[path]
+            report(pkgline[rel], "workspace-member", "the root [workspace] members holds this package, by a glob or a path dependency of a member")
+        }
+    }
+
+    # The restored crates stay members.
+    split("contrib/polytime-frontend-cranelift contrib/polytime-frontend-c contrib/polytime-frontend-polyasm contrib/polytime-plugin-cost contrib/polytime-backend-pulley contrib/wasm-direct-store contrib/wasm-direct-tls crates/wasm-direct-utils crates/dynstat", restored, " ")
+    for (k in restored) {
+        path = restored[k]
+        if ((path in pkg_ws) && (pkg_ws[path] != "" || !member[path])) {
+            rel = pkg_file[path]
+            report(pkgline[rel], "tree-removal", "the user restored this crate as a root member; it stays one")
+        }
+    }
+    path = "ebpf/wasm-direct-ebpf-reuseport"
+    if ((path in pkg_ws) && (pkg_ws[path] != "ebpf" || !member[path])) {
+        rel = pkg_file[path]
+        report(pkgline[rel], "tree-removal", "the reuseport program stays a member of the ebpf workspace")
+    }
+
+    # Names each workspace's members spell, and every manifest's names.
+    for (k = 1; k <= dn; k++) {
+        path = dirname(dfile[k])
+        w = pkg_ws[path]
+        if (haspkg[dfile[k]] && w != "-") {
+            ws_used[w, dname[k]] = 1
+            if (dpkg[k] != "") {
+                ws_used[w, dpkg[k]] = 1
+            }
+        }
+        spelled_any[dname[k]] = 1
+        spelled_any[dpkg[k]] = 1
+    }
+    for (k = 1; k <= wn; k++) {
+        spelled_any[wname[k]] = 1
+        spelled_any[wspkg[wroot[k], wname[k]]] = 1
+    }
+    for (rel in pn) {
+        for (k = 1; k <= pn[rel]; k++) {
+            spelled_any[pname[rel, k]] = 1
+        }
+    }
+
+    # External workspace entries serve a member.
+    for (k = 1; k <= wn; k++) {
+        if (wpath[k] != "") {
+            continue
+        }
+        w = wroot[k]
+        alias = wspkg[w, wname[k]]
+        if (!((w, wname[k]) in ws_used) && !(alias != "" && (w, alias) in ws_used)) {
+            rel = wfile[k]
+            report(wline[k], "unused-dependency", sprintf("a member of this workspace depends on \"%s\"; an unused entry signals a duplicate implementation", wname[k]))
+        }
+    }
+
+    # Sources: every Rust and Python file below the crate trees.
+    command = "cd " quote(root) " && find contrib crates ebpf examples models scenarios services -type f \\( -name '*.rs' -o -name '*.py' \\) -print 2>/dev/null"
+    while ((command | getline path) > 0) {
+        source[path] = 1
+    }
+    close(command)
+
+    # Library members serve a manifest, a loaded target or a toolchain script.
+    toolchain = output("cat " quote(root) "/hack/polytime/*.sh 2>/dev/null")
+    for (path in pkg_ws) {
+        rel = pkg_file[path]
+        name = pkgname[rel]
+        if (pkg_ws[path] != "" || !member[path] || !((path "/src/lib.rs") in source) || path ~ /^(examples|scenarios|services)\// || path ~ /(^|\/)(runner|guest)(\/|$)/) {
+            continue
+        }
+        if (name ~ /^(polytime-backend-pulley|wasm-direct-store|wasm-direct-utils)$/ || lib_type[rel] ~ /cdylib|staticlib/ || (name in spelled_any) || index(toolchain, name)) {
+            continue
+        }
+        command = "find " quote(root "/3rd/rust/compiler") " " quote(root "/3rd/rust/library") " " quote(root "/3rd/rust/src/tools") " -name Cargo.toml -print0 2>/dev/null | xargs -0 -r grep -l -F -w -e " quote(name) " -- 2>/dev/null"
+        if (output(command) != "") {
+            continue
+        }
+        report(pkgline[rel], "unused-member", "a manifest, a cdylib or staticlib load or a toolchain script names this crate; an unused crate signals a duplicate implementation")
+    }
+
+    # Sources that gate on tracing, import component traits or compose
+    # polytime::Runtime.
+    command = "cd " quote(root) " && find contrib crates ebpf examples models scenarios services -type f -name '*.rs' -print0 2>/dev/null | xargs -0 -r grep -l -E -e 'feature[[:space:]]*=[[:space:]]*\"tracing' -e polytime -- 2>/dev/null"
+    while ((command | getline path) > 0) {
+        for (up = dirname(path); up != "" && !(up in pkg_file); up = dirname(up)) {
+        }
+        n = wsp_lines(root "/" path)
+        use_text = ""
+        for (j = 1; j <= n; j++) {
+            line = WSP_LINE[j]
+            sub(/\/\/.*/, "", line)
+            text = line
+            while (match(text, /feature[ \t]*=[ \t]*"tracing[A-Za-z0-9_-]*"/)) {
+                feature = substr(text, RSTART, RLENGTH)
+                sub(/^[^"]*"/, "", feature)
+                sub(/"$/, "", feature)
+                gated[up, feature] = 1
+                text = substr(text, RSTART + RLENGTH)
+            }
+            if (up ~ /(^|\/)runner$/ && path ~ /^examples\//) {
+                if (line ~ /(^|[^A-Za-z0-9_])polytime::(\{[^}]*)?Runtime([^A-Za-z0-9_]|$)/) {
+                    runner_runtime[up] = 1
+                }
+                text = line
+                while (match(text, /polytime_[a-z_]+/)) {
+                    runner_names[up, substr(text, RSTART + 9, RLENGTH - 9)] = 1
+                    text = substr(text, RSTART + RLENGTH)
+                }
+
+                # The re-exports of contrib/polytime name a component by
+                # its kind and name below `polytime::`.
+                text = index(line, "polytime::") ? line : ""
+                while (match(text, /(^|[^A-Za-z0-9_])(backend|frontend|machine|plugin)_[a-z0-9_]+/)) {
+                    name = substr(text, RSTART, RLENGTH)
+                    sub(/^[^a-z]/, "", name)
+                    runner_names[up, name] = 1
+                    text = substr(text, RSTART + RLENGTH)
+                }
+            }
+            if (use_text == "" && line ~ /^[ \t]*(pub(\([^)]*\))?[ \t]+)?use[ \t]/) {
+                use_text = line
+                use_line = j
+            } else if (use_text != "") {
+                use_text = use_text " " line
+            }
+            if (use_text != "" && index(line, ";")) {
+                if (path !~ /^contrib\/(polytime|polytime-[^\/]+|polylogy-[^\/]+)\// && index(use_text, "polytime_core")) {
+                    sub(/^[ \t]*(pub(\([^)]*\))?[ \t]+)?use[ \t]+/, "", use_text)
+                    sub(/;.*/, "", use_text)
+                    WSP_USES = 0
+                    wsp_flatten("", use_text)
+                    for (m = 1; m <= WSP_USES; m++) {
+                        if (WSP_USE[m] ~ /^(::)?polytime_core::(machine::Machine|backend::Backend|frontend::Frontend|plugin::Plugin|placement::Placement)(as[A-Za-z0-9_]+)?$/) {
+                            rel = path
+                            trait = WSP_USE[m]
+                            sub(/^.*::/, "", trait)
+                            sub(/as.*/, "", trait)
+                            for (at = use_line; at < j && WSP_LINE[at] !~ ("(^|[^A-Za-z0-9_])" trait "([^A-Za-z0-9_]|$)"); at++) {
+                            }
+                            report(at, "runtime-bypass", sprintf("components reach a consumer through polytime::Runtime; this crate imports polytime_core's %s trait", trait))
+                        }
+                    }
+                }
+                use_text = ""
+            }
+        }
+    }
+    close(command)
+
+    # Tracing features gate items.
+    for (path in pkg_ws) {
+        rel = pkg_file[path]
+        if (pkg_ws[path] == "-" || path ~ /^crates\/wasm-direct-(core|http|bindgen|http-bindgen|kernel|utils)$/) {
+            continue
+        }
+        n = split(feature_list[rel], keys, SUBSEP)
+        for (k = 2; k <= n; k++) {
+            if (keys[k] ~ /^tracing(-|$)/ && !((path, keys[k]) in gated)) {
+                report(feature_at[rel, keys[k]], "tracing-feature", sprintf("zero sources of this crate gate items on feature \"%s\"; a crate keeps a tracing feature for its subscriber items alone", keys[k]))
+            }
+        }
+    }
+
+    # contrib/polytime redistributes every component, and a runner composes
+    # each one in polytime::Runtime; polytime-backend-pulley stands free of
+    # the use rule, as the user ruled.
+    host = "contrib/polytime/Cargo.toml"
+    library = slurp(root "/contrib/polytime/src/lib.rs")
+    for (path in pkg_file) {
+        if (path !~ /^contrib\/polytime-[^\/]+$/ || path == "contrib/polytime-backend-pulley") {
+            continue
+        }
+        rel = pkg_file[path]
+        name = pkgname[rel]
+        crate = name
+        gsub(/-/, "_", crate)
+        missing = ""
+        found = 0
+        for (k = 1; k <= dn; k++) {
+            if (dfile[k] == host && dname[k] == name) {
+                found = 1
+                if (name == "polytime-core" ? dopt[k] : !dopt[k] || !dws[k]) {
+                    missing = missing ", " (name == "polytime-core" ? "a plain" : "an optional") " { workspace = true } dependency"
+                }
+            }
+        }
+        if (!found) {
+            missing = missing ", " (name == "polytime-core" ? "a plain" : "an optional") " { workspace = true } dependency"
+        }
+        if (name != "polytime-core") {
+            n = split(feature_list[host], keys, SUBSEP)
+            found = 0
+            for (k = 2; k <= n; k++) {
+                if (index(feature_value[host, keys[k]], "\"dep:" name "\"")) {
+                    found = 1
+                }
+            }
+            if (!found) {
+                missing = missing ", a feature naming dep:" name
+            }
+        }
+        if (missing != "") {
+            rel = host
+            report(table_line[host, "dependencies"], "redistribution", sprintf("contrib/polytime redistributes %s: %s", name, substr(missing, 3)))
+        }
+        if (library !~ ("(^|\n)[ \t]*pub[ \t]+use[ \t]+(::)?" crate "[ \t]*(;|as[ \t])")) {
+            rel = "contrib/polytime/src/lib.rs"
+            report(0, "redistribution", sprintf("contrib/polytime re-exports %s through pub use ::%s", name, crate))
+        }
+        composed = (name == "polytime-core")
+        for (key in runner_runtime) {
+            if ((key, substr(crate, 10)) in runner_names) {
+                composed = 1
+            }
+        }
+        if (!composed) {
+            rel = pkg_file[path]
+            report(pkgline[rel], "redistribution", "an examples/**/runner composes this component in polytime::Runtime and its clap run puts it to work")
+        }
+        for (k = 1; k <= dn; k++) {
+            crate_dep = dpkg[k] != "" ? dpkg[k] : dname[k]
+            if (dfile[k] == pkg_file[path] && crate_dep == "polytime") {
+                rel = dfile[k]
+                report(dline[k], "redistribution", "contrib/polytime redistributes this crate, and this dependency on polytime closes a cycle; the user rules on the direction")
+            }
+        }
+    }
+
+    # Consumers reach components through polytime::Runtime.
+    for (path in pkg_file) {
+        if (path ~ /^contrib\/(polytime|polytime-[^\/]+|polylogy-[^\/]+)$/) {
+            continue
+        }
+        rel = pkg_file[path]
+        holds = 0
+        for (k = 1; k <= dn; k++) {
+            if (dfile[k] == rel && (dpkg[k] != "" ? dpkg[k] : dname[k]) == "polytime") {
+                holds = 1
+            }
+        }
+        if (holds) {
+            continue
+        }
+        for (k = 1; k <= dn; k++) {
+            crate_dep = dpkg[k] != "" ? dpkg[k] : dname[k]
+            if (dfile[k] == rel && crate_dep ~ /^polytime-(frontend|plugin|backend|machine)-/) {
+                report(dline[k], "runtime-bypass", sprintf("a consumer composes %s in polytime::Runtime through a polytime dependency", crate_dep))
+            }
+        }
+    }
+
+    # Model code lives in services/ai-inference/<model> alone: its
+    # tokenizer, checkpoint and template modules stay out of every other
+    # example and contrib crate, the model guests of examples/ai-inference
+    # and the checkpoint import of contrib/dynmodel aside.
+    for (path in pkg_file) {
+        rel = pkg_file[path]
+        if (path ~ /^services\/ai-inference\/(front|chat|models)$/) {
+            report(pkgline[rel], "model-crate", "services/ai-inference/<model> holds one model crate each; a shared front stays out")
+            continue
+        }
+        if (path !~ /^(examples|contrib)\// || path == "contrib/dynmodel" || path ~ /^examples\/ai-inference\//) {
+            continue
+        }
+        found = ""
+        for (file in source) {
+            if (index(file, path "/src/") == 1 && file ~ /\/(checkpoint|tokenizer|harmony)(\.rs|\/)/) {
+                module = file
+                sub(/.*\/src\//, "", module)
+                sub(/\/.*/, "", module)
+                sub(/\.rs$/, "", module)
+                if (!((path, module) in model_module)) {
+                    model_module[path, module] = 1
+                    found = found ", " module
+                }
+            }
+        }
+        if (found != "") {
+            report(pkgline[rel], "model-crate", sprintf("model code lives in services/ai-inference/<model> alone (%s)", substr(found, 3)))
+        }
+    }
+
+    # Vendored copies live in their upstream clone under 3rd/.
+    command = "cd " quote(root) " && find . -path ./3rd -prune -o -path ./.git -prune -o -name target -prune -o \\( -name .cargo_vcs_info.json -o -type d \\( -name vendor -o -name 'vendor-*' \\) \\) -printf '%y %P\\n' 2>/dev/null"
+    while ((command | getline line) > 0) {
+        path = substr(line, 3)
+        if (substr(line, 1, 1) == "f") {
+            vendored[dirname(path)] = 1
+        } else if (output("find " quote(root "/" path) " -maxdepth 2 -name Cargo.toml -print -quit 2>/dev/null") != "") {
+            vendored[path] = 1
+        }
+    }
+    close(command)
+    for (path in vendored) {
+        for (up = dirname(path); up != "" && !(up in vendored); up = dirname(up)) {
+        }
+        if (up == "") {
+            rel = path
+            report(0, "vendored-crate", "a vendored crate lives in its upstream clone under 3rd/<original_name>")
+        }
+    }
+    for (k = 1; k <= patches; k++) {
+        for (path in vendored) {
+            if (patch_path[k] == path || index(patch_path[k], path "/") == 1) {
+                rel = patch_file[k]
+                report(patch_line[k], "vendored-crate", sprintf("the patch reaches the vendored copy %s; it reads the upstream clone under 3rd/<original_name>", path))
+            }
+        }
+    }
+}
+AWK
+
+# Build trees, build products, experiments, retired scripts, hooks, the
+# polyasm targets and unused patches. `listing` names the record file of the
+# repository's own tree (as for the root index kinds), `builds` the
+# `<type> <path>` and link target records of the build markers, x.py files
+# and links of the whole tree, and `binaries` the binary files under
+# `benchmarks/`.
+read -r -d '' awk_artifacts <<'AWK'
+function artifact_lines(path,    n, line) {
+    delete ART_LINE
+    n = 0
+    while ((getline line < path) > 0) {
+        ART_LINE[++n] = line
+    }
+    close(path)
+    return n
+}
+
+# The first word of the AGENTS.md list a name carries.
+function artifact_word(name) {
+    name = tolower(name)
+    if (match(name, "(^|[^a-z])(t[e]st(s|ing)?|f[i]xtures?|v[a]lidat[a-z]*|v[e]rif[a-z]*|p[r]oofs?|e[v]idences?|t[o]dos?|r[e]produc[a-z]*|c[o]ntracts?|l[i]neages?|h[i]stor(y|ies)|v[e]rsioning|d[i]gests?|h[a]sh(es|ing)?|s[h]a)([^a-z]|$)")) {
+        name = substr(name, RSTART, RLENGTH)
+        gsub(/^[^a-z]+|[^a-z]+$/, "", name)
+        return name
+    }
+    return ""
+}
+
+# An x.py build tree: `bootstrap/` with its cache tag beside `cache/` or a
+# host triple.
+function xpy_tree(path) {
+    return system("[ -f " quote(path "/bootstrap/CACHEDIR.TAG") " ] && { [ -d " quote(path "/cache") " ] || ls -d " quote(path) "/*-unknown-linux-gnu >/dev/null 2>&1; }") == 0
+}
+
+BEGIN {
+    rs = RS
+    RS = "\0"
+
+    # Build trees and x.py roots of the whole tree.
+    while ((getline record < builds) > 0) {
+        getline target < builds
+        type = substr(record, 1, 1)
+        path = substr(record, 3)
+        base = path
+        sub(/.*\//, "", base)
+        if (type == "l") {
+            link_target[path] = target
+        } else if (base == "x.py") {
+            rust_root[parent_dir(path)] = 1
+        } else if (base == "CACHEDIR.TAG" || base == ".rustc_info.json") {
+            path = parent_dir(path)
+            if (path ~ /(^|\/)bootstrap$/ && xpy_tree(root "/" parent_dir(path))) {
+                path = parent_dir(path)
+            }
+            marked[path] = 1
+        }
+    }
+    close(builds)
+    for (path in marked) {
+        for (up = parent_dir(path); up != "" && !(up in marked); up = parent_dir(up)) {
+        }
+        if (up == "") {
+            rel = path
+            report(0, "build-disk", sprintf("the build tree lives at /mnt/build/connected-data-lake/artifacts/%s with a symlink here", path))
+        }
+    }
+    for (path in link_target) {
+        target = link_target[path]
+        if (target !~ /^\/mnt\/build\//) {
+            continue
+        }
+        rel = path
+        if (target != "/mnt/build/connected-data-lake/artifacts/" path) {
+            report(0, "build-disk", sprintf("the link resolves to /mnt/build/connected-data-lake/artifacts/%s", path))
+        }
+        # The link names the build directory of the repository path, so an
+        # x.py build tree shows by its `build` name beside a missing x.py.
+        if (path ~ /(^|\/)build$/ && !(parent_dir(path) in rust_root)) {
+            report(0, "build-disk", "an x.py build tree sits at <directory holding x.py>/build alone; x.py runs from its rust source root")
+        }
+    }
+
+    # The repository's own tree.
+    while ((getline record < listing) > 0) {
+        getline target < listing
+        if (match(record, /^[a-z] [0-9]+ [0-9.]+ [0-7]+ /)) {
+            path = substr(record, RLENGTH + 1)
+            entry_type[path] = substr(record, 1, 1)
+            entry_order[++entries] = path
+        }
+    }
+    close(listing)
+    RS = rs
+    n = split(binaries, list, "\n")
+    for (k = 1; k <= n; k++) {
+        binary[list[k]] = 1
+    }
+
+    # Build products and editor leftovers.
+    for (k = 1; k <= entries; k++) {
+        path = entry_order[k]
+        base = path
+        sub(/.*\//, "", base)
+        rel = path
+        if (entry_type[path] == "d" && base == "__pycache__") {
+            report(0, "build-product", "build products stay out of the repository; __pycache__/ leaves")
+        } else if (entry_type[path] != "d" && base ~ /\.(pyc|orig|rej|bak|tmp)$/ && path !~ /(^|\/)__pycache__\//) {
+            report(0, "build-product", "build products and editor leftovers stay out of the repository")
+        }
+    }
+
+    # Experiments: benchmarks/<kind>-<datetime> with one minimal script.
+    script_names = "r[e]produce.sh or r[e]produce.py"
+    gsub(/\[|\]/, "", script_names)
+    for (k = 1; k <= entries; k++) {
+        path = entry_order[k]
+        if (path !~ /^benchmarks\/[^\/]+$/) {
+            continue
+        }
+        base = substr(path, 12)
+        rel = path
+        if (base == "stat.csv" && entry_type[path] == "f") {
+            continue
+        }
+        if (entry_type[path] != "d" || base !~ /^[a-z0-9]+(-[a-z0-9]+)*-[0-9]{8}T?[0-9]{6}$/) {
+            report(0, "benchmark-layout", "benchmarks/ holds stat.csv and <kind>-<datetime> directories alone")
+            continue
+        }
+        experiment[base] = 1
+        kind = base
+        sub(/-[0-9]{8}T?[0-9]{6}$/, "", kind)
+        if (kind ~ /(^|-)round[0-9]+(-|$)/) {
+            report(0, "benchmark-layout", "the kind names the experiment; round numbers stay out")
+        } else if (artifact_word(kind) != "") {
+            report(0, "benchmark-layout", sprintf("the kind stays clear of the AGENTS.md word list (\"%s\")", artifact_word(kind)))
+        }
+    }
+    for (k = 1; k <= entries; k++) {
+        path = entry_order[k]
+        if (path !~ /^benchmarks\/[^\/]+\/[^\/]+$/) {
+            continue
+        }
+        split(path, part, "/")
+        if (!(part[2] in experiment)) {
+            continue
+        }
+        base = part[3]
+        rel = path
+        if (entry_type[path] == "d") {
+            continue
+        }
+        if (base ~ /\.(sh|py|bash|zsh|pl|rb)$/) {
+            scripts[part[2]]++
+            if (base !~ /^r[e]produce\.(sh|py)$/) {
+                report(0, "benchmark-layout", "an experiment holds one script, " script_names)
+            } else {
+                script[part[2]] = path
+            }
+        }
+        if ((path in binary) || base ~ /\.(pyc|o|so|a|rlib|wasm|poly|fxb|edf|ptx|cubin|elf)$/) {
+            report(0, "benchmark-layout", "an experiment keeps its script and text results; binaries and build products leave")
+        }
+    }
+    for (base in experiment) {
+        if (!(base in scripts)) {
+            rel = "benchmarks/" base
+            report(0, "benchmark-layout", "an experiment holds one script, " script_names)
+        }
+    }
+    # Each script stands alone: it reads zero other experiments. Comments
+    # and docstrings name related runs as knowledge.
+    for (base in script) {
+        rel = script[base]
+        n = artifact_lines(root "/" rel)
+        delete spelled
+        others = ""
+        others_line = 0
+        docstring = ""
+        for (j = 1; j <= n; j++) {
+            line = ART_LINE[j]
+            if (docstring != "") {
+                if (index(line, docstring)) {
+                    docstring = ""
+                }
+                continue
+            }
+            if (rel ~ /\.py$/ && match(line, /^[ \t]*[rRbBuU]?("""|''')/)) {
+                quote_mark = substr(line, RSTART + RLENGTH - 3, 3)
+                if (!index(substr(line, RSTART + RLENGTH), quote_mark)) {
+                    docstring = quote_mark
+                }
+                continue
+            }
+            if (line ~ /^[ \t]*#/) {
+                continue
+            }
+            text = line
+            while (match(text, /[a-z0-9]+(-[a-z0-9]+)*-[0-9]{8}T?[0-9]{6}/)) {
+                name = substr(text, RSTART, RLENGTH)
+                text = substr(text, RSTART + RLENGTH)
+                if (name != base && (("benchmarks/" name) in entry_type) && !spelled[name]++) {
+                    others = others ", " name
+                    others_line = others_line ? others_line : j
+                }
+            }
+        }
+        if (others != "") {
+            report(others_line, "benchmark-layout", sprintf("the script stands alone; it names the experiments %s", substr(others, 3)))
+        }
+    }
+
+    # Retired checkers and NPU tools.
+    for (k = 1; k <= entries; k++) {
+        path = entry_order[k]
+        rel = path
+        if (entry_type[path] != "d" && path ~ /^hack\/(docs|hygiene)\//) {
+            report(0, "checker-script", "the alignment script holds every check; this script duplicates its kinds and waits for the user's naming")
+        }
+        if (entry_type[path] != "d" && path ~ /^(examples\/furiosa-npu-driver-rngd|contrib\/polytime-machine-npu)\// && path ~ /\.py$/) {
+            report(0, "npu-tool", "node work lives in the NPU runner's experiment command; Python harnesses stay retired")
+        }
+    }
+
+    # Every hook runs from the settings.
+    settings = slurp(root "/.claude/settings.json")
+    for (k = 1; k <= entries; k++) {
+        path = entry_order[k]
+        if (path ~ /^\.claude\/hooks\/[^\/]+\.sh$/ && !index(settings, path "\"")) {
+            rel = path
+            report(0, "hook-registration", "every hook runs as a command of .claude/settings.json")
+        }
+    }
+
+    # The polyasm family of the compiler.
+    spec = root "/3rd/rust/compiler/rustc_target/src/spec"
+    text = slurp(spec "/mod.rs")
+    n = split("polyasm polyasm32 polyasm64", list, " ")
+    for (k = 1; k <= n; k++) {
+        name = list[k] "_unknown_unknown"
+        rel = "3rd/rust/compiler/rustc_target/src/spec/targets/" name ".rs"
+        slurp(spec "/targets/" name ".rs")
+        if (!FOUND) {
+            report(0, "polyasm-target", sprintf("rustc_target carries the %s-unknown-unknown target", list[k]))
+        }
+        if (!index(text, "\"" list[k] "-unknown-unknown\", " name ")")) {
+            rel = "3rd/rust/compiler/rustc_target/src/spec/mod.rs"
+            report(0, "polyasm-target", sprintf("supported_targets! lists (\"%s-unknown-unknown\", %s)", list[k], name))
+        }
+    }
+
+    # Cargo.lock files hold zero unused patches.
+    split("Cargo.lock ebpf/Cargo.lock examples/lakehouse-q6/Cargo.lock", list, " ")
+    for (k = 1; k <= 3; k++) {
+        rel = list[k]
+        n = artifact_lines(root "/" rel)
+        for (j = 1; j <= n; j++) {
+            if (ART_LINE[j] ~ /^\[\[patch\.unused\]\]/) {
+                name = ART_LINE[j + 1]
+                sub(/^name = "/, "", name)
+                sub(/".*/, "", name)
+                report(j, "unused-dependency", sprintf("cargo leaves the patch of \"%s\" unused; every patch serves the build", name))
+            }
+        }
+    }
+    exit
+}
+AWK
+
+# benchmarks/stat.csv: the header, four RFC 4180 fields per row, a UTC
+# stamp, an owner and a task, rows ascending by stamp.
+read -r -d '' awk_stat <<'AWK'
+FNR == 1 {
+    rel = relpath(FILENAME)
+    home = (rel == "benchmarks/stat.csv")
+    if (!home) {
+        report(0, "stat-row", "task efficiency rows live in benchmarks/stat.csv alone")
+        nextfile
+    }
+    if ($0 != "utc,owner,task,outcome") {
+        report(1, "stat-row", "the file opens with the header utc,owner,task,outcome")
+    }
+    previous = ""
+    pending = ""
+    next
+}
+
+{
+    if (pending == "") {
+        start = FNR
+    }
+    pending = pending (pending == "" ? "" : "\n") $0
+    copy = pending
+    if (gsub(/"/, "", copy) % 2) {
+        next
+    }
+    row = pending
+    pending = ""
+    count = 0
+    field = ""
+    quoted = 0
+    for (k = 1; k <= length(row); k++) {
+        c = substr(row, k, 1)
+        if (quoted) {
+            if (c == "\"" && substr(row, k + 1, 1) == "\"") {
+                field = field c
+                k++
+            } else if (c == "\"") {
+                quoted = 0
+            } else {
+                field = field c
+            }
+        } else if (c == "\"") {
+            quoted = 1
+        } else if (c == ",") {
+            cell[++count] = field
+            field = ""
+        } else {
+            field = field c
+        }
+    }
+    cell[++count] = field
+    if (count != 4) {
+        report(start, "stat-row", sprintf("a row holds four fields, utc,owner,task,outcome (%d fields)", count))
+        next
+    }
+    if (cell[1] !~ /^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?(Z|\+00:00)$/) {
+        report(start, "stat-row", "utc reads YYYY-MM-DDTHH:MM:SS with an optional fraction and Z or +00:00")
+        next
+    }
+    if (cell[2] == "" || cell[3] == "") {
+        report(start, "stat-row", "every row names its owner and its task")
+    }
+    stamp = cell[1]
+    sub(/(Z|\+00:00)$/, "", stamp)
+    if (stamp !~ /\./) {
+        stamp = stamp "."
+    }
+    stamp = substr(stamp "000000000", 1, 30)
+    if (previous != "" && stamp < previous) {
+        report(start, "stat-row", "rows ascend by utc")
+    }
+    previous = stamp
+}
+AWK
+
+# Reports the tree, manifest and version control kinds, kept to the scanned
+# paths.
+tree_reports() {
+    local scratch entry
+    local -a manifests=() entries=() named=() nested=()
+    scratch="$(mktemp -d -p "$work")"
+
+    # Work trees of other repositories inside the repository (worktrees
+    # among them) stay outside its own tree.
+    while IFS= read -r -d '' entry; do
+        nested+=(-o -path "$entry")
+    done < <(find "$root" -mindepth 1 \( -path "${root}/3rd" -o -path "${root}/.git" \) -prune -o -name .git -printf '%h\0' 2>/dev/null)
+
+    # The repository's own tree outside `3rd/` and `.git/`, and the build
+    # markers, x.py roots and links of the whole tree.
+    find "$root" -mindepth 1 \( -path "${root}/3rd" -o -name .git "${nested[@]}" \) -prune -o \
+        -printf '%y %s %T@ %m %P\0%l\0' >"${scratch}/tree" 2>/dev/null
+    find "$root" -mindepth 1 \( -name .git "${nested[@]}" \) -prune -o \
+        \( -type l -o -name CACHEDIR.TAG -o -name .rustc_info.json -o -name x.py \) \
+        -printf '%y %P\0%l\0' >"${scratch}/builds" 2>/dev/null
+    while IFS= read -r -d '' entry; do
+        manifests+=("${root}/${entry}")
+    done < <(
+        find "$root" -mindepth 1 \
+            \( -type d \( \
+            -path "${root}/3rd" -o -path "${root}/benchmarks" \
+            -o -path "${root}/.claude" -o -path "${root}/data" \
+            -o -path "${root}/build" -o -name target -o -name node_modules \
+            -o -name .git -o -name __pycache__ -o -name .venv \
+            -o -name vendor -o -name 'vendor-*' "${nested[@]}" \
+            \) -prune \) -o -name Cargo.toml -printf '%P\0'
+    )
+    for entry in "${root}"/3rd/* "${root}"/3rd/.[!.]*; do
+        [ -d "$entry" ] || continue
+        [ "${entry##*/}" != .forks ] || continue
+        entries+=("${entry#"${root}/"}")
+    done
+
+    printf '%s\n' "${entries[@]}" >"${scratch}/entries"
+    printf '%s\n' "${manifests[@]#"${root}/"}" >"${scratch}/manifests"
+    awk_list tree-manifests "${manifests[@]}"
+
+    {
+        awk -v root="$root" -v input_files="${work}/tree-manifests.list" -f "${work}/workspace.awk" |
+            awk '$2 ~ /^(unused-dependency|unused-member|workspace-member|tree-removal|tracing-feature|redistribution|runtime-bypass|model-crate|vendored-crate):$/' \
+                >"${scratch}/workspace" &
+        LC_ALL=C awk -v root="$root" -v listing="${scratch}/tree" \
+            -v input_lists="entries=${scratch}/entries" -f "${work}/index.awk" >"${scratch}/index" &
+        LC_ALL=C awk -v root="$root" \
+            -v input_lists="entries=${scratch}/entries manifests=${scratch}/manifests" \
+            -f "${work}/third.awk" >"${scratch}/third" &
+        for entry in "${entries[@]}"; do
+            scope_reaches "$entry" "$@" || continue
+            LC_ALL=C awk -v root="$root" -v clean="${entry#3rd/}" \
+                -f "${work}/third.awk" >"${scratch}/third-${entry#3rd/}" &
+        done
+        (cd -- "$root" && find benchmarks -type f -size +0 -print0 2>/dev/null | xargs -0 -r grep -I -L '' -- 2>/dev/null) >"${scratch}/binaries"
+        LC_ALL=C awk -v root="$root" -v listing="${scratch}/tree" -v builds="${scratch}/builds" \
+            -v input_lists="binaries=${scratch}/binaries" -f "${work}/artifacts.awk" >"${scratch}/artifacts" &
+        mapfile -t named < <(
+            find "$root" -mindepth 1 \( -path "${root}/3rd" -o -name .git -o -name target "${nested[@]}" \) -prune -o \
+                -name stat.csv -print 2>/dev/null
+        )
+        if [ "${#named[@]}" -gt 0 ]; then
+            awk_list tree-stat "${named[@]}"
+            awk -v root="$root" -v input_files="${work}/tree-stat.list" -f "${work}/stat.awk" >"${scratch}/stat" &
+        fi
+        wait
+        cat "${scratch}/workspace" "${scratch}/index" "${scratch}"/third* \
+            "${scratch}/artifacts" "${scratch}/stat" 2>/dev/null
+    } | layout_scope "$@"
+    rm -rf -- "$scratch"
+}
+
+###########################################################
+#   Repository Text                                       #
+###########################################################
+
+# The node IPMI password as its s[h]a256 and its length: the third-secret
+# scan compares the s[h]a256 of each quoted token of that length, so the
+# script carries zero copies of it.
+node_secret_sum='4c105b4f2a8809e742c4691d20b117d03353cf79f46f489c1e17495efaeb22ed'
+node_secret_length=9
+
+# Shared by the text programs: source text by role, the word list and the
+# names a line defines.
+read -r -d '' awk_text_common <<'AWK'
+# Source text split by role, line by line: LEX_CODE keeps the code with
+# string contents and comments removed (quotes stay), LEX_STRINGS the string
+# contents, LEX_COMMENT the comment text and LEX_DOC marks a doc comment or
+# docstring. Strings, block comments, heredocs and YAML block scalars carry
+# over lines.
+function lex_reset(language) {
+    lang = language
+    lex_quote = ""
+    lex_raw = 0
+    lex_fstring = 0
+    lex_block = 0
+    lex_heredoc = ""
+    lex_pending = ""
+    lex_scalar = -1
+    lex_doc_string = 0
+}
+
+# The language of file `name` by its name.
+function lex_language(name,    base) {
+    base = name
+    sub(/.*\//, "", base)
+    if (base ~ /\.(sh|bash|zsh)$/) return "shell"
+    if (base ~ /\.py$/) return "python"
+    if (base ~ /\.toml$/) return "toml"
+    if (base ~ /\.ya?ml$/) return "yaml"
+    if (base ~ /\.json$/) return "json"
+    if (base ~ /^(Justfile|justfile)$|\.just$/) return "just"
+    if (base ~ /^(Containerfile|Dockerfile)(\..*)?$|\.(Containerfile|Dockerfile)$/) return "container"
+    if (base ~ /^\.(gitignore|containerignore|containerinclude|dockerignore|gitattributes|ignore|npmignore|prettierignore)$/) return "pattern"
+    if (base ~ /\.rs$/) return "rust"
+    if (base ~ /\.(c|h|cc|cpp|cxx|hpp|hh|js|ts|go|java|swift|zig)$/) return "c"
+    if (base ~ /\.(md|markdown)$/) return "markdown"
+    return "text"
+}
+
+function lex(s,    n, i, c, d, t, close_at, marks, word) {
+    LEX_CODE = ""
+    LEX_STRINGS = ""
+    LEX_COMMENT = ""
+    LEX_DOC = 0
+    if (lang == "markdown" || lang == "text") {
+        LEX_COMMENT = s
+        return
+    }
+    if (lex_heredoc != "") {
+        t = s
+        sub(/^\t+/, "", t)
+        if (t == lex_heredoc) {
+            lex_heredoc = ""
+            LEX_CODE = s
+        } else {
+            LEX_STRINGS = s
+        }
+        return
+    }
+    if (lang == "pattern") {
+        if (s ~ /^[ \t]*#/) {
+            LEX_COMMENT = s
+            sub(/^[ \t]*#+/, "", LEX_COMMENT)
+        } else {
+            LEX_STRINGS = s
+        }
+        return
+    }
+    if (lang == "yaml") {
+        lex_yaml(s)
+        return
+    }
+    if (lang == "container" && lex_quote == "" && s ~ /^[ \t]*#/) {
+        LEX_COMMENT = s
+        sub(/^[ \t]*#+/, "", LEX_COMMENT)
+        return
+    }
+    # Lines free of quotes and block comment marks split at once.
+    if (lex_quote == "" && !lex_block && index(s, "\"") == 0 && index(s, "'") == 0) {
+        if (lang == "rust" || lang == "c") {
+            if (index(s, "/*") == 0) {
+                i = index(s, "//")
+                if (i == 0) {
+                    LEX_CODE = s
+                    return
+                }
+                LEX_CODE = substr(s, 1, i - 1)
+                LEX_COMMENT = substr(s, i + 2)
+                LEX_DOC = (LEX_COMMENT ~ /^[\/!]/ && LEX_COMMENT !~ /^\/\//)
+                sub(/^[\/!]/, "", LEX_COMMENT)
+                return
+            }
+        } else if (index(s, "#") == 0 && index(s, "<<") == 0) {
+            LEX_CODE = s
+            return
+        }
+    }
+    n = length(s)
+    i = 1
+    while (i <= n) {
+        if (lex_block) {
+            close_at = index(substr(s, i), "*/")
+            if (close_at == 0) {
+                LEX_COMMENT = LEX_COMMENT " " substr(s, i)
+                break
+            }
+            LEX_COMMENT = LEX_COMMENT " " substr(s, i, close_at - 1)
+            i += close_at + 1
+            lex_block = 0
+            continue
+        }
+        if (lex_quote != "") {
+            LEX_DOC = LEX_DOC || lex_doc_string
+            while (i <= n) {
+                c = substr(s, i, 1)
+                if (!lex_raw && c == "\\") {
+                    LEX_STRINGS = LEX_STRINGS substr(s, i, 2)
+                    i += 2
+                    continue
+                }
+                if (substr(s, i, length(lex_quote)) == lex_quote) {
+                    break
+                }
+                if (lex_fstring && c == "{") {
+                    if (substr(s, i + 1, 1) == "{") {
+                        i += 2
+                        continue
+                    }
+                    close_at = index(substr(s, i), "}")
+                    if (close_at) {
+                        LEX_CODE = LEX_CODE " " substr(s, i + 1, close_at - 2) " "
+                        i += close_at
+                        continue
+                    }
+                }
+                LEX_STRINGS = LEX_STRINGS c
+                i++
+            }
+            if (i > n) {
+                LEX_STRINGS = LEX_STRINGS " "
+                break
+            }
+            i += length(lex_quote)
+            LEX_CODE = LEX_CODE "\""
+            LEX_STRINGS = LEX_STRINGS " "
+            lex_quote = ""
+            lex_raw = 0
+            lex_fstring = 0
+            lex_doc_string = 0
+            continue
+        }
+        c = substr(s, i, 1)
+        d = substr(s, i, 2)
+        if (lang == "rust" || lang == "c") {
+            if (d == "//") {
+                LEX_COMMENT = substr(s, i + 2)
+                LEX_DOC = (LEX_COMMENT ~ /^[\/!]/ && LEX_COMMENT !~ /^\/\//)
+                sub(/^[\/!]/, "", LEX_COMMENT)
+                break
+            }
+            if (d == "/*") {
+                lex_block = 1
+                LEX_DOC = (substr(s, i + 2, 1) ~ /[*!]/ && substr(s, i + 2, 2) != "*/")
+                i += 2
+                continue
+            }
+            if (lang == "rust" && (c == "r" || c == "b") && match(substr(s, i), /^b?r#*"/) && (i == 1 || substr(s, i - 1, 1) !~ /[A-Za-z0-9_]/)) {
+                marks = substr(s, i, RLENGTH)
+                gsub(/[^#]/, "", marks)
+                lex_quote = "\"" marks
+                lex_raw = 1
+                LEX_CODE = LEX_CODE "\""
+                i += RLENGTH
+                continue
+            }
+            if (c == "'") {
+                if (match(substr(s, i), /^'(\\.[^']*|[^\\'])'/)) {
+                    LEX_CODE = LEX_CODE "' '"
+                    i += RLENGTH
+                    continue
+                }
+                LEX_CODE = LEX_CODE c
+                i++
+                continue
+            }
+            if (c == "\"") {
+                lex_quote = "\""
+                LEX_CODE = LEX_CODE "\""
+                i++
+                continue
+            }
+            LEX_CODE = LEX_CODE c
+            i++
+            continue
+        }
+        if (c == "#" && lang != "json" && (i == 1 || substr(s, i - 1, 1) ~ /[ \t;|&(]/ || lang != "shell" && lang != "just")) {
+            LEX_COMMENT = substr(s, i + 1)
+            break
+        }
+        if (lang == "python" && match(substr(s, i), /^([rRbBuUfF]{1,2})?('''|"""|'|")/) && (i == 1 || substr(s, i - 1, 1) !~ /[A-Za-z0-9_]/)) {
+            word = substr(s, i, RLENGTH)
+            lex_quote = word
+            sub(/^[rRbBuUfF]+/, "", lex_quote)
+            lex_raw = (word ~ /^[bBuUfF]?[rR]|^[rR]/)
+            lex_fstring = (word ~ /^[rRbB]?[fF]|^[fF]/)
+            lex_doc_string = (length(lex_quote) == 3 && LEX_CODE ~ /^[ \t]*$/)
+            LEX_CODE = LEX_CODE "\""
+            i += RLENGTH
+            continue
+        }
+        if (lang == "toml" && (d == "\"\"" || d == "''") && substr(s, i + 2, 1) == c) {
+            lex_quote = c c c
+            lex_raw = (c == "'")
+            LEX_CODE = LEX_CODE "\""
+            i += 3
+            continue
+        }
+        if (c == "\"" || c == "'" && lang != "json") {
+            lex_quote = c
+            lex_raw = (c == "'" && lang != "python")
+            LEX_CODE = LEX_CODE "\""
+            i++
+            continue
+        }
+        if ((lang == "shell" || lang == "just" || lang == "container") && d == "<<" && match(substr(s, i), /^<<-?[ \t]*(['"]?)[A-Za-z_][A-Za-z0-9_]*['"]?/)) {
+            t = substr(s, i, RLENGTH)
+            sub(/^<<-?[ \t]*['"]?/, "", t)
+            sub(/['"]$/, "", t)
+            lex_pending = t
+            LEX_CODE = LEX_CODE substr(s, i, RLENGTH)
+            i += RLENGTH
+            continue
+        }
+        LEX_CODE = LEX_CODE c
+        i++
+    }
+    if (lex_pending != "") {
+        lex_heredoc = lex_pending
+        lex_pending = ""
+    }
+}
+
+# YAML by lines: `#` comments outside quotes, mapping keys and their scalar
+# values, and block scalars (`|`, `>`) over the more indented lines below.
+function lex_yaml(s,    indent, rest, at) {
+    match(s, /^[ \t]*/)
+    indent = RLENGTH
+    if (lex_scalar >= 0) {
+        if (s ~ /^[ \t]*$/ || indent > lex_scalar) {
+            LEX_STRINGS = s
+            return
+        }
+        lex_scalar = -1
+    }
+    rest = s
+    if (match(rest, /(^|[ \t])#/)) {
+        LEX_COMMENT = substr(rest, RSTART + RLENGTH)
+        rest = substr(rest, 1, RSTART - 1)
+        while (gsub(/"/, "\"", rest) % 2 == 1 || gsub(/'/, "'", rest) % 2 == 1) {
+            at = index(substr(s, length(rest) + 2), "#")
+            if (!at) {
+                break
+            }
+            rest = substr(s, 1, length(rest) + at)
+            LEX_COMMENT = substr(s, length(rest) + 2)
+        }
+    }
+    if (match(rest, /^[ \t]*(-[ \t]+)*("[^"]*"|'[^']*'|[^ \t"'#:{}\[\],][^:#]*)[ \t]*:([ \t]|$)/)) {
+        LEX_CODE = substr(rest, 1, RLENGTH)
+        rest = substr(rest, RLENGTH + 1)
+    }
+    if (rest ~ /^[ \t]*[|>][-+0-9]*[ \t]*$/) {
+        lex_scalar = indent
+        return
+    }
+    LEX_STRINGS = rest
+}
+
+# The AGENTS.md word list as words or identifier parts: `form_text` reads a
+# lowercased text with identifiers split at `_`, `-`, `.` and case changes,
+# `form_text_macro` the raw lowercased text.
+BEGIN {
+    form_text = form_word "|(^|[^a-z])(s[h]a|d[i]gest(s|ed|ing)?)([^a-z]|$)"
+    form_text_macro = "include_(s[t]r|b[y]tes)"
+}
+
+# Splits identifiers into lowercased words. Algorithm names such as
+# `s[h]a256` and `s[h]a256sum` serve external data, the case AGENTS.md
+# admits, and the h[a]shing API of the standard library keeps its names,
+# its methods included.
+function words_of(text) {
+    gsub(/(Fx|Index|A)?H[a]sh(Map|Set)s?|(Build|Default)?H[a]sher|h[a]sh_(map|set|builder)|(with_capacity_and_|with_|build_)h[a]sher|rustc[-_]h[a]sh|SipH[a]sh|RandomState/, " ", text)
+    text = gensub(/([a-z0-9])([A-Z])/, "\\1 \\2", "g", text)
+    text = tolower(gensub(/([A-Z])([A-Z][a-z])/, "\\1 \\2", "g", text))
+    gsub(/s[h]a-?(1|2|224|256|384|512|3-?256|3-?512)(sum)?/, " ", text)
+    gsub(/_/, " ", text)
+    return text
+}
+
+# Reports each AGENTS.md word of `text` as `<label> "<word>"; <rule>`.
+function words_scan(text, line, kind, label, rule,    lower, found) {
+    if (rel SUBSEP line != words_line) {
+        delete WORDS_SEEN
+        words_line = rel SUBSEP line
+    }
+    lower = tolower(text)
+    while (lower ~ form_text_macro && match(lower, form_text_macro)) {
+        found = substr(lower, RSTART, RLENGTH)
+        lower = substr(lower, RSTART + RLENGTH)
+        if (!WORDS_SEEN[label, found]++) {
+            report(line, kind, sprintf("%s \"%s\"; %s", label, found, rule))
+        }
+    }
+    lower = words_of(text)
+    while (lower ~ form_text && match(lower, form_text)) {
+        found = substr(lower, RSTART, RLENGTH)
+        lower = substr(lower, RSTART + RLENGTH)
+        gsub(/^[^[:alnum:]가-힣]+|[^[:alnum:]가-힣]+$/, "", found)
+        if (found ~ /^[a-z0-9]/) {
+            sub(/[^a-z0-9]+$/, "", found)
+        } else if (found ~ /[가-힣]$/) {
+            sub(/^[^가-힣]+/, "", found)
+        }
+        if (!WORDS_SEEN[label, found]++) {
+            report(line, kind, sprintf("%s \"%s\"; %s", label, found, rule))
+        }
+    }
+}
+
+# Names a shell line defines: functions, variables and loop or read
+# targets.
+function shell_names(code,    names, rest, name) {
+    names = ""
+    if (match(code, /^[ \t]*(function[ \t]+)?[A-Za-z_][A-Za-z0-9_:-]*[ \t]*\(\)/)) {
+        name = substr(code, RSTART, RLENGTH)
+        sub(/^[ \t]*(function[ \t]+)?/, "", name)
+        sub(/[ \t]*\(\)$/, "", name)
+        names = names " " name
+    } else if (match(code, /^[ \t]*function[ \t]+[A-Za-z_][A-Za-z0-9_:-]*/)) {
+        name = substr(code, RSTART, RLENGTH)
+        sub(/^[ \t]*function[ \t]+/, "", name)
+        names = names " " name
+    }
+    rest = code
+    while (match(rest, /(^|[ \t;&|({])[A-Za-z_][A-Za-z0-9_]*(\[[^]=]*\])?\+?=([^=]|$)/)) {
+        name = substr(rest, RSTART, RLENGTH)
+        rest = substr(rest, RSTART + RLENGTH)
+        sub(/^[ \t;&|({]/, "", name)
+        sub(/(\[.*)?\+?=.?$/, "", name)
+        names = names " " name
+    }
+    rest = code
+    while (match(rest, /(^|[ \t;&|(])(local|declare|typeset|readonly|export)([ \t]+-[A-Za-z]+)*([ \t]+[A-Za-z_][A-Za-z0-9_]*)+[ \t]*([;&|)]|$)/)) {
+        name = substr(rest, RSTART, RLENGTH)
+        rest = substr(rest, RSTART + RLENGTH)
+        sub(/^[ \t;&|(]*(local|declare|typeset|readonly|export)([ \t]+-[A-Za-z]+)*/, "", name)
+        names = names " " name
+    }
+    rest = code
+    while (match(rest, /(^|[ \t;&|(])(for|select)[ \t]+[A-Za-z_][A-Za-z0-9_]*[ \t]+in([ \t]|$)/)) {
+        name = substr(rest, RSTART, RLENGTH)
+        rest = substr(rest, RSTART + RLENGTH)
+        sub(/^[ \t;&|(]*(for|select)[ \t]+/, "", name)
+        sub(/[ \t]+in[ \t]*$/, "", name)
+        names = names " " name
+    }
+    rest = code
+    while (match(rest, /(^|[ \t;&|(])read([ \t]+-[A-Za-z]+([ \t]+"[^"]*")?)*([ \t]+[A-Za-z_][A-Za-z0-9_]*)+/)) {
+        name = substr(rest, RSTART, RLENGTH)
+        rest = substr(rest, RSTART + RLENGTH)
+        sub(/^[ \t;&|(]*read([ \t]+-[A-Za-z]+([ \t]+"[^"]*")?)*/, "", name)
+        names = names " " name
+    }
+    return names
+}
+
+# Names a Python line defines: functions and their parameters, classes,
+# assignment, loop, `with`, `except` and import alias targets.
+function python_names(code,    names, rest, name, open, head) {
+    names = ""
+    if (params) {
+        rest = code
+        open = gsub(/\(/, "(", rest) - gsub(/\)/, ")", rest)
+        params += open
+        names = names " " python_params(code)
+        if (params <= 0) {
+            params = 0
+        }
+        return names
+    }
+    if (match(code, /^[ \t]*(async[ \t]+)?def[ \t]+[A-Za-z_][A-Za-z0-9_]*/)) {
+        head = substr(code, RSTART, RLENGTH)
+        sub(/.*def[ \t]+/, "", head)
+        names = names " " head
+        rest = substr(code, RSTART + RLENGTH)
+        names = names " " python_params(rest)
+        open = gsub(/\(/, "(", rest) - gsub(/\)/, ")", rest)
+        params = open > 0 ? open : 0
+        return names
+    }
+    if (match(code, /^[ \t]*class[ \t]+[A-Za-z_][A-Za-z0-9_]*/)) {
+        head = substr(code, RSTART, RLENGTH)
+        sub(/.*class[ \t]+/, "", head)
+        return " " head
+    }
+    if (match(code, /^[ \t]*[A-Za-z_][A-Za-z0-9_.,* \t()\[\]]*(:[^=]*)?[ \t]*([-+*\/%&|^@]|\/\/|>>|<<|\*\*)?=([^=]|$)/)) {
+        head = substr(code, RSTART, RLENGTH)
+        sub(/(:[^=]*)?[ \t]*([-+*\/%&|^@]|\/\/|>>|<<|\*\*)?=.?$/, "", head)
+        gsub(/\[[^]]*\]/, "", head)
+        gsub(/[A-Za-z_][A-Za-z0-9_]*\./, "", head)
+        gsub(/[(),*]/, " ", head)
+        names = names " " head
+    }
+    rest = code
+    while (match(rest, /(^|[^A-Za-z0-9_])(for|as|global|nonlocal|lambda)[ \t]+[A-Za-z_][A-Za-z0-9_, \t]*/)) {
+        head = substr(rest, RSTART, RLENGTH)
+        rest = substr(rest, RSTART + RLENGTH)
+        sub(/^[^A-Za-z]*(for|as|global|nonlocal|lambda)[ \t]+/, "", head)
+        sub(/[ \t]+in([ \t].*)?$/, "", head)
+        gsub(/,/, " ", head)
+        names = names " " head
+    }
+    rest = code
+    while (match(rest, /[A-Za-z_][A-Za-z0-9_]*[ \t]*:=/)) {
+        head = substr(rest, RSTART, RLENGTH)
+        rest = substr(rest, RSTART + RLENGTH)
+        sub(/[ \t]*:=$/, "", head)
+        names = names " " head
+    }
+    return names
+}
+
+# Parameter names of a parameter list text.
+function python_params(text,    names, n, k, parts, name) {
+    gsub(/=[^,()]*|:[^,()=]*/, "", text)
+    n = split(text, parts, /[(),*\/ \t]+/)
+    names = ""
+    for (k = 1; k <= n; k++) {
+        name = parts[k]
+        if (name ~ /^[A-Za-z_][A-Za-z0-9_]*$/ && name != "self" && name != "cls") {
+            names = names " " name
+        }
+    }
+    return names
+}
+
+# Variable references inside a shell string name a variable defined
+# elsewhere, where it reports.
+function shell_text(text) {
+    gsub(/\$\{[#!]?[A-Za-z_][A-Za-z0-9_]*|\$[A-Za-z_][A-Za-z0-9_]*/, " ", text)
+    return text
+}
+
+# External command words keep their spelling: the `t[e]st` builtin of a shell
+# command line, and the `d[i]gest` of an algorithm on its line.
+function external_text(text, code) {
+    gsub(/(^|[;&|(!{`]|(^|[ \t])(then|do|if|elif|while|until|-))[ \t]*t[e]st[ \t]+([-!"'$]|$)/, " ", text)
+    if (code ~ /s[h]a-?(1|2|224|256|384|512)|blake[23]|md5/) {
+        gsub(/(hex)?d[i]gest/, " ", text)
+    }
+    return text
+}
+AWK
+
+# Configuration, scripts, manifests and hooks (`text-word`).
+read -r -d '' awk_text_word <<'AWK'
+# The AGENTS.md word list in the comments, strings and defined names of
+# scripts, manifests and configuration. Names other tools define keep their
+# spelling: cargo's manifest keys, external packages and their features,
+# Ansible module parameters and external commands.
+BEGIN {
+    # Packages of the root `[workspace.dependencies]`: a `path` entry is a
+    # crate of this repository, every other entry an external package.
+    manifest = root "/Cargo.toml"
+    section = ""
+    while ((getline text < manifest) > 0) {
+        if (text ~ /^[ \t]*\[/) {
+            section = text
+            continue
+        }
+        if (section ~ /^\[workspace\.dependencies\]/ && match(text, /^[ \t]*[A-Za-z0-9_-]+[ \t]*=/)) {
+            name = substr(text, RSTART, RLENGTH)
+            gsub(/[ \t=]/, "", name)
+            if (text !~ /(^|[{,][ \t]*)path[ \t]*=/) {
+                EXTERNAL[name] = 1
+            }
+        }
+    }
+    close(manifest)
+}
+
+FNR == 1 {
+    rel = relpath(FILENAME)
+    lex_reset(lex_language(rel))
+    file_lang = lang
+    cargo = (rel ~ /(^|\/)Cargo(\.[^\/]*)?\.toml$/)
+    ansible = (rel ~ /^(inventory|playbook)\.ya?ml$|^roles\//)
+    table = ""
+    params = 0
+    cases = 0
+    yaml_depth = 0
+    editor = (rel ~ /^\.(vscode|claude)\//)
+}
+
+function word_report(text, what) {
+    words_scan(text, FNR, "text-word", "banned word in a " what, "AGENTS.md bans it at the source; a bracket class spells a functional pattern")
+}
+
+# A dependency table of a Cargo manifest, and its package.
+function dependency_table(name) {
+    return name ~ /(^|\.)(dev-|build-)?dependencies$/ || name ~ /(^|\.)workspace\.dependencies$/
+}
+
+# Strings of a TOML line: values of an external package and the external
+# entries of a feature list keep their spelling.
+function toml_strings(code, strings,    key, n, k, parts, entry, kept) {
+    key = code
+    sub(/[ \t]*=.*/, "", key)
+    gsub(/[ \t"']/, "", key)
+    if (cargo && dependency_table(table) && key in EXTERNAL) {
+        return ""
+    }
+    if (cargo && table ~ /^(.*\.)?dependencies\.[^.]+$/) {
+        key = table
+        sub(/.*\./, "", key)
+        if (key in EXTERNAL) {
+            return ""
+        }
+    }
+    n = split(strings, parts, /[ \t]+/)
+    kept = ""
+    for (k = 1; k <= n; k++) {
+        entry = parts[k]
+        if (cargo && entry ~ /^(dep:)?[A-Za-z0-9_-]+\??\//) {
+            sub(/^dep:/, "", entry)
+            sub(/\??\/.*/, "", entry)
+            if (entry in EXTERNAL) {
+                continue
+            }
+        } else if (cargo && entry ~ /^dep:/ && substr(entry, 5) in EXTERNAL) {
+            continue
+        }
+        kept = kept " " parts[k]
+    }
+    return kept
+}
+
+# Keys of a TOML line; cargo's own keys and external packages keep their
+# spelling.
+function toml_keys(code,    header, keys, name, n, k, parts) {
+    if (match(code, /^[ \t]*\[\[?[^]]*\]/)) {
+        header = substr(code, RSTART, RLENGTH)
+        gsub(/[][ \t]/, "", header)
+        table = header
+        if (cargo && header ~ /^profile\.(t[e]st|bench)$/) {
+            return ""
+        }
+        if (cargo && header ~ /dependencies\.[^.]+$/) {
+            name = header
+            sub(/.*\./, "", name)
+            if (name in EXTERNAL) {
+                return ""
+            }
+        }
+        return header
+    }
+    keys = ""
+    n = split(code, parts, /[{,]/)
+    for (k = 1; k <= n; k++) {
+        if (parts[k] !~ /=/) {
+            continue
+        }
+        name = parts[k]
+        sub(/=.*/, "", name)
+        gsub(/[ \t"']/, "", name)
+        if (cargo && k == 1 && name ~ /^(autot[e]sts|autobenches|t[e]st|harness|bench)$/ && table ~ /^(lib|bin|t[e]st|bench|example|package)$/) {
+            continue
+        }
+        if (cargo && k == 1 && dependency_table(table) && name in EXTERNAL) {
+            continue
+        }
+        keys = keys " " name
+    }
+    return keys
+}
+
+# Recipes, parameters and variables of a Justfile line outside a recipe
+# body.
+function just_names(code,    head) {
+    if (match(code, /^(export[ \t]+)?[A-Za-z_][A-Za-z0-9_-]*[ \t]*:=/)) {
+        head = substr(code, RSTART, RLENGTH)
+        sub(/^export[ \t]+/, "", head)
+        sub(/[ \t]*:=$/, "", head)
+        return " " head
+    }
+    if (match(code, /^@?[A-Za-z_][A-Za-z0-9_-]*([ \t]+[*+$]?[A-Za-z_][A-Za-z0-9_-]*(=("[^"]*"|'[^']*'|[^ \t:]+))?)*[ \t]*:([^=]|$)/)) {
+        head = substr(code, RSTART, RLENGTH)
+        gsub(/=("[^"]*"|'[^']*'|[^ \t:]+)/, "", head)
+        gsub(/[@*+$:]/, " ", head)
+        return " " head
+    }
+    return ""
+}
+
+# Variables a Containerfile line declares.
+function container_names(code,    head) {
+    if (match(code, /^[ \t]*(ARG|ENV)[ \t]+[A-Za-z_][A-Za-z0-9_]*/)) {
+        head = substr(code, RSTART, RLENGTH)
+        sub(/^[ \t]*(ARG|ENV)[ \t]+/, "", head)
+        return " " head
+    }
+    return ""
+}
+
+# The keys of a YAML mapping above the current line, by indent.
+function yaml_parent(code,    indent, key) {
+    match(code, /^[ \t]*(-[ \t]+)*/)
+    indent = RLENGTH
+    key = code
+    sub(/^[ \t]*(-[ \t]+)*/, "", key)
+    sub(/[ \t]*:[ \t]*$/, "", key)
+    gsub(/^["']|["']$/, "", key)
+    while (yaml_depth > 0 && yaml_indent[yaml_depth] >= indent) {
+        yaml_depth--
+    }
+    YAML_PARENT = yaml_depth ? yaml_key[yaml_depth] : ""
+    yaml_indent[++yaml_depth] = indent
+    yaml_key[yaml_depth] = key
+    return key
+}
+
+{
+    line = $0
+    if (file_lang == "just" || file_lang == "container") {
+        if (file_lang == "just" && lex_quote == "" && lex_heredoc == "") {
+            lang = (line ~ /^[ \t]+[^ \t]/) ? "shell" : "just"
+        }
+        if (file_lang == "container" && lex_quote == "" && lex_heredoc == "" && line !~ /^[ \t]/) {
+            container_run = (line ~ /^[ \t]*RUN[ \t]/)
+        }
+    }
+    lex(line)
+    names = ""
+    strings = LEX_STRINGS
+    comment = LEX_COMMENT
+    if (lang == "shell" || file_lang == "container" && container_run) {
+        names = shell_names(LEX_CODE)
+        strings = shell_text(strings)
+
+        # Patterns of a `case` item are the script's own globs.
+        if (LEX_CODE ~ /(^|[ \t;])case[ \t].*[ \t]in([ \t]|$)/) {
+            cases++
+        } else if (cases && LEX_CODE ~ /(^|[ \t;])esac([ \t;)]|$)/) {
+            cases--
+        } else if (cases && match(LEX_CODE, /^[ \t]*\(?[^ \t()|;]+([ \t]*\|[ \t]*[^ \t()|;]+)*\)/)) {
+            names = names " " substr(LEX_CODE, RSTART, RLENGTH)
+        }
+    } else if (lang == "python") {
+        names = python_names(LEX_CODE)
+    } else if (lang == "toml") {
+        names = toml_keys(LEX_CODE)
+        strings = toml_strings(LEX_CODE, strings)
+    } else if (lang == "yaml") {
+        if (LEX_CODE != "") {
+            names = yaml_parent(LEX_CODE)
+
+            # The `v[a]lidate` parameter of an Ansible file module.
+            if (ansible && names ~ /^v[a]lidate$/ && YAML_PARENT ~ /^((ansible\.builtin|community\.general)\.)?(copy|template|lineinfile|blockinfile|replace|assemble|ini_file)$/) {
+                names = ""
+            }
+        }
+    } else if (lang == "json") {
+        names = ""
+        if (editor) {
+            # Editor and agent settings name their keys and extensions.
+            strings = line
+            gsub(/"([^"\\]|\\.)*"[ \t]*:/, " ", strings)
+            if (rel ~ /(^|\/)extensions\.json$/) {
+                strings = ""
+            }
+        }
+    } else if (lang == "just") {
+        names = just_names(LEX_CODE)
+    } else if (file_lang == "container") {
+        names = container_names(LEX_CODE)
+        if (LEX_CODE !~ /^[ \t]*(ARG|ENV|FROM)[ \t]/) {
+            strings = strings " " LEX_CODE
+        }
+    }
+    if (cargo && names ~ /^[ \t]*(t[e]st|bench)[ \t]*$/ && line ~ /^[ \t]*\[\[/) {
+        names = ""
+    }
+    strings = external_text(strings, LEX_CODE " " strings)
+    names = external_text(names, LEX_CODE " " strings)
+    if (comment != "") {
+        word_report(comment, "comment")
+    }
+    if (strings ~ /[A-Za-z가-힣]/) {
+        word_report(strings, "string")
+    }
+    if (names ~ /[A-Za-z]/) {
+        word_report(names, "name")
+    }
+}
+AWK
+
+# The line rules (`python-env`, `gpu-node`, `cluster-name`, `npu-cards`,
+# `toolchain-pin`, `build-disk`, `diary-file`, `open-list`,
+# `node-measurement`, `hardware-control`, `sanctuary-text`).
+read -r -d '' awk_text_rules <<'AWK'
+# The line rules of the standing orders, each file read by the kinds its
+# path and language name.
+BEGIN {
+    control_files = "bind|unbind|driver_override|remove|rescan|reset|new_id|remove_id|sriov_numvfs"
+    module_tools = "insmod|rmmod|modprobe|setpci|ipmitool"
+}
+
+FNR == 1 {
+    rel = relpath(FILENAME)
+    base = rel
+    sub(/.*\//, "", base)
+    lex_reset(lex_language(rel))
+    file_lang = lang
+    user = (rel ~ /^(AGENTS|CLAUDE|PROMPT|_PROMPT|_USER_FEEDBACK)\.md$/)
+    markdown = (lang == "markdown")
+    code_file = (lang ~ /^(shell|python|rust|toml|yaml|just|container|c)$/)
+    script = (lang ~ /^(shell|python|just)$/)
+    bench = (rel ~ /^benchmarks\//)
+    bench_script = (rel ~ /^benchmarks\/[^\/]+\/r[e]produce\.[^\/]+$/)
+
+    # Kinds by path.
+    python_env = (lang == "python" && rel ~ /^(examples\/python-[^\/]+\/guest|contrib\/wasm-direct-python\/lib)\//)
+    openai_lib = (rel ~ /^contrib\/wasm-direct-python\/lib\/openai\//)
+    cluster = (lang ~ /^(shell|python|rust)$/ && !bench)
+    cards = (lang ~ /^(shell|python|rust|just)$/)
+    hardware = (lang ~ /^(shell|python|rust|just)$/ && !bench && rel !~ /^(contrib\/polylogy-[^\/]+|crates\/wasm-direct-core|examples\/furiosa-npu-driver-rngd\/guest)\//)
+    node = (script && !bench && rel !~ /^examples\/furiosa-npu-driver-rngd\/runner\//)
+    pin = (lang ~ /^(shell|python|just|container|toml|yaml)$/ && !bench)
+    xpy = (lang ~ /^(shell|just)$/ && !bench)
+    delete CD_DIRS
+    toolchain = (base ~ /^rust-toolchain(\.toml)?$/)
+    diary = (rel ~ /\.(txt|rst|adoc)$/ && !bench)
+    open_list = (rel ~ /^\.claude\/(sanctuary|keep-tree)-open\.txt$/)
+    sanctuary = ((code_file || markdown) && !user && !bench)
+    gpu = ((code_file || markdown) && !user && !bench)
+
+    # Per-file state.
+    delete VARS
+    block_start = 0
+    block_text = ""
+    block_lines = 0
+    fence = 0
+    node_vfio = ""
+    node_npu = 0
+    bench_line = 0
+    bench_runner = 0
+    statement = ""
+    statement_line = 0
+    power_lines = ""
+    power_lock = 0
+}
+
+# Sanctuary text: a comment block or a Markdown paragraph that names the
+# sanctuary keeps clear of permission phrasing.
+function sanctuary_block(    text, lower, n, k, lines) {
+    if (block_lines == 0) {
+        return
+    }
+    text = block_text
+    lower = tolower(text)
+    block_lines = 0
+    block_text = ""
+    if (lower !~ /sanctuary|성역|crates\/wasm-direct-(core|http|bindgen|http-bindgen|kernel|utils)/) {
+        return
+    }
+    n = split(text, lines, "\n")
+    for (k = 1; k <= n; k++) {
+        if (tolower(lines[k]) ~ /(^|[^a-z])(permission|permit(s|ted)?|approv(al|e|es|ed)|consent|authori[sz](e|es|ed|ation))([^a-z]|$)|허가|허락|승인/) {
+            report(block_start + k - 1, "sanctuary-text", "the sanctuary takes the permanent self-fix rule (nine conditions, zero permission requests); this text ties it to permission")
+        }
+    }
+}
+
+function sanctuary_line(text) {
+    if (block_lines == 0) {
+        block_start = FNR
+    }
+    block_text = block_text (block_lines ? "\n" : "") text
+    block_lines++
+}
+
+# The first string literal of `text` after column `at`.
+function literal_after(text, at) {
+    text = substr(text, at)
+    if (match(text, /"[^"]*"|'[^']*'/)) {
+        return substr(text, RSTART + 1, RLENGTH - 2)
+    }
+    return ""
+}
+
+# A shell word with the variables this file assigned expanded.
+function expand(word,    k, name, rest, out) {
+    for (k = 0; k < 4 && word ~ /\$/; k++) {
+        out = ""
+        rest = word
+        while (match(rest, /\$\{[A-Za-z_][A-Za-z0-9_]*\}|\$[A-Za-z_][A-Za-z0-9_]*/)) {
+            name = substr(rest, RSTART, RLENGTH)
+            gsub(/[${}]/, "", name)
+            out = out substr(rest, 1, RSTART - 1) (name in VARS ? VARS[name] : "${" name "}")
+            rest = substr(rest, RSTART + RLENGTH)
+        }
+        word = out rest
+    }
+    return word
+}
+
+# Whether a write target is a PCI control file of sysfs.
+function control_target(target,    last) {
+    target = expand(target)
+    gsub(/["']/, "", target)
+    last = target
+    sub(/.*\//, "", last)
+    if (last !~ "^(" control_files ")$") {
+        return 0
+    }
+    return target ~ /^\/sys\/bus\/pci\// || last ~ /^(bind|unbind|driver_override|new_id|remove_id|sriov_numvfs|rescan)$/
+}
+
+function hardware_report(line, what) {
+    report(line, "hardware-control", sprintf("%s; every hardware control goes through contrib/polylogy-*", what))
+}
+
+{
+    line = $0
+    if (file_lang == "just" && lex_quote == "" && lex_heredoc == "") {
+        lang = (line ~ /^[ \t]+[^ \t]/) ? "shell" : "just"
+    }
+    lex(line)
+    code = LEX_CODE
+    lower = tolower(line)
+
+    # Comment blocks and Markdown paragraphs about the sanctuary.
+    if (sanctuary) {
+        if (markdown) {
+            if (line ~ /^[ \t]*(```|~~~)/) {
+                fence = !fence
+                sanctuary_block()
+            } else if (fence || line ~ /^[ \t]*$/) {
+                sanctuary_block()
+            } else {
+                sanctuary_line(line)
+            }
+        } else if (LEX_COMMENT != "" && code ~ /^[ \t]*$/) {
+            sanctuary_line(LEX_COMMENT)
+        } else {
+            sanctuary_block()
+            if (LEX_COMMENT != "") {
+                sanctuary_line(LEX_COMMENT)
+                sanctuary_block()
+            }
+            if (LEX_STRINGS ~ /[A-Za-z]/) {
+                sanctuary_line(LEX_STRINGS)
+                sanctuary_block()
+            }
+        }
+    }
+
+    # GPUs live on the NPU node.
+    if (gpu && (markdown && !fence || LEX_COMMENT != "")) {
+        text = tolower(markdown ? prose(line) : LEX_COMMENT)
+        if (text ~ /gpu/ && match(text, /(^|[^a-z])no (nvidia |cuda )?gpus?([^a-z]|$)|(^|[^a-z])gpus? (is |are )?(absent|missing|unavailable)|gpu(가|는|이)? ?없/)) {
+            report(FNR, "gpu-node", "GPUs live on the NPU node; the text names the GPU path there")
+        }
+    }
+
+    # Python guests take their settings as arguments.
+    if (python_env && code ~ /environ|getenv/ && match(code, /(^|[^A-Za-z0-9_.])(os\.)?(environb?|getenvb?)([^A-Za-z0-9_]|$)/)) {
+        name = literal_after(line, RSTART)
+        if (code ~ /^[ \t]*(from|import)[ \t]/) {
+            # An import names the reader, which reports where it reads.
+        } else if (!(openai_lib && name ~ /^OPENAI_(API_KEY|BASE_URL)$/)) {
+            report(FNR, "python-env", sprintf("environment read \"%s\"; a Python guest takes its settings as arguments", name))
+        }
+    }
+
+    # Cluster names live in configuration.
+    if (cluster && lower ~ /mobilex/) {
+        text = lower
+        while (match(text, /(^|[^a-z0-9_.-])mobilex([^a-z0-9_.-]|$)/)) {
+            report(FNR, "cluster-name", "cluster names live in configuration; code names zero clusters")
+            break
+        }
+    }
+
+    # Every NPU card serves runs, chosen by polylogy availability; a chassis
+    # power cycle of a script runs under the hardware lock once the card's
+    # polylogy lease leaves it vanished.
+    if (cards && !bench && lang != "rust") {
+        text = code " " LEX_STRINGS
+        if (tolower(text) ~ /npu-hw\.lock/) {
+            power_lock = 1
+        }
+        if (tolower(text) ~ /chassis[ \t"',]+power[ \t"',]+(cycle|reset)|ipm[i]tool.*power[ \t"',]+(cycle|reset)/) {
+            power_lines = power_lines " " FNR
+        }
+    }
+
+    # The toolchain follows the nightly channel.
+    if (toolchain && match(line, /^[ \t]*channel[ \t]*=[ \t]*"[^"]*"/)) {
+        value = substr(line, RSTART, RLENGTH)
+        sub(/^[^"]*"/, "", value)
+        sub(/"$/, "", value)
+        if (value != "nightly") {
+            report(FNR, "toolchain-pin", sprintf("channel \"%s\"; the toolchain follows channel = \"nightly\"", value))
+        }
+    }
+    if (pin && line ~ /nightly-(19|20)[0-9][0-9]-[01][0-9]-[0-3][0-9]/) {
+        report(FNR, "toolchain-pin", "a dated nightly; the toolchain follows the upgraded nightly with zero date pins")
+    }
+
+    # x.py runs from its rust source root, so its build tree lands in
+    # `<root>/build` on the build disk: the script changes into the
+    # directory of the x.py it runs.
+    if (xpy && (code ~ /[^ \t]/ || LEX_STRINGS ~ /[^ \t]/)) {
+        rest = line
+        while (match(rest, /(^|[;&|(][ \t]*|[ \t])(cd|pushd)[ \t]+["']?[^ \t;&|)"']+/)) {
+            target = substr(rest, RSTART, RLENGTH)
+            rest = substr(rest, RSTART + RLENGTH)
+            sub(/^.*(cd|pushd)[ \t]+["']?/, "", target)
+            sub(/\/+$/, "", target)
+            CD_DIRS[target] = 1
+        }
+        if (match(line, /(^|[;&|(][ \t]*|(python[0-9.]*|exec|timeout[ \t]+[0-9]+[a-z]*)[ \t]+)["']?[A-Za-z0-9_${}.\/-]*\/x\.py["']?([ \t;&|)]|$)/)) {
+            target = substr(line, RSTART, RLENGTH)
+            sub(/\/x\.py.*$/, "", target)
+            sub(/^.*[ \t;&|("']/, "", target)
+            if (target != "." && target != "" && !(target in CD_DIRS)) {
+                report(FNR, "build-disk", sprintf("x.py runs from its rust source root: the script changes into %s first, so the build lands in %s/build", target, target))
+            }
+        }
+    }
+
+    # Documents of other formats hold present-tense knowledge as well.
+    if (diary) {
+        scan(line, FNR, "diary-file", "date", "date", "documents hold present-tense knowledge")
+        scan(line, FNR, "diary-file", "stamp", "timestamp", "documents name a run by its kind, `<kind>-*`")
+        text = tolower(prose(line))
+        gsub(/as (it|they) (was|were)|round[ -](trip|robin)/, " ", text)
+
+        # Names joined by `-` or `_` stay outside the prose.
+        gsub(/[a-z0-9]+([-_][a-z0-9]+)+/, " ", text)
+        scan(text, FNR, "diary-file", "time", "time word", "documents hold present-tense knowledge")
+        scan(text, FNR, "diary-file", "diary", "diary form", "documents state what holds in the present tense")
+        scan(text, FNR, "diary-file", "section", "change section", "documents hold present-tense knowledge")
+    }
+
+    # The hook open lists hold entries during their one edit or removal.
+    if (open_list && line ~ /[^ \t]/) {
+        report(FNR, "open-list", sprintf("\"%s\" stays listed only during its one edit or removal", line))
+    }
+
+    # Node work goes through the NPU runner's experiment command.
+    if (node) {
+        text = code " " LEX_STRINGS
+        if (text ~ /furiosa-npu-sandbox/) {
+            report(FNR, "node-measurement", "node measurements run through the NPU runner's experiment command; this script reaches the node")
+        }
+        if (code ~ /(^|[ \t;&|(]|sudo[ \t]+)ipmitool([ \t]|$)/ || LEX_STRINGS ~ /(^|[ \t])ipmitool([ \t]|$)/) {
+            report(FNR, "node-measurement", "node measurements run through the NPU runner's experiment command; this script drives the node's IPMI")
+        }
+        if (text ~ /furiosa-llm[ \t"',]+serve/) {
+            report(FNR, "node-measurement", "node measurements run through the NPU runner's experiment command; this script serves furiosa-llm")
+        }
+        if (text ~ /vfio/) {
+            node_vfio = node_vfio " " FNR
+        }
+        if (lower ~ /furiosa|rngd|npu/) {
+            node_npu = 1
+        }
+    }
+    if (bench_script) {
+        text = code " " LEX_STRINGS
+        if (!bench_line && text ~ /furiosa-npu-sandbox/) {
+            bench_line = FNR
+        }
+        if (text ~ /wasm-direct-example-furiosa-npu-driver-rngd/ && text ~ /(^|[^A-Za-z0-9_-])experiment([^A-Za-z0-9_-]|$)/) {
+            bench_runner = 1
+        }
+    }
+
+    # Hardware control goes through contrib/polylogy-*.
+    if (hardware) {
+        if (lang == "rust") {
+            if (statement_line || code ~ /fs::write|File::create|\.open[ \t]*\(|read_dir[ \t]*\(|Command::new|Path::new|PathBuf::from/) {
+                if (!statement_line) {
+                    statement_line = FNR
+                    statement = ""
+                }
+                statement = statement " " line
+                depth_copy = statement
+                open = gsub(/\(/, "", depth_copy)
+                depth_copy = statement
+                open -= gsub(/\)/, "", depth_copy)
+                if (open <= 0 || index(code, ";")) {
+                    if (statement ~ /read_dir[ \t]*\([ \t]*"\/sys\/bus\/pci\/devices\/?"/) {
+                        hardware_report(statement_line, "host card enumeration through /sys/bus/pci/devices")
+                    }
+                    if (statement ~ /(fs::write|File::create)[ \t]*\(/ && (statement ~ /(fs::write|File::create)[ \t]*\([^;]*"\/sys\/bus\/pci\// || statement ~ "(fs::write|File::create)[ \t]*\\([^;]*[\"/](" control_files ")\"")) {
+                        hardware_report(statement_line, "a write to a PCI control file of sysfs")
+                    }
+                    if (statement ~ "Command::new[ \t]*\\([ \t]*\"((/usr)?/s?bin/)?(" module_tools ")\"" || statement ~ "\"(/usr)?/s?bin/(" module_tools ")\"") {
+                        hardware_report(statement_line, "a module, PCI or IPMI tool run")
+                    }
+                    statement_line = 0
+                    statement = ""
+                }
+            }
+        } else if (lang == "shell" || lang == "just") {
+            # Variables this file assigns, for the write targets below.
+            if (match(code, /^[ \t]*(local[ \t]+|export[ \t]+|readonly[ \t]+)?[A-Za-z_][A-Za-z0-9_]*=/)) {
+                name = substr(line, RSTART, RLENGTH)
+                value = substr(line, RSTART + RLENGTH)
+                sub(/^[ \t]*(local[ \t]+|export[ \t]+|readonly[ \t]+)?/, "", name)
+                sub(/=$/, "", name)
+                if (value ~ /^"\$\((realpath|readlink)[ \t]/ && match(value, /"\$\{?[A-Za-z_][A-Za-z0-9_]*\}?\/[^"]*\/driver/)) {
+                    value = "/sys/bus/pci/drivers/${" name "}"
+                }
+                sub(/[ \t]+#.*$/, "", value)
+                gsub(/^["']|["']$/, "", value)
+                VARS[name] = value
+            }
+            if (code ~ "(^|[;&|(]|sudo|then|do|else)[ \t]*(sudo[ \t]+(-[A-Za-z]+[ \t]+)*)?(" module_tools ")([ \t]|$)") {
+                hardware_report(FNR, "a module, PCI or IPMI tool run")
+            }
+            rest = line
+            while (match(rest, /(>>?|(^|[ \t|])tee([ \t]+-[A-Za-z]+)*)[ \t]*("[^"]*"|'[^']*'|[^ \t;&|)]+)/)) {
+                target = substr(rest, RSTART, RLENGTH)
+                rest = substr(rest, RSTART + RLENGTH)
+                sub(/^(>>?|[ \t|]*tee([ \t]+-[A-Za-z]+)*)[ \t]*/, "", target)
+                if (control_target(target)) {
+                    hardware_report(FNR, "a write to a PCI control file of sysfs")
+                    break
+                }
+            }
+        } else if (lang == "python") {
+            if (LEX_STRINGS ~ /\/sys\/bus\/pci\// && code ~ /open[ \t]*\(|write_(text|bytes)|\.write[ \t]*\(/ && line ~ "[\"']/sys/bus/pci/[^\"']*/(" control_files ")[\"']") {
+                hardware_report(FNR, "a write to a PCI control file of sysfs")
+            }
+            if (line ~ "[\\[(,][ \t]*[\"']((/usr)?/s?bin/)?(" module_tools ")[\"' ]" || line ~ "[\"']sudo[\"'],[ \t]*[\"']((/usr)?/s?bin/)?(" module_tools ")[\"']") {
+                hardware_report(FNR, "a module, PCI or IPMI tool run")
+            }
+        }
+    }
+}
+
+ENDFILE {
+    sanctuary_block()
+    if (power_lines != "" && !power_lock) {
+        n = split(power_lines, parts, " ")
+        for (k = 1; k <= n; k++) {
+            if (parts[k] != "") {
+                report(parts[k], "npu-cards", "a chassis power cycle runs under /mnt/build/npu-hw.lock, after the card's polylogy lease")
+            }
+        }
+    }
+    if (node && node_npu && node_vfio != "") {
+        n = split(node_vfio, parts, " ")
+        for (k = 1; k <= n; k++) {
+            if (parts[k] != "") {
+                report(parts[k], "node-measurement", "node measurements run through the NPU runner's experiment command; this script hands NPU functions to VFIO")
+            }
+        }
+    }
+    if (bench_script && bench_line && !bench_runner) {
+        report(bench_line, "node-measurement", "node measurements run through the NPU runner's experiment command with arguments alone; this script drives the node itself")
+    }
+}
+AWK
+
+# NPU document sizes from `wc -l -c` (`doc-size`).
+read -r -d '' awk_text_size <<'AWK'
+# `wc -l -c` records of the NPU documents: knowledge files within 200 lines
+# and 16384 bytes, index and README files within 40 lines and 3200 bytes,
+# and the Markdown of the NPU crates inside the documents directory.
+match($0, /^[ \t]*[0-9]+[ \t]+[0-9]+[ \t]+\//) {
+    lines = $1
+    size = $2
+    rel = relpath(substr($0, RLENGTH))
+    base = rel
+    sub(/.*\//, "", base)
+    if (rel !~ /^contrib\/polytime-machine-npu\/docs\/furiosa\/rngd\//) {
+        report(0, "doc-size", "NPU documents live in contrib/polytime-machine-npu/docs/furiosa/rngd")
+    } else if (base ~ /_INDEX\.md$|^README\.md$/) {
+        if (lines > 40 || size > 3200) {
+            report(0, "doc-size", sprintf("%d lines and %d bytes; an index or README file stays within 40 lines and 3200 bytes", lines, size))
+        }
+    } else if (lines > 200 || size > 16384) {
+        report(0, "doc-size", sprintf("%d lines and %d bytes; a knowledge file stays within 200 lines and 16384 bytes", lines, size))
+    }
+}
+AWK
+
+# Git storage of the root repository and the 3rd forks (`agents-file`, and
+# the file lists and added lines of `third-secret` and `third-word`).
+read -r -d '' awk_text_git <<'AWK'
+# Git storage read directly, byte-wise under the C locale: the index, loose
+# objects and pack files, each object inflated through zlib (`gzip` reads
+# the deflate stream behind a gzip header and stops at its end). `mode`
+# picks the task:
+#
+# - `files`: the regular files of the index `index_file`, one per line.
+# - `agents`: the root `AGENTS.md` against the blob of its index entry.
+# - `walk`: every file the commit at `HEAD` changes against its first
+#   parent, as `<path>\t<blob>\t<parent blob>` records; vendored packages
+#   keep their upstream text.
+# - `blobs`: the text files of the walk records in file `list`, as
+#   `<path>\t<copy>\t<added line numbers>` records; the copy of each blob
+#   lands in `out`.
+BEGIN {
+    RS = "^$"
+    NUL = sprintf("%c", 0)
+    for (byte = 0; byte < 256; byte++) {
+        ORD[sprintf("%c", byte)] = byte
+        HEX[sprintf("%c", byte)] = sprintf("%02x", byte)
+    }
+    TYPES[1] = "commit"
+    TYPES[2] = "tree"
+    TYPES[3] = "blob"
+    TYPES[4] = "tag"
+    npacks = split(packs, PACK_INDEX, "\n")
+    for (k = 1; k <= npacks; k++) {
+        PACK_DATA[k] = PACK_INDEX[k]
+        sub(/\.idx$/, ".pack", PACK_DATA[k])
+    }
+}
+
+function quote(text) {
+    gsub(/'/, "'\\''", text)
+    return "'" text "'"
+}
+
+function be32(data, at) {
+    return ORD[substr(data, at, 1)] * 16777216 + ORD[substr(data, at + 1, 1)] * 65536 + ORD[substr(data, at + 2, 1)] * 256 + ORD[substr(data, at + 3, 1)]
+}
+
+function hexof(data, at, count,    k, out) {
+    out = ""
+    for (k = 0; k < count; k++) {
+        out = out HEX[substr(data, at + k, 1)]
+    }
+    return out
+}
+
+# Output of shell command `cmd`, read whole.
+function run(cmd,    data) {
+    data = ""
+    cmd | getline data
+    close(cmd)
+    return data
+}
+
+# `count` bytes of `path` from byte `offset` on.
+function bytes(path, offset, count) {
+    return run(sprintf("dd if=%s bs=65536 iflag=skip_bytes,count_bytes skip=%d count=%d status=none", quote(path), offset, count))
+}
+
+# The zlib stream at byte `offset` of `path`, inflated; `limit` bounds the
+# compressed bytes it spans, and a negative `limit` reads to the end.
+function inflate(path, offset, limit) {
+    return run(sprintf("{ printf '\\037\\213\\010\\000\\000\\000\\000\\000\\000\\003'; dd if=%s bs=65536 iflag=skip_bytes%s skip=%d%s status=none; } | gzip -dc 2>/dev/null", quote(path), limit < 0 ? "" : ",count_bytes", offset + 2, limit < 0 ? "" : " count=" limit))
+}
+
+# Object `id`: its content, with its type in OTYPE.
+function object(id,    path, data, cut, k, at) {
+    if (id in CACHE) {
+        OTYPE = CACHE_TYPE[id]
+        return CACHE[id]
+    }
+    OTYPE = ""
+    path = gitdir "/objects/" substr(id, 1, 2) "/" substr(id, 3)
+    if ((getline data < path) >= 0) {
+        close(path)
+        data = inflate(path, 0, -1)
+        cut = index(data, NUL)
+        OTYPE = substr(data, 1, index(data, " ") - 1)
+        data = substr(data, cut + 1)
+    } else {
+        for (k = 1; k <= npacks; k++) {
+            at = pack_find(k, id)
+            if (at >= 0) {
+                data = pack_object(k, at)
+                break
+            }
+        }
+    }
+    if (OTYPE == "commit" || OTYPE == "tree") {
+        CACHE[id] = data
+        CACHE_TYPE[id] = OTYPE
+    }
+    return data
+}
+
+# Fan-out table of pack index `k`.
+function pack_open(k,    fan, b) {
+    if (k in PACK_COUNT) {
+        return
+    }
+    fan = bytes(PACK_INDEX[k], 8, 1024)
+    for (b = 0; b < 256; b++) {
+        PACK_FAN[k, b] = be32(fan, b * 4 + 1)
+    }
+    PACK_COUNT[k] = PACK_FAN[k, 255]
+}
+
+# Pack offset of object `id` in pack `k`, or -1; the names and offsets of
+# one fan-out bucket are read once.
+function pack_find(k, id,    b, lo, hi, key, l, h, m, name, off, big) {
+    pack_open(k)
+    b = strtonum("0x" substr(id, 1, 2))
+    lo = b ? PACK_FAN[k, b - 1] : 0
+    hi = PACK_FAN[k, b]
+    if (hi <= lo) {
+        return -1
+    }
+    key = k SUBSEP b
+    if (!(key in BUCKET_NAMES)) {
+        BUCKET_NAMES[key] = bytes(PACK_INDEX[k], 1032 + lo * 20, (hi - lo) * 20)
+        BUCKET_OFFSETS[key] = bytes(PACK_INDEX[k], 1032 + PACK_COUNT[k] * 24 + lo * 4, (hi - lo) * 4)
+    }
+    l = 0
+    h = hi - lo - 1
+    while (l <= h) {
+        m = int((l + h) / 2)
+        name = hexof(BUCKET_NAMES[key], m * 20 + 1, 20)
+        if (name == id) {
+            off = be32(BUCKET_OFFSETS[key], m * 4 + 1)
+            if (off >= 2147483648) {
+                big = bytes(PACK_INDEX[k], 1032 + PACK_COUNT[k] * 28 + (off - 2147483648) * 8, 8)
+                off = be32(big, 1) * 4294967296 + be32(big, 5)
+            }
+            return off
+        }
+        if (name < id) {
+            l = m + 1
+        } else {
+            h = m - 1
+        }
+    }
+    return -1
+}
+
+# The object at offset `at` of pack `k`, its deltas applied, with its type
+# in OTYPE; delta bases stay cached by offset.
+function pack_object(k, at,    key, head, n, c, type, size, shift, ofs, base, base_type, data) {
+    key = k SUBSEP at
+    if (key in BASE) {
+        OTYPE = BASE_TYPE[key]
+        return BASE[key]
+    }
+    head = bytes(PACK_DATA[k], at, 32)
+    n = 1
+    c = ORD[substr(head, n++, 1)]
+    type = and(rshift(c, 4), 7)
+    size = and(c, 15)
+    shift = 4
+    while (c >= 128) {
+        c = ORD[substr(head, n++, 1)]
+        size += and(c, 127) * 2 ^ shift
+        shift += 7
+    }
+    base_type = ""
+    if (type == 6) {
+        c = ORD[substr(head, n++, 1)]
+        ofs = and(c, 127)
+        while (c >= 128) {
+            c = ORD[substr(head, n++, 1)]
+            ofs = (ofs + 1) * 128 + and(c, 127)
+        }
+        base = pack_object(k, at - ofs)
+        base_type = OTYPE
+    } else if (type == 7) {
+        base = object(hexof(head, n, 20))
+        base_type = OTYPE
+        n += 20
+    }
+    data = inflate(PACK_DATA[k], at + n - 1, size + int(size / 1024) + 64)
+    if (base_type != "") {
+        data = patch(base, data)
+        OTYPE = base_type
+    } else {
+        OTYPE = TYPES[type]
+    }
+    BASE[key] = data
+    BASE_TYPE[key] = OTYPE
+    return data
+}
+
+# Applies delta `delta` to `base`.
+function patch(base, delta,    pos, len, c, off, size, out) {
+    pos = 1
+    len = length(delta)
+    do {
+        c = ORD[substr(delta, pos++, 1)]
+    } while (c >= 128)
+    do {
+        c = ORD[substr(delta, pos++, 1)]
+    } while (c >= 128)
+    out = ""
+    while (pos <= len) {
+        c = ORD[substr(delta, pos++, 1)]
+        if (c >= 128) {
+            off = 0
+            size = 0
+            if (and(c, 1)) off += ORD[substr(delta, pos++, 1)]
+            if (and(c, 2)) off += ORD[substr(delta, pos++, 1)] * 256
+            if (and(c, 4)) off += ORD[substr(delta, pos++, 1)] * 65536
+            if (and(c, 8)) off += ORD[substr(delta, pos++, 1)] * 16777216
+            if (and(c, 16)) size += ORD[substr(delta, pos++, 1)]
+            if (and(c, 32)) size += ORD[substr(delta, pos++, 1)] * 256
+            if (and(c, 64)) size += ORD[substr(delta, pos++, 1)] * 65536
+            out = out substr(base, off + 1, size ? size : 65536)
+        } else if (c > 0) {
+            out = out substr(delta, pos, c)
+            pos += c
+        }
+    }
+    return out
+}
+
+# Entries of index file `path` into IMODE[name] and IID[name], with the
+# names in INAME[1..]; returns their count.
+function index_read(path,    data, version, count, at, e, flags, len, n, strip, c, name, prev) {
+    data = ""
+    getline data < path
+    close(path)
+    if (substr(data, 1, 4) != "DIRC") {
+        return 0
+    }
+    version = be32(data, 5)
+    count = be32(data, 9)
+    at = 13
+    prev = ""
+    for (e = 1; e <= count; e++) {
+        flags = ORD[substr(data, at + 60, 1)] * 256 + ORD[substr(data, at + 61, 1)]
+        n = at + 62
+        if (version >= 3 && and(flags, 16384)) {
+            n += 2
+        }
+        if (version >= 4) {
+            c = ORD[substr(data, n++, 1)]
+            strip = and(c, 127)
+            while (c >= 128) {
+                c = ORD[substr(data, n++, 1)]
+                strip = (strip + 1) * 128 + and(c, 127)
+            }
+            len = index(substr(data, n), NUL) - 1
+            name = substr(prev, 1, length(prev) - strip) substr(data, n, len)
+            next_at = n + len + 1
+        } else {
+            len = and(flags, 4095)
+            if (len == 4095) {
+                len = index(substr(data, n), NUL) - 1
+            }
+            name = substr(data, n, len)
+            next_at = at + int((n - at + len + 8) / 8) * 8
+        }
+        IMODE[name] = be32(data, at + 24)
+        IID[name] = hexof(data, at + 40, 20)
+        INAME[e] = name
+        prev = name
+        at = next_at
+    }
+    return count
+}
+
+# Entries of tree `id` into `mode[name]` and `ids[name]`, the names in
+# order into `names[1..]`; returns their count.
+function tree_read(id, mode, ids, names,    data, len, at, nul, space, n, entry) {
+    delete mode
+    delete ids
+    delete names
+    if (id == "") {
+        return 0
+    }
+    data = object(id)
+    len = length(data)
+    at = 1
+    n = 0
+    while (at <= len) {
+        entry = substr(data, at, 512)
+        nul = index(entry, NUL)
+        space = index(entry, " ")
+        n++
+        names[n] = substr(entry, space + 1, nul - space - 1)
+        mode[names[n]] = substr(entry, 1, space - 1)
+        ids[names[n]] = hexof(data, at + nul, 20)
+        at += nul + 20
+    }
+    return n
+}
+
+# The changed files below trees `head` and `parent`, and the files the
+# commit removes as `<path>\t\t<parent blob>` records; vendored packages keep
+# their upstream text.
+function walk(head, parent, prefix,    hmode, hids, names, pmode, pids, pnames, n, m, k, name) {
+    n = tree_read(head, hmode, hids, names)
+    m = tree_read(parent, pmode, pids, pnames)
+    for (k = 1; k <= n; k++) {
+        name = names[k]
+        if (name in pids && pids[name] == hids[name]) {
+            continue
+        }
+        if (hmode[name] == "40000" && name !~ /^vendor(-.*)?$/) {
+            walk(hids[name], pmode[name] == "40000" ? pids[name] : "", prefix name "/")
+        } else if (hmode[name] ~ /^100(644|755)$/) {
+            printf "%s\t%s\t%s\n", prefix name, hids[name], pmode[name] ~ /^100(644|755)$/ ? pids[name] : ""
+        }
+    }
+    for (k = 1; k <= m; k++) {
+        name = pnames[k]
+        if (name in hids) {
+            continue
+        }
+        if (pmode[name] == "40000" && name !~ /^vendor(-.*)?$/) {
+            walk("", pids[name], prefix name "/")
+        } else if (pmode[name] ~ /^100(644|755)$/) {
+            printf "%s\t\t%s\n", prefix name, pids[name]
+        }
+    }
+}
+
+# The blob a new file moves from: the removed file of `removed` sharing the
+# most lines with `data`, half of its lines at least.
+function moved_from(data,    lines, n, k, best, best_count, count, listing, record, old, olds, m, j, own, hit) {
+    if (!REMOVED_READ) {
+        REMOVED_READ = 1
+        listing = ""
+        if (removed != "") {
+            getline listing < removed
+            close(removed)
+        }
+        REMOVED_COUNT = split(listing, REMOVED_RECORDS, "\n")
+    }
+    n = split(data, lines, "\n")
+    for (k = 1; k <= n; k++) {
+        if (lines[k] ~ /[^ \t]/) {
+            own[lines[k]] = 1
+        }
+    }
+    best = ""
+    best_count = 0
+    for (k = 1; k <= REMOVED_COUNT; k++) {
+        if (split(REMOVED_RECORDS[k], record, "\t") < 3 || record[3] == "") {
+            continue
+        }
+        old = object(record[3])
+        m = split(old, olds, "\n")
+        count = 0
+        delete hit
+        for (j = 1; j <= m; j++) {
+            if ((olds[j] in own) && !(olds[j] in hit)) {
+                hit[olds[j]] = 1
+                count++
+            }
+        }
+        if (count > best_count) {
+            best = record[3]
+            best_count = count
+        }
+    }
+    return best_count > 0 && best_count * 2 >= length(own) ? best : ""
+}
+
+# One changed file: its lines absent from the parent blob, or from the blob
+# a moved file leaves; the parent text lands beside the copy, in
+# `<out>.base`.
+function changed(path, id, parent_id,    data, old, n, k, lines, seen, added, copy, base, folder) {
+    data = object(id)
+    if (index(substr(data, 1, 8192), NUL)) {
+        return
+    }
+    if (parent_id == "") {
+        parent_id = moved_from(data)
+    }
+    old = ""
+    if (parent_id != "") {
+        old = object(parent_id)
+        n = split(old, lines, "\n")
+        for (k = 1; k <= n; k++) {
+            seen[lines[k]] = 1
+        }
+    }
+    n = split(data, lines, "\n")
+    added = ""
+    for (k = 1; k <= n; k++) {
+        if (!(lines[k] in seen) && !(k == n && lines[k] == "")) {
+            added = added (added == "" ? "" : ",") k
+        }
+    }
+    if (added == "") {
+        return
+    }
+    copy = out "/" path
+    folder = copy
+    sub(/\/[^\/]*$/, "", folder)
+    if (!(folder in FOLDERS)) {
+        system("mkdir -p " quote(folder))
+        FOLDERS[folder] = 1
+    }
+    printf "%s", data > copy
+    close(copy)
+    base = ""
+    if (parent_id != "") {
+        base = out ".base/" path
+        folder = base
+        sub(/\/[^\/]*$/, "", folder)
+        if (!(folder in FOLDERS)) {
+            system("mkdir -p " quote(folder))
+            FOLDERS[folder] = 1
+        }
+        printf "%s", old > base
+        close(base)
+    }
+    printf "%s\t%s\t%s\t%s\n", path, copy, added, base
+}
+
+# The commit a ref names, through loose refs and `packed-refs`.
+function resolve(ref,    data, line, n, k, lines) {
+    data = ""
+    if ((getline data < (gitdir "/" ref)) >= 0) {
+        close(gitdir "/" ref)
+        sub(/[ \t\r\n]+$/, "", data)
+        if (data ~ /^ref: /) {
+            return resolve(substr(data, 6))
+        }
+        return data
+    }
+    data = ""
+    getline data < (gitdir "/packed-refs")
+    close(gitdir "/packed-refs")
+    n = split(data, lines, "\n")
+    for (k = 1; k <= n; k++) {
+        if (substr(lines[k], 42) == ref) {
+            return substr(lines[k], 1, 40)
+        }
+    }
+    return ""
+}
+
+function field(data, name,    at) {
+    if (match(data, "(^|\n)" name " [0-9a-f]+")) {
+        at = substr(data, RSTART, RLENGTH)
+        sub(/^\n?[a-z]+ /, "", at)
+        return at
+    }
+    return ""
+}
+
+BEGIN {
+    if (mode == "files") {
+        n = index_read(index_file)
+        for (k = 1; k <= n; k++) {
+            if (and(IMODE[INAME[k]], 61440) == 32768) {
+                print INAME[k]
+            }
+        }
+    } else if (mode == "agents") {
+        rel = "AGENTS.md"
+        if (index_read(gitdir "/index") && "AGENTS.md" in IID) {
+            blob = object(IID["AGENTS.md"])
+            text = ""
+            getline text < (root "/AGENTS.md")
+            close(root "/AGENTS.md")
+            if (OTYPE != "blob" || blob != text) {
+                report(1, "agents-file", "AGENTS.md holds the user's words exactly as the blob of its index entry")
+            }
+        }
+    } else if (mode == "walk") {
+        commit = object(resolve("HEAD"))
+        parent = field(commit, "parent")
+        walk(field(commit, "tree"), parent == "" ? "" : field(object(parent), "tree"), "")
+    } else if (mode == "blobs") {
+        data = ""
+        getline data < list
+        close(list)
+        n = split(data, records, "\n")
+        for (k = 1; k <= n; k++) {
+            if (split(records[k], entry, "\t") >= 2 && entry[2] != "") {
+                changed(entry[1], entry[2], entry[3])
+            }
+        }
+    }
+
+    # The task reads its files itself.
+    exit
+}
+AWK
+
+# Sensitive data in the tracked files of a fork (`third-secret`).
+read -r -d '' awk_text_secret <<'AWK'
+# Sensitive data in the tracked files of a public fork, from `grep -n -H -Z`
+# records `<path>\0<line>:<text>`: the NPU node's host name, IPMI command
+# lines with their password, the node IPMI password itself (a quoted token
+# of `secret_length` bytes whose s[h]a256 reads `secret_sum`), addresses of
+# the 10.33 network, paths of this machine, the user's address and GitHub
+# tokens. Each report names the kind of data and leaves the data out.
+BEGIN {
+    NUL = sprintf("%c", 0)
+    split("428a2f98 71374491 b5c0fbcf e9b5dba5 3956c25b 59f111f1 923f82a4 ab1c5ed5 d807aa98 12835b01 243185be 550c7dc3 72be5d74 80deb1fe 9bdc06a7 c19bf174 e49b69c1 efbe4786 0fc19dc6 240ca1cc 2de92c6f 4a7484aa 5cb0a9dc 76f988da 983e5152 a831c66d b00327c8 bf597fc7 c6e00bf3 d5a79147 06ca6351 14292967 27b70a85 2e1b2138 4d2c6dfc 53380d13 650a7354 766a0abb 81c2c92e 92722c85 a2bfe8a1 a81a664b c24b8b70 c76c51a3 d192e819 d6990624 f40e3585 106aa070 19a4c116 1e376c08 2748774c 34b0bcb5 391c0cb3 4ed8aa4a 5b9cca4f 682e6ff3 748f82ee 78a5636f 84c87814 8cc70208 90befffa a4506ceb bef9a3f7 c67178f2", words, " ")
+    for (k = 1; k <= 64; k++) {
+        ROUND[k - 1] = strtonum("0x" words[k])
+    }
+    split("6a09e667 bb67ae85 3c6ef372 a54ff53a 510e527f 9b05688c 1f83d9ab 5be0cd19", words, " ")
+    for (k = 1; k <= 8; k++) {
+        INITIAL[k - 1] = strtonum("0x" words[k])
+    }
+    for (byte = 0; byte < 256; byte++) {
+        BYTE[sprintf("%c", byte)] = byte
+    }
+    token = "\"[^\"[:space:]]{" secret_length "}\"|'[^'[:space:]]{" secret_length "}'"
+}
+
+# S[H]A-256 of a byte string in hex (FIPS 180-4), rotations in arithmetic so
+# every value stays an exact double.
+function sum256(text,    M, bits, k, block, t, w, a, b, c, d, e, f, g, h, x, y, s0, s1, ch, maj, t1, t2, hs, out) {
+    M = 4294967296
+    bits = length(text) * 8
+    text = text sprintf("%c", 128)
+    while (length(text) % 64 != 56) {
+        text = text NUL
+    }
+    for (k = 7; k >= 0; k--) {
+        text = text sprintf("%c", int(bits / 2 ^ (k * 8)) % 256)
+    }
+    for (k = 0; k < 8; k++) {
+        hs[k] = INITIAL[k]
+    }
+    for (block = 0; block < length(text); block += 64) {
+        for (t = 0; t < 16; t++) {
+            w[t] = BYTE[substr(text, block + t * 4 + 1, 1)] * 16777216 + BYTE[substr(text, block + t * 4 + 2, 1)] * 65536 + BYTE[substr(text, block + t * 4 + 3, 1)] * 256 + BYTE[substr(text, block + t * 4 + 4, 1)]
+        }
+        for (t = 16; t < 64; t++) {
+            x = w[t - 15]
+            y = w[t - 2]
+            s0 = xor(int(x / 128) + (x % 128) * 33554432, int(x / 262144) + (x % 262144) * 16384, int(x / 8))
+            s1 = xor(int(y / 131072) + (y % 131072) * 32768, int(y / 524288) + (y % 524288) * 8192, int(y / 1024))
+            w[t] = (w[t - 16] + s0 + w[t - 7] + s1) % M
+        }
+        a = hs[0]
+        b = hs[1]
+        c = hs[2]
+        d = hs[3]
+        e = hs[4]
+        f = hs[5]
+        g = hs[6]
+        h = hs[7]
+        for (t = 0; t < 64; t++) {
+            s1 = xor(int(e / 64) + (e % 64) * 67108864, int(e / 2048) + (e % 2048) * 2097152, int(e / 33554432) + (e % 33554432) * 128)
+            ch = xor(and(e, f), and(4294967295 - e, g))
+            t1 = (h + s1 + ch + ROUND[t] + w[t]) % M
+            s0 = xor(int(a / 4) + (a % 4) * 1073741824, int(a / 8192) + (a % 8192) * 524288, int(a / 4194304) + (a % 4194304) * 1024)
+            maj = xor(and(a, b), and(a, c), and(b, c))
+            t2 = (s0 + maj) % M
+            h = g
+            g = f
+            f = e
+            e = (d + t1) % M
+            d = c
+            c = b
+            b = a
+            a = (t1 + t2) % M
+        }
+        hs[0] = (hs[0] + a) % M
+        hs[1] = (hs[1] + b) % M
+        hs[2] = (hs[2] + c) % M
+        hs[3] = (hs[3] + d) % M
+        hs[4] = (hs[4] + e) % M
+        hs[5] = (hs[5] + f) % M
+        hs[6] = (hs[6] + g) % M
+        hs[7] = (hs[7] + h) % M
+    }
+    out = ""
+    for (k = 0; k < 8; k++) {
+        out = out sprintf("%08x", hs[k])
+    }
+    return out
+}
+
+function secret_report(what) {
+    report(line, "third-secret", sprintf("%s; a public fork carries zero sensitive data", what))
+}
+
+{
+    at = index($0, NUL)
+    if (!at) {
+        next
+    }
+    rel = relpath(substr($0, 1, at - 1))
+    text = substr($0, at + 1)
+    line = substr(text, 1, index(text, ":") - 1) + 0
+    text = substr(text, index(text, ":") + 1)
+    if (text ~ /furiosa-npu-s[a]ndbox/) {
+        secret_report("the NPU node's host name")
+    }
+    if (text ~ /ipm[i]tool/ && text ~ /(^|[ \t])-P([ \t"'=]|$)/) {
+        secret_report("an IPMI command line with its password")
+    }
+    if (text ~ /(^|[^0-9.])10\.33\.[0-9]+\.[0-9]+/) {
+        secret_report("an address of the 10.33 network")
+    }
+    if (index(text, "/home/h/")) {
+        secret_report("a home directory path of this machine")
+    }
+    if (index(text, "/mnt/build/connected-data-lake")) {
+        secret_report("a build directory path of this machine")
+    }
+    if (index(text, "ho.kim.p3@")) {
+        secret_report("the user's e-mail address")
+    }
+    if (text ~ /gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{20,}/) {
+        secret_report("a GitHub token")
+    }
+    rest = text
+    while (match(rest, token)) {
+        found = substr(rest, RSTART + 1, RLENGTH - 2)
+        rest = substr(rest, RSTART + RLENGTH)
+        if (!(found in SUMS)) {
+            SUMS[found] = sum256(found)
+        }
+        if (SUMS[found] == secret_sum) {
+            secret_report("the node IPMI password")
+        }
+    }
+}
+AWK
+
+# The forms over the lines a fork commit adds (`third-word`).
+read -r -d '' awk_text_third <<'AWK'
+# The lines one 3rd commit adds, read through the cleanup forms: records
+# `<path>\t<copy>\t<line numbers>\t<parent copy>` name each changed file of
+# repository `repo`, the copy of its blob, its added lines and the copy of
+# the blob it changes. The words and comments of the parent stay upstream's:
+# a line the commit changes answers for its own words alone.
+function third_report(line, form, label, text) {
+    report(line, "third-word", sprintf("%s: %s \"%s\"", form, label, text))
+}
+
+# The names and words of `text` that the parent blob spells, blanked.
+function third_own(text,    out, rest, token) {
+    if (!BASE_SIZE) {
+        return text
+    }
+    out = ""
+    rest = text
+    while (match(rest, /[A-Za-z_][A-Za-z0-9_-]*/)) {
+        token = substr(rest, RSTART, RLENGTH)
+        out = out substr(rest, 1, RSTART - 1) ((token in BASE_TOKEN) ? " " : token)
+        rest = substr(rest, RSTART + RLENGTH)
+    }
+    return out rest
+}
+
+# A comment the parent blob already carries, reflowed or moved: its words
+# run in the parent's text with the comment marks and line breaks dropped.
+function third_upstream(comment,    text) {
+    text = comment
+    gsub(/^[ \t\/!*#-]+|[ \t]+$/, "", text)
+    gsub(/[ \t]+/, " ", text)
+    return BASE_SIZE && text != "" && index(BASE_FLAT, text) > 0
+}
+
+# The r[e]fus family; the errno names keep their spelling.
+function third_arrogant(text, line,    n, k, words, gaps, word, seen) {
+    if (text !~ /[Rr][Ee][Ff][Uu][Ss]/) {
+        return
+    }
+    n = patsplit(text, words, /[[:alnum:]_]*[Rr][Ee][Ff][Uu][Ss][[:alnum:]_]*/, gaps)
+    for (k = 1; k <= n; k++) {
+        word = tolower(words[k])
+        if (word ~ /^(econnr[e]fused|connectionr[e]fused(error)?)$/) {
+            continue
+        }
+        if (word ~ /^r[e]fused$/ && tolower(substr(gaps[k - 1], length(gaps[k - 1]) - 10)) == "connection ") {
+            continue
+        }
+        if (!seen[words[k]]++) {
+            report(line, "third-word", sprintf("arrogant-word: \"%s\"; a positive verb names what happens", words[k]))
+        }
+    }
+}
+
+# Wording forms of a comment or doc text.
+function third_wording(text, line, form,    lower) {
+    lower = tolower(prose(text))
+    while (form_match(lower, "negative")) {
+        third_found(substr(lower, RSTART, RLENGTH), line, form, "negative form")
+        lower = substr(lower, RSTART + RLENGTH)
+    }
+    lower = tolower(prose(text))
+    while (form_match(lower, "hedged")) {
+        third_found(substr(lower, RSTART, RLENGTH), line, form, "hedged form")
+        lower = substr(lower, RSTART + RLENGTH)
+    }
+}
+
+function third_found(found, line, form, label) {
+    gsub(/^[^[:alnum:]가-힣]+|[^[:alnum:]가-힣]+$/, "", found)
+    if (found ~ /^[A-Za-z0-9]/) {
+        sub(/[^A-Za-z0-9]+$/, "", found)
+    } else if (found ~ /[가-힣]$/) {
+        sub(/^[^가-힣]+/, "", found)
+    }
+    third_report(line, form, label, found)
+}
+
+# Names a Rust line defines: items, bindings, parameters and fields.
+function rust_names(code,    names, rest, head) {
+    names = ""
+    rest = code
+    while (match(rest, /(^|[^A-Za-z0-9_])(fn|struct|enum|union|trait|type|mod|const|static|macro_rules!|macro)[ \t]+(mut[ \t]+)?[A-Za-z_][A-Za-z0-9_]*/)) {
+        head = substr(rest, RSTART, RLENGTH)
+        rest = substr(rest, RSTART + RLENGTH)
+        sub(/.*[ \t]/, "", head)
+        if (head != "fn" && head != "unsafe" && head != "extern") {
+            names = names " " head
+        }
+    }
+    rest = code
+    while (match(rest, /(^|[^A-Za-z0-9_])let[ \t]+[^=;:]+/)) {
+        head = substr(rest, RSTART, RLENGTH)
+        rest = substr(rest, RSTART + RLENGTH)
+        sub(/^[^A-Za-z0-9_]?let[ \t]+/, "", head)
+        gsub(/(^|[^A-Za-z0-9_])(mut|ref)[ \t]/, " ", head)
+        gsub(/[A-Za-z_][A-Za-z0-9_]*::|[A-Z][A-Za-z0-9_]*[ \t]*[({]/, " ", head)
+        names = names " " head
+    }
+    if (rust_params || code ~ /(^|[^A-Za-z0-9_])fn[ \t]+[A-Za-z_][A-Za-z0-9_]*[^(]*\(/) {
+        head = code
+        if (!rust_params) {
+            sub(/^[^(]*\(/, "", head)
+        }
+        rest = head
+        rust_params += gsub(/\(/, "(", rest) - gsub(/\)/, ")", rest) + (rust_params ? 0 : 1)
+        if (rust_params < 0) {
+            rust_params = 0
+        }
+        while (match(head, /(^|[(, \t])(mut[ \t]+)?[A-Za-z_][A-Za-z0-9_]*[ \t]*:[^:]/)) {
+            rest = substr(head, RSTART, RLENGTH)
+            head = substr(head, RSTART + RLENGTH)
+            sub(/^[(, \t]*(mut[ \t]+)?/, "", rest)
+            sub(/[ \t]*:.$/, "", rest)
+            names = names " " rest
+        }
+    } else if (rust_fields && match(code, /^[ \t]*(pub(\([^)]*\))?[ \t]+)?[A-Za-z_][A-Za-z0-9_]*[ \t]*:[^:]/)) {
+        head = substr(code, RSTART, RLENGTH)
+        sub(/^[ \t]*(pub(\([^)]*\))?[ \t]+)?/, "", head)
+        sub(/[ \t]*:.$/, "", head)
+        names = names " " head
+    }
+    if (code ~ /(^|[^A-Za-z0-9_])(struct|union)[ \t]+[A-Za-z_][A-Za-z0-9_<>, \t:']*\{[ \t]*$/) {
+        rust_fields = 1
+    } else if (rust_fields && code ~ /^[ \t]*\}/) {
+        rust_fields = 0
+    }
+    return names
+}
+
+# One added line through the forms of its language.
+function third_line(text, line,    names, strings, kept) {
+    third_arrogant(third_own(text), line)
+    if (file_lang == "markdown") {
+        if (third_upstream(text)) {
+            return
+        }
+        if (!fence) {
+            third_wording(text, line, "doc-wording")
+        }
+        text = third_own(text)
+        scan(tolower(text), line, "third-word", "macro", "md-word: banned word", "AGENTS.md bans it at the source")
+        kept = tolower(gensub(/([a-z])([A-Z])/, "\\1 \\2", "g", text))
+        gsub(/_/, " ", kept)
+        scan(kept, line, "third-word", "word", "md-word: banned word", "AGENTS.md bans it at the source")
+        return
+    }
+    if (file_lang == "text") {
+        return
+    }
+    if (LEX_COMMENT != "" && !third_upstream(LEX_COMMENT)) {
+        third_wording(LEX_COMMENT, line, LEX_DOC ? "doc-wording" : "comment-wording")
+        words_scan(third_own(LEX_COMMENT), line, "third-word", "code-word: banned word in a comment", "AGENTS.md bans it at the source")
+    }
+    strings = third_own(LEX_STRINGS)
+    if (LEX_DOC && LEX_STRINGS ~ /[^ \t]/ && !third_upstream(LEX_STRINGS)) {
+        third_wording(LEX_STRINGS, line, "doc-wording")
+    }
+    names = ""
+    if (lang == "rust") {
+        names = rust_names(LEX_CODE)
+
+        # Format captures name variables, and an implementation of `H[a]sh`
+        # names the trait's methods.
+        gsub(/\{[A-Za-z_][A-Za-z0-9_]*(:[^}]*)?\}/, " ", strings)
+        if (LEX_CODE ~ /H[a]sher/) {
+            gsub(/(^|[ \t])h[a]sh(_slice)?([ \t]|$)/, " ", names)
+        }
+    } else if (lang == "python") {
+        names = python_names(LEX_CODE)
+    } else if (lang == "shell") {
+        names = shell_names(LEX_CODE)
+        strings = shell_text(strings)
+    } else if (lang == "toml") {
+        names = third_toml(LEX_CODE)
+        if (third_dependency) {
+            strings = ""
+        }
+        gsub(/(^|[ \t])(dep:)?[A-Za-z0-9_-]+\??\/[^ \t]*/, " ", strings)
+    } else if (lang == "yaml") {
+        names = LEX_CODE
+        sub(/:[ \t]*$/, "", names)
+        sub(/^[ \t]*(-[ \t]+)*/, "", names)
+    }
+    strings = external_text(strings, LEX_CODE " " strings)
+    names = third_own(external_text(names, LEX_CODE " " strings))
+    if (strings ~ /[A-Za-z가-힣]/) {
+        words_scan(strings, line, "third-word", "code-word: banned word in a string", "AGENTS.md bans it at the source")
+    }
+    if (names ~ /[A-Za-z]/) {
+        words_scan(names, line, "third-word", "code-word: banned word in a name", "AGENTS.md bans it at the source")
+    }
+}
+
+# TOML keys a fork defines; cargo's own keys and the packages of
+# dependency tables keep their spelling.
+function third_toml(code,    header, name) {
+    third_dependency = 0
+    if (match(code, /^[ \t]*\[\[?[^]]*\]/)) {
+        header = substr(code, RSTART, RLENGTH)
+        gsub(/[][ \t]/, "", header)
+        third_table = header
+        if (header ~ /(^|\.)(dev-|build-)?dependencies(\.|$)|^profile\.(t[e]st|bench)$|^(t[e]st|bench)$/) {
+            return ""
+        }
+        return header
+    }
+    if (third_table ~ /(^|\.)(dev-|build-)?dependencies(\.|$)/) {
+        third_dependency = 1
+        return ""
+    }
+    name = code
+    if (name !~ /=/) {
+        return ""
+    }
+    sub(/=.*/, "", name)
+    gsub(/[ \t"']/, "", name)
+    if (name ~ /^(autot[e]sts|autobenches|t[e]st|harness|bench)$/) {
+        return ""
+    }
+    return name
+}
+
+{
+    split($0, field, "\t")
+    rel = repo "/" field[1]
+    copy = field[2]
+    delete added
+    n = split(field[3], numbers, ",")
+    for (k = 1; k <= n; k++) {
+        added[numbers[k]] = 1
+    }
+
+    # The parent blob: its text and its names.
+    delete BASE_TOKEN
+    BASE_TEXT = ""
+    BASE_FLAT = ""
+    BASE_SIZE = 0
+    if (field[4] != "") {
+        while ((getline text < field[4]) > 0) {
+            BASE_TEXT = BASE_TEXT text "\n"
+            sub(/^[ \t]*(\/\/+[\/!]?|#+|\/?\*+\/?|--)?[ \t]*/, "", text)
+            gsub(/[ \t]+/, " ", text)
+            BASE_FLAT = BASE_FLAT text " "
+        }
+        close(field[4])
+        BASE_SIZE = length(BASE_TEXT)
+        n = patsplit(BASE_TEXT, tokens, /[A-Za-z_][A-Za-z0-9_-]*/)
+        for (k = 1; k <= n; k++) {
+            BASE_TOKEN[tokens[k]] = 1
+        }
+    }
+
+    # Harness files: a file the commit adds reports as a whole, and in a
+    # harness file it changes, every item the commit names anew.
+    harness = (field[1] ~ /(^|\/)(t[e]sts?|benches)\// || field[1] ~ /(^|\/|_)t[e]sts?\.[a-z]+$/)
+    if (harness && field[4] == "") {
+        report(0, "third-word", "harness: harness code stays out of the polyasm commit (AGENTS.md)")
+        next
+    }
+    lex_reset(lex_language(rel))
+    file_lang = lang
+    fence = 0
+    params = 0
+    rust_params = 0
+    rust_fields = 0
+    third_table = ""
+    number = 0
+    while ((getline text < copy) > 0) {
+        number++
+        if (file_lang == "markdown" && text ~ /^[ \t]*(```|~~~)/) {
+            fence = !fence
+        }
+        lex(text)
+        if ((number in added) && harness) {
+            if (lang == "rust" && third_own(rust_names(LEX_CODE)) ~ /[A-Za-z]/) {
+                report(number, "third-word", "harness: harness code stays out of the polyasm commit (AGENTS.md)")
+            }
+        } else if (number in added) {
+            third_line(text, number)
+        } else if (lang == "rust") {
+            rust_names(LEX_CODE)
+        } else if (lang == "python") {
+            python_names(LEX_CODE)
+        } else if (lang == "toml") {
+            third_toml(LEX_CODE)
+        }
+    }
+    close(copy)
+}
+AWK
+
+# rustfmt over the sources a fork commit changes (`third-word`).
+read -r -d '' awk_text_rustfmt <<'AWK'
+# `rustfmt --check` output over the copies of one fork's changed sources:
+# a hunk reports when a line it rewrites is one the commit adds. The walk
+# records come first, then the rustfmt output.
+FNR == NR {
+    split($0, field, "\t")
+    COPY_PATH[field[2]] = field[1]
+    n = split(field[3], numbers, ",")
+    for (k = 1; k <= n; k++) {
+        ADDED[field[2], numbers[k]] = 1
+    }
+    next
+}
+
+function hunk_end() {
+    if (hunk_copy != "" && hunk_line) {
+        rel = repo "/" COPY_PATH[hunk_copy]
+        report(hunk_line, "third-word", "rustfmt: rustfmt rewrites this added line under the fork's own rustfmt configuration")
+    }
+    hunk_copy = ""
+    hunk_line = 0
+}
+
+/^Diff in .*:[0-9]+:$/ {
+    hunk_end()
+    match($0, /:[0-9]+:$/)
+    current = substr($0, RSTART + 1, RLENGTH - 2) + 0
+    copy = substr($0, 9, RSTART - 9)
+    hunk_copy = (copy in COPY_PATH) ? copy : ""
+    next
+}
+
+hunk_copy != "" && /^ / {
+    current++
+    next
+}
+
+hunk_copy != "" && /^-/ {
+    if (!hunk_line && (hunk_copy, current) in ADDED) {
+        hunk_line = current
+    }
+    current++
+    next
+}
+
+END {
+    hunk_end()
+}
+AWK
+
+# The object directory of 3rd repository `path`: `.git` itself or the target of
+# its `gitdir:` line.
+third_gitdir() {
+    local path="$1" link
+    if [ -f "${path}/.git" ]; then
+        link="$(sed -n 's/^gitdir: //p' "${path}/.git")"
+        case "$link" in
+        /*) realpath -m -- "$link" ;;
+        *) realpath -m -- "${path}/${link}" ;;
+        esac
+    else
+        printf '%s\n' "${path}/.git"
+    fi
+}
+
+# The edition of the manifest nearest to a directory, read once per
+# directory of a 3rd repository.
+declare -A third_editions=()
+
+# Sets `edition` for directory `dir` of 3rd repository `top`: the
+# `[package]` edition of its nearest manifest, the `[workspace.package]`
+# edition above it for an inherited one, and cargo's 2015 for none.
+third_edition() {
+    local dir="$1" top="$2" value seen
+    local -a visited=()
+    edition=''
+    while :; do
+        if [ -n "${third_editions[$dir]+set}" ]; then
+            edition="${third_editions[$dir]}"
+            break
+        fi
+        visited+=("$dir")
+        if [ -f "${dir}/Cargo.toml" ]; then
+            # A package that inherits its edition reads the
+            # `[workspace.package]` of its own manifest first, then the
+            # manifests above it.
+            value="$(awk '
+                /^[ \t]*\[/ {
+                    table = $0
+                    gsub(/[][ \t]/, "", table)
+                    package = package || table == "package"
+                    next
+                }
+                (table == "package" || table == "workspace.package") && /^[ \t]*edition[ \t]*=[ \t]*"/ {
+                    sub(/^[^"]*"/, "")
+                    sub(/".*/, "")
+                    found[table] = $0
+                    next
+                }
+                table == "package" && /^[ \t]*edition[ \t]*(\.|=[ \t]*\{)/ {
+                    inherit = 1
+                }
+                END {
+                    if ("package" in found) {
+                        print "package=" found["package"]
+                    } else if ("workspace.package" in found && (inherit || !package)) {
+                        print "workspace.package=" found["workspace.package"]
+                    } else if (inherit) {
+                        print "inherit"
+                    } else if (package) {
+                        print "default"
+                    }
+                }
+            ' "${dir}/Cargo.toml")"
+            case "$value" in
+            package=* | workspace.package=*)
+                edition="${value#*=}"
+                break
+                ;;
+            default)
+                edition='2015'
+                break
+                ;;
+            esac
+        fi
+        if [ "$dir" = "$top" ]; then
+            edition='2015'
+            break
+        fi
+        dir="${dir%/*}"
+    done
+    for seen in "${visited[@]}"; do
+        third_editions[$seen]="$edition"
+    done
+}
+
+# One fork: its tracked files through the third-secret scan, and the lines
+# its single commit adds through the third-word forms and rustfmt under its
+# own configuration, by edition and configuration file. The secret scan,
+# each slice of 16 changed files and each rustfmt batch run in processes of
+# their own.
+third_repository() {
+    local path="$1" scratch="$2" gitdir copies file copy dir probe name config key slice
+    local -a sources=()
+    local -A groups=()
+    gitdir="$(third_gitdir "${root}/${path}")"
+    [ -f "${gitdir}/index" ] || return 0
+    copies="${scratch}/${path#3rd/}"
+    mkdir -p -- "$copies" "${copies}.fmt"
+    find "${gitdir}/objects/pack" -maxdepth 1 -name '*.idx' >"${copies}.packs" 2>/dev/null
+
+    LC_ALL=C awk -v root="$root" -v mode=files -v index_file="${gitdir}/index" -f "${work}/text-git.awk" |
+        awk -v prefix="${root}/${path}/" '{ printf "%s%s%c", prefix, $0, 0 }' |
+        LC_ALL=C xargs -0 -r grep -n -H -Z -I -E \
+            "furiosa-npu-s[a]ndbox|ipm[i]tool|10\\.33\\.[0-9]|/home/h/|/mnt/build/connected-data-lake|ho\\.kim\\.p3@|gh[pousr]_[A-Za-z0-9]{30}|github_pat_|\"[^\"[:space:]]{${node_secret_length}}\"|'[^'[:space:]]{${node_secret_length}}'" \
+            -- 2>/dev/null |
+        LC_ALL=C awk -v root="$root" -v secret_sum="$node_secret_sum" -v secret_length="$node_secret_length" \
+            -f "${work}/text-secret.awk" >"${copies}.secret" &
+
+    # The files the commit removes stand as the parents of the files it
+    # moves.
+    LC_ALL=C awk -v root="$root" -v mode=walk -v gitdir="$gitdir" \
+        -v input_lists="packs=${copies}.packs" -f "${work}/text-git.awk" >"${copies}.walk"
+    awk -F '\t' '$2 == ""' "${copies}.walk" >"${copies}.removed"
+    awk -F '\t' '$2 != ""' "${copies}.walk" | split -l 16 -d -a 4 - "${copies}.list."
+    for slice in "${copies}".list.*; do
+        [ -f "$slice" ] || continue
+        {
+            LC_ALL=C awk -v root="$root" -v mode=blobs -v list="$slice" -v gitdir="$gitdir" -v out="$copies" \
+                -v removed="${copies}.removed" \
+                -v input_lists="packs=${copies}.packs" -f "${work}/text-git.awk" >"${slice}.tsv"
+            awk -v root="$root" -v repo="$path" -f "${work}/text-third.awk" "${slice}.tsv" >"${slice}.words"
+        } &
+    done
+    wait
+    cat -- "${copies}".list.*.tsv >"${copies}.tsv" 2>/dev/null
+
+    while IFS=$'\t' read -r file copy _; do
+        case "$file" in
+        *.rs) ;;
+        *) continue ;;
+        esac
+        dir="${root}/${path}/${file}"
+        dir="${dir%/*}"
+        third_edition "$dir" "${root}/${path}"
+
+        # The nearest `rustfmt.toml` of the fork joins the copies, so its
+        # `ignore` paths name them.
+        config=/dev/null
+        probe="$dir"
+        while [ "$config" = /dev/null ]; do
+            for name in rustfmt.toml .rustfmt.toml; do
+                if [ -f "${probe}/${name}" ]; then
+                    config="${copies}${probe#"${root}/${path}"}/${name}"
+                    [ -f "$config" ] || cp -- "${probe}/${name}" "$config"
+                    break
+                fi
+            done
+            [ "$probe" != "${root}/${path}" ] || break
+            probe="${probe%/*}"
+        done
+
+        # A fork without a rustfmt configuration keeps its upstream layout.
+        [ "$config" != /dev/null ] || continue
+        groups["${edition} ${config}"]+="${copy}"$'\n'
+    done <"${copies}.tsv"
+    for key in "${!groups[@]}"; do
+        mapfile -t sources < <(printf '%s' "${groups[$key]}")
+        printf '%s\0' "${sources[@]}" |
+            xargs -0 -r -n 16 -P "$(nproc)" sh -c '
+                out="$(mktemp -p "$1")"
+                edition="$2"
+                config="$3"
+                shift 3
+                rustfmt --edition "$edition" --unstable-features --skip-children \
+                    --config-path "$config" --check "$@" >"$out" 2>&1
+            ' sh "${copies}.fmt" "${key%% *}" "${key#* }"
+    done
+    cat -- "${copies}.secret" "${copies}".list.*.words 2>/dev/null
+    cat -- "${copies}.fmt"/* 2>/dev/null |
+        awk -v root="$root" -v repo="$path" -f "${work}/text-rustfmt.awk" "${copies}.tsv" -
+}
+
+# Reports the text kinds over the whole repository, kept to the scanned
+# paths; every stage runs in parallel into a file of its own.
+text_reports() {
+    local entry rel base scratch chunk k path
+    local -a word_files=() rule_files=() size_files=() forks=()
+    scratch="$(mktemp -d -p "$work")"
+    while IFS= read -r -d '' entry; do
+        rel="${entry#"${root}/"}"
+        base="${rel##*/}"
+        harness_file "$rel" && continue
+        case "/${rel}" in
+        /hack/v[a]lidate-alignment.sh) continue ;;
+        /.claude/hooks/*.sh)
+            word_files+=("$entry")
+            rule_files+=("$entry")
+            continue
+            ;;
+        /.claude/settings.json)
+            word_files+=("$entry")
+            continue
+            ;;
+        /.claude/sanctuary-open.txt | /.claude/keep-tree-open.txt)
+            rule_files+=("$entry")
+            continue
+            ;;
+        /.claude/*) continue ;;
+        /benchmarks/*/r[e]produce.*)
+            rule_files+=("$entry")
+            continue
+            ;;
+        /benchmarks/*/*) continue ;;
+        esac
+
+        # Journals and other diaries by name.
+        case "${base,,}" in
+        *.log | journal* | diary* | changelog* | worklog* | progress*)
+            printf '%s:0: diary-file: documents hold present-tense knowledge; the repository keeps zero journal, log or change files\n' "$rel"
+            ;;
+        esac
+        case "/${rel}" in
+        /contrib/polytime-machine-npu/docs/furiosa/rngd/*) size_files+=("$entry") ;;
+        /contrib/polytime-machine-npu/*.md | /examples/furiosa-npu-driver-rngd/*.md)
+            [ "$base" = README.md ] || size_files+=("$entry")
+            ;;
+        esac
+        case "$base" in
+        *.sh | *.bash | *.zsh | *.py | *.toml | *.yaml | *.yml | Justfile | justfile | *.just | \
+            Containerfile* | *.Containerfile | Dockerfile* | *.Dockerfile)
+            word_files+=("$entry")
+            rule_files+=("$entry")
+            ;;
+        *.json | .gitignore | .containerignore | .containerinclude | .dockerignore | \
+            .gitattributes | .ignore | .npmignore | .prettierignore)
+            word_files+=("$entry")
+            ;;
+        *.rs | *.md | *.txt | *.rst | *.adoc | rust-toolchain) rule_files+=("$entry") ;;
+        esac
+    done < <(
+        find "$root" -mindepth 1 \
+            \( -type d \( \
+            -path "${root}/3rd" -o -path "${root}/data" -o -path "${root}/build" \
+            -o -path "${root}/.claude/worktrees" -o -name target -o -name node_modules \
+            -o -name .git -o -name __pycache__ -o -name .venv \
+            -o -name vendor -o -name 'vendor-*' \
+            \) -prune \) -o -type f -print0
+    ) >"${scratch}/names.out"
+
+    text_awk() {
+        local out="$1" name="$2"
+        shift 2
+        if [ "$#" -gt 0 ]; then
+            printf '%s\n' "$@" >"${scratch}/${out}.list"
+            awk -v root="$root" -v input_files="${scratch}/${out}.list" -f "${work}/${name}.awk" >"${scratch}/${out}.out"
+        fi
+    }
+    text_awk word text-word "${word_files[@]}" &
+    chunk=$(((${#rule_files[@]} + 7) / 8))
+    for ((k = 0; k < ${#rule_files[@]}; k += chunk)); do
+        text_awk "rules-${k}" text-rules "${rule_files[@]:k:chunk}" &
+    done
+    if [ "${#size_files[@]}" -gt 0 ]; then
+        printf '%s\0' "${size_files[@]}" |
+            xargs -0 -r -n 64 wc -l -c -- |
+            awk -v root="$root" -f "${work}/text-size.awk" >"${scratch}/size.out" &
+    fi
+
+    # AGENTS.md against the blob of its index entry.
+    if [ -f "${root}/.git/index" ]; then
+        find "${root}/.git/objects/pack" -maxdepth 1 -name '*.idx' >"${scratch}/packs" 2>/dev/null
+        LC_ALL=C awk -v root="$root" -v mode=agents -v gitdir="${root}/.git" \
+            -v input_lists="packs=${scratch}/packs" -f "${work}/text-git.awk" >"${scratch}/agents.out" &
+    fi
+
+    # The forks of `.gitmodules`.
+    if [ -f "${root}/.gitmodules" ]; then
+        mapfile -t forks < <(awk '
+            /^[ \t]*\[/ {
+                if (fork && path != "") {
+                    print path
+                }
+                path = ""
+                fork = 0
+            }
+            /^[ \t]*path[ \t]*=/ {
+                path = $0
+                sub(/^[^=]*=[ \t]*/, "", path)
+            }
+            /^[ \t]*url[ \t]*=.*ulagbulag/ {
+                fork = 1
+            }
+            END {
+                if (fork && path != "") {
+                    print path
+                }
+            }
+        ' "${root}/.gitmodules")
+    fi
+    for path in "${forks[@]}"; do
+        [ -d "${root}/${path}" ] || continue
+        scope_reaches "$path" "$@" || continue
+        third_repository "$path" "$scratch" >"${scratch}/third-${path#3rd/}.out" &
+    done
+    wait
+    cat "$scratch"/*.out | layout_scope "$@"
+    rm -rf -- "$scratch"
+}
+
+###########################################################
+#   Rust Practices                                        #
+###########################################################
+
+# The sanctuary crates, the open math module of wasm-direct-core aside, and
+# the route their reports take: kind `sanctuary`, the breached kind leading
+# the message, for the permanent sanctuary rule to settle.
+read -r -d '' awk_sanctuary <<'AWK'
+function sanctuary(path) {
+    return path ~ /^crates\/wasm-direct-(core|http|bindgen|http-bindgen|kernel|utils)\// && path !~ /^crates\/wasm-direct-core\/src\/math\//
+}
+
+function breach(line, kind, message) {
+    if (sanctuary(rel)) {
+        report(line, "sanctuary", kind ": " message)
+    } else {
+        report(line, kind, message)
+    }
+}
+
+# The lines of a list as the keys of `set`.
+function name_set(list, set,    n, parts, k) {
+    n = split(list, parts, "\n")
+    for (k = 1; k <= n; k++) {
+        if (parts[k] != "") {
+            set[parts[k]] = 1
+        }
+    }
+}
+
+# The package directory of a repository path, among `package_dir`.
+function package_of(path) {
+    while (path != "" && !(path in package_dir)) {
+        if (!sub(/\/[^\/]*$/, "", path)) {
+            path = ""
+        }
+    }
+    return path
+}
+
+# Lowercase words of an identifier: `_` and case changes split it.
+function segments(name) {
+    name = gensub(/([a-z0-9])([A-Z])/, "\\1_\\2", "g", name)
+    name = gensub(/([A-Z])([A-Z][a-z])/, "\\1_\\2", "g", name)
+    return tolower(name)
+}
+AWK
+
+# The practices of the Rust sources that ride the awk_rust pass: it reads
+# `clean`, `text`, `item`, `runner`, `core` and `depth` the way awk_rust
+# leaves them, and splits each line once more into code with its literals
+# (`SRC`), the literal contents (`LIT[1..NLIT]` at `LITPOS[]` of `SRC`) and
+# the comment text (`NOTE`, a doc comment when `NOTE_DOC`). The repository
+# name sets arrive from `rust_names`.
+read -r -d '' awk_rust_bans <<'AWK'
+BEGIN {
+    name_set(packages, package_dir)
+    n = split(defined, parts, "\n")
+    for (k = 1; k <= n; k++) {
+        if (split(parts[k], entry, " ") == 3) {
+            if (entry[1] == "F") {
+                fn_local[entry[2], entry[3]] = 1
+                fn_any[entry[3]] = 1
+            } else {
+                value_local[entry[2], entry[3]] = 1
+                value_any[entry[3]] = 1
+            }
+        }
+    }
+    name_set(traits, trait_names)
+    name_set(externs, extern_roots)
+    name_set(envs, env_names)
+    name_set(hosts, host_names)
+    n = split(emitted, parts, "\n")
+    for (k = 1; k <= n; k++) {
+        if (split(parts[k], pair, " ") == 2) {
+            emitted_name[pair[1], pair[2]] = 1
+        }
+    }
+    word_segment = "^(t[e]st(s|ed|ing|er|ers)?|f[i]xtures?|v[a]lidat[a-z]*|v[e]rif[a-z]*|p[r]oofs?|e[v]idences?|t[o]dos?|r[e]produc[a-z]*|c[o]ntracts?|l[i]neages?|h[i]stor(y|ies|ic|ical)|v[e]rsioning|d[i]gests?|h[a]sh(es|ed|ing|er|ers)?|s[h]a)$"
+    word_korean = "검[증]|테[스]트|시[험]|증[명]|증[거]|재[현]|이[력]|해[시]|계[약]|계[보]|픽[스]처|할 [일]"
+    model_segment = "^(qwen[a-z0-9]*|llama[a-z0-9]*|gpt|exaone[a-z0-9]*|mistral[a-z0-9]*|mixtral[a-z0-9]*|gemma[a-z0-9]*|deepseek[a-z0-9]*|doom)$"
+}
+
+FNR == 1 {
+    sanctum = sanctuary(rel)
+    build_script = (rel ~ /(^|\/)build\.rs$/ && rel !~ /(^|\/)src\//)
+    driver = (rel ~ /^examples\/furiosa-npu-driver-rngd\/guest\//)
+    guest = !driver && (rel ~ /^examples\/(.+\/)?guest\// || rel ~ /^(scenarios\/[^\/]+|services|contrib\/polydoom\/guest)\//)
+    dynmodel = (rel ~ /^contrib\/dynmodel\//)
+    math = (rel ~ /^crates\/wasm-direct-core\/src\/math\//)
+    polylogy = (rel ~ /^contrib\/polylogy[^\/]*\//)
+    s3 = (rel ~ /^(models\/s3|services\/s3|crates\/wasm-direct-s3v4)\//)
+    model_home = (rel ~ /^(contrib\/(polytime-|polylogy|polyasm)|crates\/)/)
+    card_home = !sanctum && rel !~ /^(contrib\/polylogy-|benchmarks\/|docs?\/)/ && rel !~ /\/docs?\//
+    home = ""
+    if (match(rel, /^contrib\/polytime-(frontend|plugin|backend|machine)-/)) {
+        home = substr(rel, 18, RLENGTH - 18)
+    } else if (rel ~ /^contrib\/polylogy-/) {
+        home = "placement"
+    }
+    bc = 0
+    bq = 0
+    braw = -1
+    bdoc = 0
+    gate = 0
+    gattr = ""
+    gattr_line = 0
+    pair_attr = ""
+    pair_pred = ""
+    pair_line = 0
+    pair_open = 0
+    pair_depth = 0
+    pair_paren = 0
+    delete pair_last
+    delete pair_seen
+    delete pair_block
+    delete pair_field
+    delete pair_base
+    pair_blocks = 0
+    impl_text = ""
+    impl_body = 0
+    impl_external = 0
+    keying_body = 0
+    delete bound
+    msg_depth = 0
+    attr_open = 0
+    use_join = ""
+    delete ext_bound
+    file_bound = 0
+    fs_bound = 0
+    delete program
+    chain = ""
+    env_pending = 0
+    own_trait = ""
+    card_pending = 0
+    card_list = 0
+    if (model_home && match(base, /[A-Za-z0-9_]+/)) {
+        model_words(substr(base, 1, length(base) - 3), 0, "the file name")
+    }
+    if (rel ~ /^(contrib\/polytime-|examples\/furiosa-)/ && base ~ /^(edf|bundle|fxb[^\/]*)\.rs$/) {
+        breach(0, "edf-route", sprintf("%s carries the own EDF/FXB output route; official EDF task binaries serve as the reference", base))
+    }
+}
+
+# Splits one source line into `SRC`, `LIT[]` and `NOTE`, carrying block
+# comments (`bc`, a doc comment when `bdoc`) and literals (`bq`, raw `#` marks
+# `braw`) across lines.
+function split_source(s,    i, n, c, j, start, closer) {
+    SRC = ""
+    NLIT = 0
+    NOTE = ""
+    NOTE_DOC = 0
+    if (!bc && !bq && index(s, "\"") == 0 && index(s, "/") == 0) {
+        SRC = s
+        return
+    }
+    n = length(s)
+    i = 1
+    while (i <= n) {
+        if (bc) {
+            j = index(substr(s, i), "*/")
+            NOTE_DOC = bdoc
+            if (j == 0) {
+                NOTE = NOTE " " substr(s, i)
+                return
+            }
+            NOTE = NOTE " " substr(s, i, j - 1)
+            bc = 0
+            i += j + 1
+            continue
+        }
+        if (bq) {
+            closer = "\""
+            for (j = 0; j < braw; j++) {
+                closer = closer "#"
+            }
+            start = i
+            while (i <= n) {
+                c = substr(s, i, 1)
+                if (braw < 0 && c == "\\") {
+                    i += 2
+                    continue
+                }
+                if (substr(s, i, length(closer)) == closer) {
+                    break
+                }
+                i++
+            }
+            LIT[++NLIT] = substr(s, start, i - start)
+            LITPOS[NLIT] = length(SRC) + 1
+            LITBYTES[NLIT] = bbytes
+            SRC = SRC substr(s, start, i - start)
+            if (i > n) {
+                return
+            }
+            SRC = SRC closer
+            bq = 0
+            i += length(closer)
+            continue
+        }
+        c = substr(s, i, 1)
+        if (c == "/" && substr(s, i + 1, 1) == "/") {
+            NOTE = substr(s, i + 2)
+            NOTE_DOC = (NOTE ~ /^(\/[^\/]|\/$|!)/)
+            sub(/^[\/!]/, "", NOTE)
+            return
+        }
+        if (c == "/" && substr(s, i + 1, 1) == "*") {
+            bc = 1
+            bdoc = (substr(s, i + 2, 1) ~ /[*!]/ && substr(s, i + 2, 2) != "*/")
+            i += 2 + bdoc
+            continue
+        }
+        if (c == "\"") {
+            bq = 1
+            braw = -1
+
+            # Byte and C strings (`b"..."`, `c"..."`) carry data.
+            bbytes = (SRC ~ /(^|[^A-Za-z0-9_])[bc]$/)
+            SRC = SRC c
+            i++
+            continue
+        }
+        if ((c == "r" || c == "b" || c == "c") && match(substr(s, i), /^[bc]?r#*"/) && (i == 1 || substr(s, i - 1, 1) !~ /[A-Za-z0-9_]/)) {
+            bq = 1
+            braw = RLENGTH - (substr(s, i, 1) ~ /[bc]/ ? 3 : 2)
+            bbytes = (substr(s, i, 1) ~ /[bc]/)
+            SRC = SRC substr(s, i, RLENGTH)
+            i += RLENGTH
+            continue
+        }
+        if (c == "'") {
+            if (substr(s, i + 1, 1) == "\\" && (j = index(substr(s, i + 2), "'"))) {
+                SRC = SRC substr(s, i, j + 2)
+                i += j + 2
+                continue
+            }
+            if (substr(s, i + 2, 1) == "'") {
+                SRC = SRC substr(s, i, 3)
+                i += 3
+                continue
+            }
+        }
+        SRC = SRC c
+        i++
+    }
+}
+
+# Model and workload names as words of `text`: identifier segments, or the
+# words of prose.
+function model_words(text, line, where,    n, words, k, parts, m, j, seen) {
+    n = patsplit(text, words, /[A-Za-z][A-Za-z0-9_]*/)
+    for (k = 1; k <= n; k++) {
+        m = split(segments(words[k]), parts, "_")
+        for (j = 1; j <= m; j++) {
+            if (parts[j] ~ model_segment && !seen[parts[j]]++) {
+                breach(line, "model-name", sprintf("\"%s\" in %s; compiler, runtime and shared model code key on operation kind, shape and dtype", parts[j], where))
+            }
+        }
+    }
+}
+
+# AGENTS.md words in the prose of a comment or a literal: the s[h]a
+# algorithms of external data, the names external specifications define
+# (`external`) and, under the S3 crates, the S3 operation names keep their
+# spelling.
+function prose_words(text, line, where,    n, words, k, parts, m, j, word, algorithmic, seen, korean) {
+    text = prose(text)
+    algorithmic = (tolower(text) ~ /s[h]a-?[0-9]+/)
+    n = patsplit(text, words, /[A-Za-z][A-Za-z0-9_]*/)
+    for (k = 1; k <= n; k++) {
+        if (words[k] ~ external) {
+            continue
+        }
+        m = split(segments(words[k]), parts, "_")
+        for (j = 1; j <= m; j++) {
+            word = parts[j]
+            if (word !~ word_segment || (algorithmic && word ~ /^(d[i]gests?|h[a]sh(es|ed|ing)?|s[h]a)$/) || (s3 && word ~ /^v[e]rsioning$/)) {
+                continue
+            }
+            if (!seen[word]++) {
+                breach(line, "code-word", sprintf("\"%s\" in %s; AGENTS.md bans it at the source", word, where))
+            }
+        }
+    }
+    korean = text
+    while (match(korean, word_korean)) {
+        word = substr(korean, RSTART, RLENGTH)
+        korean = substr(korean, RSTART + RLENGTH)
+        if (!seen[word]++) {
+            breach(line, "code-word", sprintf("\"%s\" in %s; AGENTS.md bans it at the source", word, where))
+        }
+    }
+}
+
+# Identifiers of repository-defined names that carry an AGENTS.md word. A
+# name or path counts against the definitions of the whole tree; `.name(`
+# and `.name` count against the functions and bindings of the file's own
+# package, a compound name against the whole tree's. Paths rooted at a crate
+# outside the workspace, the names a use item of such a crate binds, std's
+# H[a]sh family, the methods of external trait impls, the names external
+# specifications define and the t[e]st predicates of attributes keep their
+# spelling.
+function code_words(s, line, attribute,    rest, path, lead, after, name, n, segs, k, seen, root, compound, found) {
+    rest = s
+    while (match(rest, /[.$]?(::)?[A-Za-z_][A-Za-z0-9_]*(::[A-Za-z_][A-Za-z0-9_]*)*/)) {
+        path = substr(rest, RSTART, RLENGTH)
+        rest = substr(rest, RSTART + RLENGTH)
+        lead = substr(path, 1, 1)
+        if (lead == "$") {
+            continue
+        }
+        after = rest
+        sub(/^[ \t]+/, "", after)
+        if (lead == ".") {
+            name = substr(path, 2)
+            sub(/::.*/, "", name)
+            compound = (index(name, "_") > 1 || name ~ /[a-z0-9][A-Z]/)
+            if (substr(after, 1, 1) == "(" || index(path, "::")) {
+                found = ((package, name) in fn_local || (compound && name in fn_any))
+            } else {
+                found = ((package, name) in value_local || (compound && name in value_any))
+            }
+            if (found) {
+                word_check(name, line, seen)
+            }
+            continue
+        }
+        n = split(path, segs, "::")
+        root = segs[1] == "" ? segs[2] : segs[1]
+        if (root in ext_bound || ((n > 1 || substr(after, 1, 2) == "::") && (root in extern_roots || root ~ /^t[e]st$/))) {
+            continue
+        }
+        for (k = 1; k <= n; k++) {
+            name = segs[k]
+            if (name == "" || name ~ external || name ~ /^(H[a]sh(er|Map|Set)?|BuildH[a]sher|DefaultH[a]sher|RandomState|h[a]sh_(map|set))$/ || (keying_body && name ~ /^h[a]sh$/) || name == impl_fn || (attribute && name ~ /^t[e]sts?$/)) {
+                continue
+            }
+            if (name in fn_any || name in value_any) {
+                word_check(name, line, seen)
+            }
+        }
+    }
+}
+
+# The names a use tree of a crate outside the workspace binds.
+function bind_external(tree,    rest, name, n, leaf) {
+    rest = tree
+    while (match(rest, /[A-Za-z_][A-Za-z0-9_]*[ \t]*([,}]|$)/)) {
+        name = substr(rest, RSTART, RLENGTH)
+        leaf = substr(rest, 1, RSTART - 1)
+        rest = substr(rest, RSTART + RLENGTH)
+        sub(/[ \t,}]*$/, "", name)
+        if (name == "self") {
+            if (match(leaf, /[A-Za-z_][A-Za-z0-9_]*::\{[^{}]*$/)) {
+                name = substr(leaf, RSTART, RLENGTH)
+                sub(/::.*/, "", name)
+            } else {
+                continue
+            }
+        }
+        ext_bound[name] = 1
+    }
+}
+
+function word_check(name, line, seen,    parts, m, j, word, algorithm) {
+    m = split(segments(name), parts, "_")
+    algorithm = 0
+    for (j = 1; j <= m; j++) {
+        if (parts[j] ~ /^s[h]a[0-9]+$/) {
+            algorithm = 1
+        }
+    }
+    for (j = 1; j <= m; j++) {
+        word = parts[j]
+        if (word !~ word_segment || (algorithm && word ~ /^(d[i]gests?|h[a]sh(es|ed|ing)?|s[h]a)$/) || (s3 && word ~ /^v[e]rsioning$/)) {
+            continue
+        }
+        if (!seen[name]++) {
+            breach(line, "code-word", sprintf("\"%s\" carries \"%s\"; AGENTS.md bans it at the source", name, word))
+        }
+        return 1
+    }
+    return 0
+}
+
+# A message for people: the literals of a tracing event, a panic, an error
+# detail or a clap help text.
+function message_calls(mask,    rest, at, k) {
+    at = 0
+    if (msg_depth <= 0) {
+        msg_depth = 0
+        probe = mask
+        offset = 0
+        while (match(probe, /(^|[^A-Za-z0-9_])(trace|debug|info|warn|error|event|panic|unreachable|unimplemented|bail|ensure|anyhow|format_err|assert|assert_eq|assert_ne|debug_assert|debug_assert_eq|debug_assert_ne)![ \t]*[(\[{]|\.(expect|expect_err|context|with_context|ok_or|ok_or_else)[ \t]*\(|(^|[^A-Za-z0-9_])Err[ \t]*\(|Error::(new|other|custom|msg)[ \t]*\(|#\[[ \t]*error[ \t]*\(|(^|[^A-Za-z0-9_])(help|about|long_help|long_about)[ \t]*=/)) {
+            opener = substr(probe, RSTART, RLENGTH)
+            rest = substr(probe, RSTART + RLENGTH)
+            # An `Err(..)` pattern of a match arm or a `let` binds; it says
+            # nothing.
+            if (opener ~ /Err[ \t]*\($/ && (rest ~ /^([^()]|\([^()]*\))*\)[ \t]*(=>|\|[^|]|if[ \t]|=[^=>])/ || substr(probe, 1, RSTART) ~ /(let|Some|Ok)[ \t(]*$/)) {
+                offset += RSTART + RLENGTH - 1
+                probe = rest
+                continue
+            }
+            at = offset + RSTART
+            break
+        }
+        if (!at) {
+            return
+        }
+    }
+    for (k = 1; k <= NLIT; k++) {
+        if (LITPOS[k] >= at) {
+            wording(LIT[k], FNR, "message-wording")
+        }
+    }
+    if (mask ~ /(help|about|long_help|long_about)[ \t]*=/ && msg_depth == 0) {
+        return
+    }
+    rest = substr(mask, at > 0 ? at : 1)
+    msg_depth += gsub(/[(\[]/, "", rest)
+    rest = substr(mask, at > 0 ? at : 1)
+    msg_depth -= gsub(/[)\]]/, "", rest)
+    if (msg_depth < 0) {
+        msg_depth = 0
+    }
+}
+
+# The predicate of a `#[cfg(..)]` attribute, its whitespace removed.
+function cfg_pred(attr) {
+    if (attr !~ /^#\[[ \t]*cfg[ \t]*\(/) {
+        return ""
+    }
+    sub(/^#\[[ \t]*cfg[ \t]*\(/, "", attr)
+    sub(/\)[ \t]*\][ \t]*$/, "", attr)
+    gsub(/[ \t]/, "", attr)
+    return attr
+}
+
+function cfg_negation(pred) {
+    if (pred ~ /^n[o]t\(.*\)$/) {
+        return substr(pred, 5, length(pred) - 5)
+    }
+    return "not(" pred ")"
+}
+
+# Keyword and name of an item or statement line.
+function item_key(line,    key) {
+    sub(/^(pub(\([^)]*\))?[ \t]+)?((unsafe|async|const|default|extern([ \t]+"[^"]*")?)[ \t]+)*/, "", line)
+    if (match(line, /^(fn|struct|enum|union|trait|type|const|static|mod|macro_rules!|macro)[ \t]+[A-Za-z_][A-Za-z0-9_]*/)) {
+        key = substr(line, 1, RLENGTH)
+        gsub(/[ \t]+/, " ", key)
+        return key
+    }
+    if (match(line, /^(use|impl|let)[ \t<]/)) {
+        key = line
+        gsub(/[ \t]/, "", key)
+        sub(/[;{=].*/, "", key)
+        return key
+    }
+    return ""
+}
+
+{
+    split_source($0)
+    lower = tolower(clean)
+
+    # Attributes, and use items joined up to their semicolon (`tree`, its
+    # whitespace removed, from line `tree_at`); a use item of a crate
+    # outside the workspace binds external names.
+    if (attr_open || text ~ /^#!?\[/) {
+        attribute = 1
+        copy = clean
+        attr_open += gsub(/\[/, "", copy)
+        copy = clean
+        attr_open -= gsub(/\]/, "", copy)
+        if (attr_open < 0) {
+            attr_open = 0
+        }
+    } else {
+        attribute = 0
+    }
+    tree = ""
+    if (use_join != "" || item ~ /^(pub(\([^)]*\))?[ \t]+)?use[ \t]/) {
+        if (use_join == "") {
+            use_at = FNR
+        }
+        use_join = use_join " " clean
+        if (index(clean, ";")) {
+            tree = use_join
+            gsub(/[ \t]/, "", tree)
+            sub(/^(pub(\([^)]*\))?)?use/, "", tree)
+            sub(/;.*/, "", tree)
+            tree_at = use_at
+            use_join = ""
+            tree_root = tree
+            sub(/^::/, "", tree_root)
+            sub(/[^A-Za-z0-9_].*/, "", tree_root)
+            if (tree_root in extern_roots || tree_root ~ /^t[e]st$/) {
+                bind_external(substr(tree, index(tree, tree_root) + length(tree_root)))
+            }
+        }
+    }
+    in_use = (use_join != "" || tree != "")
+
+    # Facade events run with zero cfg gate around them.
+    if (!core) {
+        if (gattr != "" || text ~ /^#\[/) {
+            gattr = gattr " " SRC
+            copy = gattr
+            balance = gsub(/\[/, "", copy)
+            copy = gattr
+            balance -= gsub(/\]/, "", copy)
+            if (gattr_line == 0) {
+                gattr_line = FNR
+            }
+            if (balance <= 0) {
+                if (gattr ~ /^[ \t]*#\[[ \t]*cfg(_attr)?[ \t]*\([ \t]*feature[ \t]*=[ \t]*"tracing"[ \t]*[),]/) {
+                    gate = gattr_line
+                }
+                gattr = ""
+                gattr_line = 0
+            }
+        } else if (SRC ~ /^[ \t]*feature[ \t]*=[ \t]*"tracing"[ \t]*=>/) {
+            gate = FNR
+            arm = SRC
+            sub(/.*=>[ \t]*\{?[ \t]*/, "", arm)
+            if (arm != "") {
+                if (arm ~ /^((::)?([A-Za-z_][A-Za-z0-9_]*::)*tracing::)?(trace|debug|info|warn|error|event|span|[a-z]+_span)![ \t]*[(\[{]/) {
+                    breach(gate, "tracing-gate", "facade events run with zero cfg gate around them")
+                }
+                gate = 0
+            }
+        } else if (gate && text != "") {
+            event = text
+            if (event ~ /^((::)?([A-Za-z_][A-Za-z0-9_]*::)*tracing::)(trace|debug|info|warn|error|event|span|[a-z]+_span)![ \t]*[(\[{]/ || (match(event, /^(trace|debug|info|warn|error|event|span|[a-z]+_span)!/) && substr(event, 1, RLENGTH - 1) in bound)) {
+                breach(gate, "tracing-gate", "facade events run with zero cfg gate around them")
+            }
+            gate = 0
+        }
+        if (index(tree, "tracing::")) {
+            names = tree
+            sub(/.*tracing::/, "", names)
+            gsub(/[{}]/, "", names)
+            m = split(names, parts, ",")
+            for (k = 1; k <= m; k++) {
+                bound[parts[k]] = 1
+            }
+        }
+    }
+
+    # cfg_select! replaces paired #[cfg(P)] / #[cfg(n[o]t(P))] items,
+    # statements and match arms; struct fields stay apart.
+    start_depth = pair_depth
+    pair_depth = depth
+    if (text != "") {
+        if (pair_attr != "" || (pair_paren == pair_base[start_depth] && text ~ /^#\[/)) {
+            if (pair_attr == "") {
+                pair_attr_line = FNR
+            }
+            pair_attr = pair_attr " " SRC
+            copy = pair_attr
+            balance = gsub(/\[/, "", copy)
+            copy = pair_attr
+            balance -= gsub(/\]/, "", copy)
+            if (balance <= 0) {
+                sub(/^[ \t]+/, "", pair_attr)
+                pred = cfg_pred(pair_attr)
+                if (pred != "") {
+                    pair_pred = pred
+                    pair_line = pair_attr_line
+                }
+                pair_attr = ""
+                pair_open = 0
+            }
+        } else if (pair_paren == pair_base[start_depth] && !pair_open) {
+            key = item_key(text)
+            field = pair_field[start_depth] || (text ~ /^(pub(\([^)]*\))?[ \t]+)?[A-Za-z_][A-Za-z0-9_]*[ \t]*:([^:]|$)/ && !index(text, "=>"))
+            if (!field) {
+                block = pair_block[start_depth]
+                if (pair_pred != "" && pair_last[start_depth] != "" && pair_last[start_depth] == cfg_negation(pair_pred)) {
+                    breach(pair_line, "cfg-pair", sprintf("cfg(%s) beside cfg(%s); cfg_select! chooses between them", pair_pred, pair_last[start_depth]))
+                } else if (pair_pred != "" && key != "" && (block, key, cfg_negation(pair_pred)) in pair_seen) {
+                    breach(pair_line, "cfg-pair", sprintf("%s under cfg(%s) and cfg(%s); cfg_select! chooses between them", key, pair_pred, cfg_negation(pair_pred)))
+                }
+                if (pair_pred != "" && key != "") {
+                    pair_seen[block, key, pair_pred] = 1
+                }
+            }
+            pair_last[start_depth] = field ? "" : pair_pred
+            pair_pred = ""
+            pair_kind = (key ~ /^(struct|enum|union) /)
+        }
+        if (pair_attr == "") {
+            copy = clean
+            level = start_depth
+            while (match(copy, /[][(){}]/)) {
+                c = substr(copy, RSTART, 1)
+                copy = substr(copy, RSTART + 1)
+                if (c == "(" || c == "[") {
+                    pair_paren++
+                } else if (c == ")" || c == "]") {
+                    pair_paren -= (pair_paren > 0)
+                } else if (c == "{") {
+                    level++
+                    pair_base[level] = pair_paren
+                    pair_block[level] = ++pair_blocks
+                    pair_last[level] = ""
+                    pair_field[level] = pair_kind
+                    pair_kind = 0
+                } else if (level > 0) {
+                    level--
+                }
+            }
+            pair_open = (pair_paren > pair_base[depth] || text !~ /([;{},]|^#.*\])$/)
+        }
+    }
+
+    # The open math module and guests bind by zero symbol names.
+    if ((math || guest) && text ~ /^#!?\[/ && SRC ~ /[[(, \t](inline[ \t]*\([ \t]*never[ \t]*\)|used|no_mangle|export_name|link_name)([^A-Za-z0-9_]|$)/) {
+        breach(FNR, "placement-attr", "the open math module and guests bind by zero symbol names; the compiler places each call")
+    }
+
+    # Plain comments state what holds in direct positive form.
+    if (NOTE != "" && !sanctum) {
+        note = NOTE
+        sub(/^[ \t]+/, "", note)
+        sub(/[ \t]+$/, "", note)
+        if (!NOTE_DOC && note !~ /[;{}]$/ && !(FNR <= 4 && note ~ /Copyright|governed by|LICENSE/)) {
+            wording(gensub(/(^|[^[:alnum:]_])(n[o]t|all|any)[ \t]*\(/, "\\1 ", "g", note), FNR, "comment-wording")
+        }
+
+        # Comments of every form hold zero dates, timestamps and calendar
+        # words; the Unix epoch `1970-01-01` names a format.
+        copy = note
+        gsub(/1970-01-01/, " ", copy)
+        scan(copy, FNR, "doc-time", "date", "date", "comments hold present-tense knowledge")
+        scan(note, FNR, "doc-time", "stamp", "timestamp", "comments name a run by its kind, `<kind>-*`")
+        scan(tolower(prose(note)), FNR, "doc-time", "clock", "time word", "comments hold present-tense knowledge")
+    }
+
+    # Messages for people state what holds in direct positive form.
+    if (!sanctum && (msg_depth > 0 || NLIT > 0 || index(clean, "("))) {
+        mask = SRC
+        for (k = NLIT; k >= 1; k--) {
+            mask = substr(mask, 1, LITPOS[k] - 1) sprintf("%*s", length(LIT[k]), "") substr(mask, LITPOS[k] + length(LIT[k]))
+        }
+        message_calls(mask)
+    }
+
+    # Card counts and positions come from configuration and the polylogy
+    # graph.
+    if (card_home) {
+        for (k = 1; k <= NLIT; k++) {
+            if (LIT[k] ~ /(^|[^0-9a-fA-F:])[0-9a-f][0-9a-f][0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f][.][0-7]([^0-9]|$)/ || LIT[k] ~ /(^|[^0-9a-fA-F:])(0000:)?(9d|9e|e3|e4):00[.][0-7]([^0-9]|$)/) {
+                breach(FNR, "card-literal", sprintf("\"%s\"; card positions come from configuration, availability and the polylogy graph", LIT[k]))
+            }
+        }
+        if (match(item, /^(pub(\([^)]*\))?[ \t]+)?(const|static)[ \t]+[A-Za-z_][A-Za-z0-9_]*[ \t]*:[^=]*=[ \t]*[0-9][0-9_]*([iu](8|16|32|64|128|size))?[ \t]*;/)) {
+            name = item
+            sub(/^(pub(\([^)]*\))?[ \t]+)?(const|static)[ \t]+/, "", name)
+            sub(/[ \t]*:.*/, "", name)
+            if (("_" segments(name) "_") ~ /_(npus?|cards?|chips?)_/ && ("_" segments(name) "_") ~ /_(count|counts|num|total)_/) {
+                breach(FNR, "card-literal", sprintf("%s holds a fixed card count; counts come from configuration and availability", name))
+            }
+        }
+        if (text ~ /^#\[[ \t]*(arg|clap)[ \t]*\(.*default_value(_t)?[ \t]*=[ \t]*"?[0-9]+"?/) {
+            card_pending = FNR
+            card_list = (text ~ /default_value(_t)?[ \t]*=[ \t]*"[0-9]+([ \t]*,[ \t]*[0-9]+)+"/)
+        } else if (card_pending && text !~ /^#/ && text != "") {
+            name = text
+            sub(/^(pub(\([^)]*\))?[ \t]+)?/, "", name)
+            sub(/[ \t]*:.*/, "", name)
+            if (("_" segments(name) "_") ~ /_(npus?|cards?|chips?)_/ && ("_" segments(name) "_") ~ /_(count|counts|num|total)_/) {
+                breach(card_pending, "card-literal", sprintf("%s defaults to a fixed card count; counts come from configuration and availability", name))
+            }
+
+            # Every NPU card serves runs: the card list defaults to every
+            # card polylogy offers.
+            if (card_list && ("_" segments(name) "_") ~ /_(available|npus?|cards?)_/) {
+                breach(card_pending, "npu-cards", sprintf("%s defaults to a fixed card list; every NPU card polylogy offers serves runs", name))
+            }
+            card_pending = 0
+        }
+    }
+
+    # Polylogy crates reach the host through wasm-direct-core operations.
+    if (polylogy) {
+        if (tree != "" && tree ~ /^(::)?((std|tokio)::(\{(.*[{,])?)?(fs|process|net)([:,};]|$)|(libc|nix)([:;]|$))/) {
+            breach(tree_at, "polylogy-host", "polylogy is a guest; it reaches the host through wasm_direct_core operations")
+        } else if (!in_use && clean ~ /(^|[^A-Za-z0-9_:])(::)?((std|tokio)::(fs|process|net)([^A-Za-z0-9_]|$)|(libc|nix)::)|extern[ \t]+crate[ \t]+(libc|nix)/) {
+            breach(FNR, "polylogy-host", "polylogy is a guest; it reaches the host through wasm_direct_core operations")
+        }
+    }
+
+    # A guest is plain device-agnostic Rust: its code, literals and comments
+    # name zero device; the placement markers of polyasm::property await
+    # the placement-hint ruling.
+    if (guest || dynmodel) {
+        named = SRC " " NOTE
+        gsub(/(polyasm::property::)?(marker|require_always)::<[^>]*>|polyasm::property(::[A-Za-z_{}, ]*)?|arch::[A-Z][A-Za-z0-9]*/, " ", named)
+        n = patsplit(named, words, /[A-Za-z_][A-Za-z0-9_]*/)
+        delete seen
+        for (k = 1; k <= n; k++) {
+            word = words[k]
+            found = ""
+            if (word ~ /^(bpf_[A-Za-z0-9_]*|BPF_PROG_LOAD|cuModule[A-Za-z]*|cuLaunch[A-Za-z]*|cuCtx[A-Za-z]*|cuMem[A-Za-z]*|TucExec|DmaW|LoadSfr|SetSfr|LOADSFR|SETSFR|DMA_W|GpuMachine|run_cuda)$/) {
+                found = word
+            } else {
+                m = split(segments(word), parts, "_")
+                for (j = 1; j <= m; j++) {
+                    if (parts[j] ~ /^(ptx|cubin|cuda[a-z0-9]*|nvrtc[a-z0-9]*|rngd[a-z0-9]*|npus?|tuc|ebpf|vfio|polylogy[a-z0-9]*)$/) {
+                        found = word
+                    }
+                }
+            }
+            if (found != "" && !seen[found]++) {
+                breach(FNR, "guest-device", sprintf("\"%s\"; a guest is plain device-agnostic Rust and the runtime places it", found))
+            }
+        }
+        if (named ~ /(^|[^A-Za-z0-9_])polytime(_[a-z_]+)?::|core::polyasm::intrinsics|\/sys\/bus\/pci|\.ptx([^A-Za-z0-9_]|$)/) {
+            breach(FNR, "guest-device", "a guest reaches PolyASM through wasm_direct_core::math and names zero device or runtime internals")
+        }
+    }
+
+    # Guest storage goes through wasm-direct-fs: std::fs, wasm_direct_core::fs
+    # and its builtins stay outside the guest.
+    if ((guest || dynmodel) && (tree != "" || clean ~ /fs|File/)) {
+        if (tree ~ /^(::)?(std|wasm_direct_core)::(builtins::)?(\{(.*[{,])?)?fs([:,};]|$)/) {
+            breach(tree_at, "guest-storage", "guest storage goes through wasm-direct-fs")
+            fs_bound = fs_bound || (tree ~ /(^|[:{,])fs([,};]|$)|fs::\{([^}]*,)?self[,}]/)
+            file_bound = file_bound || (tree ~ /fs::(\{[^}]*)?File([,}]|$)/)
+        } else if (!in_use && (clean ~ /(^|[^A-Za-z0-9_:])(::)?(std|wasm_direct_core)::(builtins::)?fs::/ || (file_bound && clean ~ /(^|[^A-Za-z0-9_:])File::(open|create)[a-z_]*[ \t]*\(/) || (fs_bound && clean ~ /(^|[^A-Za-z0-9_:])fs::[a-z_]+[ \t]*\(/))) {
+            breach(FNR, "guest-storage", "guest storage goes through wasm-direct-fs")
+        }
+    }
+
+    # Runners pass availability and settings; machine crates lower, assemble,
+    # load and launch.
+    if (runner && (tree != "" || (!in_use && SRC != ""))) {
+        found = ""
+        probe = tree != "" ? tree : SRC
+        line = tree != "" ? tree_at : FNR
+        if (match(probe, /(^|[^A-Za-z0-9_])(ptxas|cuModuleLoad[A-Za-z]*|cuLaunchKernel|nvrtc[A-Za-z_]*|TucExec|DmaW|Loadsfr|Setsfr|LoadSfr|SetSfr|run_cuda|CudaRun|CudaTools|PtxAssemble|run_dpu|RunDpu|AssembleDpu|LinkDpu|program_fpga|ProgramFpga|build_bitstream|BitstreamBuild|run_custom|compile_custom|RunP4Custom|CompileP4[A-Za-z]*)([^A-Za-z0-9_]|$)/)) {
+            found = substr(probe, RSTART, RLENGTH)
+        } else if (match(probe, /"[^"]*(\.ptx|\.cubin|\.version [0-9]|\.target sm_|endmodule|\$readmemh|\$finish)[^"]*"/)) {
+            found = substr(probe, RSTART, RLENGTH)
+        } else if (match(probe, /(^|[^A-Za-z0-9_])[A-Z][A-Za-z0-9]*Machine([ \t]*\{|::(new|open|default|from[a-z_]*|with[a-z_]*|builder|connect|probe)[ \t]*\()/)) {
+            found = substr(probe, RSTART, RLENGTH)
+        } else if (match(probe, /_guest::(\{([^{}]*,)?)?kernels([^A-Za-z0-9_]|$)|polytime_machine_[a-z]+::(\{([^{}]*,)?)?(runtime|compiler|lower|lift|arch|kmod)::/)) {
+            found = substr(probe, RSTART, RLENGTH)
+        }
+        if (found != "") {
+            gsub(/^[^A-Za-z0-9_".$]+|[^A-Za-z0-9_".$]+$/, "", found)
+            breach(line, "runner-device", sprintf("\"%s\"; a runner passes availability and settings and the machine crate lowers, assembles, loads and launches", found))
+        }
+    }
+
+    # Component boundaries exist once, as polytime-core traits.
+    if (item ~ /trait/ && match(item, /^(pub(\([^)]*\))?[ \t]+)?(unsafe[ \t]+)?trait[ \t]+(Frontend|Plugin|Backend|Placement|Machine)([^A-Za-z0-9_]|$)/)) {
+        own_trait = item
+        sub(/^(pub(\([^)]*\))?[ \t]+)?(unsafe[ \t]+)?trait[ \t]+/, "", own_trait)
+        sub(/[^A-Za-z0-9_].*/, "", own_trait)
+        if (rel !~ /^contrib\/polytime-core\//) {
+            breach(FNR, "component-copy", sprintf("trait %s; the boundary is polytime-core's trait and its crate kind implements it", own_trait))
+        }
+    }
+
+    # Impl headers, joined up to their brace: component trait impls live in
+    # their kind's crates, and the methods of external trait impls keep
+    # their names.
+    if (impl_text != "" || item ~ /^((unsafe|default)[ \t]+)*impl([ \t<]|$)/) {
+        if (impl_text == "") {
+            impl_line = FNR
+        }
+        impl_text = impl_text " " clean
+        if (impl_text ~ /[{;]/) {
+            impl_head = impl_text
+            sub(/[{;].*/, "", impl_head)
+            gsub(/[ \t]+/, " ", impl_head)
+            impl_text = ""
+            impl_trait = ""
+            if (match(impl_head, /[A-Za-z_][A-Za-z0-9_]*(<[^ ]*>)? for /)) {
+                impl_trait = substr(impl_head, RSTART, RLENGTH)
+                sub(/[< ].*/, "", impl_trait)
+            } else if (match(impl_head, /[A-Za-z_][A-Za-z0-9_]*[ \t]*<.*>[ \t]+for[ \t]/)) {
+                impl_trait = substr(impl_head, RSTART, RLENGTH)
+                sub(/[< \t].*/, "", impl_trait)
+            }
+            if (impl_trait ~ /^(Frontend|Plugin|Backend|Placement|Machine)$/ && impl_trait != own_trait) {
+                kind_home = tolower(impl_trait)
+                target = impl_head
+                sub(/.* for /, "", target)
+                sub(/ where .*/, "", target)
+                gsub(/ /, "", target)
+                generics = impl_head
+                if (match(generics, /^ ?((unsafe|default) )*impl ?<[^ ]*>/)) {
+                    generics = substr(generics, RSTART, RLENGTH)
+                } else {
+                    generics = ""
+                }
+                if (rel ~ /^contrib\/polytime-core\//) {
+                    forward = (target == "()" || target ~ /^(Box<[A-Z][A-Za-z0-9]*>|&[A-Z][A-Za-z0-9]*|&mut[A-Z][A-Za-z0-9]*)$/)
+                    if (!forward && match(target, /<.*>$/)) {
+                        forward = 1
+                        args = substr(target, RSTART + 1, RLENGTH - 2)
+                        m = split(args, parts, ",")
+                        for (k = 1; k <= m; k++) {
+                            if (!match(generics, "[<, ]" parts[k] "[:,> ]")) {
+                                forward = 0
+                            }
+                        }
+                    }
+                    if (!forward) {
+                        breach(impl_line, "component-impl", sprintf("%s for %s; polytime-core holds traits, shared types, () identity impls and generic forwarders", impl_trait, target))
+                    }
+                } else if (home != kind_home) {
+                    breach(impl_line, "component-impl", sprintf("%s for %s; the impl lives in a %s crate", impl_trait, target, kind_home == "placement" ? "contrib/polylogy-*" : "contrib/polytime-" kind_home "-*"))
+                }
+            }
+            if (index(impl_head, " for ") && impl_trait != "" && depth > start_depth) {
+                impl_body = depth
+                impl_external = !(impl_trait in trait_names)
+                keying_body = (impl_trait ~ /^H[a]sh$/)
+            }
+        }
+    }
+    impl_fn = ""
+    if (impl_external && match(item, /^((pub(\([^)]*\))?|unsafe|async|const|extern([ \t]+"[^"]*")?)[ \t]+)*fn[ \t]+[A-Za-z_][A-Za-z0-9_]*/)) {
+        impl_fn = substr(item, RSTART, RLENGTH)
+        sub(/.*fn[ \t]+/, "", impl_fn)
+    }
+
+    # Consumers compose polytime::Runtime from component crates.
+    if (index(clean, "Runtime") && rel !~ /^contrib\/polytime(-core)?\//) {
+        copy = clean
+        gsub(/[ \t]/, "", copy)
+        if (copy ~ /(^|[^A-Za-z0-9_])Runtime(::)?<\(\),\(\),\(\),\(\)>/) {
+            breach(FNR, "runtime-unit", "Runtime<(), (), (), ()> beside hand-run components bypasses the composition; compose Runtime from component crates")
+        }
+    }
+
+    # The compiler, the runtime and the polytime, polylogy and polyasm crates
+    # carry zero model names.
+    if (model_home) {
+        model_words(clean, FNR, "code")
+        for (k = 1; k <= NLIT; k++) {
+            model_words(LIT[k], FNR, "a literal")
+        }
+        if (NOTE != "") {
+            model_words(NOTE, FNR, "a comment")
+        }
+    }
+
+    # The own EDF/FXB output route stays out of the tree.
+    if (index(tolower($0), "fxb") || index(tolower($0), "edf")) {
+        if ($0 ~ /(^|[^A-Za-z0-9_-])(o[w]n-fxb|o[w]n_fxb|o[w]n-edf|o[w]n_edf|O[W]N_EDF|O[W]N_FXB|O[w]nFxb|O[w]nEdf)([^A-Za-z0-9_-]|$)/ || SRC ~ /"-[-]fxb"/ || item ~ /^(pub(\([^)]*\))?[ \t]+)?fxb[ \t]*:/ || (SRC ~ /File::create|fs::write|OpenOptions/ && SRC ~ /"[^"]*\.(fxb|edf)"/)) {
+            breach(FNR, "edf-route", "the own EDF/FXB output route stays out of the tree; official EDF task binaries serve as the reference")
+        }
+    }
+
+    # Host interfaces outside the sanctuary build on namespaces it declares.
+    if (!sanctum && index(SRC, "wasm-direct::")) {
+        for (k = 1; k <= NLIT; k++) {
+            if (match(LIT[k], /wasm-direct::[a-z0-9-]+/)) {
+                space = substr(LIT[k], RSTART + 13, RLENGTH - 13)
+                if (!(space in host_names)) {
+                    breach(FNR, "host-interface", sprintf("\"%s\"; the sanctuary declares zero wasm-direct::%s interface", LIT[k], space))
+                }
+            }
+        }
+    }
+
+    # The environment reaches code as clap env fields alone.
+    if (!build_script && index(SRC, "env!")) {
+        copy = SRC
+        while (match(copy, /(^|[^A-Za-z0-9_])(option_)?env![ \t]*\([ \t]*"[^"]*"/)) {
+            name = substr(copy, RSTART, RLENGTH)
+            copy = substr(copy, RSTART + RLENGTH)
+            sub(/^[^"]*"/, "", name)
+            sub(/"$/, "", name)
+            if (name ~ /^(CARGO_|OUT_DIR$)/) {
+                continue
+            }
+            allowed = 0
+            dir = rel
+            while (sub(/\/[^\/]*$/, "", dir)) {
+                if ((dir, name) in emitted_name) {
+                    allowed = 1
+                }
+            }
+            if (!allowed) {
+                breach(FNR, "env-macro", sprintf("\"%s\" reaches code through a clap env field of the runner and travels as a parameter", name))
+            }
+        }
+    }
+
+    # Values reach our own programs as arguments and stdin.
+    if (index(clean, "Command") && match(clean, /(let[ \t]+(mut[ \t]+)?[A-Za-z_][A-Za-z0-9_]*[ \t]*=[ \t]*)?(::)?(std::process::)?Command::new[ \t]*\(/)) {
+        chain = SRC
+        variable = ""
+        if (match(clean, /let[ \t]+(mut[ \t]+)?[A-Za-z_][A-Za-z0-9_]*/)) {
+            variable = substr(clean, RSTART, RLENGTH)
+            sub(/.*[ \t]/, "", variable)
+        }
+        if (variable != "") {
+            program[variable] = SRC
+        }
+    } else if (text ~ /^\./ && chain != "") {
+        chain = chain " " SRC
+    } else if (match(text, /^[A-Za-z_][A-Za-z0-9_]*[ \t]*\./) && substr(text, 1, RLENGTH - 1) in program) {
+        name = substr(text, 1, RLENGTH - 1)
+        gsub(/[ \t]/, "", name)
+        chain = program[name] " " SRC
+    } else if (!env_pending) {
+        chain = ""
+    }
+    if (chain != "" && (env_pending || SRC ~ /\.envs?[ \t]*\(/)) {
+        copy = SRC
+        if (env_pending) {
+            copy = ".env(" copy
+        }
+        env_pending = 0
+        while (match(copy, /\.envs?[ \t]*\([ \t]*(\[[ \t]*\([ \t]*)?("[^"]*"|$)/)) {
+            name = substr(copy, RSTART, RLENGTH)
+            copy = substr(copy, RSTART + RLENGTH)
+            if (name !~ /"/) {
+                env_pending = 1
+                break
+            }
+            sub(/^[^"]*"/, "", name)
+            sub(/"$/, "", name)
+            own = (chain ~ /current_exe[ \t]*\(|CARGO_BIN_EXE_|"wasm-direct"|_guest|\/guest\// || (chain ~ /"cargo"/ && chain ~ /"run"/))
+            if (own || name in env_names) {
+                breach(FNR, "guest-env", sprintf("%s reaches %s as an argument or stdin; child environment variables stay toolchain-only", name, own ? "our own program" : "repository code"))
+            }
+        }
+    }
+
+    # AGENTS.md words in identifiers, comments and literals; the `mod t[e]sts`
+    # items and T[O]DO lines of the harness kind stay with it.
+    if (!(item ~ /^(pub(\([^)]*\))?[ \t]+)?mod[ \t]+t[e]sts?([ \t;{]|$)/ || $0 ~ /(^|[^A-Za-z0-9_])[Tt][Oo][Dd][Oo]([^A-Za-z0-9_]|$)/)) {
+        if (lower ~ /t[e]st|f[i]xture|v[a]lidat|v[e]rif|p[r]oof|e[v]idence|t[o]do|r[e]produc|c[o]ntract|l[i]neage|h[i]stor|v[e]rsioning|d[i]gest|h[a]sh|s[h]a/) {
+            code_words(clean, FNR, attribute)
+        }
+        if (NOTE != "") {
+            prose_words(NOTE, FNR, "a comment")
+        }
+        # Byte and C strings carry data, and external names keep their
+        # spelling: rustc's `commit-h[a]sh` field, Cranelift's
+        # `enable_v[e]rifier` setting, and a bare `t[e]st` of a list or a
+        # match pattern (cargo's profile, the utility, CPython's package).
+        for (k = 1; k <= NLIT; k++) {
+            if (LITBYTES[k] || LIT[k] ~ /^(commit-h[a]sh|enable_v[e]rifier)$/ || (LIT[k] ~ /^t[e]sts?$/ && text ~ /^(""[ \t]*[,|]?[ \t]*)+(=>.*)?$/)) {
+                continue
+            }
+            prose_words(LIT[k], FNR, "a literal")
+        }
+    }
+
+    if (impl_body && depth < impl_body) {
+        impl_body = 0
+        impl_external = 0
+        keying_body = 0
+    }
+}
+AWK
+
+# Definitions of the whole tree for `rust_names`: `T <trait>` for every
+# trait, and `F <package> <name>` for functions, `V <package> <name>` for
+# every other binding and `M <trait> <package> <name>` for the methods of
+# trait impls whose names carry an AGENTS.md word. It reads code() of
+# awk_rust.
+read -r -d '' awk_rust_names <<'AWK'
+BEGIN {
+    name_set(packages, package_dir)
+    word_segment = "^(t[e]st(s|ed|ing|er|ers)?|f[i]xtures?|v[a]lidat[a-z]*|v[e]rif[a-z]*|p[r]oofs?|e[v]idences?|t[o]dos?|r[e]produc[a-z]*|c[o]ntracts?|l[i]neages?|h[i]stor(y|ies|ic|ical)|v[e]rsioning|d[i]gests?|h[a]sh(es|ed|ing|er|ers)?|s[h]a)$"
+}
+
+FNR == 1 {
+    rel = relpath(FILENAME)
+    package = package_of(rel)
+    comment = 0
+    quoted = 0
+    raw = -1
+    depth = 0
+    impl_text = ""
+    impl_trait = ""
+    impl_body = 0
+    enum_body = 0
+}
+
+function listed(name,    m, parts, j) {
+    if (name !~ /[TtFfVvPpEeRrCcLlHhDdSs]/) {
+        return 0
+    }
+    m = split(segments(name), parts, "_")
+    for (j = 1; j <= m; j++) {
+        if (parts[j] ~ word_segment) {
+            return 1
+        }
+    }
+    return 0
+}
+
+function defined(tag, name) {
+    if (listed(name)) {
+        print tag " " package " " name
+    }
+}
+
+{
+    clean = code($0)
+    text = clean
+    sub(/^[ \t]+/, "", text)
+    sub(/[ \t]+$/, "", text)
+    item = text
+    if (substr(item, 1, 1) == "#") {
+        sub(/^(#!?\[[^]]*\][ \t]*)+/, "", item)
+    }
+    start = depth
+    copy = clean
+    depth += gsub(/\{/, "", copy)
+    copy = clean
+    depth -= gsub(/\}/, "", copy)
+
+    if (match(item, /^(pub(\([^)]*\))?[ \t]+)?((unsafe|auto)[ \t]+)*trait[ \t]+[A-Za-z_][A-Za-z0-9_]*/)) {
+        name = substr(item, RSTART, RLENGTH)
+        sub(/.*trait[ \t]+/, "", name)
+        print "T " name
+    }
+    if (impl_text != "" || item ~ /^((unsafe|default)[ \t]+)*impl([ \t<]|$)/) {
+        impl_text = impl_text " " clean
+        if (impl_text ~ /[{;]/) {
+            impl_head = impl_text
+            sub(/[{;].*/, "", impl_head)
+            gsub(/[ \t]+/, " ", impl_head)
+            impl_text = ""
+            if (match(impl_head, /[A-Za-z_][A-Za-z0-9_]*(<[^ ]*>)? for /) && depth > start) {
+                impl_trait = substr(impl_head, RSTART, RLENGTH)
+                sub(/[< ].*/, "", impl_trait)
+                impl_body = depth
+            }
+        }
+    }
+    if (match(item, /^(pub(\([^)]*\))?[ \t]+)?enum[ \t]+[A-Za-z_]/) && depth > start) {
+        enum_body = depth
+    } else if (enum_body && start == enum_body && match(text, /^[A-Z][A-Za-z0-9_]*([ \t]*[,({=]|$)/)) {
+        name = substr(text, 1, RLENGTH)
+        sub(/[^A-Za-z0-9_].*/, "", name)
+        defined("V", name)
+    }
+
+    rest = clean
+    while (match(rest, /(^|[^A-Za-z0-9_])fn[ \t]+[A-Za-z_][A-Za-z0-9_]*/)) {
+        name = substr(rest, RSTART, RLENGTH)
+        rest = substr(rest, RSTART + RLENGTH)
+        sub(/.*fn[ \t]+/, "", name)
+        if (impl_body && start == impl_body) {
+            if (listed(name)) {
+                print "M " impl_trait " " package " " name
+            }
+        } else {
+            defined("F", name)
+        }
+    }
+    rest = clean
+    while (match(rest, /(^|[^A-Za-z0-9_])(struct|enum|union|type|const|static|mod|macro_rules!|macro|let|for|ref)[ \t]+(mut[ \t]+)?[A-Za-z_][A-Za-z0-9_]*/)) {
+        name = substr(rest, RSTART, RLENGTH)
+        rest = substr(rest, RSTART + RLENGTH)
+        sub(/.*[ \t!]/, "", name)
+        defined("V", name)
+    }
+    rest = clean
+    while (match(rest, /(^|[(,{|<])[ \t]*(pub(\([^)]*\))?[ \t]+)?(mut[ \t]+)?[A-Za-z_][A-Za-z0-9_]*[ \t]*:([^:]|$)/)) {
+        name = substr(rest, RSTART, RLENGTH)
+        rest = substr(rest, RSTART + RLENGTH)
+        sub(/[ \t]*:.*/, "", name)
+        sub(/.*[ \t(,{|<]/, "", name)
+        defined("V", name)
+    }
+    if (enum_body && depth < enum_body) {
+        enum_body = 0
+    }
+    if (impl_body && depth < impl_body) {
+        impl_body = 0
+        impl_trait = ""
+    }
+}
+AWK
+
+# Build scripts for `rust_names`: `<package> <NAME>` for each `rustc-env=`
+# whose value comes from cargo's own build-script environment.
+read -r -d '' awk_rust_emitted <<'AWK'
+FNR == 1 {
+    rel = relpath(FILENAME)
+    package = rel
+    sub(/\/?build\.rs$/, "", package)
+    statement = ""
+    delete cargo_value
+}
+
+{
+    statement = statement " " $0
+    if (index($0, ";") == 0 && index($0, "{") == 0) {
+        next
+    }
+    if (match(statement, /let[ \t]+(mut[ \t]+)?[A-Za-z_][A-Za-z0-9_]*[ \t]*=[ \t]*(::)?(std::)?env::var(_os)?[ \t]*\([ \t]*"(TARGET|HOST|PROFILE|OPT_LEVEL|DEBUG|NUM_JOBS|RUSTC[A-Z_]*|CARGO_[A-Z0-9_]*)"/)) {
+        name = substr(statement, RSTART, RLENGTH)
+        sub(/^let[ \t]+(mut[ \t]+)?/, "", name)
+        sub(/[ \t]*=.*/, "", name)
+        cargo_value[name] = 1
+    }
+    rest = statement
+    while (match(rest, /rustc-env=[A-Za-z_][A-Za-z0-9_]*=\{[A-Za-z_][A-Za-z0-9_]*\}/)) {
+        pair = substr(rest, RSTART + 10, RLENGTH - 10)
+        rest = substr(rest, RSTART + RLENGTH)
+        name = pair
+        sub(/=.*/, "", name)
+        value = pair
+        sub(/^[^{]*\{/, "", value)
+        sub(/\}$/, "", value)
+        if (value in cargo_value) {
+            print package " " name
+        }
+    }
+    statement = ""
+}
+AWK
+
+# Names external specifications define, which repository code spells as
+# they stand: the Linux UAPI `BPF_PROG_T[E]ST_RUN` command, the TLS 1.3
+# `CertificateV[e]rify` message and the Kubernetes `fieldV[a]lidation`
+# query parameter.
+external_names='^(BPF_PROG_T[E]ST_RUN|CertificateV[e]rify|fieldV[a]lidation)$'
+
+# Deals the files of the arguments into the lists `<dir>/<k>`, one per
+# core, largest first and round robin, so every list takes an even share of
+# the bytes and the parallel stages end together.
+deal_files() {
+    local dir="$1"
+    shift
+    mkdir -p -- "$dir"
+    printf '%s\0' "$@" |
+        xargs -0 -r stat --printf '%s\t%n\n' 2>/dev/null |
+        sort -r -n |
+        cut -f 2- |
+        awk -v dir="$dir" -v chunks="$(nproc)" '{ print > (dir "/" (NR - 1) % chunks) }'
+}
+
+# Repository Rust, Python and manifest sources of the whole tree, and the
+# name sets the Rust practices read, each a file of directory `$1`:
+# `packages` (package directories), `defined` (`F|V <package> <name>`
+# definitions; methods of external trait impls stay out), `traits`,
+# `externs` (crate roots outside the workspace), `envs` (the environment
+# names repository code reads, the toolchain's own names aside), `emitted`
+# (build-script `rustc-env=` names) and `hosts` (host namespaces the
+# sanctuary declares).
+rust_names() {
+    local out="$1" entry rel list
+    local -a sources=() manifests=() scripts=() pythons=() compiler=()
+    while IFS= read -r -d '' entry; do
+        rel="${entry#"${root}/"}"
+        case "/${rel}" in
+        */Cargo.toml) manifests+=("$entry") ;;
+        */src/build.rs | */src/*/build.rs) sources+=("$entry") ;;
+        */build.rs) scripts+=("$entry") ;;
+        *.rs) sources+=("$entry") ;;
+        *.py) pythons+=("$entry") ;;
+        esac
+    done < <(
+        find "$root" -mindepth 1 \
+            \( -type d \( \
+            -path "${root}/3rd" -o -path "${root}/benchmarks" \
+            -o -path "${root}/.claude" -o -path "${root}/data" \
+            -o -path "${root}/build" -o -name target -o -name node_modules \
+            -o -name .git -o -name __pycache__ -o -name .venv \
+            -o -name vendor -o -name 'vendor-*' \
+            \) -prune \) -o -type f \( -name '*.rs' -o -name '*.py' -o -name Cargo.toml \) -print0
+    )
+    if [ -d "${root}/3rd/rust/compiler" ]; then
+        mapfile -t compiler < <(
+            find "${root}/3rd/rust/compiler/rustc_codegen_llvm/src" \
+                "${root}/3rd/rust/compiler/rustc_codegen_cranelift/src/driver/polyasm" \
+                -name '*.rs' \( -name 'polyasm*' -o -path '*/driver/polyasm/*' \) 2>/dev/null
+        )
+    fi
+
+    printf '%s\0' "${manifests[@]}" |
+        xargs -0 -r grep -l -E '^[[:space:]]*\[package\]' -- 2>/dev/null |
+        sed -e "s#^${root}/##" -e 's#/\{0,1\}Cargo\.toml$##' >"${out}/packages"
+
+    deal_files "${out}/lists" "${sources[@]}" "${scripts[@]}"
+    for list in "${out}"/lists/*; do
+        [ -f "$list" ] || continue
+        awk -v root="$root" -v input_lists="packages=${out}/packages" -v input_files="$list" \
+            -f "${work}/rust-names.awk" >"${list}.names" &
+    done
+    wait
+    cat -- "${out}"/lists/*.names 2>/dev/null | sort -u >"${out}/names"
+    sed -n 's/^T //p' "${out}/names" >"${out}/traits"
+
+    # Methods of the repository's own traits count as its functions.
+    awk -v list="${out}/traits" '
+        BEGIN {
+            while ((getline line < list) > 0) {
+                own[line] = 1
+            }
+            close(list)
+        }
+        $1 == "F" || $1 == "V" {
+            print
+        }
+        $1 == "M" && ($2 in own) {
+            print "F " $3 " " $4
+        }
+    ' "${out}/names" | sort -u >"${out}/defined"
+
+    # Dependency keys of every manifest outside its workspace's packages.
+    printf '%s\n' "${manifests[@]}" >"${out}/manifests.list"
+    awk -v input_files="${out}/manifests.list" '
+            BEGIN {
+                while ((getline entry < input_files) > 0) {
+                    ARGV[ARGC++] = entry
+                }
+                close(input_files)
+            }
+
+            /^[ \t]*\[/ {
+                table = $0
+                gsub(/[][ \t]/, "", table)
+                next
+            }
+            table == "package" && /^[ \t]*name[ \t]*=/ {
+                name = $0
+                sub(/^[^=]*=[ \t]*"/, "", name)
+                sub(/".*/, "", name)
+                gsub(/-/, "_", name)
+                own[name] = 1
+                next
+            }
+            table ~ /(^|\.)(dev-|build-)?dependencies$/ && /^[ \t]*[A-Za-z0-9_-]+[ \t]*(\.[A-Za-z-]+[ \t]*)?=/ {
+                name = $0
+                sub(/^[ \t]*/, "", name)
+                sub(/[ \t.=].*/, "", name)
+                gsub(/-/, "_", name)
+                dep[name] = 1
+                next
+            }
+            table ~ /(^|\.)(dev-|build-)?dependencies\.[A-Za-z0-9_-]+$/ {
+                name = table
+                sub(/.*\./, "", name)
+                gsub(/-/, "_", name)
+                dep[name] = 1
+            }
+            END {
+                for (name in dep) {
+                    if (!(name in own)) {
+                        print name
+                    }
+                }
+                print "std"
+                print "core"
+                print "alloc"
+                print "proc_macro"
+            }
+        ' | sort -u >"${out}/externs"
+
+    # Environment names repository code reads: clap `env` fields, reads of
+    # `std::env` and `option_env!`, Python `os.environ` and the PolyASM
+    # compiler glue of 3rd/rust; the toolchain's own names stay with it.
+    {
+        printf '%s\0' "${sources[@]}" |
+            xargs -0 -r grep -h -o -E '(env[ \t]*=[ \t]*|env::var(_os)?[ \t]*\([ \t]*|option_env![ \t]*\([ \t]*)"[A-Z][A-Z0-9_]*"' -- 2>/dev/null
+        printf '%s\0' "${pythons[@]}" |
+            xargs -0 -r grep -h -o -E "(os\\.environ(\\.get)?[ \\t]*[[(][ \\t]*|os\\.getenv[ \\t]*\\([ \\t]*)[\"'][A-Z][A-Z0-9_]*[\"']" -- 2>/dev/null
+        if [ "${#compiler[@]}" -gt 0 ]; then
+            printf '%s\0' "${compiler[@]}" |
+                xargs -0 -r awk '
+                    FNR == 1 {
+                        delete value
+                    }
+                    match($0, /const[ \t]+[A-Z_][A-Z0-9_]*[ \t]*:[ \t]*&(\x27static[ \t]+)?str[ \t]*=[ \t]*"[A-Z][A-Z0-9_]*"/) {
+                        name = substr($0, RSTART, RLENGTH)
+                        sub(/^const[ \t]+/, "", name)
+                        text = name
+                        sub(/[ \t]*:.*/, "", name)
+                        sub(/^[^"]*"/, "", text)
+                        sub(/"$/, "", text)
+                        value[name] = text
+                    }
+                    match($0, /env::var(_os)?[ \t]*\([ \t]*("[A-Z][A-Z0-9_]*"|[A-Z_][A-Z0-9_]*)/) {
+                        name = substr($0, RSTART, RLENGTH)
+                        sub(/^[^(]*\([ \t]*/, "", name)
+                        if (name ~ /^"/) {
+                            print name
+                        } else if (name in value) {
+                            print "\"" value[name] "\""
+                        }
+                    }
+                '
+        fi
+    } | sed -E "s/.*[\"']([A-Z][A-Z0-9_]*)[\"']\$/\\1/" |
+        grep -v -E '^(CARGO|RUSTC|RUSTDOC|RUSTUP|RUST_)|^(RUSTFLAGS|PATH|HOME|TMPDIR|TERM|LANG|NO_COLOR|OUT_DIR|TARGET|HOST|PROFILE)$|^LC_' |
+        sort -u >"${out}/envs"
+
+    : >"${out}/emitted"
+    if [ "${#scripts[@]}" -gt 0 ]; then
+        printf '%s\n' "${scripts[@]}" >"${out}/scripts.list"
+        awk -v root="$root" -v input_files="${out}/scripts.list" -f "${work}/rust-emitted.awk" |
+            sort -u >"${out}/emitted"
+    fi
+
+    # Host namespaces the sanctuary's builtins and macros declare.
+    grep -r -h -o -E '(wasm-direct|\{namespace\})::[a-z][a-z0-9-]*' --include='*.rs' -- \
+        "${root}"/crates/wasm-direct-{core,http,bindgen,http-bindgen,kernel,utils} 2>/dev/null |
+        sed 's/.*:://' | sort -u >"${out}/hosts"
+}
+
+# The Rust stage: awk_rust with the Rust practices, in parallel chunks, each
+# into a file of its own so their lines stay whole; the name sets reach awk
+# through `input_lists`.
+rust_reports() {
+    local chunk k scratch lists='' name
+    [ "${#rust_files[@]}" -gt 0 ] || return 0
+    scratch="$(mktemp -d -p "$work")"
+    mkdir -p -- "${scratch}/names" "${scratch}/out"
+    rust_names "${scratch}/names"
+    for name in packages defined traits externs envs emitted hosts; do
+        lists+="${lists:+ }${name}=${scratch}/names/${name}"
+    done
+    deal_files "${scratch}/lists" "${rust_files[@]}"
+    for chunk in "${scratch}"/lists/*; do
+        [ -f "$chunk" ] || continue
+        k="${chunk##*/}"
+        awk -v root="$root" -v wide="$wide" -v zero="$zero" -v external="$external_names" \
+            -v input_lists="$lists" -v input_files="$chunk" \
+            -f "${work}/rust.awk" >"${scratch}/out/${k}" &
+    done
+    wait
+    cat "${scratch}/out"/*
+}
+
+# The practices of the shell, Python, TOML, YAML, Justfile, Containerfile
+# and Markdown files: `#` comments and Python docstrings state what holds
+# (`comment-wording`), scripts hold zero fixed card position
+# (`card-literal`), the own EDF/FXB route stays out (`edf-route`), and guest
+# manifests and Python guests name zero device (`guest-device`).
+read -r -d '' awk_text_bans <<'AWK'
+FNR == 1 {
+    rel = relpath(FILENAME)
+    base = rel
+    sub(/.*\//, "", base)
+    lang = "text"
+    if (rel ~ /\.py$/) {
+        lang = "python"
+    } else if (rel ~ /\.(sh|bash|zsh|just)$/ || base ~ /^[Jj]ustfile$/ || base ~ /^Containerfile/) {
+        lang = "shell"
+    } else if (rel ~ /\.(toml|ya?ml)$/) {
+        lang = "data"
+    } else if (rel ~ /\.md$/) {
+        lang = "markdown"
+    }
+    sanctum = sanctuary(rel)
+    script = (rel ~ /\.(sh|bash|zsh|py|just)$/ || base ~ /^[Jj]ustfile$/)
+    card_home = script && !sanctum && rel !~ /^(contrib\/polylogy-|docs?\/)/ && rel !~ /\/docs?\//
+    dir = rel
+    sub(/\/?[^\/]*$/, "", dir)
+    guest_manifest = (base == "Cargo.toml" && dir !~ /^examples\/furiosa-npu-driver-rngd\/guest$/ && (dir ~ /^examples\/(.+\/)?guest$/ || dir ~ /^(scenarios\/[^\/]+|services\/.+|contrib\/polydoom\/guest|contrib\/dynmodel)$/))
+    edf_manifest = (base == "Cargo.toml" && rel ~ /^(contrib\/polytime-|examples\/furiosa-)/)
+    python_guest = (rel ~ /^examples\/python-[^\/]+\/guest\/.*\.py$/)
+    table = ""
+    docstring = ""
+    code_lines = 0
+    previous = ""
+}
+
+# The comment of a `#` line: the first `#` at the line start or after a
+# blank, outside quotes; shebangs and `$#`, `${#..}` forms stay code.
+function pound_comment(s,    i, n, c, single, double) {
+    n = length(s)
+    single = 0
+    double = 0
+    for (i = 1; i <= n; i++) {
+        c = substr(s, i, 1)
+        if (c == "\\" && !single) {
+            i++
+            continue
+        }
+        if (c == "'" && !double && lang != "data") {
+            single = !single
+        } else if (c == "\"" && !single) {
+            double = !double
+        } else if (c == "#" && !single && !double && (i == 1 || substr(s, i - 1, 1) ~ /[ \t]/)) {
+            return substr(s, i + 1)
+        }
+    }
+    return ""
+}
+
+function comment_wording(note) {
+    sub(/^[#!]*[ \t]*/, "", note)
+    sub(/[ \t]+$/, "", note)
+    if (note == "" || note ~ /[;{}]$/ || (FNR <= 4 && note ~ /Copyright|governed by|LICENSE/)) {
+        return
+    }
+    wording(gensub(/(^|[^[:alnum:]_])(n[o]t|all|any)[ \t]*\(/, "\\1 ", "g", note), FNR, "comment-wording")
+}
+
+{
+    line = $0
+
+    # `#` comments and Python docstrings state what holds in direct positive
+    # form.
+    if (lang != "markdown" && lang != "text" && !sanctum) {
+        if (lang == "python" && docstring != "") {
+            if (index(line, docstring)) {
+                comment_wording(substr(line, 1, index(line, docstring) - 1))
+                docstring = ""
+            } else {
+                comment_wording(line)
+            }
+        } else if (lang == "python" && match(line, /^[ \t]*[rRbBuU]?("""|''')/) && (code_lines == 0 || previous ~ /:[ \t]*(#.*)?$/)) {
+            quote = substr(line, RSTART + RLENGTH - 3, 3)
+            rest = substr(line, RSTART + RLENGTH)
+            if (index(rest, quote)) {
+                comment_wording(substr(rest, 1, index(rest, quote) - 1))
+            } else {
+                comment_wording(rest)
+                docstring = quote
+            }
+        } else if (!(FNR == 1 && line ~ /^#!/) && index(line, "#")) {
+            note = pound_comment(line)
+            if (note != "") {
+                comment_wording(note)
+            }
+        }
+        if (line !~ /^[ \t]*(#.*)?$/) {
+            code_lines++
+            previous = line
+        }
+    }
+
+    # Scripts hold zero fixed PCI address or RNGD card position.
+    if (card_home && (line ~ /(^|[^0-9a-fA-F:])[0-9a-f][0-9a-f][0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f][.][0-7]([^0-9]|$)/ || line ~ /(^|[^0-9a-fA-F:])(0000:)?(9d|9e|e3|e4):00[.][0-7]([^0-9]|$)/)) {
+        report(FNR, "card-literal", "card positions come from configuration, availability and the polylogy graph")
+    }
+
+    # The own EDF/FXB output route stays out of the tree; Markdown names the
+    # official CLI's FXB path flag as it stands.
+    if ((script || lang == "markdown") && (line ~ /(^|[^A-Za-z0-9_-])(o[w]n-fxb|o[w]n_fxb|o[w]n-edf|o[w]n_edf|O[W]N_EDF|O[W]N_FXB|O[w]nFxb|O[w]nEdf)([^A-Za-z0-9_-]|$)/ || (script && line ~ /(^|[^A-Za-z0-9_-])-[-]fxb([^A-Za-z0-9_-]|$)/) || (lang == "python" && line ~ /open[ \t]*\([^)]*\.(fxb|edf)["'][^)]*["'][wa]/))) {
+        report(FNR, "edf-route", "the own EDF/FXB output route stays out of the tree; official EDF task binaries serve as the reference")
+    }
+    if (edf_manifest && line ~ /^[ \t]*name[ \t]*=[ \t]*"[^"]*fxb[^"]*"/) {
+        report(FNR, "edf-route", "a package of the own FXB route stays out of the tree")
+    }
+
+    # Guest manifests and Python guests name zero device.
+    if (base == "Cargo.toml" && line ~ /^[ \t]*\[/) {
+        table = line
+        gsub(/[][ \t]/, "", table)
+    }
+    if (guest_manifest && table ~ /(^|\.)(dev-|build-)?dependencies(\.|$)/ && match(line, /^[ \t]*(polytime-[A-Za-z0-9_-]*|polylogy-[A-Za-z0-9_-]*|polylogy|polytime|cudarc|aya[A-Za-z0-9_-]*)[ \t]*[.=]/)) {
+        name = substr(line, RSTART, RLENGTH)
+        gsub(/[ \t.=]/, "", name)
+        report(FNR, "guest-device", sprintf("\"%s\"; a guest is plain device-agnostic Rust and the runtime places it", name))
+    } else if (guest_manifest && match(table, /dependencies\.(polytime-[A-Za-z0-9_-]*|polylogy[A-Za-z0-9_-]*|cudarc|aya[A-Za-z0-9_-]*)$/) && line ~ /^[ \t]*\[/) {
+        name = table
+        sub(/.*\./, "", name)
+        report(FNR, "guest-device", sprintf("\"%s\"; a guest is plain device-agnostic Rust and the runtime places it", name))
+    }
+    if (python_guest) {
+        n = patsplit(line, words, /[A-Za-z_][A-Za-z0-9_]*/)
+        delete seen
+        for (k = 1; k <= n; k++) {
+            m = split(segments(words[k]), parts, "_")
+            for (j = 1; j <= m; j++) {
+                if (parts[j] ~ /^(ptx|cubin|cuda[a-z0-9]*|nvrtc[a-z0-9]*|rngd[a-z0-9]*|npus?|tuc|ebpf|vfio|polylogy[a-z0-9]*|polytime)$/ && !seen[words[k]]++) {
+                    report(FNR, "guest-device", sprintf("\"%s\"; a guest is plain device-agnostic code and the runtime places it", words[k]))
+                }
+            }
+        }
+    }
+}
+AWK
+
+# The script stage over the scanned files: scripts, Python, TOML, YAML, the
+# Justfile, Containerfiles and Markdown outside `benchmarks/`, `.claude/`
+# and `data/`.
+script_reports() {
+    local file rel
+    local -a files=()
+    for file in "${text_files[@]}"; do
+        rel="${file#"${root}/"}"
+        case "/${rel}" in
+        /benchmarks/* | /.claude/* | /data/*) continue ;;
+        esac
+        case "${file##*/}" in
+        *.sh | *.bash | *.zsh | *.py | *.toml | *.yaml | *.yml | *.just | Justfile | justfile | Containerfile*) files+=("$file") ;;
+        *.md)
+            case "$rel" in
+            AGENTS.md | CLAUDE.md | PROMPT.md | _PROMPT.md | _USER_FEEDBACK.md) ;;
+            *) files+=("$file") ;;
+            esac
+            ;;
+        esac
+    done
+    if [ "${#files[@]}" -gt 0 ]; then
+        awk_list script-files "${files[@]}"
+        awk -v root="$root" -v wide="$wide" -v zero="$zero" -v input_files="${work}/script-files.list" \
+            -f "${work}/text-bans.awk"
+    fi
+}
+
+# Component crates: each `contrib/polytime-{frontend,plugin,backend,machine}-*`
+# crate (`crates`, one per line) but polytime-machine-device implements its
+# own kind's polytime-core trait; each file reads whole.
+read -r -d '' awk_crate_component <<'AWK'
+BEGIN {
+    RS = "^$"
+    name_set(crates, crate_dir)
+}
+
+{
+    rel = relpath(FILENAME)
+    crate = rel
+    sub(/\/src\/.*/, "", crate)
+    kind = crate
+    sub(/^contrib\/polytime-/, "", kind)
+    sub(/-.*/, "", kind)
+    kind = toupper(substr(kind, 1, 1)) substr(kind, 2)
+    text = $0
+    gsub(/\/\/[^\n]*/, " ", text)
+    gsub(/[ \t\n]+/, " ", text)
+    if (match(text, "(^|[^A-Za-z0-9_])impl([ <][^{;]*)? (([A-Za-z_][A-Za-z0-9_]*)?::)*" kind "(<[^{;]*>)? for [^{;]*\\{")) {
+        implemented[crate] = 1
+    }
+}
+
+END {
+    for (crate in crate_dir) {
+        if (!(crate in implemented)) {
+            kind = crate
+            sub(/^contrib\/polytime-/, "", kind)
+            sub(/-.*/, "", kind)
+            rel = crate
+            report(0, "component-crate", sprintf("a %s crate implements polytime-core's %s trait", kind, toupper(substr(kind, 1, 1)) substr(kind, 2)))
+        }
+    }
+}
+AWK
+
+# Model services: a crate under `services/ai-inference` is its model code
+# plus one `cdl_model_ai_inference::serve!` call, its one exposure the
+# handler that macro registers; models/ai-inference holds the registration
+# macro and the serving parts. It reads code() of awk_rust.
+read -r -d '' awk_crate_service <<'AWK'
+FNR == 1 {
+    rel = relpath(FILENAME)
+    comment = 0
+    quoted = 0
+    raw = -1
+    attr = ""
+    joined = ""
+    service = ""
+    model = (rel ~ /^models\/ai-inference\/src\//)
+    if (match(rel, /^services\/ai-inference\/[^\/]+\//)) {
+        service = substr(rel, 1, RLENGTH - 1)
+        services[service] = 1
+        name = substr(rel, RLENGTH + 1)
+        sub(/^src\//, "", name)
+        sub(/\.rs$/, "", name)
+        if (serving(name)) {
+            report(0, "model-service", sprintf("\"%s\" is a serving part; it lives once in models/ai-inference", name))
+        }
+    }
+}
+
+# Tokenizer, chat template, sampler, generation loop and HTTP glue names.
+function serving(name,    m, parts, j) {
+    m = split(segments(name), parts, /[_\/]/)
+    for (j = 1; j <= m; j++) {
+        if (parts[j] ~ /^(tokenizers?|harmony|templates?|samplers?|engines?|generate|serve|handlers?)$/) {
+            return 1
+        }
+    }
+    return 0
+}
+
+{
+    clean = code($0)
+    text = clean
+    sub(/^[ \t]+/, "", text)
+    sub(/[ \t]+$/, "", text)
+    item = text
+    if (substr(item, 1, 1) == "#") {
+        sub(/^(#!?\[[^]]*\][ \t]*)+/, "", item)
+    }
+    if (model && item ~ /^pub[ \t]+macro[ \t]/) {
+        registration++
+    }
+    if (service == "") {
+        next
+    }
+
+    # Exposure: the registration macro writes the one #[offload].
+    if (attr != "" || text ~ /^#!?\[/) {
+        if (attr == "") {
+            attr_line = FNR
+        }
+        attr = attr " " text
+        copy = attr
+        balance = gsub(/\[/, "", copy)
+        copy = attr
+        balance -= gsub(/\]/, "", copy)
+        if (balance <= 0) {
+            if (attr ~ /(#\[|[(,])[ \t]*(::)?([A-Za-z_][A-Za-z0-9_]*::)*export[ \t]*[]\(,]/) {
+                report(attr_line, "model-service", "#[export]; the service's one exposure is the handler cdl_model_ai_inference::serve! registers")
+            }
+            if (attr ~ /(#\[|[(,])[ \t]*(::)?([A-Za-z_][A-Za-z0-9_]*::)*offload[ \t]*[]\(]/) {
+                report(attr_line, "model-service", "#[offload] outside the registration macro; cdl_model_ai_inference::serve! writes the handler")
+            }
+            attr = ""
+        }
+    }
+    if (joined != "" || item ~ /^(pub(\([^)]*\))?[ \t]+)?use[ \t]/) {
+        if (joined == "") {
+            joined_line = FNR
+        }
+        joined = joined " " clean
+        if (index(clean, ";")) {
+            gsub(/[ \t]/, "", joined)
+            if (joined ~ /(^|[^A-Za-z0-9_])wasm_direct_core::(\{(.*[{,])?)?export([,};]|$)/) {
+                report(joined_line, "model-service", "use wasm_direct_core::export; the service's one exposure is the handler cdl_model_ai_inference::serve! registers")
+            }
+            joined = ""
+        }
+    }
+    if (clean ~ /(^|[^A-Za-z0-9_])((::)?cdl_model_ai_inference::)?serve![ \t]*[({\[]/) {
+        calls[service]++
+    }
+    if (match(item, /^(pub(\([^)]*\))?[ \t]+)?((unsafe|async|const|extern)[ \t]+)*(fn|struct|enum|union|trait|type|const|static|macro_rules!|macro|mod)[ \t]+[A-Za-z_][A-Za-z0-9_]*/) && item !~ /^(pub(\([^)]*\))?[ \t]+)?mod[ \t]+[A-Za-z_][A-Za-z0-9_]*[ \t]*;/) {
+        name = substr(item, RSTART, RLENGTH)
+        sub(/.*[ \t!]/, "", name)
+        if (serving(name)) {
+            report(FNR, "model-service", sprintf("\"%s\" is a serving part; it lives once in models/ai-inference", name))
+        }
+    }
+}
+
+END {
+    for (service in services) {
+        if (calls[service] != 1) {
+            rel = service "/src/lib.rs"
+            report(0, "model-service", sprintf("%d registration macro calls; a service crate is its model code plus one cdl_model_ai_inference::serve! call", calls[service]))
+        }
+    }
+    if (!registration) {
+        rel = "models/ai-inference/src/lib.rs"
+        report(0, "model-service", "models/ai-inference holds the pub macro that registers each service's HTTP handler")
+    }
+}
+AWK
+
+# Module trees: each `.rs` under a `src/` belongs to the tree its crate
+# roots (`src/lib.rs`, `src/main.rs`, `src/bin/*.rs`, `src/bin/*/main.rs`
+# and every nested `main.rs`) reach through `mod name;` (`r#name` as
+# `name.rs`), `#[path]`, `include!` and the module lists of brace macros
+# (`pub name: ..` entries). It reads code() of awk_rust.
+read -r -d '' awk_crate_modules <<'AWK'
+# A run with `part` set prints the files, crate roots and `mod` edges of its
+# share of the sources as `K`, `R` and `E` records; the run with `join` set
+# reads the records of every share and walks the module trees.
+join {
+    split($0, record, "\t")
+    if (record[1] == "K") {
+        known[record[2]] = 1
+        files[++count] = record[2]
+    } else if (record[1] == "R") {
+        roots[record[2]] = 1
+    } else {
+        edges[record[2]] = edges[record[2]] "\n" record[3]
+    }
+    next
+}
+
+FNR == 1 {
+    rel = relpath(FILENAME)
+    known[rel] = 1
+    files[++count] = rel
+    comment = 0
+    quoted = 0
+    raw = -1
+    dir = rel
+    sub(/\/[^\/]*$/, "", dir)
+    base = rel
+    sub(/.*\//, "", base)
+    root_file = (rel ~ /(^|\/)src\/(lib|main)\.rs$/ || rel ~ /(^|\/)src\/bin\/[^\/]+\.rs$/ || base == "main.rs")
+    if (root_file) {
+        roots[rel] = 1
+    }
+    children = (root_file || base == "mod.rs") ? dir : dir "/" substr(base, 1, length(base) - 3)
+    depth = 0
+    inline = 0
+    macro_depth = -1
+    path = ""
+}
+
+function normal(path,    n, parts, k, out, m) {
+    n = split(path, parts, "/")
+    m = 0
+    for (k = 1; k <= n; k++) {
+        if (parts[k] == "." || parts[k] == "") {
+            continue
+        }
+        if (parts[k] == ".." && m > 0) {
+            m--
+            continue
+        }
+        kept[++m] = parts[k]
+    }
+    out = ""
+    for (k = 1; k <= m; k++) {
+        out = out (k > 1 ? "/" : "") kept[k]
+    }
+    return out
+}
+
+function edge(target) {
+    edges[rel] = edges[rel] "\n" normal(target)
+}
+
+function nested(    k, out) {
+    out = children
+    for (k = 1; k <= inline; k++) {
+        out = out "/" inline_name[k]
+    }
+    return out
+}
+
+{
+    clean = code($0)
+    text = clean
+    sub(/^[ \t]+/, "", text)
+    if (match($0, /^[ \t]*#\[[ \t]*path[ \t]*=[ \t]*"[^"]*"/)) {
+        path = substr($0, RSTART, RLENGTH)
+        sub(/^[^"]*"/, "", path)
+        sub(/"$/, "", path)
+    }
+    item = text
+    if (substr(item, 1, 1) == "#") {
+        sub(/^(#!?\[[^]]*\][ \t]*)+/, "", item)
+    }
+    if (match(item, /^(pub(\([^)]*\))?[ \t]+)?(unsafe[ \t]+)?mod[ \t]+(r#)?[A-Za-z_][A-Za-z0-9_]*[ \t]*[;{]/)) {
+        name = substr(item, RSTART, RLENGTH)
+        opens = (name ~ /\{$/)
+        sub(/[ \t]*[;{]$/, "", name)
+        sub(/.*[ \t]/, "", name)
+        sub(/^r#/, "", name)
+        if (opens) {
+            inline++
+            inline_name[inline] = name
+            inline_depth[inline] = depth
+        } else if (path != "") {
+            edge((inline ? nested() : dir) "/" path)
+        } else {
+            edge(nested() "/" name ".rs")
+            edge(nested() "/" name "/mod.rs")
+        }
+        path = ""
+    } else if (item != "" && substr(item, 1, 1) != "#") {
+        path = ""
+    }
+    if (match($0, /include![ \t]*\([ \t]*"[^"]*\.rs"/)) {
+        name = substr($0, RSTART, RLENGTH)
+        sub(/^[^"]*"/, "", name)
+        sub(/"$/, "", name)
+        edge(dir "/" name)
+    }
+    if (macro_depth >= 0 && match(text, /^(pub(\([^)]*\))?[ \t]+)?[a-z_][a-z0-9_]*[ \t]*:/)) {
+        name = text
+        sub(/^(pub(\([^)]*\))?[ \t]+)?/, "", name)
+        sub(/[ \t]*:.*/, "", name)
+        edge(nested() "/" name ".rs")
+        edge(nested() "/" name "/mod.rs")
+    }
+    if (macro_depth < 0 && text ~ /^[A-Za-z_][A-Za-z0-9_:]*![ \t]*\{[ \t]*$/) {
+        macro_depth = depth
+    }
+    copy = clean
+    depth += gsub(/\{/, "", copy)
+    copy = clean
+    depth -= gsub(/\}/, "", copy)
+    while (inline > 0 && depth <= inline_depth[inline]) {
+        inline--
+    }
+    if (macro_depth >= 0 && depth <= macro_depth) {
+        macro_depth = -1
+    }
+}
+
+END {
+    if (part) {
+        for (k = 1; k <= count; k++) {
+            print "K\t" files[k]
+        }
+        for (file in roots) {
+            print "R\t" file
+        }
+        for (file in edges) {
+            n = split(edges[file], targets, "\n")
+            for (k = 2; k <= n; k++) {
+                print "E\t" file "\t" targets[k]
+            }
+        }
+        exit
+    }
+    for (file in roots) {
+        queue[++tail] = file
+        reached[file] = 1
+    }
+    for (head = 1; head <= tail; head++) {
+        n = split(edges[queue[head]], targets, "\n")
+        for (k = 1; k <= n; k++) {
+            if (targets[k] in known && !(targets[k] in reached)) {
+                reached[targets[k]] = 1
+                queue[++tail] = targets[k]
+            }
+        }
+    }
+    for (k = 1; k <= count; k++) {
+        rel = files[k]
+        if (!(rel in reached)) {
+            breach(0, "module-tree", "the crate's module tree reaches zero `mod` line for this file; every source file belongs to its crate")
+        }
+    }
+}
+AWK
+
+# The compiler glue of 3rd/rust: its PolyASM files hold glue alone, the
+# lowering to PolyASM wire values lives in the frontend crates
+# (`compiler-glue`), and the compiler links those crates as libraries in
+# place of spawning a `polyasm-*-emit` program (`compiler-spawn`). It reads
+# code() of awk_rust.
+read -r -d '' awk_compiler <<'AWK'
+FNR == 1 {
+    rel = relpath(FILENAME)
+    comment = 0
+    quoted = 0
+    raw = -1
+    glue = (rel ~ /\/rustc_codegen_cranelift\/src\/driver\/polyasm\// || rel ~ /\/rustc_codegen_llvm\/src\/polyasm[^\/]*\.rs$/)
+    delete wire
+    delete emitter_const
+    joined = ""
+    emitter = 0
+}
+
+{
+    clean = code($0)
+    text = clean
+    sub(/^[ \t]+/, "", text)
+    tree = ""
+    if (joined != "" || text ~ /^(pub(\([^)]*\))?[ \t]+)?use[ \t]/) {
+        joined = joined " " clean
+        if (index(clean, ";")) {
+            tree = joined
+            gsub(/[ \t]/, "", tree)
+            joined = ""
+        }
+    }
+    if (glue) {
+        if (tree ~ /^(pub(\([^)]*\))?)?use(::)?polyasm_format::executable::/) {
+            rest = tree
+            sub(/^[^:]*::(polyasm_format::)?executable::/, "", rest)
+            while (match(rest, /[A-Za-z_][A-Za-z0-9_]*([,}]|;|$)/)) {
+                name = substr(rest, RSTART, RLENGTH)
+                rest = substr(rest, RSTART + RLENGTH)
+                sub(/[,};]$/, "", name)
+                wire[name] = 1
+            }
+        } else if (tree == "" && joined == "") {
+            found = ""
+            if (match(clean, /polyasm_format::executable::[A-Za-z_][A-Za-z0-9_]*(::[A-Z][A-Za-z0-9_]*|[ \t]*\{)/)) {
+                found = substr(clean, RSTART, RLENGTH)
+            } else {
+                for (name in wire) {
+                    if (match(clean, "(^|[^A-Za-z0-9_:])" name "(::[A-Z][A-Za-z0-9_]*|[ \t]*\\{)")) {
+                        found = name
+                    }
+                }
+            }
+            if (found != "") {
+                sub(/^[^A-Za-z]+/, "", found)
+                sub(/[^A-Za-z0-9_:]+$/, "", found)
+                report(FNR, "compiler-glue", sprintf("\"%s\" builds a polyasm_format wire value; the lowering lives in the frontend crate the compiler links", found))
+            }
+        }
+    }
+    if (match($0, /"(polyasm-[a-z0-9]+-emit|POLYASM_[A-Z0-9_]*EMITTER)"/)) {
+        emitter = 1
+        if (match(clean, /const[ \t]+[A-Z_][A-Z0-9_]*/)) {
+            name = substr(clean, RSTART, RLENGTH)
+            sub(/^const[ \t]+/, "", name)
+            emitter_const[name] = 1
+        }
+        report(FNR, "compiler-spawn", "the compiler links polytime-frontend-llvm as a library; a polyasm-*-emit program stays out of it")
+    } else if (match(clean, /env::var(_os)?[ \t]*\([ \t]*[A-Z_][A-Z0-9_]*/)) {
+        name = substr(clean, RSTART, RLENGTH)
+        sub(/.*\([ \t]*/, "", name)
+        if (name in emitter_const) {
+            report(FNR, "compiler-spawn", "the compiler links polytime-frontend-llvm as a library; the environment names zero emitter")
+        }
+    } else if (emitter && clean ~ /Command::new[ \t]*\(/) {
+        report(FNR, "compiler-spawn", "the compiler links polytime-frontend-llvm as a library and spawns zero emitter")
+    }
+}
+AWK
+
+# PolyASM intrinsics: every guest-visible intrinsic lives in
+# `library/core/src/polyasm/intrinsics.rs` of 3rd/rust, its row answered by
+# an `emit_<Row>` method of polytime-core's Emitter, and the Emitter method
+# of each intrinsic row carries its default (fallback) body.
+read -r -d '' awk_intrinsic <<'AWK'
+FNR == 1 {
+    rel = relpath(FILENAME)
+    machine = (rel == "contrib/polytime-core/src/machine.rs")
+    operators = (rel == "contrib/polyasm-format/src/operator.rs")
+    table = (rel ~ /library\/core\/src\/polyasm\/intrinsics\.rs$/)
+    polyasm_dir = (rel ~ /library\/core\/src\/polyasm\//)
+    if (table) {
+        table_rel = rel
+    }
+    group = ""
+    group_line = 0
+    trait_open = 0
+    signature = ""
+}
+
+function camel(name,    n, parts, k, out) {
+    n = split(name, parts, "_")
+    out = ""
+    for (k = 1; k <= n; k++) {
+        out = out toupper(substr(parts[k], 1, 1)) substr(parts[k], 2)
+    }
+    return out
+}
+
+# The rows of polyasm-format's `operator_table!`, which the Emitter expands
+# with their fallback bodies.
+operators {
+    if ($0 ~ /^pub[ \t]+macro[ \t]+operator_table[^A-Za-z0-9_]/) {
+        trait_open = 1
+    } else if (trait_open && $0 ~ /^\}/) {
+        trait_open = 0
+    } else if (trait_open && match($0, /^[ \t]*emit_[A-Za-z0-9_]+[ \t]*=>/)) {
+        method = substr($0, RSTART, RLENGTH)
+        gsub(/[ \t=>]/, "", method)
+        table_method[method] = 1
+    }
+    next
+}
+
+machine {
+    if ($0 ~ /^pub trait Emitter[^A-Za-z0-9_]/) {
+        trait_open = 1
+        next
+    }
+    if (trait_open && $0 ~ /^\}/) {
+        trait_open = 0
+    }
+    if (!trait_open) {
+        next
+    }
+    if ($0 ~ /operator_table![ \t]*\([ \t]*operator_fallbacks[ \t]*\)/) {
+        for (method in table_method) {
+            method_line[method] = FNR
+        }
+        next
+    }
+    if (signature == "" && match($0, /^    (unsafe[ \t]+)?fn[ \t]+[A-Za-z_][A-Za-z0-9_]*/)) {
+        method = substr($0, RSTART, RLENGTH)
+        sub(/.*fn[ \t]+/, "", method)
+        method_line[method] = FNR
+        signature = $0
+    } else if (signature != "") {
+        signature = signature " " $0
+    }
+    if (signature != "" && signature ~ /[;{][ \t]*$/) {
+        if (signature ~ /;[ \t]*$/) {
+            bodiless[method] = 1
+        }
+        signature = ""
+    }
+    next
+}
+
+{
+    if ($0 ~ /^[ \t]*#\[/) {
+        if (group == "") {
+            group_line = FNR
+        }
+        group = group " " $0
+        next
+    }
+    if (group ~ /#\[rustc_intrinsic\]/) {
+        if (polyasm_dir && !table) {
+            report(group_line, "polyasm-intrinsic", "guest-visible PolyASM intrinsics live in core::polyasm::intrinsics alone")
+        } else if (!table && group ~ /target_abi[ \t]*=[ \t]*"polyasm"|target_arch[ \t]*=[ \t]*"polyasm/) {
+            report(group_line, "polyasm-intrinsic", "a PolyASM intrinsic lives in core::polyasm::intrinsics alone")
+        } else if (table && match($0, /fn[ \t]+[A-Za-z_][A-Za-z0-9_]*/)) {
+            name = substr($0, RSTART, RLENGTH)
+            sub(/^fn[ \t]+/, "", name)
+            row[++rows] = camel(name)
+            row_line[rows] = group_line
+        }
+    }
+    group = ""
+    if (table && match($0, /=>[ \t]*"[A-Z][A-Za-z0-9]*"[ \t]*[;,]?[ \t]*$/)) {
+        name = substr($0, RSTART, RLENGTH)
+        sub(/^[^"]*"/, "", name)
+        sub(/".*/, "", name)
+        row[++rows] = name
+        row_line[rows] = FNR
+    }
+}
+
+END {
+    # A snake-case intrinsic name spells its row up to letter case
+    # (`packet_data_load16be_abs`, `PacketDataLoad16BeAbs`).
+    for (method in method_line) {
+        spelled[tolower(method)] = 1
+    }
+    for (k = 1; k <= rows; k++) {
+        intrinsic_method[tolower("emit_" row[k])] = 1
+        if (!(tolower("emit_" row[k]) in spelled)) {
+            rel = table_rel
+            report(row_line[k], "polyasm-intrinsic", sprintf("the %s row names zero Emitter::emit_%s method; intrinsics pair one to one with Emitter methods", row[k], row[k]))
+        }
+    }
+
+    # The method of an intrinsic row carries the fallback every machine
+    # without its own implementation runs.
+    rel = "contrib/polytime-core/src/machine.rs"
+    for (method in bodiless) {
+        if (tolower(method) in intrinsic_method) {
+            report(method_line[method], "polyasm-intrinsic", sprintf("Emitter::%s carries its default (fallback) body; a device overrides it", method))
+        }
+    }
+}
+AWK
+
+# Runner packages whose sources emit facade events install the subscriber:
+# their sources or an example library they depend on call
+# `EDMABuilder::observe`, boot a runtime, or flatten `RuntimeBuilder` or
+# `OpenArkArgs` into the clap struct (`runner-observe`). RustPython examples
+# run `.py` guests built through the LLVM lane by default (`python-lane`).
+crate_runner_reports() {
+    local manifest dir name line lib
+    local -A where=()
+    local -a libs=()
+    local events='(::)?wasm_direct_core::tracing::(trace|debug|info|warn|error|event)!|^[[:space:]]*(trace|debug|info|warn|error)!'
+    local observe='EDMABuilder::(observe|boot)[[:space:]]*\(|\.boot[[:space:]]*\(|RuntimeBuilder|OpenArkArgs'
+    for manifest in "$@"; do
+        name="$(sed -n -E 's/^[[:space:]]*name[[:space:]]*=[[:space:]]*"([^"]*)".*/\1/p' "$manifest" | head -n 1)"
+        [ -n "$name" ] && where[$name]="${manifest%/Cargo.toml}"
+    done
+    for manifest in "$@"; do
+        dir="${manifest%/Cargo.toml}"
+        # Runners sit one or two levels below `examples/`.
+        case "/${dir#"${root}/"}" in
+        /examples/*/*/*/runner) continue ;;
+        /examples/*/runner) ;;
+        *) continue ;;
+        esac
+        [ -d "${dir}/src" ] || continue
+        grep -r -q -E --include='*.rs' "$events" -- "${dir}/src" 2>/dev/null || continue
+        libs=("${dir}/src")
+        while IFS= read -r lib; do
+            [ -n "${where[$lib]+set}" ] && [ -d "${where[$lib]}/src" ] && libs+=("${where[$lib]}/src")
+        done < <(sed -n -E 's/^[[:space:]]*(wasm-direct-example-[A-Za-z0-9-]*[A-Za-z0-9])[[:space:]]*[.=].*/\1/p' "$manifest" | grep -v -E -- '-guest$')
+        grep -r -q -E --include='*.rs' "$observe" -- "${libs[@]}" 2>/dev/null && continue
+        line="$(grep -n -m 1 -E '^[[:space:]]*(pub[[:space:]]+)?(async[[:space:]]+)?fn[[:space:]]+main[[:space:]]*\(' -- "${dir}/src/main.rs" 2>/dev/null | cut -d: -f1)"
+        printf '%s:%s: runner-observe: the runner installs the subscriber through EDMABuilder::observe with its clap OpenArkArgs, or boots a runtime\n' \
+            "${dir#"${root}/"}/src/main.rs" "${line:-0}"
+    done
+
+    for dir in "$root"/examples/python-*/guest; do
+        [ -d "$dir" ] || continue
+        find "$dir" -type f ! -name '*.py' -printf "${dir#"${root}/"}/%P:0: python-lane: a RustPython example guest is .py alone\\n"
+    done
+    if [ -f "${root}/examples/python/runner/src/main.rs" ]; then
+        grep -n -E 'default_value_t[[:space:]]*=[[:space:]]*Backend::' -- "${root}/examples/python/runner/src/main.rs" |
+            grep -v 'Backend::Llvm' |
+            sed -E 's#^([0-9]+):.*#examples/python/runner/src/main.rs:\1: python-lane: the backend defaults to Backend::Llvm, Cranelift the alternative#'
+    fi
+    if [ -f "${root}/examples/python/runner/src/consts.rs" ]; then
+        grep -n -E '^[[:space:]]*pub(\([^)]*\))?[[:space:]]+const[[:space:]]+TOOLCHAIN[[:space:]]*:' -- "${root}/examples/python/runner/src/consts.rs" |
+            grep -v '"polyasm-stage1-llvm"' |
+            sed -E 's#^([0-9]+):.*#examples/python/runner/src/consts.rs:\1: python-lane: the toolchain defaults to polyasm-stage1-llvm#'
+    fi
+}
+
+# The crate stage over the whole tree, kept to the scanned paths: component
+# crates, model services, module trees, runners, the PolyASM compiler glue
+# and intrinsics of 3rd/rust.
+crate_reports() {
+    local entry rel scratch parts chunk k
+    local -a sources=() manifests=() components=() services=() compiler=() library=()
+    local crates=''
+    while IFS= read -r -d '' entry; do
+        rel="${entry#"${root}/"}"
+        case "/${rel}" in
+        */Cargo.toml) manifests+=("$entry") ;;
+        */src/*.rs)
+            sources+=("$entry")
+            case "/${rel}" in
+            /contrib/polytime-machine-device/*) ;;
+            /contrib/polytime-frontend-*/src/* | /contrib/polytime-plugin-*/src/* | /contrib/polytime-backend-*/src/* | /contrib/polytime-machine-*/src/*)
+                components+=("$entry")
+                ;;
+            /services/ai-inference/*/src/* | /models/ai-inference/src/*) services+=("$entry") ;;
+            esac
+            ;;
+        esac
+    done < <(
+        find "$root" -mindepth 1 \
+            \( -type d \( \
+            -path "${root}/3rd" -o -path "${root}/benchmarks" \
+            -o -path "${root}/.claude" -o -path "${root}/data" \
+            -o -path "${root}/build" -o -name target -o -name node_modules \
+            -o -name .git -o -name __pycache__ -o -name .venv \
+            -o -name vendor -o -name 'vendor-*' \
+            \) -prune \) -o -type f \( -name '*.rs' -o -name Cargo.toml \) -print0
+    )
+    for entry in "${manifests[@]}"; do
+        rel="${entry#"${root}/"}"
+        case "/${rel}" in
+        /contrib/polytime-machine-device/Cargo.toml) ;;
+        /contrib/polytime-frontend-*/Cargo.toml | /contrib/polytime-plugin-*/Cargo.toml | /contrib/polytime-backend-*/Cargo.toml | /contrib/polytime-machine-*/Cargo.toml)
+            crates+="${rel%/Cargo.toml}"$'\n'
+            ;;
+        esac
+    done
+    if [ -d "${root}/3rd/rust" ]; then
+        mapfile -t compiler < <(grep -r -l -E --include='*.rs' 'polyasm' -- "${root}/3rd/rust/compiler" 2>/dev/null)
+        mapfile -t library < <(grep -r -l -E --include='*.rs' 'rustc_intrinsic' -- "${root}/3rd/rust/library" 2>/dev/null | xargs -r grep -l -E 'polyasm' --)
+    fi
+
+    # Every stage runs in parallel into a file of its own.
+    scratch="$(mktemp -d -p "$work")"
+    printf '%s' "$crates" >"${work}/crate-crates.list"
+    if [ "${#components[@]}" -gt 0 ]; then
+        awk_list crate-components "${components[@]}"
+        awk -v root="$root" -v input_lists="crates=${work}/crate-crates.list" \
+            -v input_files="${work}/crate-components.list" -f "${work}/crate-component.awk" >"${scratch}/component" &
+    fi
+    if [ "${#services[@]}" -gt 0 ]; then
+        awk_list crate-services "${services[@]}"
+        awk -v root="$root" -v input_files="${work}/crate-services.list" -f "${work}/crate-service.awk" >"${scratch}/service" &
+    fi
+    if [ "${#sources[@]}" -gt 0 ]; then
+        parts="$(mktemp -d -p "$work")"
+        (
+            chunk=$(((${#sources[@]} + 7) / 8))
+            for ((k = 0; k < ${#sources[@]}; k += chunk)); do
+                printf '%s\n' "${sources[@]:k:chunk}" >"${parts}/${k}.list"
+                awk -v root="$root" -v part=1 -v input_files="${parts}/${k}.list" \
+                    -f "${work}/crate-modules.awk" >"${parts}/${k}.records" &
+            done
+            wait
+            cat "${parts}"/*.records | awk -v root="$root" -v join=1 -f "${work}/crate-modules.awk"
+        ) >"${scratch}/modules" &
+    fi
+    if [ "${#compiler[@]}" -gt 0 ]; then
+        awk_list crate-compiler "${compiler[@]}"
+        awk -v root="$root" -v input_files="${work}/crate-compiler.list" -f "${work}/compiler.awk" >"${scratch}/compiler" &
+    fi
+    if [ -f "${root}/contrib/polytime-core/src/machine.rs" ] && [ -f "${root}/contrib/polyasm-format/src/operator.rs" ] && [ "${#library[@]}" -gt 0 ]; then
+        awk_list crate-library "${root}/contrib/polyasm-format/src/operator.rs" \
+            "${root}/contrib/polytime-core/src/machine.rs" "${library[@]}"
+        awk -v root="$root" -v input_files="${work}/crate-library.list" -f "${work}/intrinsic.awk" >"${scratch}/intrinsic" &
+    fi
+    crate_runner_reports "${manifests[@]}" >"${scratch}/runner" &
+    wait
+    cat "$scratch"/* | layout_scope "$@"
+    rm -rf -- "$scratch"
+}
+
+###########################################################
 #   File Collection                                       #
 ###########################################################
 
@@ -2752,6 +9722,78 @@ pattern_files=()
 rust_files=()
 markdown_files=()
 text_files=()
+
+# Programs and file lists live in the scratch directory `work`: awk reads
+# each program through `-f` and each list through `input_files` or
+# `input_lists`, so every argument stays small whatever the size of the
+# tree.
+work=''
+
+# Writes the awk program joined from the parts it takes to
+# `<work>/<name>.awk`.
+awk_program() {
+    local name="$1"
+    shift
+    printf '%s\n' "$@" >"${work}/${name}.awk"
+}
+
+# Writes its arguments, one per line, to `<work>/<name>.list`.
+awk_list() {
+    local name="$1"
+    shift
+    printf '%s\n' "$@" >"${work}/${name}.list"
+}
+
+# The programs of every stage.
+awk_programs() {
+    local awk_code
+    awk_code="$(sed -n '/^function code(/,/^}$/p' <<<"$awk_rust")"
+    awk_program toml "$awk_common" "$awk_toml"
+    awk_program gitmodules "$awk_common" "$awk_gitmodules"
+    awk_program patterns "$awk_common" "$awk_patterns"
+    awk_program markdown "$awk_common" "$awk_markdown"
+    awk_program arrogant "$awk_common" "$awk_arrogant"
+    awk_program layout-manifest "$awk_common" "$awk_layout_manifest"
+    awk_program layout-tree "$awk_common" "$awk_layout_tree"
+    awk_program layout-runner "$awk_common" "$awk_layout_runner"
+    awk_program layout-vcs "$awk_common" "$awk_layout_vcs"
+    awk_program layout-submodules "$awk_common" "$awk_layout_submodules"
+    awk_program workspace "$awk_common" "$awk_git" "$awk_layout_manifest" "$awk_workspace"
+    awk_program index "$awk_common" "$awk_git" "$awk_index"
+    awk_program third "$awk_common" "$awk_git" "$awk_third"
+    awk_program artifacts "$awk_common" "$awk_git" "$awk_artifacts"
+    awk_program stat "$awk_common" "$awk_stat"
+    awk_program text-git "$awk_common" "$awk_text_git"
+    awk_program text-secret "$awk_common" "$awk_text_secret"
+    awk_program text-third "$awk_common" "$awk_text_common" "$awk_text_third"
+    awk_program text-rustfmt "$awk_common" "$awk_text_rustfmt"
+    awk_program text-word "$awk_common" "$awk_text_common" "$awk_text_word"
+    awk_program text-rules "$awk_common" "$awk_text_common" "$awk_text_rules"
+    awk_program text-size "$awk_common" "$awk_text_size"
+    awk_program rust-names "$awk_common" "$awk_sanctuary" "$awk_code" "$awk_rust_names"
+    awk_program rust-emitted "$awk_common" "$awk_rust_emitted"
+    awk_program rust "$awk_common" "$awk_rust" "$awk_sanctuary" "$awk_rust_bans"
+    awk_program text-bans "$awk_common" "$awk_sanctuary" "$awk_text_bans"
+    awk_program crate-component "$awk_common" "$awk_sanctuary" "$awk_crate_component"
+    awk_program crate-service "$awk_common" "$awk_sanctuary" "$awk_code" "$awk_crate_service"
+    awk_program crate-modules "$awk_common" "$awk_sanctuary" "$awk_code" "$awk_crate_modules"
+    awk_program compiler "$awk_common" "$awk_code" "$awk_compiler"
+    awk_program intrinsic "$awk_common" "$awk_intrinsic"
+}
+
+# A file inside a crate's `t[e]sts/` or `benches/` directory, which the
+# `harness` kind reports as a whole; the line kinds read the crate's
+# product code.
+harness_file() {
+    local rel="$1" crate
+    case "/${rel}" in
+    */t[e]sts/* | */benches/*) ;;
+    *) return 1 ;;
+    esac
+    crate="${rel%%/t[e]sts/*}"
+    [ "$crate" != "$rel" ] || crate="${rel%%/benches/*}"
+    [ -f "${root}/${crate}/Cargo.toml" ]
+}
 
 # Every file of the scan feeds the r[e]fus scan; the other kinds read the
 # files outside `benchmarks/`, `.claude/` and `data/`.
@@ -2765,6 +9807,7 @@ classify() {
         return
         ;;
     esac
+    harness_file "$rel" && return
     text_files+=("$file")
     case "/${rel}" in
     /benchmarks/* | /.claude/* | /data/*) return ;;
@@ -2833,25 +9876,20 @@ edition_of() {
     done
 }
 
-# Batches run in parallel, largest files first, each into a file of its own,
-# so their lines stay whole.
+# The dealt lists run in parallel, each into a file of its own, so their
+# lines stay whole.
 format_report() {
-    local edition="$1" scratch
+    local edition="$1" scratch list
     shift
-    scratch="$(mktemp -d)"
-    printf '%s\0' "$@" |
-        xargs -0 -r stat --printf '%s\t%n\0' 2>/dev/null |
-        sort -z -r -n |
-        cut -z -f 2- |
-        xargs -0 -r -n 8 -P "$(nproc)" sh -c '
-            out="$(mktemp -p "$1")"
-            edition="$2"
-            config="$3"
-            shift 3
-            rustfmt --edition "$edition" --unstable-features --skip-children \
-                --config-path "$config" --check "$@" >"$out" 2>&1
-        ' sh "$scratch" "$edition" "${root}/.rustfmt.toml"
-    cat "$scratch"/* |
+    scratch="$(mktemp -d -p "$work")"
+    deal_files "${scratch}/lists" "$@"
+    for list in "${scratch}"/lists/*; do
+        [ -f "$list" ] || continue
+        xargs -d '\n' -r rustfmt --edition "$edition" --unstable-features --skip-children \
+            --config-path "${root}/.rustfmt.toml" --check <"$list" >"${list}.out" 2>&1 &
+    done
+    wait
+    cat -- "$scratch"/lists/*.out 2>/dev/null |
         sed -n -E \
             -e 's#^Diff in (.*):([0-9]+):$#\1:\2: rustfmt: rustfmt rewrites this hunk#p' \
             -e 's#^[[:space:]]*--> (.*):([0-9]+):[0-9]+$#\1:\2: rustfmt: rustfmt stops on a parse error here#p' |
@@ -2879,16 +9917,32 @@ rustfmt_reports() {
 
 main() {
     local path
-    local -a paths=("$@")
-    if [ "${#paths[@]}" -eq 0 ]; then
-        paths=("$root")
-    fi
-    for path in "${paths[@]}"; do
+    local -a paths=()
+    for path in "$@"; do
         if [ ! -e "$path" ]; then
             printf '%s: %s names an absent path\n' "$program" "$path" >&2
             exit 2
         fi
-        collect "$(realpath -- "$path")"
+        path="$(realpath -- "$path")"
+        case "$path" in
+        "$root" | "${root}"/*) paths+=("$path") ;;
+        *)
+            printf '%s: %s lies outside the repository; the scan reads repository paths alone\n' "$program" "$path" >&2
+            exit 2
+            ;;
+        esac
+    done
+    if [ "${#paths[@]}" -eq 0 ]; then
+        paths=("$root")
+    fi
+
+    # Every stage runs from the repository root, with its toolchain.
+    cd -- "$root" || exit 2
+    work="$(mktemp -d)"
+    trap 'rm -rf -- "$work"' EXIT
+    awk_programs
+    for path in "${paths[@]}"; do
+        collect "$path"
     done
 
     # Generated sources carry their generator's layout.
@@ -2900,20 +9954,22 @@ main() {
     fi
 
     # Every stage runs in parallel into a file of its own.
-    local reports scratch chunk k
-    scratch="$(mktemp -d)"
+    local reports scratch
+    scratch="${work}/reports"
+    mkdir -p -- "$scratch"
     run_awk() {
-        local out="$1" program="$2"
+        local out="$1" name="$2"
         shift 2
         if [ "$#" -gt 0 ]; then
-            awk -v root="$root" -v wide="$wide" -v zero="$zero" \
-                "${awk_common}"$'\n'"${program}" "$@" >"${scratch}/${out}"
+            awk_list "$out" "$@"
+            awk -v root="$root" -v wide="$wide" -v zero="$zero" -v input_files="${work}/${out}.list" \
+                -f "${work}/${name}.awk" >"${scratch}/${out}"
         fi
     }
-    run_awk toml "$awk_toml" "${toml_files[@]}" &
-    run_awk gitmodules "$awk_gitmodules" "${gitmodules_files[@]}" &
-    run_awk patterns "$awk_patterns" "${pattern_files[@]}" &
-    run_awk markdown "$awk_markdown" "${markdown_files[@]}" &
+    run_awk toml toml "${toml_files[@]}" &
+    run_awk gitmodules gitmodules "${gitmodules_files[@]}" &
+    run_awk patterns patterns "${pattern_files[@]}" &
+    run_awk markdown markdown "${markdown_files[@]}" &
 
     # The r[e]fus scan reads, byte-wise, the text files that spell the family.
     if [ "${#text_files[@]}" -gt 0 ]; then
@@ -2922,20 +9978,37 @@ main() {
                 printf '%s\0' "${text_files[@]}" |
                     LC_ALL=C xargs -0 -r grep -l -I -E '[Rr][Ee][Ff][Uu][Ss]' -- 2>/dev/null
             )
-            LC_ALL=C run_awk arrogant "$awk_arrogant" "${text_files[@]}"
+            LC_ALL=C run_awk arrogant arrogant "${text_files[@]}"
         ) &
     fi
-    chunk=$(((${#rust_files[@]} + 7) / 8))
-    for ((k = 0; k < ${#rust_files[@]}; k += chunk)); do
-        run_awk "rust-${k}" "$awk_rust" "${rust_files[@]:k:chunk}" &
-    done
+    rust_reports >"${scratch}/rust" &
     if [ "${#rust_files[@]}" -gt 0 ]; then
         rustfmt_reports >"${scratch}/rustfmt" &
     fi
+    script_reports >"${scratch}/script" &
     layout_reports "${paths[@]}" >"${scratch}/layout" &
+    tree_reports "${paths[@]}" >"${scratch}/tree" &
+    text_reports "${paths[@]}" >"${scratch}/text" &
+    crate_reports "${paths[@]}" >"${scratch}/crate" &
     wait
-    reports="$(cat "$scratch"/* 2>/dev/null | sort -t ':' -k1,1 -k2,2n -s | uniq)"
-    rm -rf -- "$scratch"
+
+    # Stages that read one rule from two sides print the same line; the
+    # whole line sorts after its path and line number, so copies meet. The
+    # reports under the sanctuary, the open math module aside, take the
+    # `sanctuary` kind with the breached kind leading the message, for the
+    # permanent sanctuary rule to settle.
+    reports="$(
+        cat "$scratch"/* 2>/dev/null |
+            awk '
+                match($0, /^crates\/wasm-direct-(core|http|bindgen|http-bindgen|kernel|utils)\/[^:]*:[0-9]+: /) && $0 !~ /^crates\/wasm-direct-core\/src\/math\// && $2 !~ /^sanctuary/ {
+                    $0 = substr($0, 1, RLENGTH) "sanctuary: " substr($0, RLENGTH + 1)
+                }
+                {
+                    print
+                }
+            ' |
+            sort -t ':' -k1,1 -k2,2n -k3 | uniq
+    )"
 
     local count=0
     if [ -n "$reports" ]; then

@@ -1,4 +1,5 @@
 use crate::am_map::am_drawer;
+use crate::console::{doom_print, doom_println};
 use crate::d_event::GameAction;
 use crate::d_event::GameScreenState;
 use crate::d_event::pop_event;
@@ -13,7 +14,6 @@ use crate::d_mode::SkillType;
 use crate::d_net::check_net_game;
 use crate::d_net::connect_net_game;
 use crate::d_player::PlayerState;
-use crate::doomdef::MAXPLAYERS;
 use crate::doomdef::SCREENHEIGHT;
 use crate::doomdef::SCREENWIDTH;
 use crate::doomdef::TICRATE;
@@ -54,7 +54,6 @@ use crate::m_config::get_save_game_dir;
 use crate::m_config::load_defaults;
 use crate::m_config::set_config_dir;
 use crate::m_config::set_config_filename;
-use crate::m_controls::MControlsState;
 use crate::m_menu::m_drawer;
 use crate::m_menu::m_init;
 use crate::m_menu::m_responder;
@@ -79,9 +78,7 @@ use crate::w_wad::WWadState;
 use alloc::string::String;
 
 use crate::consts::d_main::PACKS;
-pub use crate::consts::d_main::{
-    D_DEVSTR, PACKAGE_STRING,
-};
+pub use crate::consts::d_main::{D_DEVSTR, PACKAGE_STRING};
 use crate::v_video::draw_mouse_speed_box;
 use crate::v_video::draw_patch;
 use crate::v_video::draw_patch_direct;
@@ -212,12 +209,12 @@ impl Default for DMainState {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 pub struct MissionPack {
     pub name: &'static str,
     pub mission: GameMission,
 }
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 pub struct GameVersionInfo {
     pub description: &'static str,
     pub options: &'static str,
@@ -795,7 +792,7 @@ fn add_demo_file(state: &mut GameState) -> FixedCStr<8> {
     demolumpname
 }
 
-/// A modified game (`-file`) cannot be the shareware version, and must have all
+/// A modified game (`-file`) takes a registered IWAD, and must have all
 /// of the registered version's levels and sprites when it says it is that.
 fn check_registered_files(state: &GameState) {
     if state.game.doomstat.modifiedgame {

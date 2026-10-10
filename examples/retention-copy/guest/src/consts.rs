@@ -25,9 +25,6 @@ pub(crate) mod dataset {
     /// Bytes the three projected columns copy for one selected row.
     pub(crate) const COPY_PER_ROW: usize = 3 * COLUMN;
 
-    /// Bytes of the input reader's and the output writer's buffers.
-    pub(crate) const IO_BUFFER: usize = 65536;
-
     /// Reserve modes of the dataset measurement.
     pub(crate) const MODES: [&str; 2] = ["exact", "ample"];
 

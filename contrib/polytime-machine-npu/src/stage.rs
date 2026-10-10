@@ -3,41 +3,33 @@
 //! feed them, handed from the compiler to the resident loader as they are and
 //! kept as one file of the wasm-direct-fs root between runs.
 
-use std::{
-    collections::BTreeMap,
-    fs::File,
-    io::{Read, Seek, SeekFrom},
-    path::{Path, PathBuf},
-};
+#[cfg(all(feature = "linux", target_os = "linux"))]
+use std::path::Path;
+use std::{collections::BTreeMap, path::PathBuf};
 
 use serde_json::{Value, json};
 
+#[cfg(all(feature = "linux", target_os = "linux"))]
+use crate::layout::TaggedAxis;
 use crate::layout::{
     AxisTag, BlockRange, CopyFragment, CopySlice, DistributedShape,
-    StridedAxis, StridedShape, TaggedAxis, TaskTensorBinding,
+    StridedAxis, StridedShape, TaskTensorBinding,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct FileSpan {
-    pub path: PathBuf,
-    pub offset: u64,
-    pub length: u64,
+pub(crate) struct FileSpan {
+    pub(crate) path: PathBuf,
+    pub(crate) offset: u64,
+    pub(crate) length: u64,
 }
 
 impl FileSpan {
-    pub fn whole(path: impl Into<PathBuf>) -> Result<Self, String> {
-        let path = path.into();
-        let length = std::fs::metadata(&path)
-            .map_err(|error| format!("{}: {error}", path.display()))?
-            .len();
-        Ok(Self {
-            path,
-            offset: 0,
-            length,
-        })
-    }
-
-    pub fn slice(&self, offset: u64, length: u64) -> Result<Self, String> {
+    #[cfg(all(feature = "linux", target_os = "linux"))]
+    pub(crate) fn slice(
+        &self,
+        offset: u64,
+        length: u64,
+    ) -> Result<Self, String> {
         if offset
             .checked_add(length)
             .is_none_or(|end| end > self.length)
@@ -55,57 +47,34 @@ impl FileSpan {
             length,
         })
     }
-
-    pub fn read(&self) -> Result<Vec<u8>, String> {
-        let mut bytes = vec![
-            0;
-            usize::try_from(self.length)
-                .map_err(|error| error.to_string())?
-        ];
-        self.read_at(0, &mut bytes)?;
-        Ok(bytes)
-    }
-
-    pub fn read_at(
-        &self,
-        offset: u64,
-        target: &mut [u8],
-    ) -> Result<(), String> {
-        let span = self.slice(offset, target.len() as u64)?;
-        let mut input =
-            File::open(&span.path).map_err(|error| error.to_string())?;
-        input
-            .seek(SeekFrom::Start(span.offset))
-            .map_err(|error| error.to_string())?;
-        input.read_exact(target).map_err(|error| error.to_string())
-    }
 }
 
 #[derive(Clone, Debug)]
-pub struct MemoryBlock {
-    pub size: u64,
-    pub kind: String,
-    pub initial: Option<FileSpan>,
+pub(crate) struct MemoryBlock {
+    pub(crate) size: u64,
+    pub(crate) kind: String,
+    pub(crate) initial: Option<FileSpan>,
 }
 
 #[derive(Clone, Debug)]
-pub struct StackArena {
-    pub block: MemoryBlock,
-    pub tensor_offsets: BTreeMap<u64, u64>,
+pub(crate) struct StackArena {
+    pub(crate) block: MemoryBlock,
+    pub(crate) tensor_offsets: BTreeMap<u64, u64>,
 }
 
 /// The constant block: its host bytes, read along `host`, land on each chip
 /// along `device`; host axes whose tag names a chip axis select that chip's
 /// part.
 #[derive(Clone, Debug)]
-pub struct ConstantArena {
-    pub block: MemoryBlock,
-    pub host: StridedShape,
-    pub device: DistributedShape,
+pub(crate) struct ConstantArena {
+    pub(crate) block: MemoryBlock,
+    pub(crate) host: StridedShape,
+    pub(crate) device: DistributedShape,
 }
 
 impl ConstantArena {
-    pub fn chip_copy(
+    #[cfg(all(feature = "linux", target_os = "linux"))]
+    pub(crate) fn chip_copy(
         &self,
         chip: usize,
         chips: usize,
@@ -176,58 +145,58 @@ impl ConstantArena {
 }
 
 #[derive(Clone, Debug)]
-pub struct TaskImage {
-    pub chip: usize,
-    pub cluster: usize,
-    pub bytes: FileSpan,
-    pub actual_bytes: u64,
-    pub load_alignment: u64,
-    pub entry_offset: u64,
+pub(crate) struct TaskImage {
+    pub(crate) chip: usize,
+    pub(crate) cluster: usize,
+    pub(crate) bytes: FileSpan,
+    pub(crate) actual_bytes: u64,
+    pub(crate) load_alignment: u64,
+    pub(crate) entry_offset: u64,
 }
 
 #[derive(Clone, Debug)]
-pub struct HostCopy {
-    pub input: u64,
-    pub output: u64,
-    pub is_htod: bool,
-    pub fragments_by_chip: Vec<Vec<CopyFragment>>,
+pub(crate) struct HostCopy {
+    pub(crate) input: u64,
+    pub(crate) output: u64,
+    pub(crate) is_htod: bool,
+    pub(crate) fragments_by_chip: Vec<Vec<CopyFragment>>,
 }
 
 #[derive(Clone, Debug)]
-pub struct PublicPort {
-    pub public_tensor: u64,
-    pub device_tensor: u64,
-    pub name: String,
-    pub element_type: String,
-    pub dimensions: Vec<u64>,
-    pub mutable: bool,
-    pub copy: Option<usize>,
+pub(crate) struct PublicPort {
+    pub(crate) public_tensor: u64,
+    pub(crate) device_tensor: u64,
+    pub(crate) name: String,
+    pub(crate) element_type: String,
+    pub(crate) dimensions: Vec<u64>,
+    pub(crate) mutable: bool,
+    pub(crate) copy: Option<usize>,
 }
 
 /// One compiled region: PE programs per chip and cluster plus the memory and
 /// tensors they address.
 #[derive(Clone, Debug)]
-pub struct DeviceStage {
-    pub chip_count: usize,
-    pub clusters_per_chip: usize,
-    pub tasks: Vec<TaskImage>,
-    pub inputs: Vec<PublicPort>,
-    pub outputs: Vec<PublicPort>,
-    pub task_inputs: Vec<TaskTensorBinding>,
-    pub task_outputs: Vec<TaskTensorBinding>,
-    pub io_blocks: Vec<MemoryBlock>,
-    pub io_block_map: BTreeMap<u64, BlockRange>,
-    pub constants: Option<ConstantArena>,
-    pub stacks: Vec<StackArena>,
-    pub sram_stack_bytes: u64,
-    pub copies: Vec<HostCopy>,
-    pub mutable_aliases: BTreeMap<u64, u64>,
+pub(crate) struct DeviceStage {
+    pub(crate) chip_count: usize,
+    pub(crate) clusters_per_chip: usize,
+    pub(crate) tasks: Vec<TaskImage>,
+    pub(crate) inputs: Vec<PublicPort>,
+    pub(crate) outputs: Vec<PublicPort>,
+    pub(crate) task_inputs: Vec<TaskTensorBinding>,
+    pub(crate) task_outputs: Vec<TaskTensorBinding>,
+    pub(crate) io_blocks: Vec<MemoryBlock>,
+    pub(crate) io_block_map: BTreeMap<u64, BlockRange>,
+    pub(crate) constants: Option<ConstantArena>,
+    pub(crate) stacks: Vec<StackArena>,
+    pub(crate) sram_stack_bytes: u64,
+    pub(crate) copies: Vec<HostCopy>,
+    pub(crate) mutable_aliases: BTreeMap<u64, u64>,
 }
 
 /// The stages of one compilation by name, in compile order; stored as one
 /// JSON file whose spans name the files that hold program and constant bytes.
-pub struct StageSet {
-    pub names: Vec<String>,
+pub(crate) struct StageSet {
+    pub(crate) names: Vec<String>,
     stages: BTreeMap<String, DeviceStage>,
 }
 
@@ -238,14 +207,14 @@ impl Default for StageSet {
 }
 
 impl StageSet {
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             names: Vec::new(),
             stages: BTreeMap::new(),
         }
     }
 
-    pub fn insert(
+    pub(crate) fn insert(
         &mut self,
         name: String,
         stage: DeviceStage,
@@ -257,14 +226,15 @@ impl StageSet {
         Ok(())
     }
 
-    pub fn stage(&self, name: &str) -> Result<DeviceStage, String> {
+    #[cfg(all(feature = "linux", target_os = "linux"))]
+    pub(crate) fn stage(&self, name: &str) -> Result<DeviceStage, String> {
         self.stages
             .get(name)
             .cloned()
             .ok_or_else(|| format!("stage set requires stage {name}"))
     }
 
-    pub fn to_bytes(&self) -> Result<Vec<u8>, String> {
+    pub(crate) fn to_bytes(&self) -> Result<Vec<u8>, String> {
         let stages = self
             .names
             .iter()
@@ -274,7 +244,8 @@ impl StageSet {
             .map_err(|error| error.to_string())
     }
 
-    pub fn from_bytes(bytes: &[u8]) -> Result<Self, String> {
+    #[cfg(all(feature = "linux", target_os = "linux"))]
+    pub(crate) fn from_bytes(bytes: &[u8]) -> Result<Self, String> {
         let value: Value =
             serde_json::from_slice(bytes).map_err(|error| error.to_string())?;
         let mut set = Self::new();
@@ -297,7 +268,8 @@ impl StageSet {
     }
 
     /// The stage set stored in the host file `path`.
-    pub fn open(path: impl AsRef<Path>) -> Result<Self, String> {
+    #[cfg(all(feature = "linux", target_os = "linux"))]
+    pub(crate) fn open(path: impl AsRef<Path>) -> Result<Self, String> {
         let path = path.as_ref();
         Self::from_bytes(
             &std::fs::read(path)
@@ -310,6 +282,7 @@ fn span_json(span: &FileSpan) -> Value {
     json!([span.path.to_string_lossy(), span.offset, span.length])
 }
 
+#[cfg(all(feature = "linux", target_os = "linux"))]
 fn span_from(value: &Value) -> Result<FileSpan, String> {
     let parts = value
         .as_array()
@@ -330,6 +303,7 @@ fn tag_json(tag: &AxisTag) -> Value {
     }
 }
 
+#[cfg(all(feature = "linux", target_os = "linux"))]
 fn tag_from(value: &Value) -> Result<AxisTag, String> {
     Ok(match value {
         Value::String(text) if text == "none" => AxisTag::None,
@@ -350,6 +324,7 @@ fn axes_json(axes: &[StridedAxis]) -> Value {
     )
 }
 
+#[cfg(all(feature = "linux", target_os = "linux"))]
 fn axes_from(value: &Value) -> Result<Vec<StridedAxis>, String> {
     value
         .as_array()
@@ -373,6 +348,7 @@ fn slice_json(slice: &CopySlice) -> Value {
     json!({ "base": slice.base, "axes": axes_json(&slice.axes) })
 }
 
+#[cfg(all(feature = "linux", target_os = "linux"))]
 fn slice_from(value: &Value) -> Result<CopySlice, String> {
     Ok(CopySlice {
         base: number(field(value, "base")?)?,
@@ -384,6 +360,7 @@ fn block_json(block: &MemoryBlock) -> Value {
     json!({ "size": block.size, "kind": block.kind, "initial": block.initial.as_ref().map(span_json) })
 }
 
+#[cfg(all(feature = "linux", target_os = "linux"))]
 fn block_from(value: &Value) -> Result<MemoryBlock, String> {
     Ok(MemoryBlock {
         size: number(field(value, "size")?)?,
@@ -404,6 +381,7 @@ fn binding_json(binding: &TaskTensorBinding) -> Value {
     ])
 }
 
+#[cfg(all(feature = "linux", target_os = "linux"))]
 fn binding_from(value: &Value) -> Result<TaskTensorBinding, String> {
     let parts = value
         .as_array()
@@ -422,6 +400,7 @@ fn port_json(port: &PublicPort) -> Value {
         "element": port.element_type, "dimensions": port.dimensions, "mutable": port.mutable, "copy": port.copy })
 }
 
+#[cfg(all(feature = "linux", target_os = "linux"))]
 fn port_from(value: &Value) -> Result<PublicPort, String> {
     Ok(PublicPort {
         public_tensor: number(field(value, "public")?)?,
@@ -446,6 +425,7 @@ fn numeric_map_json(map: &BTreeMap<u64, u64>) -> Value {
     Value::Array(map.iter().map(|(key, value)| json!([key, value])).collect())
 }
 
+#[cfg(all(feature = "linux", target_os = "linux"))]
 fn numeric_map_from(value: &Value) -> Result<BTreeMap<u64, u64>, String> {
     value
         .as_array()
@@ -494,6 +474,7 @@ fn stage_json(stage: &DeviceStage) -> Value {
     })
 }
 
+#[cfg(all(feature = "linux", target_os = "linux"))]
 fn stage_from(value: &Value) -> Result<DeviceStage, String> {
     let list = |name: &str| {
         field(value, name)?
@@ -632,14 +613,17 @@ fn stage_from(value: &Value) -> Result<DeviceStage, String> {
     })
 }
 
+#[cfg(all(feature = "linux", target_os = "linux"))]
 fn field<'a>(value: &'a Value, name: &str) -> Result<&'a Value, String> {
     value.get(name).ok_or_else(|| format!("stage field {name}"))
 }
 
+#[cfg(all(feature = "linux", target_os = "linux"))]
 fn number(value: &Value) -> Result<u64, String> {
     value.as_u64().ok_or_else(|| String::from("stage number"))
 }
 
+#[cfg(all(feature = "linux", target_os = "linux"))]
 fn text(value: &Value) -> Result<&str, String> {
     value.as_str().ok_or_else(|| String::from("stage text"))
 }

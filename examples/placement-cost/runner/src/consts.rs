@@ -1,56 +1,62 @@
 //! Every constant this crate defines.
 
-/// Mutation cycles after the bootstrap.
-pub(crate) const DEFAULT_CYCLES: u64 = 6;
+/// The Cargo program every build runs by default.
+pub(crate) const DEFAULT_CARGO: &str = "cargo";
 
 /// Left rows one spread cycle rewrites.
 pub(crate) const DEFAULT_CHANGED: u64 = 100;
 
-/// Joined rows per batch.
-pub(crate) const DEFAULT_BATCH: usize = 1024;
+/// Mutation cycles after the bootstrap.
+pub(crate) const DEFAULT_CYCLES: u64 = 6;
 
-/// Operator bytes of a disk join.
-pub(crate) const DEFAULT_BUDGET: usize = 1 << 20;
+/// Distinct keys of the generated relations.
+pub(crate) const DEFAULT_KEYS: u64 = 1_000;
 
-/// The directory measurements create their stores and observation files in.
+/// Left rows of the generated relations.
+pub(crate) const DEFAULT_LEFT: u64 = 10_000;
+
+/// Right rows of the generated relations.
+pub(crate) const DEFAULT_RIGHT: u64 = 2_000;
+
+/// The wasm-direct-fs root of a run by default.
 pub(crate) const DEFAULT_ROOT: &str = "target/placement-cost";
 
-/// The report the command results go to: standard output.
-pub(crate) const DEFAULT_REPORT: &str = "/dev/stdout";
+/// The Cargo target directory of `wasm-direct` by default.
+pub(crate) const DEFAULT_TARGET_DIR: &str = "target";
 
-/// The address a served store listens on.
-pub(crate) const DEFAULT_ADDRESS: &str = "127.0.0.1:7878";
+/// The label of the directory one run writes under the root.
+pub(crate) const DIRECTORY_LABEL: &str = "placement-cost";
 
-/// The benchmarker built with its `bench` feature.
-pub(crate) const DEFAULT_WASM_DIRECT: &str = "target/release/wasm-direct";
+/// The eDMA kind `wasm-direct` runs the guest's host operations on.
+pub(crate) const EDMA_KIND: &str = "blocking";
 
-/// The native guest library built with its `std` feature.
-pub(crate) const DEFAULT_GUEST: &str =
-    "target/release/libwasm_direct_example_placement_cost_guest.so";
+/// The guest features of the measured work.
+pub(crate) const GUEST_FEATURES: &str = "works,unwind";
 
-/// The Parquet import runner.
-pub(crate) const DEFAULT_PARQUET: &str =
-    "target/release/wasm-direct-example-placement-cost-parquet";
+/// The guest package.
+pub(crate) const GUEST_PACKAGE: &str =
+    "wasm-direct-example-placement-cost-guest";
 
-/// The TPC-H generator.
-pub(crate) const DEFAULT_TPCHGEN: &str = "tpchgen-cli";
+/// The namespace of the measured work.
+pub(crate) const NAMESPACE: &str = "placement";
 
-/// The TPC-H scale factor.
-pub(crate) const DEFAULT_SCALE: f64 = 1.0;
+/// The byte that ends one line of the guest output and of the output file.
+pub(crate) const NEWLINE: u8 = b'\n';
 
-/// The snapshot `prepare` writes.
-pub(crate) const PREPARED_SNAPSHOT: &str = "selected.pcd";
+/// The strategy that runs the join at the data and ships its rows.
+pub(crate) const OFFLOAD: &str = "offload";
 
-/// The TPC-H generator log `prepare` writes.
-pub(crate) const GENERATION_LOG: &str = "generation.log";
+/// The Cargo profile of the guest build.
+pub(crate) const PROFILE: &str = "release";
 
-/// The Parquet import log `prepare` writes.
-pub(crate) const IMPORT_LOG: &str = "import.log";
+/// The strategy that ships the whole state to a fresh copy.
+pub(crate) const PULL: &str = "pull";
 
-/// The left relation, its key and its value.
-pub(crate) const LINEITEM: [&str; 3] =
-    ["lineitem.parquet", "l_orderkey", "l_extendedprice"];
+/// The strategy that keeps a copy current with the deltas.
+pub(crate) const SYNC: &str = "sync";
 
-/// The right relation, its key and its value.
-pub(crate) const ORDERS: [&str; 3] =
-    ["orders.parquet", "o_orderkey", "o_totalprice"];
+/// The manifest of `wasm-direct`, from the repository root.
+pub(crate) const WASM_DIRECT_MANIFEST: &str = "crates/wasm-direct/Cargo.toml";
+
+/// The measured work.
+pub(crate) const WORK: &str = "join-update";

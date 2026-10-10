@@ -7,5 +7,3 @@ pub(crate) mod memory;
 pub(crate) mod select;
 pub(crate) mod sink;
 pub(crate) mod stack;
-pub use machine::GpuMachine as NativeMachine;
-pub use machine::GpuMachine as NativeEmitter;

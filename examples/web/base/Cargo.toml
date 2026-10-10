@@ -16,19 +16,10 @@ version = { workspace = true }
 [lints]
 workspace = true
 
-[features]
-default = []
-tracing = [
-    "wasm-direct-core/edma-blocking",
-    "wasm-direct-core/opentelemetry",
-    "wasm-direct-core/tracing",
-]
-
 [dependencies]
 base64 = { workspace = true, features = ["std"] }
 serde-json = { workspace = true, features = ["std"] }
 sha1 = { workspace = true, features = ["std"] }
-sha2 = { workspace = true, features = ["std"] }
 # `std` owns `panic_impl` and the global allocator of every web runner.
 wasm-direct-core = { workspace = true, features = ["foreign-lang-items"] }
 wasm-direct-example-base = { workspace = true }

@@ -1,24 +1,36 @@
-//! Parquet input of the placement-cost example: two columns of each relation
-//! projected into one PCD1 snapshot.
+//! Parquet relations projected into one snapshot of the placement-cost
+//! engine.
 //!
-//! A [`Projection`] names the Parquet files of one relation, its key column
-//! and its value column. [`rows`] streams the projected rows of one relation
-//! in file order, one record batch at a time, and [`import`] writes the left
-//! relation and then the right one into a snapshot at
-//! [`Header::INITIAL`](wasm_direct_example_placement_cost_guest::engine::Header::INITIAL),
-//! so a relation larger than memory passes through one batch.
-//!
-//! Row identities count from zero within each relation and continue across
-//! its files. A key column is `Int32`, `Int64`, `UInt32`, `UInt64` or a
-//! `Decimal128` of scale zero; a NULL key stays NULL and matches zero rows,
-//! and a signed key maps onto the engine's unsigned label bijectively. A
-//! value column is one of those integers or a `Decimal128` of any scale,
-//! whose unscaled coefficient becomes the row value; every file of one
-//! relation shares that scale, a NULL value is an error and so is a value
-//! beyond 64 bits. A joined value carries the sum of both scales.
+//! [`import`] holds the request: the stored Parquet files of each relation,
+//! its key column and its value column. With `works`, the guest publishes
+//! `placement/parquet-import`, which reads one request as JSON from standard
+//! input, reads every file through wasm-direct-fs, decodes the two projected
+//! columns one record batch at a time, writes the relations into one
+//! snapshot at sequence zero, stores it under the name the request gives
+//! and writes one [`import::Imported`] JSON line to standard output.
 
+#![cfg_attr(feature = "works", feature(type_alias_impl_trait))]
+#![no_std]
+
+extern crate alloc;
+
+#[cfg(feature = "works")]
 mod column;
+#[cfg(feature = "works")]
 mod consts;
-mod import;
+pub mod import;
 
-pub use self::import::{Imported, Projected, Projection, import, rows};
+#[cfg(feature = "works")]
+use wasm_direct_core::{export, result::Result};
+#[cfg(feature = "works")]
+use wasm_direct_example_placement_cost_guest::stdio::{read_input, write_line};
+
+/// `placement/parquet-import`: one import request.
+#[cfg(feature = "works")]
+#[export(namespace = "placement", name = "parquet-import")]
+pub async fn parquet_import() -> Result<()> {
+    let request: import::Request =
+        ::serde_json::from_slice(&read_input().await?)?;
+    let imported = import::import(&request).await?;
+    write_line(&::serde_json::to_vec(&imported)?).await
+}

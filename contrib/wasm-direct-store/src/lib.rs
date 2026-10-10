@@ -45,7 +45,10 @@ pub fn check_key(key: &str) -> Result<()> {
             byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.')
         })
     {
-        bail!(InvalidInput, "invalid collection or record key");
+        bail!(
+            InvalidInput,
+            "a key requires 1 to 160 bytes of `[A-Za-z0-9_.-]` other than `.`, `..` and `.index`"
+        );
     }
     Ok(())
 }

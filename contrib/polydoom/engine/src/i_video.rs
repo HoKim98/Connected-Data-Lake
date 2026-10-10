@@ -1,3 +1,4 @@
+use crate::console::doom_println;
 use crate::d_event::DEventState;
 use crate::doomdef::Pixel;
 use crate::doomdef::SCREENHEIGHT;
@@ -49,7 +50,7 @@ impl Default for IVideoState {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 pub struct FBScreenInfo {
     pub xres: u32,
     pub yres: u32,
@@ -86,12 +87,12 @@ impl FBScreenInfo {
         },
     };
 }
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 pub struct FBBitField {
     pub offset: u32,
     pub length: u32,
 }
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 pub struct Color {
     pub b_g_r_a: [u8; 4],
 }
@@ -128,7 +129,7 @@ impl Color {
         self.b_g_r_a[3] = value as u8;
     }
 }
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 pub struct Column {
     pub r: u8,
     pub g: u8,

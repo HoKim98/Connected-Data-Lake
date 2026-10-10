@@ -20,6 +20,7 @@
 //! only through the wasm-direct-core host operations (`fs`, `fs_stream`,
 //! `pipe`, `process`, `clock`, `time`).
 #![cfg_attr(feature = "works", feature(type_alias_impl_trait))]
+#![feature(decl_macro)]
 #![no_std]
 
 extern crate alloc;

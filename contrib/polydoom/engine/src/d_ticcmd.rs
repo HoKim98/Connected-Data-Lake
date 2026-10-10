@@ -3,7 +3,7 @@ pub use crate::consts::d_ticcmd::{
     BT_WEAPONSHIFT, BTS_PAUSE, BTS_SAVEGAME, BTS_SAVEMASK, BTS_SAVESHIFT,
 };
 
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 pub struct TicCmd {
     pub forwardmove: i8,
     pub sidemove: i8,

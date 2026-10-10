@@ -12,48 +12,42 @@
 //! the kernel module tree. `examples/furiosa-npu-driver-rngd/runner` drives
 //! both steps.
 //!
-//! Every module answers an unserved contract with a value. No path in this
-//! crate ends in a panic, and the kernel boundary carries the refusal as
-//! `REFUSED`.
+//! Every module answers an unserved interface with a value. No path in this
+//! crate ends in a panic, and the kernel boundary carries the fault as
+//! `UNSERVED`.
 
 #![no_std]
 
+pub use self::consts::{NO_ROOM, PAGE, UNSERVED};
+
+mod consts;
 pub mod identity;
 pub mod manage;
 pub mod node;
 pub mod table;
 pub mod transfer;
 
-/// The code the kernel boundary carries for a contract this crate does not
-/// serve yet. It is `-ENOSYS`, which a caller reads as "the driver has no
-/// implementation of this operation".
-pub const REFUSED: i32 = -38;
-
-/// The code the kernel boundary carries for a caller-supplied buffer too
-/// small for the answer. It is `-ENOSPC`.
-pub const NO_ROOM: i32 = -28;
-
-/// A refusal naming the contract that is not served yet.
+/// A fault naming the interface this crate leaves unserved.
 ///
-/// The name is the vendor contract this crate owes, spelled the way the
-/// reverse-engineering record spells it, so a refusal reports which vendor
+/// The name is the vendor interface this crate owes, spelled the way the
+/// reverse-engineering record spells it, so a fault reports which vendor
 /// function a caller reached.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Unserved {
-    contract: &'static str,
+    interface: &'static str,
 }
 
 impl Unserved {
-    /// Names a contract this crate owes and does not serve yet.
+    /// Names an interface this crate owes and leaves unserved.
     #[must_use]
-    pub const fn new(contract: &'static str) -> Self {
-        Self { contract }
+    pub const fn new(interface: &'static str) -> Self {
+        Self { interface }
     }
 
-    /// The vendor contract this refusal names.
+    /// The vendor interface this fault names.
     #[must_use]
-    pub const fn contract(&self) -> &'static str {
-        self.contract
+    pub const fn interface(&self) -> &'static str {
+        self.interface
     }
 }
 
@@ -62,36 +56,36 @@ pub type Answer<T> = Result<T, Unserved>;
 
 /// Carries an answer with no value across the kernel boundary.
 ///
-/// A served contract answers zero and an unserved one answers [`REFUSED`].
+/// A served interface answers zero and an unserved one answers [`UNSERVED`].
 #[must_use]
 pub const fn code(answer: Answer<()>) -> i32 {
     match answer {
         Ok(()) => 0,
-        Err(_) => REFUSED,
+        Err(_) => UNSERVED,
     }
 }
 
 /// Carries a counted answer across the kernel boundary.
 ///
-/// A served contract answers the count and an unserved one answers
-/// [`REFUSED`]. A count above `i32::MAX` answers [`REFUSED`] as well, because
+/// A served interface answers the count and an unserved one answers
+/// [`UNSERVED`]. A count above `i32::MAX` answers [`UNSERVED`] as well, because
 /// the boundary carries no wider value.
 #[must_use]
 pub fn count(answer: Answer<usize>) -> i32 {
     match answer {
         Ok(value) => match i32::try_from(value) {
             Ok(value) => value,
-            Err(_) => REFUSED,
+            Err(_) => UNSERVED,
         },
-        Err(_) => REFUSED,
+        Err(_) => UNSERVED,
     }
 }
 
 /// Places text in a caller-supplied buffer and answers its byte count.
 ///
 /// The answer is the number of bytes written, [`NO_ROOM`] when the buffer
-/// holds fewer bytes than the text, and [`REFUSED`] when the text is an
-/// unserved contract. No terminator is appended: the caller owns the
+/// holds fewer bytes than the text, and [`UNSERVED`] when the text is an
+/// unserved interface. No terminator is appended: the caller owns the
 /// framing, and the kernel half of this driver supplies its own.
 ///
 /// # Safety
@@ -105,18 +99,18 @@ pub unsafe fn place(
 ) -> i32 {
     let text = match answer {
         Ok(text) => text,
-        Err(_) => return REFUSED,
+        Err(_) => return UNSERVED,
     };
     let bytes = text.as_bytes();
     if bytes.len() > capacity {
         return NO_ROOM;
     }
     if buffer.is_null() {
-        return REFUSED;
+        return UNSERVED;
     }
     // SAFETY: the caller states that `buffer` addresses `capacity` writable
     // bytes, the length check above keeps the copy inside that range, and the
-    // source is an immutable slice that cannot overlap it.
+    // source is an immutable slice apart from it.
     unsafe {
         core::ptr::copy_nonoverlapping(bytes.as_ptr(), buffer, bytes.len())
     };
@@ -130,7 +124,7 @@ pub unsafe fn place(
 // wasm-direct-core imports resolves to inert definitions inside the module.
 // `crates/wasm-direct-core/src/runtime/abi.rs` declares these eight symbols
 // and defines none of them; without these definitions `ld -r` leaves the
-// archive with undefined symbols and kbuild refuses the module.
+// archive with undefined symbols and kbuild fails the module.
 
 /// Answers the work-queue abort import with no work to abort.
 #[unsafe(export_name = "wasm-direct::runtime::abort")]
@@ -176,9 +170,6 @@ pub extern "C" fn runtime_current_will_wake() -> bool {
 // arithmetic for a mapping window, a descriptor ring and a firmware staging
 // buffer, so the crate root carries it once and the kernel half reads it
 // through these three exports.
-
-/// The page size wasm-direct-core reports for this target.
-pub const PAGE: usize = wasm_direct_core::page::PAGE_SIZE;
 
 /// The whole number of pages a window of `size` bytes occupies.
 #[must_use]

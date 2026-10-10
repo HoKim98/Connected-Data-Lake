@@ -318,7 +318,7 @@ pub const CHAT_PARAGRAPH: &str = "\n\n";
 /// The line break the chat template trims.
 pub const CHAT_NEWLINE_CHAR: char = '\n';
 
-/// The empty reasoning of a message that carries none.
+/// The reasoning text of a message whose reasoning is empty.
 pub const CHAT_EMPTY: &str = "";
 
 /// The Qwen3 normalization epsilon.

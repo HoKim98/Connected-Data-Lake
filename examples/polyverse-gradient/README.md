@@ -4,9 +4,9 @@
 just example polyverse-gradient
 ```
 
-이 명령은 guest를 PolyASM으로 빌드하고 GUI 창을 엽니다. `--software --frames 3`은 소프트웨어 GPU에서 3프레임을 표시한 뒤 종료합니다.
+이 명령은 guest를 PolyASM으로 빌드하고 GUI 창을 엽니다. `--software --frames 3`은 소프트웨어 그래픽 어댑터로 3프레임을 표시하고 창을 닫습니다.
 
-이 예제는 가로 좌표 하나를 받아 왼쪽에서 오른쪽으로 부드럽게 밝아지는 셰이더 값을 계산합니다. 전체 코드는 [guest/src/lib.rs](guest/src/lib.rs)에 있습니다. 브라우저와 GPU에서 그대로 쓰도록 표준 라이브러리 없이 작성합니다.
+이 예제는 가로 좌표 하나를 받아 왼쪽에서 오른쪽으로 부드럽게 밝아지는 셰이더 값을 계산합니다. 전체 코드는 [guest/src/lib.rs](guest/src/lib.rs)에 있습니다. 모든 machine이 같은 코드를 쓰도록 `no_std`로 작성합니다.
 
 ```rust
 #![no_std]
@@ -20,11 +20,7 @@ pub fn polyasm_entry(horizontal: f32) -> f32 {
 }
 ```
 
-PolyASM 타깃에서는 같은 함수의 GPU 가속기 적합성을 컴파일러가 판정합니다. 조건이 깨지면 실행 전에 컴파일이 실패합니다.
-
-```rust
-require_always::<Accelerator, arch::Gpu, _>(polyasm_entry);
-```
+각 픽셀의 계산을 맡을 machine은 polytime placement가 고릅니다.
 
 ## Rust runner
 

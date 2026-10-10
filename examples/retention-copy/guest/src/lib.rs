@@ -21,7 +21,7 @@ cfg_select! {
             name = "admission"
         )]
         pub async fn admission() -> ::wasm_direct_core::result::Result<()> {
-            experiment::measure("retention admission", admission::execute)
+            experiment::measure("retention admission", admission::execute).await
         }
 
         /// Measures one batch stream.
@@ -31,12 +31,13 @@ cfg_select! {
         )]
         pub async fn batch_stream() -> ::wasm_direct_core::result::Result<()> {
             experiment::measure("retention experiment", experiment::execute)
+                .await
         }
 
         /// Measures one pass over the relational dataset.
         #[::wasm_direct_core::export(namespace = "retention", name = "dataset")]
         pub async fn dataset() -> ::wasm_direct_core::result::Result<()> {
-            experiment::measure("retention dataset", dataset::execute)
+            experiment::measure("retention dataset", dataset::execute).await
         }
     }
     _ => {}

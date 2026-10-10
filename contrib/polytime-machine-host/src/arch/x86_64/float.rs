@@ -7,7 +7,7 @@
 use super::*;
 pub(super) use crate::consts::arch::x86_64::float::CAPACITY;
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Copy, Clone, Debug)]
 pub(crate) struct FloatSeat {
     memory: Memory,
     register: Vector,
@@ -40,7 +40,7 @@ impl Assembler<'_> {
             return Ok(false);
         }
         self.floating_repair()?;
-        // Only an immediately adjacent load can leave this exact index in
+        // Only an immediately adjacent load leaves this exact index in
         // RAX. Repair and landing/call boundaries must be checked first.
         let cached_index = self.adjacent_index(index, address_size);
         let destination = self
@@ -295,9 +295,9 @@ impl Assembler<'_> {
         Ok(())
     }
 
-    /// Arithmetic may use its resident destination directly unless loading
-    /// the left operand there would destroy a distinct right operand. Never
-    /// commute the operands: SSE NaN payload selection observes their order.
+    /// Arithmetic uses its resident destination directly unless loading
+    /// the left operand there would destroy a distinct right operand. The
+    /// operands keep their order: SSE NaN payload selection observes it.
     pub(super) fn floating_binary64(
         &mut self,
         into: FloatingSlot,
@@ -501,9 +501,9 @@ impl Assembler<'_> {
                 Presence::Written
             ));
         // CMOV is the only selector-free escaped floating access emitted
-        // here. The last byte of its predecessor may coincidentally be a
-        // selector (for example an immediate ending in F2); it belongs to
-        // that completed instruction and must never be rewound.
+        // here. The last byte of its predecessor coincides with a selector at
+        // times (for example an immediate ending in F2); it belongs to that
+        // completed instruction and stays where it is.
         let conditional_move = self
             .into
             .get(opcode + 1)
@@ -782,7 +782,7 @@ impl Assembler<'_> {
             }
             _ => {
                 // Retain the original memory form for any instruction whose
-                // direct register form has not been established. This also
+                // direct register form is still unestablished. This also
                 // preserves the other bits of a partial floating-cell write.
                 asking = self.floating_synchronize(asking, Some(seat))?;
                 self.filed(asking.address)?;
@@ -793,8 +793,9 @@ impl Assembler<'_> {
                 }
             }
         }
-        // The integer peephole history cannot describe a rewritten XMM
-        // transfer. Its guest-register residence remains valid independently.
+        // The integer peephole records describe integer writes alone, so a
+        // rewritten XMM transfer clears them. Its guest-register residence
+        // remains valid independently.
         self.prefixed = None;
         self.held = None;
         self.loaded = None;

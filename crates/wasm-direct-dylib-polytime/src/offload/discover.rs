@@ -40,7 +40,7 @@ pub(super) struct Discovery {
 /// time a stored profile gives each record; `linear` admits the linear class
 /// for hinted roots.
 pub(super) fn discover(
-    image: &polytime::RuntimeImage,
+    image: &polytime::core::ir::Image,
     tracer: &Tracer,
     inclusive: &BTreeMap<u32, u64>,
     linear: bool,

@@ -1,4 +1,4 @@
-//! Borrowed, non-recursive JSON tokens for checkpoint and inference documents.
+//! Borrowed, iterative JSON tokens for checkpoint and inference documents.
 
 use core::cmp::Ordering;
 

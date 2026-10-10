@@ -1,7 +1,7 @@
 //! Offscreen presentation: the same GPU palette stage renders into an RGBA8
 //! texture, and chosen frames return to the host as PNG screenshots.
 
-use std::{io::Write, time::Duration};
+use std::time::Duration;
 
 use wasm_direct_core::tracing::info;
 
@@ -12,7 +12,7 @@ use crate::{
 };
 
 /// Runs the guest and renders every new frame offscreen, writing the
-/// scheduled shots and the summary line on stdout.
+/// scheduled shots and recording the summary line.
 pub fn run(play: &Play) -> Result<(), String> {
     let mut injector = Injector::parse(&play.inject)?;
     let mut shots = Shots::new(play.shot_dir.clone(), play.shot_every)?;
@@ -84,6 +84,6 @@ pub fn run(play: &Play) -> Result<(), String> {
     }
     session.exited();
     let summary = stats.summary(&session, &shots, "headless");
-    writeln!(std::io::stdout().lock(), "{summary}")
-        .map_err(|error| format!("stdout: {error}"))
+    info!("{summary}");
+    Ok(())
 }

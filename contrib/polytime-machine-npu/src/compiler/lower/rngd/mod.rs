@@ -8,11 +8,11 @@
 //! several PE clusters of one chip. [`fresh`] holds the allocator entry
 //! points of a stage that runs its own code.
 
-pub mod clusters;
-pub mod dma;
-pub mod dpe;
-pub mod fresh;
-pub mod reduce;
-pub mod replay;
-pub mod rows;
-pub mod vector;
+pub(crate) mod clusters;
+pub(crate) mod dma;
+pub(crate) mod dpe;
+pub(crate) mod fresh;
+pub(crate) mod reduce;
+pub(crate) mod replay;
+pub(crate) mod rows;
+pub(crate) mod vector;

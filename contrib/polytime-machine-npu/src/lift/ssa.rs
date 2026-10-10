@@ -37,7 +37,7 @@ use crate::lift::{
 
 /// Why a record has no lifted form.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Unlifted {
+pub(crate) enum Unlifted {
     Shape(Unshaped),
     /// A row the lift gives no meaning, at a program index.
     Opcode {
@@ -105,9 +105,9 @@ impl Builder<'_> {
         if let Some(&value) = self.index.get(&node) {
             return value;
         }
-        let operands = operands(&node);
+        let operands = node.operands();
         let scope = match node {
-            Node::Const(_) | Node::Entry(..) | Node::Undefined => 0,
+            Node::Const(_) | Node::Entry(..) => 0,
             Node::Header(looped, _) => looped + 1,
             Node::Exit(looped, _) => self.around[looped as usize],
             Node::Result(..) => self.open.last().map_or(0, |(scope, _)| *scope),
@@ -314,27 +314,6 @@ impl Builder<'_> {
             merged[location] = value;
         }
         merged
-    }
-}
-
-fn operands(node: &Node) -> Vec<V> {
-    match *node {
-        Node::Un(_, a) => vec![a],
-        Node::Bin(_, a, b) => vec![a, b],
-        Node::Select {
-            condition,
-            taken,
-            other,
-            ..
-        } => vec![condition, taken, other],
-        Node::Madd {
-            left,
-            right,
-            addend,
-            ..
-        } => vec![left, right, addend],
-        Node::Wide(_, operands) => operands.to_vec(),
-        _ => Vec::new(),
     }
 }
 
@@ -1310,7 +1289,6 @@ impl Builder<'_> {
                 self.emit(
                     when,
                     Kind::Host {
-                        ordinal: step.aux,
                         arguments,
                         results: results.clone(),
                     },
@@ -1386,7 +1364,7 @@ impl Builder<'_> {
             | O::RuntimeWorkWake
             | O::RuntimeWorkWakeCurrent
             | O::EpipeRunHost => {
-                self.emit(when, Kind::Opaque { opcode });
+                self.emit(when, Kind::Opaque {});
                 for location in writes(step) {
                     let (_, results) = self.results(1);
                     state[location] = results[0];
@@ -1406,7 +1384,7 @@ fn written_by(
     blocks: &BTreeSet<u32>,
     transparent: &BTreeMap<u32, Vec<bool>>,
 ) -> Vec<usize> {
-    let mut written = vec![false; LOCATIONS];
+    let mut written = [false; LOCATIONS];
     for &block in blocks {
         let held = &shape.blocks[block as usize];
         if held.routes.iter().any(Option::is_some) {
@@ -1443,8 +1421,8 @@ fn written_by(
                         OperandLayout::FourRegistersRecord => 4,
                         _ => 0,
                     };
-                    for location in 0..named {
-                        written[location] = true;
+                    for location in written.iter_mut().take(named) {
+                        *location = true;
                     }
                 }
             }
@@ -1455,13 +1433,16 @@ fn written_by(
         .collect()
 }
 
+/// The states a lifted region leaves with their values, and its routes.
+type Exits = (Vec<(State, V)>, Vec<Route>);
+
 impl Builder<'_> {
     /// Lifts one region and answers the routes leaving it.
     fn region(
         &mut self,
         region: Option<u32>,
         entry: State,
-    ) -> Result<(Vec<(State, V)>, Vec<Route>), Unlifted> {
+    ) -> Result<Exits, Unlifted> {
         let order = self.shape.order(region);
         let joins = self.shape.joins(region, &order);
         let start = order.first().copied().unwrap_or(0);
@@ -1753,7 +1734,6 @@ impl Builder<'_> {
                 leaves: leaves.clone(),
                 which,
                 span,
-                locations: carried.clone(),
             })),
         );
         let mut after = entry;
@@ -1778,7 +1758,7 @@ impl Builder<'_> {
 }
 
 /// Lifts one record.
-pub fn lift(
+pub(crate) fn lift(
     program: &Program,
     record: u32,
     transparent: &BTreeMap<u32, Vec<bool>>,
@@ -1844,7 +1824,6 @@ pub fn lift(
         body,
         returns: values,
         transparent,
-        zero: builder.zero,
         one: builder.one,
         loops: builder.loops,
         scopes: builder.scope,
@@ -1853,7 +1832,7 @@ pub fn lift(
 }
 
 /// The records `record` calls directly.
-pub fn callees(program: &Program, record: u32) -> Vec<u32> {
+pub(crate) fn callees(program: &Program, record: u32) -> Vec<u32> {
     let Some(function) = program.function_by_record(record) else {
         return Vec::new();
     };
@@ -1882,7 +1861,7 @@ pub fn callees(program: &Program, record: u32) -> Vec<u32> {
 
 /// Every record of a program lifted callees first, and why each other
 /// record answers no lifted form.
-pub fn lift_all(
+pub(crate) fn lift_all(
     program: &Program,
 ) -> (BTreeMap<u32, Region>, BTreeMap<u32, Unlifted>) {
     let records: Vec<u32> = program.records().collect();

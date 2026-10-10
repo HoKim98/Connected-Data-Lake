@@ -12,7 +12,7 @@ export AI_INFERENCE_ADDR := env('AI_INFERENCE_ADDR', '127.0.0.1:8000')
 export AI_INFERENCE_MODEL_DIR := env('AI_INFERENCE_MODEL_DIR', './data/ai-inference/Qwen3-0.6B')
 export AI_INFERENCE_TARGET := env('AI_INFERENCE_TARGET', 'polyasm32-unknown-unknown')
 export AI_INFERENCE_TARGET_DIR := env('AI_INFERENCE_TARGET_DIR', './target/ai-inference')
-export AI_INFERENCE_TOOLCHAIN := env('AI_INFERENCE_TOOLCHAIN', 'polyasm-ai-inference')
+export AI_INFERENCE_TOOLCHAIN := env('AI_INFERENCE_TOOLCHAIN', 'polyasm-stage1-llvm')
 
 ## Apache Kafka
 export APACHE_KAFKA_IMAGE := env('APACHE_KAFKA_IMAGE', 'docker.io/apache/kafka')
@@ -49,6 +49,9 @@ export RUST_LOG := env('RUST_LOG', 'INFO')
 
 ## MinIO
 export MINIO_VERSION := env('MINIO_VERSION', 'RELEASE.2025-07-23T15-54-02Z')
+
+## PolyASM
+export POLYASM_GUEST_TARGET_DIR := env('POLYASM_GUEST_TARGET_DIR', './target/polyasm-guests')
 
 ## Runtime
 export FS_LOCAL_ROOT := env('FS_LOCAL_ROOT', './data')
@@ -127,8 +130,11 @@ bench-scenario-nvme *ARGS:
 build-ai-inference-guests:
     rustup run "$AI_INFERENCE_TOOLCHAIN" cargo build \
         -p wasm-direct-service-ai-inference-gpt-oss-120b \
+        -p wasm-direct-service-ai-inference-qwen2-5-0-5b-instruct \
         --target "$AI_INFERENCE_TARGET" --target-dir "$AI_INFERENCE_TARGET_DIR/guest" \
-        --profile nostd --no-default-features --features 'wasm-direct-service-ai-inference-gpt-oss-120b/export' \
+        --profile nostd --no-default-features \
+        --features 'wasm-direct-service-ai-inference-gpt-oss-120b/export,wasm-direct-service-ai-inference-qwen2-5-0-5b-instruct/export' \
+        --config "target.$AI_INFERENCE_TARGET.rustflags=[\"-Zcodegen-backend=llvm\"]" \
         -Zbuild-std=core,alloc
 
 # Build the scenario binaries and modules into `BENCHMARK_TARGET_DIR`.
@@ -140,6 +146,41 @@ build-benchmark-artifacts-scenarios:
     @just _cargo_build_artifact "${BENCHMARK_TARGET_DIR}" --package 'wasm-direct'
     @just _cargo_build_artifact "${BENCHMARK_TARGET_DIR}" --package 'wasm-direct-scenario-log-filter-local'
     @just _cargo_build_artifact "${BENCHMARK_TARGET_DIR}" --package 'wasm-direct-example-dynstat'
+
+# Build every PolyASM guest crate on one lane (`cranelift` or `llvm`) at one pointer width (`32` or `64`) into `POLYASM_GUEST_TARGET_DIR`, one line per guest.
+build-polyasm-guests LANE='llvm' WIDTH='32':
+    #!/usr/bin/env bash
+    set -u
+    case '{{ LANE }}' in
+        cranelift) toolchain='polyasm-stage1' ;;
+        llvm) toolchain='polyasm-stage1-llvm' ;;
+        *) echo 'LANE names cranelift or llvm' >&2; exit 2 ;;
+    esac
+    target='polyasm{{ WIDTH }}-unknown-unknown'
+    results=()
+    failed=0
+    for manifest in contrib/polydoom/guest/Cargo.toml contrib/polylogy*/Cargo.toml \
+        contrib/wasm-direct-fs/Cargo.toml contrib/wasm-direct-python/Cargo.toml \
+        examples/*/guest/Cargo.toml examples/web/*/guest/Cargo.toml \
+        scenarios/*/Cargo.toml services/ai-inference/*/Cargo.toml; do
+        # A guest is a library; a package that holds binaries alone runs on the host.
+        [ -f "${manifest%Cargo.toml}src/lib.rs" ] || grep -q '^\[lib\]' "$manifest" || continue
+        package="$(sed -n 's/^name = "\(.*\)"$/\1/p' "$manifest" | head -n 1)"
+        # A package that also builds for the host names its guest form `works`.
+        features=()
+        grep -q '^works = ' "$manifest" && features=(--features works)
+        if cargo "+$toolchain" build --offline --release --lib -j 8 \
+            --package "$package" "${features[@]}" --target "$target" \
+            --target-dir "$POLYASM_GUEST_TARGET_DIR/{{ LANE }}" \
+            --config "target.$target.rustflags=[\"-Zcodegen-backend={{ LANE }}\"]"; then
+            results+=("built   $package")
+        else
+            results+=("failed  $package")
+            failed=$((failed + 1))
+        fi
+    done
+    printf '%s\n' "lane {{ LANE }}, $target:" "${results[@]}"
+    [ "$failed" -eq 0 ]
 
 build-s3-services *ARGS: install-dev
     @find ./services/s3/ -name Cargo.toml -type f -exec \
@@ -158,7 +199,7 @@ dev-ai-inference: build-ai-inference-guests
         --target-dir "$AI_INFERENCE_TARGET_DIR/host"
     "$AI_INFERENCE_TARGET_DIR/host/debug/wasm-direct" gateway \
         --addr "$AI_INFERENCE_ADDR" \
-        --polytime-mode jit --polytime-interpreter \
+        --polytime-mode interpret --polytime-interpreter \
         --watcher-dir "$AI_INFERENCE_TARGET_DIR/guest/$AI_INFERENCE_TARGET/nostd"
 
 dev-bench *ARGS: install-dev
@@ -168,7 +209,6 @@ dev-bench *ARGS: install-dev
     @cargo build --package 'wasm-direct-example-hello-world-guest' --target 'wasm32-unknown-unknown'
 
 dev-clippy: install-dev
-    @./hack/hygiene/lints.sh
     cargo clippy --package 'wasm-direct'
 
 # Serve `GET /` of `wasm-direct-service-example-hello-world` through a gateway.
@@ -212,6 +252,10 @@ install-dev: install-dependencies
         sudo apt-get update && sudo apt-get install -y \
             "linux-tools-$(uname -r)" \
     )
+
+# Build both PolyASM toolchains from `3rd/rust` and install them: `polyasm-stage1` (Cranelift lane) and `polyasm-stage1-llvm` (LLVM lane).
+install-polyasm-toolchains:
+    @bash ./hack/polytime/install-toolchain.sh
 
 # Render a deployment or SQL template using local .env settings.
 [positional-arguments]

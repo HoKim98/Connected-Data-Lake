@@ -36,12 +36,12 @@ where
 }
 
 /// Implements [`Builder`] for each spec builder and [`Field`] for each value
-/// type, one table row per type.
-macro_rules! impl_fields {
+/// type, one table row per type naming the `glib` spec and its builder.
+pub(crate) macro impl_fields {
     { $(
-        $ty:ty => $spec:ty => $builder:ty,
+        $ty:ty => $spec:ident => $builder:ident,
     )* } => { $(
-        impl<'a> Builder<'a> for $builder {
+        impl<'a> Builder<'a> for glib::$builder<'a> {
             type Value = $ty;
 
             #[inline]
@@ -51,31 +51,33 @@ macro_rules! impl_fields {
         }
 
         impl<'a> Field<'a> for $ty {
-            type Builder = $builder;
+            type Builder = glib::$builder<'a>;
 
             type Default = $ty;
 
             #[inline]
             fn builder(name: &'a str) -> Self::Builder {
-                <$spec>::builder(name)
+                glib::$spec::builder(name)
             }
 
             #[inline]
             fn parse_default(value: &'a str) -> Self {
-                value.parse().expect("Invalid default value")
+                value
+                    .parse()
+                    .expect("a default value parses as its field type")
             }
         }
-    )* };
+    )* },
 }
 
 impl_fields! {
-    bool => glib::ParamSpecBoolean => glib::ParamSpecBooleanBuilder<'a>,
-    i32 => glib::ParamSpecInt => glib::ParamSpecIntBuilder<'a>,
-    i64 => glib::ParamSpecInt64 => glib::ParamSpecInt64Builder<'a>,
-    u32 => glib::ParamSpecUInt => glib::ParamSpecUIntBuilder<'a>,
-    u64 => glib::ParamSpecUInt64 => glib::ParamSpecUInt64Builder<'a>,
-    f32 => glib::ParamSpecFloat => glib::ParamSpecFloatBuilder<'a>,
-    f64 => glib::ParamSpecDouble => glib::ParamSpecDoubleBuilder<'a>,
+    bool => ParamSpecBoolean => ParamSpecBooleanBuilder,
+    i32 => ParamSpecInt => ParamSpecIntBuilder,
+    i64 => ParamSpecInt64 => ParamSpecInt64Builder,
+    u32 => ParamSpecUInt => ParamSpecUIntBuilder,
+    u64 => ParamSpecUInt64 => ParamSpecUInt64Builder,
+    f32 => ParamSpecFloat => ParamSpecFloatBuilder,
+    f64 => ParamSpecDouble => ParamSpecDoubleBuilder,
 }
 
 impl<'a> Builder<'a> for glib::ParamSpecStringBuilder<'a> {

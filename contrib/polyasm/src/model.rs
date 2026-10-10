@@ -14,7 +14,7 @@ stable_enum! {
     from_byte(u8), "Decodes a stable source-language tag.",
     to_byte() -> u8, "Encodes this source language as its stable tag."
 
-    /// A MIR scope receiving compiler-issued `Always` evidence.
+    /// A MIR scope receiving a compiler-issued `Always` certificate.
     #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
     pub enum AlwaysScopeKind: u8 {
         Closure = 0,
@@ -121,8 +121,9 @@ pub struct DebugVariable {
 /// Preserved property report for one function, closure, or statement.
 ///
 /// Serialized reports are untrusted audit and debugging metadata. A target
-/// admission decision or typed [`crate::property::Proof`] must reanalyze the
-/// decoded control-flow graph instead of trusting these capability bits.
+/// admission decision or a typed [`crate::property::CompilerCertificate`]
+/// reanalyzes the decoded control-flow graph and reads these capability bits
+/// as a report alone.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct AlwaysScope {
     /// The normalized graph block this scope sits in, absent for a root.
@@ -135,7 +136,8 @@ pub struct AlwaysScope {
 
     /// The capability bits reported when the artifact is produced.
     ///
-    /// This value is not proof authority for an untrusted decoded artifact.
+    /// For an untrusted decoded artifact this value stays a report, and the
+    /// reader reanalyzes the body for authority.
     pub capabilities: u32,
 
     /// The instruction within [`AlwaysScope::block`], absent for a root, and
@@ -205,12 +207,13 @@ pub struct Definition {
     /// The types of the virtual registers the body holds.
     pub registers: Vec<ValueType>,
 
-    /// The type the function answers, and nothing where it answers none.
+    /// The type the function answers, and an empty value where it answers zero
+    /// values.
     pub result: Option<ValueType>,
 }
 
 impl Function {
-    /// A typed function with a body and nothing recorded about its source.
+    /// A typed function with a body and an empty record of its source.
     #[inline]
     pub fn defined(definition: Definition) -> Self {
         let Definition {
@@ -237,7 +240,8 @@ impl Function {
 
     /// Returns preserved property reports for normalized compiler scopes.
     ///
-    /// These reports are audit metadata, not target-admission authority.
+    /// These reports are audit metadata; target admission reanalyzes the
+    /// body.
     #[inline]
     pub fn always_scopes(&self) -> &[AlwaysScope] {
         &self.always_scopes
@@ -300,7 +304,8 @@ impl Function {
     /// Preserves the whole [`crate::always_scopes`] partition at once, with
     /// `root` reported for the callable and every stable bit per statement.
     ///
-    /// Returns `false` and preserves nothing when this body has no partition.
+    /// Returns `false` and leaves the body as it stands when this body holds
+    /// zero partitions.
     pub fn push_always_partition(&mut self, root: u32) -> bool {
         let Some(scopes) = crate::always_scopes(
             self,
@@ -377,8 +382,8 @@ impl Function {
 /// A self-contained executable PolyASM bytecode module.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Module {
-    /// The function a run begins at, absent where this module names no entry
-    /// and is a library.
+    /// The function a run begins at, absent where this module names zero
+    /// entries and is a library.
     ///
     /// An [`Option`], because every reader of this indexes
     /// [`Module::functions`] by what it answers.

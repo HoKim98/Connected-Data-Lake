@@ -1,4 +1,4 @@
-//! Which virtual register an operand names, and nothing else.
+//! Which virtual register an operand names, and only that.
 //!
 //! A `.poly` operand slot is sixteen bits wide. [`Register`] holds a register
 //! and only a register, so an argument count, an arity or an immediate stays
@@ -9,7 +9,7 @@
 //! [`polyasm_format::Register`] is an enum, because a machine bank names a
 //! fixed thirty-two slots. A `.poly` function declares its own register table
 //! with a `u16` count, so a function names up to `u16::MAX` registers, and
-//! this type closes the boundary instead: one way in, one way out, and no
+//! this type closes the boundary instead: one way in, one way out, and zero
 //! arithmetic in between.
 //!
 //! # Absence
@@ -42,8 +42,8 @@ use core::num::NonZeroU16;
 pub struct Register(NonZeroU16);
 
 impl Register {
-    /// Names the register one number spells, and nothing for the number that
-    /// names none.
+    /// Names the register one number spells, and an empty answer for the
+    /// number outside the register range.
     ///
     /// The one way in. Partial, because a fixed-width operand slot spells
     /// every sixteen-bit number and one of them is the reserved spelling for
@@ -71,8 +71,8 @@ impl Register {
         !self.0.get()
     }
 
-    /// Spells one operand slot for the wire, whether or not it names a
-    /// register.
+    /// Spells one operand slot for the wire, for a named register and an empty
+    /// slot alike.
     ///
     /// The encoder's counterpart to [`Register::named`], kept beside it so the
     /// round trip is one item's two halves: a slot written by this and read

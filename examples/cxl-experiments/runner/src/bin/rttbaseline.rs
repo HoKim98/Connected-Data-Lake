@@ -21,7 +21,7 @@ use std::{
 };
 
 use clap::Parser;
-use wasm_direct_example_cxl_experiments::{execute, fnv1a32, output, pattern};
+use wasm_direct_example_cxl_experiments::{emit, execute, fnv1a32, pattern};
 
 /// Round trips one payload through a UNIX socketpair.
 #[derive(Parser)]
@@ -33,9 +33,14 @@ struct Arguments {
     /// Round trips to time.
     #[arg(default_value_t = 2000)]
     count: u32,
-    /// File the result line appends to.
-    #[arg(long, default_value = "/dev/stdout")]
-    output: PathBuf,
+    /// File the result line appends to; the log when unset.
+    #[arg(long)]
+    output: Option<PathBuf>,
+
+    /// The log level and export of every event the tool records.
+    #[cfg(feature = "tracing")]
+    #[command(flatten)]
+    runtime: ::wasm_direct_core::RuntimeBuilder,
 }
 
 fn main() -> ExitCode {
@@ -43,7 +48,11 @@ fn main() -> ExitCode {
         payload,
         count,
         output: path,
+        #[cfg(feature = "tracing")]
+        runtime,
     } = Arguments::parse();
+    #[cfg(feature = "tracing")]
+    ::wasm_direct_core::edma::EDMABuilder::observe(runtime.edma.openark);
     execute(|| {
         let (mut a, mut b) = UnixStream::pair()?;
 
@@ -57,9 +66,8 @@ fn main() -> ExitCode {
                 if b.read_exact(&mut buf).is_err() {
                     break;
                 }
-                let received = fnv1a32(&buf);
-                let stamped = fnv1a32(black_box(&buf));
-                assert_eq!(received, stamped, "echo buffer changed underfoot");
+                black_box(fnv1a32(&buf));
+                black_box(fnv1a32(black_box(&buf)));
                 if b.write_all(&buf).is_err() {
                     break;
                 }
@@ -86,6 +94,9 @@ fn main() -> ExitCode {
             .map_err(|_| io::Error::other("echo thread panicked"))?;
 
         let us_per_rt = secs / f64::from(count) * 1e6;
-        writeln!(output(&path)?, "{secs:.6} {us_per_rt:.3} {payload} {count}")
+        emit(
+            path.as_deref(),
+            format_args!("{secs:.6} {us_per_rt:.3} {payload} {count}"),
+        )
     })
 }

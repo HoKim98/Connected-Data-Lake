@@ -27,12 +27,17 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::lift::{
     access::{Affine, Base, Evolution, Term, decompose},
     calls::Effect,
-    ir::{Bin, Callee, Element, Kind, Loop, Node, Region, Stmt, V, Wide},
+    ir::{Bin, Callee, Kind, Loop, Node, Region, Stmt, V, Wide},
 };
+
+/// One cell of a loop body at a fixed address: its base, its affine offset,
+/// the value the iteration's first load reads, the value its last store
+/// writes, and whether a store comes before every load.
+type BodyCell = (Base, Affine, Option<V>, Option<V>, bool);
 
 /// How one reduction folds.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Combiner {
+pub(crate) enum Combiner {
     Op(Bin),
     /// A 128-bit sum over two slots, low then high.
     Wide,
@@ -41,27 +46,24 @@ pub enum Combiner {
 }
 
 #[derive(Clone, Debug)]
-pub struct Reduction {
-    pub slots: Vec<u32>,
-    pub combiner: Combiner,
+pub(crate) struct Reduction {
+    pub(crate) slots: Vec<u32>,
+    pub(crate) combiner: Combiner,
     /// The value each iteration folds in.
-    pub value: V,
-    /// Where the fold is predicated, the predicate.
-    pub mask: Option<V>,
+    pub(crate) value: V,
 }
 
 /// A best-of search: the value slot, the slots chosen with it, the
 /// comparison.
 #[derive(Clone, Debug)]
-pub struct Best {
-    pub value: u32,
-    pub carried: Vec<u32>,
-    pub compare: Bin,
+pub(crate) struct Best {
+    pub(crate) value: u32,
+    pub(crate) carried: Vec<u32>,
 }
 
 /// How many iterations a loop takes.
 #[derive(Clone, Debug)]
-pub enum Trip {
+pub(crate) enum Trip {
     /// Iterations while `first + step·i compare bound` holds.
     Counted {
         first: Affine,
@@ -75,20 +77,13 @@ pub enum Trip {
 
 /// One access of a nest.
 #[derive(Clone, Debug)]
-pub struct Access {
-    pub at: u32,
-    pub write: bool,
-    pub bytes: u8,
-    pub element: Element,
-    pub base: Base,
-    pub index: Affine,
+pub(crate) struct Access {
     /// The address reads a value the nest computes from memory.
-    pub indirect: bool,
-    pub predicated: bool,
+    pub(crate) indirect: bool,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Class {
+pub(crate) enum Class {
     Map,
     Reduce,
     Search,
@@ -98,7 +93,7 @@ pub enum Class {
 /// How one carried memory cell or slot moves from one iteration into the
 /// next.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub enum CellForm {
+pub(crate) enum CellForm {
     /// The value grows by a constant step.
     Induction(i64),
     /// The value is what the iteration before computed, of that iteration
@@ -112,65 +107,23 @@ pub enum CellForm {
 
 /// One memory cell a nest reads before it writes in every iteration.
 #[derive(Clone, Debug)]
-pub struct Cell {
-    pub base: Base,
-    pub index: Affine,
-    pub form: CellForm,
+pub(crate) struct Cell {
+    pub(crate) form: CellForm,
 }
 
 #[derive(Clone, Debug)]
-pub struct Nest {
-    pub id: u32,
-    pub parent: Option<u32>,
-    pub trip: Trip,
-    pub inductions: Vec<(u32, i64)>,
-    pub reductions: Vec<Reduction>,
-    pub bests: Vec<Best>,
-    pub invariant: usize,
-    /// Carried slots whose next value reads no carried chain: the header
-    /// of one iteration is what the iteration before computed, a function
-    /// of that iteration alone.
-    pub delayed: Vec<u32>,
-    /// Live carried slots on or behind a chain of no form above.
-    pub recurrences: Vec<u32>,
-    /// Memory cells the nest carries from one iteration into the next.
-    pub frame: Vec<Cell>,
-    pub accesses: Vec<Access>,
-    /// Calls by effect of their callee.
-    pub calls: BTreeMap<Effect, usize>,
-    pub class: Class,
-    pub span: Vec<(u32, u32)>,
-    /// Values of the nest read as format conversions: the converted value,
-    /// the conversion.
-    pub converts: Vec<(V, crate::lift::format::Convert)>,
+pub(crate) struct Nest {
+    pub(crate) id: u32,
+    pub(crate) parent: Option<u32>,
+    pub(crate) reductions: Vec<Reduction>,
+    pub(crate) accesses: Vec<Access>,
+    pub(crate) class: Class,
 }
 
 /// The raised reading of one record.
 #[derive(Clone, Debug)]
-pub struct Raised {
-    pub record: u32,
-    pub nests: Vec<Nest>,
-}
-
-fn operands(node: Node) -> Vec<V> {
-    match node {
-        Node::Un(_, a) => vec![a],
-        Node::Bin(_, a, b) => vec![a, b],
-        Node::Select {
-            condition,
-            taken,
-            other,
-            ..
-        } => vec![condition, taken, other],
-        Node::Madd {
-            left,
-            right,
-            addend,
-            ..
-        } => vec![left, right, addend],
-        Node::Wide(_, operands) => operands.to_vec(),
-        _ => Vec::new(),
-    }
+pub(crate) struct Raised {
+    pub(crate) nests: Vec<Nest>,
 }
 
 /// The values one statement reads, a call's arguments only where its callee
@@ -239,7 +192,7 @@ fn read_by(statement: &Stmt, parameters: &BTreeMap<u32, Vec<bool>>) -> Vec<V> {
 /// register up, as far as the argument registers reach; the rest arrive on
 /// the stack. Every other register holds what the caller left there, which
 /// the record saves and restores or overwrites before it reads it.
-pub fn declared(
+pub(crate) fn declared(
     program: &polytime_core::portable::decode::Program,
     record: u32,
 ) -> Vec<bool> {
@@ -288,7 +241,7 @@ pub fn declared(
 /// The registers of [`crate::lift::ir::FILE`] each record reads as it enters,
 /// through its callees too, within the registers its declaration takes
 /// arguments in.
-pub fn parameters(
+pub(crate) fn parameters(
     program: &polytime_core::portable::decode::Program,
     regions: &BTreeMap<u32, Region>,
 ) -> BTreeMap<u32, Vec<bool>> {
@@ -318,7 +271,7 @@ pub fn parameters(
             .collect();
         let mut read = vec![false; crate::lift::ir::FILE];
         for node in &region.nodes {
-            for operand in operands(*node) {
+            for operand in node.operands() {
                 if let Some(&position) = atoms.get(&operand) {
                     read[position] = true;
                 }
@@ -356,7 +309,7 @@ pub fn parameters(
 /// callee or the host, or traps, the predicates of loops, and the registers
 /// the record answers its caller in (`answers`). A carried slot is live where
 /// its header is: its entering and next values then are too.
-pub fn live(
+pub(crate) fn live(
     region: &Region,
     parameters: &BTreeMap<u32, Vec<bool>>,
     answers: &[bool],
@@ -419,7 +372,7 @@ pub fn live(
         if std::mem::replace(&mut live[value as usize], true) {
             continue;
         }
-        work.extend(operands(region.node(value)));
+        work.extend(region.node(value).operands());
         if let Some(&(init, next)) = headers.get(&value) {
             work.push(init);
             work.push(next);
@@ -436,7 +389,7 @@ pub fn live(
 
 /// The registers of [`crate::lift::ir::FILE`] one record answers its caller in:
 /// its declared results and the integer bank a frame save keeps.
-pub fn answers(
+pub(crate) fn answers(
     program: &polytime_core::portable::decode::Program,
     record: u32,
 ) -> Vec<bool> {
@@ -607,7 +560,9 @@ fn reads(
     {
         return false;
     }
-    operands(region.node(value))
+    region
+        .node(value)
+        .operands()
         .into_iter()
         .any(|operand| reads(region, operand, target, scope, seen))
 }
@@ -738,6 +693,11 @@ fn trapping(region: &Region) -> BTreeMap<u32, BTreeSet<usize>> {
 /// nothing on; a loop inside with one other exit and a counted trip that
 /// runs at least twice leaves a slot with what an iteration computed, in
 /// place of the value it entered with.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the region's loop tables, the walk's start and its two \
+              accumulating sets are independent inputs"
+)]
 fn depends(
     region: &Region,
     loops: &BTreeMap<u32, &Loop>,
@@ -801,7 +761,7 @@ fn depends(
                     }
                 }
             }
-            node => stack.extend(operands(node)),
+            node => stack.extend(node.operands()),
         }
     }
 }
@@ -893,94 +853,8 @@ fn statements<'a>(
     }
 }
 
-/// The conversions one nest spells out: narrow loads widened into floats
-/// and floats narrowed into stores.
-fn conversions(
-    region: &Region,
-    inside: &[(&Stmt, u32)],
-    loads: &BTreeSet<V>,
-) -> Vec<(V, crate::lift::format::Convert)> {
-    let mut found = Vec::new();
-    let mut tried = BTreeSet::new();
-    let mut narrow_loads: BTreeMap<V, u8> = BTreeMap::new();
-    for (statement, _) in inside {
-        match &statement.kind {
-            Kind::Store { mem, value, .. }
-                if mem.bytes <= 2 && tried.insert(*value) =>
-            {
-                if let Some(leaves) =
-                    crate::lift::format::inputs(region, *value, 96)
-                    && leaves.len() == 1
-                    && !loads.contains(leaves.first().unwrap_or(&0))
-                    && let Some(&leaf) = leaves.first()
-                    && let Some(convert) = crate::lift::format::recognize(
-                        region,
-                        *value,
-                        leaf,
-                        32,
-                        8 * mem.bytes,
-                    )
-                {
-                    found.push((*value, convert));
-                }
-            }
-            Kind::Load { mem, result, .. } if mem.bytes <= 2 => {
-                narrow_loads.insert(*result, mem.bytes);
-            }
-            _ => {}
-        }
-    }
-    for node in &region.nodes {
-        let Node::Bin(op, left, right) = *node else {
-            continue;
-        };
-        if !matches!(
-            op,
-            Bin::FAdd32
-                | Bin::FSub32
-                | Bin::FMul32
-                | Bin::FDiv32
-                | Bin::FMax32
-                | Bin::FMin32
-                | Bin::FLt32
-                | Bin::FLe32
-                | Bin::FEq32
-        ) {
-            continue;
-        }
-        for operand in [left, right] {
-            if !tried.insert(operand) {
-                continue;
-            }
-            let Some(leaves) = crate::lift::format::inputs(region, operand, 32)
-            else {
-                continue;
-            };
-            let Some(&leaf) = leaves.first() else {
-                continue;
-            };
-            if leaves.len() != 1 {
-                continue;
-            }
-            let Some(&bytes) = narrow_loads.get(&leaf) else {
-                continue;
-            };
-            if let Some(convert) = crate::lift::format::recognize(
-                region,
-                operand,
-                leaf,
-                8 * bytes,
-                32,
-            ) {
-                found.push((operand, convert));
-            }
-        }
-    }
-    found
-}
-
 /// Raises every loop of one record.
-pub fn raise(
+pub(crate) fn raise(
     region: &Region,
     effects: &BTreeMap<u32, Effect>,
     parameters: &BTreeMap<u32, Vec<bool>>,
@@ -988,7 +862,6 @@ pub fn raise(
 ) -> Raised {
     let mut evolution = Evolution::new(region);
     let alive = live(region, parameters, answered);
-    let loads: BTreeSet<V> = evolution.loaded.clone();
     let mut nests = Vec::new();
     let by_id: BTreeMap<u32, &Loop> = region
         .loops()
@@ -1009,7 +882,6 @@ pub fn raise(
         let mut inductions = Vec::new();
         let mut reductions = Vec::new();
         let mut bests = Vec::new();
-        let mut invariant = 0;
         let mut recurrences = Vec::new();
         let mut claimed = BTreeSet::new();
         // Wide sums: two slots whose nexts are the halves of one 128-bit add.
@@ -1030,7 +902,6 @@ pub fn raise(
                         slots: vec![slot as u32, high as u32],
                         combiner: Combiner::Wide,
                         value,
-                        mask: None,
                     });
                     claimed.insert(slot as u32);
                     claimed.insert(high as u32);
@@ -1050,7 +921,6 @@ pub fn raise(
                 continue;
             }
             if evolution.invariant.contains_key(&header) || next == header {
-                invariant += 1;
                 continue;
             }
             if let Some(induction) =
@@ -1061,7 +931,6 @@ pub fn raise(
             }
             // A header nothing live reads is dead.
             if !alive[header as usize] && fold(region, header, next).is_none() {
-                invariant += 1;
                 continue;
             }
             carried.push((Some(slot), header, next));
@@ -1071,8 +940,7 @@ pub fn raise(
         // A cell one iteration reads before it writes, at an address that
         // stays put through the iteration, carries the value one iteration
         // stores into the next.
-        let mut cells: Vec<(Base, Affine, Option<V>, Option<V>, bool)> =
-            Vec::new();
+        let mut cells: Vec<BodyCell> = Vec::new();
         for (statement, _) in &inside {
             let (address, loaded, stored) = match &statement.kind {
                 Kind::Load {
@@ -1139,8 +1007,6 @@ pub fn raise(
                 step.terms.remove(&Term::Value(header));
                 if step.is_constant() {
                     frame.push(Cell {
-                        base: cell.0,
-                        index: cell.1.clone(),
                         form: CellForm::Induction(step.constant),
                     });
                     continue;
@@ -1209,7 +1075,7 @@ pub fn raise(
                 }
             } else {
                 match fold(region, header, next) {
-                    Some((combiner, value, mask)) => {
+                    Some((combiner, value, _)) => {
                         // The header feeds only the fold, the predicate's
                         // select and the leaving values.
                         let mut held = BTreeSet::new();
@@ -1224,7 +1090,6 @@ pub fn raise(
                                     slots: vec![slot],
                                     combiner,
                                     value,
-                                    mask,
                                 });
                             }
                             CellForm::Reduction(combiner)
@@ -1240,13 +1105,7 @@ pub fn raise(
                 (Some(slot), CellForm::Delayed) => delayed.push(slot),
                 (Some(slot), _) => recurrences.push(slot),
                 (None, form) => {
-                    let cell =
-                        &cells[held_cells[at - (count - held_cells.len())]];
-                    frame.push(Cell {
-                        base: cell.0,
-                        index: cell.1.clone(),
-                        form,
-                    });
+                    frame.push(Cell { form });
                 }
             }
         }
@@ -1258,11 +1117,11 @@ pub fn raise(
                 && let Some(best) = reductions.iter().position(|reduction| matches!(reduction.combiner, Combiner::Choose(_))
                     && matches!(region.node(looped.nexts[reduction.slots[0] as usize]),
                         Node::Select { condition: chosen, .. } if chosen == condition)) {
-                let Combiner::Choose(compare) = reductions[best].combiner else { continue };
+                let Combiner::Choose(_) = reductions[best].combiner else { continue };
                 let value = reductions[best].slots[0];
                 match bests.iter_mut().find(|held: &&mut Best| held.value == value) {
                     Some(held) => held.carried.push(slot),
-                    None => bests.push(Best { value, carried: vec![slot], compare }),
+                    None => bests.push(Best { value, carried: vec![slot]}),
                 }
                 continue;
             }
@@ -1276,10 +1135,10 @@ pub fn raise(
         let mut accesses = Vec::new();
         let mut calls: BTreeMap<Effect, usize> = BTreeMap::new();
         for (statement, _) in &inside {
-            let predicated = statement.when != region.one;
-            let (address, write, mem) = match &statement.kind {
-                Kind::Load { address, mem, .. } => (*address, false, *mem),
-                Kind::Store { address, mem, .. } => (*address, true, *mem),
+            let address = match &statement.kind {
+                Kind::Load { address, .. } | Kind::Store { address, .. } => {
+                    *address
+                }
                 Kind::Call { callee, .. } => {
                     let effect = match callee {
                         Callee::Record(record) => {
@@ -1310,16 +1169,7 @@ pub fn raise(
             let indirect = decomposed.index.values().any(|(value, _)| {
                 region.within(region.scopes[value as usize], scope)
             });
-            accesses.push(Access {
-                at: statement.at,
-                write,
-                bytes: mem.bytes,
-                element: mem.element,
-                base: decomposed.base,
-                index: decomposed.index,
-                indirect,
-                predicated,
-            });
+            accesses.push(Access { indirect });
         }
         let effectful = calls.keys().any(|effect| {
             matches!(
@@ -1344,26 +1194,12 @@ pub fn raise(
         } else {
             Class::Map
         };
-        let mut converts = Vec::new();
-        if matches!(class, Class::Map | Class::Reduce) {
-            converts = conversions(region, &inside, &loads);
-        }
         nests.push(Nest {
             id: looped.id,
             parent,
-            trip,
-            inductions,
             reductions,
-            bests,
-            invariant,
-            delayed,
-            recurrences,
-            frame,
             accesses,
-            calls,
             class,
-            span: looped.span.clone(),
-            converts,
         });
     }
     // A nest holding a sequential nest is sequential.
@@ -1384,8 +1220,5 @@ pub fn raise(
             at = parents.get(&parent).copied().flatten();
         }
     }
-    Raised {
-        record: region.record,
-        nests,
-    }
+    Raised { nests }
 }

@@ -24,32 +24,30 @@
 //! the FP32 sum keeps its value, so the body adds the enabled positions only.
 //! Every other masked probability takes the full position-order sum.
 
-use polytime::RuntimeImage;
+use polytime_core::ir::Image;
 
 use crate::compiler::{
     descriptor::{LeafBody, LeafContext, LeafLowered, LeafLowering},
     device::NativeDeviceTask,
     isa::{Condition, Label, RngdAssembler, TucCommand, TucOperand, Width},
-    native_sink_attention::fmla_lane,
 };
 use crate::consts::compiler::device::source_attention::separate::{
     BF16_FLOOR, BF16_FLOOR_BITS, D_AVAIL, D_FILE, D_FLAGS, D_GATHER, D_LOCALS,
     D_REGION, DECODE_POSITIONS, DENSE_FRAME, DENSE_POSITIONS, DENSE_ROWS, EM,
     EXP_REGISTERS, FEW_QUERIES, FRAME, GATHER_STAGE, GATHERED_POSITIONS,
-    GROUP_LIMIT, KV_WINDOW, LANES, LOCAL_WORK, LOCALS, MASK_STAGE, MASK_WINDOW,
+    GROUP_LIMIT, KV_WINDOW, LANES, LOCAL_WORK, LOCALS, MASK_WINDOW,
     NEGATIVE_INFINITY, PADDED_POSITIONS, PM, PRODUCT_LIMIT, QT, QUERY_WINDOW,
     R_MASK_IN, R_TRANSPOSED, R_VALUES, REVERSED, ROW_WINDOW, RUN_ROWS, SAVED,
     SCATTER_FRAME, SOFT_AREA, SOFT_IMAGES, SOFT_STEP, STAGE, STAGE_DESCRIPTORS,
     STAGE_MAIN_STEP, STAGE_MAINS, STAGE_TAG, STAGED_ROWS, TENSOR_FRAME,
-    TENSOR_KEYS, TENSOR_KV, TENSOR_OUT, TENSOR_PAGES, TENSOR_POSITIONS,
-    TENSOR_REGION, TENSOR_ROWS, TENSOR_TAG, TENSOR_TRF, TENSOR_WIDTH,
-    TRANSPOSE_IMAGES, TRANSPOSE_IN, TRANSPOSE_OUT, TRANSPOSE_ROW,
-    TRANSPOSE_SLICE, TRANSPOSE_STEP, TRANSPOSED_STAGE, TRAPPED, VALUE_BLOCK,
-    VALUE_DESCRIPTORS, VALUE_IMAGES, VALUE_MIN, VALUE_ROWS, VALUE_SLICES,
-    VALUE_STAGE, VALUE_WIDTHS, VALUE_ZERO, VECTORS, WEIGHT_STAGE, WIDTH_LIMIT,
-    WINDOWS, WORK,
+    TENSOR_KV, TENSOR_OUT, TENSOR_PAGES, TENSOR_POSITIONS, TENSOR_REGION,
+    TENSOR_ROWS, TENSOR_TAG, TENSOR_TRF, TENSOR_WIDTH, TRANSPOSE_IMAGES,
+    TRANSPOSE_IN, TRANSPOSE_OUT, TRANSPOSE_ROW, TRANSPOSE_SLICE,
+    TRANSPOSE_STEP, TRANSPOSED_STAGE, TRAPPED, VALUE_BLOCK, VALUE_DESCRIPTORS,
+    VALUE_IMAGES, VALUE_MIN, VALUE_ROWS, VALUE_SLICES, VALUE_STAGE,
+    VALUE_WIDTHS, VALUE_ZERO, WEIGHT_STAGE, WIDTH_LIMIT, WINDOWS, WORK,
 };
-pub use crate::consts::compiler::device::source_attention::separate::{
+pub(crate) use crate::consts::compiler::device::source_attention::separate::{
     DENSE_WIDTHS, DENSE_WORKSPACE,
 };
 
@@ -306,7 +304,7 @@ fn load_q(
     n: u8,
     offset: u32,
 ) -> Result<(), String> {
-    if offset % 16 != 0 || offset / 16 > 4095 {
+    if !offset.is_multiple_of(16) || offset / 16 > 4095 {
         return Err(format!("Q offset {offset}"));
     }
     a.emit_word(
@@ -324,7 +322,7 @@ fn store_q(
     n: u8,
     offset: u32,
 ) -> Result<(), String> {
-    if offset % 16 != 0 || offset / 16 > 4095 {
+    if !offset.is_multiple_of(16) || offset / 16 > 4095 {
         return Err(format!("Q offset {offset}"));
     }
     a.emit_word(
@@ -1045,8 +1043,8 @@ fn keyed(a: &mut RngdAssembler, pass: Option<Label>) -> Result<(), String> {
         }
         for index in 0..4_u8 {
             let key = 4 * index + column / 4;
-            fmla_lane(a, 16 + 2 * index, query, key, column % 4);
-            fmla_lane(a, 17 + 2 * index, query + 1, key, column % 4);
+            a.fmla_lane(16 + 2 * index, query, key, column % 4);
+            a.fmla_lane(17 + 2 * index, query + 1, key, column % 4);
         }
     }
     count_down(a, 11, four_pairs)?;
@@ -1093,10 +1091,10 @@ fn keyed(a: &mut RngdAssembler, pass: Option<Label>) -> Result<(), String> {
         load_qq_post(a, 3, 4, 10, 32)?;
         let first = [1, 2, 8, 9][usize::from(column / 4)];
         let second = [12, 13, 14, 15][usize::from(column / 4)];
-        fmla_lane(a, 16, 3, first, column % 4);
-        fmla_lane(a, 17, 4, first, column % 4);
-        fmla_lane(a, 18, 3, second, column % 4);
-        fmla_lane(a, 19, 4, second, column % 4);
+        a.fmla_lane(16, 3, first, column % 4);
+        a.fmla_lane(17, 4, first, column % 4);
+        a.fmla_lane(18, 3, second, column % 4);
+        a.fmla_lane(19, 4, second, column % 4);
     }
     count_down(a, 11, two_pairs)?;
     a.b(two_done)?;
@@ -1111,10 +1109,10 @@ fn keyed(a: &mut RngdAssembler, pass: Option<Label>) -> Result<(), String> {
         load_qq_post(a, 3, 4, 10, 32)?;
         let first = if column < 4 { 1 } else { 2 };
         let second = if column < 4 { 12 } else { 13 };
-        fmla_lane(a, 16, 3, first, column % 4);
-        fmla_lane(a, 17, 4, first, column % 4);
-        fmla_lane(a, 18, 3, second, column % 4);
-        fmla_lane(a, 19, 4, second, column % 4);
+        a.fmla_lane(16, 3, first, column % 4);
+        a.fmla_lane(17, 4, first, column % 4);
+        a.fmla_lane(18, 3, second, column % 4);
+        a.fmla_lane(19, 4, second, column % 4);
     }
     count_down(a, 11, two_block)?;
     a.bind(two_done)?;
@@ -1155,8 +1153,8 @@ fn keyed(a: &mut RngdAssembler, pass: Option<Label>) -> Result<(), String> {
     for column in 0..16_u8 {
         load_qq_post(a, 3, 4, 10, 32)?;
         let key = [1, 2, 8, 9][usize::from(column / 4)];
-        fmla_lane(a, 16, 3, key, column % 4);
-        fmla_lane(a, 17, 4, key, column % 4);
+        a.fmla_lane(16, 3, key, column % 4);
+        a.fmla_lane(17, 4, key, column % 4);
     }
     count_down(a, 11, pair_blocks)?;
     a.b(blocks_done)?;
@@ -1167,8 +1165,8 @@ fn keyed(a: &mut RngdAssembler, pass: Option<Label>) -> Result<(), String> {
     for column in 0..8_u8 {
         load_qq_post(a, 3, 4, 10, 32)?;
         let key = if column < 4 { 1 } else { 2 };
-        fmla_lane(a, 16, 3, key, column % 4);
-        fmla_lane(a, 17, 4, key, column % 4);
+        a.fmla_lane(16, 3, key, column % 4);
+        a.fmla_lane(17, 4, key, column % 4);
     }
     count_down(a, 11, block)?;
     a.bind(blocks_done)?;
@@ -1543,8 +1541,8 @@ fn keyed(a: &mut RngdAssembler, pass: Option<Label>) -> Result<(), String> {
         for head in 0..heads {
             let probability = if head < 4 { 3 } else { 4 };
             let low = 16 + 2 * head;
-            fmla_lane(a, low, 1, probability, head % 4);
-            fmla_lane(a, low + 1, 2, probability, head % 4);
+            a.fmla_lane(low, 1, probability, head % 4);
+            a.fmla_lane(low + 1, 2, probability, head % 4);
         }
         branch_nonzero(a, 23, product)?;
         a.b(products_done)?;
@@ -2020,7 +2018,7 @@ fn emit_attention(
             &crate::compiler::native_softmax::emit_dense_probabilities()?,
         )?;
         // The staging batch's SRAM page table and transposition Mains.
-        while a.word_count() % 16 != 0 {
+        while !a.word_count().is_multiple_of(16) {
             a.emit_word(0);
         }
         a.bind(stage_images)?;
@@ -2086,7 +2084,7 @@ fn emit_attention(
                 data[at..][..block.len()].copy_from_slice(&block);
             }
         }
-        while a.word_count() % 64 != 0 {
+        while !a.word_count().is_multiple_of(64) {
             a.emit_word(0);
         }
         a.bind(label)?;
@@ -2595,7 +2593,7 @@ fn stage_cache(
     // the staging area from its next 256-byte boundary. The copies then move
     // 256-byte fragments: a span staged at 32-byte alignment moved 32-byte
     // fragments, 28-37 µs for 30-35 KiB against 9-14 µs
-    // (`benchmarks/rngd-attention-repeat-20261003T060555`, row path).
+    // (`benchmarks/rngd-attention-repeat-*`, row path).
     align(a, 16, 8)?;
     a.mov_imm64(12, 255)?;
     a.and_reg64(14, 3, 12)?;
@@ -4502,7 +4500,7 @@ fn dense_dispatch(
     // calls of FEW_QUERIES query rows or more (the probabilities body then
     // moves 256-byte fragments: 85 positions took 78 µs at A' = 96 against
     // 51 µs at 128, 200 positions 393 µs at 224 against 213 µs for 256 at
-    // 256, `benchmarks/rngd-attention-dense-20261003T030740`); fewer query
+    // 256, `benchmarks/rngd-attention-dense-*`); fewer query
     // rows (decode steps) keep 32, which shortens the key and value stages.
     // X7 = w = KV · A'.
     let sized = a.label();
@@ -5925,7 +5923,7 @@ fn append_body(
     body: &NativeDeviceTask,
 ) -> Result<(), String> {
     let words = (body.required_load_alignment as usize / 4).max(1);
-    while a.word_count() % words != 0 {
+    while !a.word_count().is_multiple_of(words) {
         a.emit_word(0xd503_201f);
     }
     a.bind(label)?;
@@ -5960,7 +5958,7 @@ enum Leaf {
 
 /// Eighteen scalars (fourteen registers plus the spilled-argument block)
 /// select the attention body; nine select the key/value scatter.
-fn leaf(image: &RuntimeImage, record: u32) -> Option<Leaf> {
+fn leaf(image: &Image, record: u32) -> Option<Leaf> {
     use crate::compiler::native_codegen::{Composite, composite};
     match composite(image, record)? {
         Composite::Attention => Some(Leaf::Attention),

@@ -14,8 +14,8 @@
 /// Four. The port a load or a store is compiled into carries a four-byte
 /// address, so an eight-byte access ends with an error at
 /// [`crate::decode::access`] and every emitted arm keeps its full address. It
-/// is named here so the restriction reads as a decision about the design and
-/// not as a number in a filter.
+/// is named here so the restriction reads as a decision about the design
+/// rather than as a number in a filter.
 pub const DRIVEN_ADDRESS_BYTES: u8 = 4;
 
 /// The widest argument or answer list any registered host call names.
@@ -66,7 +66,7 @@ pub(crate) const ASCII_DIGIT_ZERO: u8 = b'0';
 ///
 /// A hexadecimal digit above nine is this plus its value less
 /// [`DECIMAL_DIGIT_COUNT`]. Verilog literals are spelled in lower case, which
-/// is why it is the lowercase letter and not the uppercase one.
+/// is why it is the lowercase letter rather than the uppercase one.
 pub(crate) const ASCII_LOWER_A: u8 = b'a';
 
 /// How many digits the decimal notation has.
@@ -97,13 +97,13 @@ pub(crate) const HEXADECIMAL_RADIX: u64 = 16;
 
 /// The number this machine answers when a guest asks which one it is.
 ///
-/// Zero, because a design that is never told is the first one.
+/// Zero, because a design that stays untold is the first one.
 pub(crate) const IDENTITY: u32 = 0;
 
 /// What every emitted module name begins with.
 ///
 /// The project's own name, so that an image dropped beside somebody else's
-/// Verilog does not collide with it.
+/// Verilog stays apart from it.
 pub(crate) const MODULE_PREFIX: &str = "polytime";
 
 /// The port list every emitted record module declares, in header order.
@@ -115,7 +115,7 @@ pub(crate) const MODULE_PREFIX: &str = "polytime";
 /// The widths are the module's `XLEN` and `ALEN` parameters rather than
 /// literals, so one port list serves every register and address width a caller
 /// asks for; `[7:0]` is written out where the field is a byte by definition (a
-/// trap kind, a memory strobe, a host ordinal), and does not follow either
+/// trap kind, a memory strobe, a host ordinal), and stays apart from either
 /// parameter.
 ///
 /// Three of these are inputs the design is driven by (`clk`, `rst`, `start`)
@@ -165,7 +165,7 @@ pub(crate) const RESET_ACTIVE_HIGH: bool = true;
 pub(crate) const RESULT_REGISTER: ::polyasm_format::register::Register =
     ::polyasm_format::register::Register::R0;
 
-/// How many bytes at the top of linear memory the guest stack may take.
+/// How many bytes at the top of linear memory the guest stack takes at most.
 ///
 /// Eight mebibytes, which is what a hosted process gives a thread. A design
 /// with less block RAM than that is held to what it has by the length of the
@@ -175,13 +175,16 @@ pub(crate) const STACK_BYTES: u64 = 8 * 1024 * 1024;
 /// The exact FPGA board a design is emitted for by default.
 ///
 /// Taken from the shared board ABI rather than restated here, so the compiler
-/// and this machine cannot silently accept different target names.
-pub(crate) const TARGET: &str =
-    ::polyasm_format::board::XILINX_ZYNQ_7000_AT_100_MHZ.target();
+/// and this machine always accept the same target names.
+pub(crate) const TARGET: &str = BOARD.target();
+
+/// The exact FPGA board ABI [`TARGET`] names.
+pub(crate) const BOARD: &::polyasm_format::board::FpgaBoard =
+    &::polyasm_format::board::XILINX_ZYNQ_7000_AT_100_MHZ;
 
 /// The plugins this design's emission stands on.
 ///
-/// One, and the second is named here for why it is *not* required.
+/// One, and the second is named here for why it stays *unrequired*.
 ///
 /// **Bounds**, because the memory port checks nothing. An address this design
 /// drives is [`ADDRESS_BITS`] wide, and a guest address wider than that
@@ -192,13 +195,17 @@ pub(crate) const TARGET: &str =
 /// reason stated there: this design has no port to check it against. So no
 /// bound is spelled anywhere in the emitted module.
 ///
-/// **Not loops.** A GPU launch and a data-path thread cannot be taken back,
-/// so both of those machines require a proof that every loop ends. This
-/// design can: the module this crate writes declares a reset port, and
-/// asserting it returns `pc` to zero and every register to its reset value in
-/// one clock, whatever the design was doing. A body that does not end is a
-/// design that has to be reset, which is a cost and not a hang, so requiring
-/// the proof here would be demanding of a chain what the hardware already
-/// answers.
+/// **Loops stay out.** A GPU launch and a data-path thread run to their end
+/// once started, so both of those machines require a bound that every loop
+/// ends. This design takes a body back: the module this crate writes declares
+/// a reset port, and asserting it returns `pc` to zero and every register to
+/// its reset value in one clock, whatever the design was doing. A body that
+/// runs forever is a design that has to be reset, which is a cost rather than
+/// a hang, so requiring the bound here would be demanding of a chain what the
+/// hardware already answers.
 pub const REQUIRES: &[::polyasm_format::plugin::Role] =
     &[::polyasm_format::plugin::Role::Bounds];
+
+/// The integer registers of the machine [`crate::VerilogMachine`] holds by
+/// default.
+pub(crate) const OFFER_REGISTERS: usize = 32;

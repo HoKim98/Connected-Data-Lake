@@ -1,8 +1,9 @@
 //! Path-sensitive admission of standalone packet-window reads.
 //!
-//! This is a proof pass, not an execution engine: it never reads packet bytes
-//! or produces a guest result. Both outcomes of every conditional are checked.
-//! Unsupported transport stops before any native image is returned.
+//! This is an admission pass apart from any execution engine: it reads zero
+//! packet bytes and produces zero guest results. Both outcomes of every
+//! conditional are checked. Unsupported transport stops before any native
+//! image is returned.
 
 use alloc::{vec, vec::Vec};
 use polyasm_format::{
@@ -19,7 +20,7 @@ use wasm_direct_core::{
 
 use super::Plan;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 enum Value {
     Scalar,
     Context,
@@ -34,7 +35,7 @@ enum Value {
 /// keeps.
 type Spills = Vec<(u16, Value)>;
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct State {
     registers: [Value; REGISTER_SET_WIDTH],
     spills: Spills,
@@ -55,20 +56,20 @@ impl State {
 }
 
 /// Record and original PC are both retained; labels are local to a record.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Location {
     pub(crate) record: u32,
     pub(crate) pc: u32,
 }
 
 #[derive(Debug)]
-pub(crate) struct Proof {
+pub(crate) struct Admission {
     pub(crate) operations: Vec<Location>,
     pub(crate) reads: Vec<Location>,
     linear_reads: Vec<Location>,
 }
 
-impl Proof {
+impl Admission {
     pub(crate) fn establish(plan: &Plan) -> Result<Option<Self>> {
         let has_window = plan.records.iter().any(|&record| {
             (0..plan.bodies.length(record)).any(|index| {
@@ -101,7 +102,7 @@ impl Proof {
         initial.set(Register::R30, Value::Frame(plan.stack_top.cast_signed()));
         let mut pending = vec![(record, 0, initial)];
         let mut visited = Vec::new();
-        let mut proof = Self {
+        let mut admitted = Self {
             operations: Vec::new(),
             reads: Vec::new(),
             linear_reads: Vec::new(),
@@ -110,10 +111,13 @@ impl Proof {
             if visited.contains(&(record, index, state.clone())) {
                 continue;
             }
-            // An explicit error, never a partial proof, on excessive path
-            // demand.
+            // An explicit error, in place of a partial admission, on excessive
+            // path demand.
             if visited.len() == 16384 {
-                bail!(Unsupported, "packet window proof exceeds 16384 states")
+                bail!(
+                    Unsupported,
+                    "packet window admission exceeds 16384 states"
+                )
             }
             visited.push((record, index, state.clone()));
             let site = Site { record, index };
@@ -135,11 +139,11 @@ impl Proof {
                             "packet window invalid context at {location:?}"
                         )
                     }
-                    // A freshly loaded equal boundary does not inherit a grant.
+                    // A freshly loaded equal boundary starts with zero grants.
                     state.grants.retain(|(origin, _)| *origin != location.pc);
                     state
                         .set(row.answer.register, Value::Start(location.pc, 0));
-                    proof.operations.push(location);
+                    admitted.operations.push(location);
                 }
                 OpCode::PacketDataEnd(row) => {
                     if state.get(row.context.register) != Value::Context {
@@ -149,7 +153,7 @@ impl Proof {
                         )
                     }
                     state.set(row.answer.register, Value::End);
-                    proof.operations.push(location);
+                    admitted.operations.push(location);
                 }
                 OpCode::PacketDataRange(row) => {
                     let Value::Start(origin, 0) = state.get(row.start.register)
@@ -172,7 +176,7 @@ impl Proof {
                             length: row.length,
                         },
                     );
-                    proof.operations.push(location);
+                    admitted.operations.push(location);
                 }
                 OpCode::Xmov(row) => {
                     state.set(row.into.register, state.get(row.from.register))
@@ -261,7 +265,7 @@ impl Proof {
                     plan,
                 )?,
                 OpCode::XLoad8U32O64(row) => {
-                    let v = proof.load(
+                    let v = admitted.load(
                         &state,
                         row.base.register,
                         row.displacement,
@@ -272,7 +276,7 @@ impl Proof {
                     state.set(row.value.register, v);
                 }
                 OpCode::XLoad16LeU32O64(row) => {
-                    let v = proof.load(
+                    let v = admitted.load(
                         &state,
                         row.base.register,
                         row.displacement,
@@ -283,7 +287,7 @@ impl Proof {
                     state.set(row.value.register, v);
                 }
                 OpCode::XLoad32LeO64(row) => {
-                    let v = proof.load(
+                    let v = admitted.load(
                         &state,
                         row.base.register,
                         row.displacement,
@@ -294,7 +298,7 @@ impl Proof {
                     state.set(row.value.register, v);
                 }
                 OpCode::XLoad64LeO64(row) => {
-                    let v = proof.load(
+                    let v = admitted.load(
                         &state,
                         row.base.register,
                         row.displacement,
@@ -363,9 +367,9 @@ impl Proof {
                 ),
                 OpCode::Bswap16(row) => state.set(
                     row.into.register,
-                    state
-                        .get(row.from.register)
-                        .unary(|n| u64::from(n.low_half().low_half().swap_bytes())),
+                    state.get(row.from.register).unary(|n| {
+                        u64::from(n.low_half().low_half().swap_bytes())
+                    }),
                 ),
                 OpCode::Bswap32(row) => state.set(
                     row.into.register,
@@ -650,13 +654,13 @@ impl Proof {
                 OpCode::Nop(_) => (),
                 _ => bail!(
                     Unsupported,
-                    "packet window transport requires proof for {:?} at {location:?}",
+                    "packet window transport requires an admission for {:?} at {location:?}",
                     opcode.opcode()
                 ),
             }
             pending.push((record, index + 1, state));
         }
-        Ok(Some(proof))
+        Ok(Some(admitted))
     }
 }
 
@@ -822,10 +826,18 @@ impl State {
             let old_end = old + i64::from(n);
             if old < end && at < old_end {
                 if old < at {
-                    remnants.push((old, (at - old).cast_unsigned().low_half(), Value::Scalar));
+                    remnants.push((
+                        old,
+                        (at - old).cast_unsigned().low_half(),
+                        Value::Scalar,
+                    ));
                 }
                 if end < old_end {
-                    remnants.push((end, (old_end - end).cast_unsigned().low_half(), Value::Scalar));
+                    remnants.push((
+                        end,
+                        (old_end - end).cast_unsigned().low_half(),
+                        Value::Scalar,
+                    ));
                 }
             }
         }
@@ -843,8 +855,8 @@ impl State {
         {
             return Ok(*v);
         }
-        // Partial or assembled reads can carry scalar bytes, never a pointer
-        // token.
+        // Partial or assembled reads carry scalar bytes alone, and a pointer
+        // token stays whole.
         for p in at..at + i64::from(width) {
             if !self
                 .memory
@@ -904,7 +916,7 @@ impl State {
         Ok(())
     }
 }
-impl Proof {
+impl Admission {
     fn load(
         &mut self,
         state: &State,

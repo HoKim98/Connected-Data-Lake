@@ -1,3 +1,7 @@
+//! Placement: chooses the Machine for each record, under the Placement impls
+//! of [`FirstFit`], [`Everything`], [`Requested`], [`Inspected`],
+//! [`Stepping`], [`PerCall`], [`Pool`] and [`Rent`].
+//!
 //! The placement policies: which machine one record runs on, and which
 //! device of that machine serves one call.
 //!
@@ -55,16 +59,25 @@
 //! that bring it to the committed state ([`Site`]). It decides from the
 //! byte prices of earlier queries and committed metadata alone.
 
-use alloc::{collections::BTreeMap, format, string::String, vec::Vec};
+use alloc::{
+    collections::{BTreeMap, BTreeSet},
+    format,
+    string::String,
+    vec::Vec,
+};
 use core::{
     cell::{Cell, RefCell},
     fmt,
 };
 
-use polyasm_format::ir::{Architecture, Attributes, Program};
+use polyasm_format::{
+    ir::{Architecture, Attributes, Program, Record, Request, Site as IrSite},
+    operands::OpCode,
+};
 use polytime_core::{
     capability::{Arch, Capabilities},
     consts::DEFAULT_MACHINE,
+    ir::Image,
     placement::{Asked, Demands, Placed, Placement},
 };
 use serde::{Deserialize, Serialize};
@@ -73,14 +86,12 @@ use wasm_direct_core::{
 };
 
 use crate::{
-    class::AcceleratorClass,
     consts::placement::{REPORT_EVERY, REUSE_DECAY, SMOOTHING},
     graph::{Graph, View},
     model::{
         Calibration, Offload, OffloadEstimate, from_f64, offload_efficiency,
         to_f64,
     },
-    vertex::Body,
 };
 
 /// The policy that takes the first machine that spells a record.
@@ -194,7 +205,7 @@ impl<P: Program + ?Sized> Placement<P> for Everything {
 ///    read no claim at all.
 ///
 /// Both passes ask [`Demands::met_by`] and nothing else, so the claim moves a
-/// record only among the machines the proof already admits. A record no
+/// record only among the machines the walk already admits. A record no
 /// machine will take answers [`Placed::Interpreted`], the ordinary answer for
 /// a record nothing took, and the same image places a body on an accelerator
 /// where one is offered and steps it where none is, with nothing in the image
@@ -209,7 +220,7 @@ impl<P: Program + ?Sized> Placement<P> for Everything {
 /// placement of every record it is willing to lie about, which is the
 /// authority this whole module exists to deny it. With it, a lie costs the
 /// accelerator it asked for and nothing else: the answer falls back to the
-/// one the proof alone gives.
+/// one the walk alone gives.
 ///
 /// # Why the request stays an order
 ///
@@ -231,10 +242,10 @@ impl<P: Program + ?Sized> Placement<P> for Requested {
 
     /// Asks the machines the request is about, then asks them all.
     ///
-    /// The same test ends both passes, so the second answers only a machine
-    /// the first would have answered had the claim named it. Each pass reads
-    /// [`Demands::requested`] for the order alone, and the first pass is the
-    /// last to read it.
+    /// The same question ends both passes, so the second answers only a
+    /// machine the first would have answered had the claim named it. Each
+    /// pass reads [`Demands::requested`] for the order alone, and the first
+    /// pass is the last to read it.
     fn machine_for(&self, asked: Asked<'_, P>) -> Placed {
         let claimed = asked.demands.requested;
         for (index, capabilities) in asked.offers.iter().enumerate() {
@@ -293,19 +304,6 @@ impl Decision {
             proven: demands.proven,
             placed,
         }
-    }
-
-    /// Whether the request was honoured: a machine was asked for and a
-    /// machine was given.
-    ///
-    /// A statement about the request alone, and the placement keeps its own
-    /// answer. A record that asked for nothing and was compiled answers
-    /// `false` here, and so does a record that asked for an accelerator and
-    /// proved nothing, which is why the two attribute sets stand beside this
-    /// rather than behind it.
-    #[inline]
-    pub const fn honoured(&self) -> bool {
-        !self.requested.is_empty() && self.placed.machine().is_some()
     }
 }
 
@@ -423,17 +421,6 @@ impl Journal {
             .find(|decision| decision.record == Some(record))
             .copied()
     }
-
-    /// How many writes found the borrow held and were counted instead.
-    ///
-    /// A journal with a count above zero is a journal missing that many
-    /// decisions, and a reader checking a placement has to know that before
-    /// it reads what is there.
-    #[inline]
-    #[must_use]
-    pub fn missed(&self) -> u32 {
-        self.missed.get()
-    }
 }
 
 /// The policy that answers what another policy answers and writes it down.
@@ -526,6 +513,182 @@ impl<P: Program + ?Sized> Placement<P> for Stepping {
             }
             _ => Placed::Machine(DEFAULT_MACHINE.to_usize()),
         }
+    }
+}
+
+impl Stepping {
+    /// Whether the lane keeps every record of `image` on the default machine
+    /// among `offers`, each record read by its own request.
+    ///
+    /// A host binding a module to the stepping lane asks this once: a record
+    /// whose own request names a target the offers lack belongs to the lane
+    /// that holds the target.
+    pub fn keeps_every(&self, image: &Image, offers: &[Capabilities]) -> bool {
+        image
+            .program()
+            .records()
+            .all(|record| self.keeps(image, offers, record))
+    }
+
+    /// Answers the records the lane leaves to another target among
+    /// `offers`, each record read with the requests its call sites carry.
+    ///
+    /// The answer is what a guard of the lane denies at entry, so a capture
+    /// steps the setup code of an image while a marked call stays on the
+    /// path of the target it names.
+    pub fn left(
+        &self,
+        image: &Image,
+        offers: &[Capabilities],
+    ) -> BTreeSet<u32> {
+        let sites = CallSites { image };
+        image
+            .program()
+            .records()
+            .filter(|&record| !self.keeps(&sites, offers, record))
+            .collect()
+    }
+
+    /// Whether the lane places one record on the default machine.
+    fn keeps<P: Program + ?Sized>(
+        &self,
+        program: &P,
+        offers: &[Capabilities],
+        record: u32,
+    ) -> bool {
+        let home = DEFAULT_MACHINE.to_usize();
+        self.machine_for(Asked {
+            demands: &Demands::NONE,
+            from: home,
+            offers,
+            program,
+            record,
+        }) == Placed::Machine(home)
+    }
+}
+
+/// One image read with the record requests its call sites carry.
+///
+/// [`Program::request`] of an image answers what a record's own attribute
+/// asks for. A record also asks for a target through a call site inside it,
+/// and [`Stepping::left`] leaves both kinds to the target they name, so this
+/// view answers a record's own request first and the first call-site
+/// request inside it next. Every other method reads the image unchanged.
+pub(crate) struct CallSites<'a> {
+    /// The image every method reads.
+    pub image: &'a Image,
+}
+
+impl Program for CallSites<'_> {
+    #[inline]
+    fn entry(&self) -> Option<u32> {
+        self.image.entry()
+    }
+
+    #[inline]
+    fn records(&self) -> u32 {
+        Program::records(self.image)
+    }
+
+    #[inline]
+    fn record(&self, ordinal: u32) -> Option<Record> {
+        self.image.record(ordinal)
+    }
+
+    #[inline]
+    fn record_name(&self, ordinal: u32) -> &str {
+        self.image.record_name(ordinal)
+    }
+
+    #[inline]
+    fn attributes(&self, record: u32) -> Attributes {
+        self.image.attributes(record)
+    }
+
+    fn request(&self, record: u32) -> Request {
+        let program = self.image.program();
+        let Some(function) = program.function_by_record(record) else {
+            return self.image.request(record);
+        };
+        let own = function.requested();
+        if own.architecture().is_some() {
+            return own;
+        }
+        (0..function.count)
+            .filter_map(|index| {
+                function
+                    .first
+                    .checked_add(index)
+                    .and_then(|at| program.at(at))
+            })
+            .map(|step| step.requested)
+            .find(|requested| requested.architecture().is_some())
+            .unwrap_or(own)
+    }
+
+    #[inline]
+    fn length(&self, record: u32) -> u32 {
+        self.image.length(record)
+    }
+
+    #[inline]
+    fn at(&self, site: IrSite) -> Option<OpCode<'_>> {
+        Program::at(self.image, site)
+    }
+
+    #[inline]
+    fn callee(&self, site: IrSite) -> Option<u32> {
+        self.image.callee(site)
+    }
+
+    #[inline]
+    fn counter(&self, site: IrSite) -> Option<u32> {
+        self.image.counter(site)
+    }
+
+    #[inline]
+    fn linked_address(&self, site: IrSite) -> Option<u32> {
+        self.image.linked_address(site)
+    }
+
+    /// Stops a replacement: the view reads an image whose bytes are laid
+    /// out.
+    #[inline]
+    fn replace(
+        &mut self,
+        _site: IrSite,
+        _opcode: &OpCode<'_>,
+    ) -> polyasm_format::result::Result<()> {
+        Err(polyasm_format::error::Error::module(
+            polyasm_format::error::ErrorKind::LimitExceeded,
+        ))
+    }
+
+    #[inline]
+    fn constants(&self) -> &[u8] {
+        self.image.constants()
+    }
+
+    /// Stops a staged step, for the reason [`Program::replace`] stops.
+    #[inline]
+    fn stage(
+        &mut self,
+        _site: IrSite,
+        _opcode: &OpCode<'_>,
+    ) -> polyasm_format::result::Result<()> {
+        Err(polyasm_format::error::Error::module(
+            polyasm_format::error::ErrorKind::LimitExceeded,
+        ))
+    }
+
+    #[inline]
+    fn commit(&mut self) -> polyasm_format::result::Result<()> {
+        Ok(())
+    }
+
+    #[inline]
+    fn encoded(&self) -> Option<&[u8]> {
+        self.image.encoded()
     }
 }
 
@@ -962,18 +1125,6 @@ impl<P: Program + ?Sized> Placement<P> for PerCall {
     }
 }
 
-/// The device selectors a caller names.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Selectors {
-    /// PCI addresses the caller names by address; empty names every one.
-    pub named: Vec<String>,
-    /// PCI addresses of the device indices the caller names; empty names
-    /// every one.
-    pub indexed: Vec<String>,
-    /// How many devices the pool holds; `None` holds every eligible one.
-    pub count: Option<u32>,
-}
-
 /// The device pool a caller names, chosen over the graph before polylogy
 /// claims it.
 ///
@@ -987,79 +1138,6 @@ pub struct Pool {
     pub devices: Vec<String>,
     /// The vertex ids of every card of the class the pool leaves out.
     pub excluded: Vec<String>,
-}
-
-impl Pool {
-    /// Chooses the pool of `class` the selectors name over `view`.
-    ///
-    /// The named and the indexed addresses intersect where the caller names
-    /// both. The free cards they name, sorted by vertex id, form the pool,
-    /// cut to [`Selectors::count`] where the caller names a count.
-    pub fn select(
-        view: &View<'_>,
-        class: &AcceleratorClass,
-        selectors: Selectors,
-    ) -> Result<Self> {
-        let Selectors {
-            mut named,
-            indexed,
-            count,
-        } = selectors;
-        if named.is_empty() {
-            named = indexed;
-        } else if !indexed.is_empty() {
-            named.retain(|bdf| indexed.contains(bdf));
-            if named.is_empty() {
-                bail!(
-                    Other,
-                    "the explicit device selectors have an empty intersection"
-                )
-            }
-        }
-        let all = view.accelerators(class);
-        let mut chosen = all
-            .iter()
-            .filter(|(vertex, free)| {
-                *free
-                    && match &vertex.body {
-                        Body::PciFunction(function) => {
-                            named.is_empty()
-                                || named.contains(&function.pci.bdf)
-                        }
-                        _ => false,
-                    }
-            })
-            .map(|(vertex, _)| vertex.id.clone())
-            .collect::<Vec<_>>();
-        chosen.sort();
-        if let Some(count) = count.map(u32::to_usize) {
-            if chosen.len() < count {
-                bail!(
-                    Other,
-                    "eligible device pool is smaller than the requested \
-                     quantity"
-                )
-            }
-            chosen.truncate(count);
-        }
-        if chosen.is_empty() {
-            bail!(Other, "eligible device pool holds zero available devices")
-        }
-        let devices = all
-            .iter()
-            .filter(|(vertex, _)| chosen.contains(&vertex.id))
-            .filter_map(|(vertex, _)| match &vertex.body {
-                Body::PciFunction(function) => Some(function.pci.bdf.clone()),
-                _ => None,
-            })
-            .collect();
-        let excluded = all
-            .iter()
-            .filter(|(vertex, _)| !chosen.contains(&vertex.id))
-            .map(|(vertex, _)| vertex.id.clone())
-            .collect();
-        Ok(Self { devices, excluded })
-    }
 }
 
 impl<P: Program + ?Sized> Placement<P> for Pool {
@@ -1156,12 +1234,6 @@ impl Rent {
             horizon,
             saved: Cell::new(0),
         }
-    }
-
-    /// Answers how far back this policy weighs remote answers.
-    #[inline]
-    pub const fn horizon(&self) -> Horizon {
-        self.horizon
     }
 
     /// Answers the rent saved since the last refresh.

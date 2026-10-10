@@ -62,14 +62,9 @@ where
                 let dst = self.0.as_raw_fd();
                 let count = src.len().to_u64();
                 let nonblock = false;
-                crate::builtins::pipe::write(
-                    src,
-                    dst,
-                    count,
-                    nonblock,
-                ).await?;
+                crate::builtins::pipe::write(src, dst, count, nonblock).await?;
                 Ok(())
-            },
+            }
             _ => {
                 // Do nothing
                 let _ = src;
@@ -131,9 +126,12 @@ cfg_select! {
                     not(target_os = "unknown"),
                 ) => {
                     extern crate std;
-                    #[cfg_attr(not(feature = "macros"), allow(unused_imports))]
+                    #[cfg_attr(
+                        not(feature = "macros"),
+                        allow(unused_imports)
+                    )]
                     pub use std::{dbg, eprint, eprintln, print, println};
-                },
+                }
                 _ => {
                     use crate::{builtins, primitive::U64Primitive};
 
@@ -149,7 +147,9 @@ cfg_select! {
                         let dst = super::STDOUT.0;
                         let count = src.len().to_u64();
                         let nonblock = false;
-                        let _ = builtins::pipe::write(src, dst, count, nonblock).await;
+                        let _ =
+                            builtins::pipe::write(src, dst, count, nonblock)
+                                .await;
                     }
 
                     /// Prints a message to the `stderr`.
@@ -164,7 +164,9 @@ cfg_select! {
                         let dst = super::STDERR.0;
                         let count = src.len().to_u64();
                         let nonblock = false;
-                        let _ = builtins::pipe::write(src, dst, count, nonblock).await;
+                        let _ =
+                            builtins::pipe::write(src, dst, count, nonblock)
+                                .await;
                     }
 
                     #[cfg_attr(not(feature = "macros"), allow(unused_imports))]
@@ -252,15 +254,17 @@ cfg_select! {
                             }
                         },
                     }
-                },
+                }
             }
         }
 
-        /// The surface itself, re-exported at this module's own visibility.
+        /// The surface itself, re-exported at this module's own
+        /// visibility.
         ///
-        /// `lib.rs` decides that visibility: the `macros` feature makes this
-        /// module `pub`, and a build without it keeps the module private, so
-        /// the same `pub use` reaches the crate alone.
+        /// `lib.rs` decides that visibility: the `macros` feature makes
+        /// this module `pub`, and a build without it keeps the
+        /// module private, so the same `pub use` reaches the crate
+        /// alone.
         #[cfg_attr(
             not(feature = "macros"),
             allow(
@@ -273,6 +277,6 @@ those off leaves the re-export with no caller at all."
             )
         )]
         pub use self::macros::*;
-    },
-    _ => {},
+    }
+    _ => {}
 }

@@ -21,7 +21,7 @@ spec:
       type: RuntimeDefault
   terminationGracePeriodSeconds: 20
   initContainers:
-    - name: verify-frozen-materialization
+    - name: confirm-frozen-materialization
       image: lakehouse/lakehouse-q6-storage:r06
       imagePullPolicy: Never
       command:

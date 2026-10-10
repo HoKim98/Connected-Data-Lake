@@ -1,48 +1,11 @@
 #![no_std]
+#![feature(const_trait_impl)]
+#![feature(decl_macro)]
 #![feature(macro_attr)]
+#![recursion_limit = "256"]
 
 extern crate alloc;
 extern crate std;
-
-/// Declares the `Host` overrides that route back to a type's `PortableHost`.
-///
-/// [`crate::core_host`] is the one module that expands it. A `macro_rules!`
-/// stands in scope from its definition onward, so it sits at the crate root
-/// ahead of that module.
-///
-/// Both hosted providers expose the wider numeric `wasm-direct-core` table by
-/// delegating to their own portable half, so that delegation is written once.
-macro_rules! portable_host_override {
-    () => {
-        #[inline]
-        fn supports_portable(&self, id: Id) -> bool {
-            PortableHost::supports(self, id)
-        }
-
-        #[inline(always)]
-        fn portable_call(
-            &mut self,
-            id: Id,
-            args: &[u64],
-            memory: &mut dyn PortableGuestMemory,
-            site: Option<::polytime_core::portable::site::Site>,
-        ) -> ::polytime_core::portable::error::Result<u64> {
-            PortableHost::call(self, id, args, memory, site)
-        }
-
-        #[inline(always)]
-        unsafe fn portable_call_admitted(
-            &mut self,
-            id: Id,
-            args: &[u64],
-            memory: &mut dyn PortableGuestMemory,
-            site: Option<::polytime_core::portable::site::Site>,
-        ) -> ::polytime_core::portable::error::Result<u64> {
-            // SAFETY: the obligation is forwarded whole to this caller.
-            unsafe { PortableHost::call_admitted(self, id, args, memory, site) }
-        }
-    };
-}
 
 mod abi;
 mod consts;
@@ -51,6 +14,8 @@ mod dispatch;
 mod emitter;
 mod global;
 #[cfg(feature = "std")]
+mod image;
+#[cfg(feature = "std")]
 mod lane;
 cfg_select! {
     target_arch = "arm" => {
@@ -58,15 +23,16 @@ cfg_select! {
         mod object {
             pub(crate) use ::polytime_machine_host::library::OffloadBinding;
         }
-    },
+    }
     _ => {
         mod object;
-    },
+    }
 }
 #[cfg(feature = "std")]
 mod offload;
 mod operator;
 mod publish;
+mod settings;
 mod symbol;
 #[cfg(feature = "std")]
 mod wasm;
@@ -109,13 +75,13 @@ pub use self::publish::{addresses_guest_memory, unresolved_imports};
 /// imports and the reservation that maps the memory read one value. They
 /// is one constant baked into two separately compiled binaries,
 /// which is an agreement by promise; this is the same constant reached
-/// through the crate that makes the mapping, so a reader can see that the
-/// address published and the address mapped are the same expression.
+/// through the crate that makes the mapping, so the address published and
+/// the address mapped are the same expression.
 pub use self::{
     abi::LinkedCoreAbi,
     core_host::{CoreAbi, CorePortableHost, UnavailableCoreAbi, map_result},
     dispatch::host_call,
-    emitter::Emitter,
+    settings::PolytimeSettings,
 };
 
 /// Answers what one host operation is named in an emitted object.
@@ -136,11 +102,11 @@ pub fn host_call_symbol(named: u8) -> String {
 
 /// Compiles one `.poly` into the shared object a run then loads.
 ///
-/// `emitter` names which lowering writes the bytes: the machine that owns the
-/// silicon a guest is emitted for. `shape` is what the passes are asked to
-/// decide about every body before one instruction is written, and it is a
-/// parameter because the same policy reaches the stepped lane, so an emitted
-/// artifact and a stepped run answer the same question.
+/// The host machine writes the bytes: it owns the silicon a guest is lowered
+/// for. `shape` is what the passes are asked to decide about every body
+/// before one instruction is written, and it is a parameter because the same
+/// policy reaches the stepped lane, so an emitted artifact and a stepped run
+/// answer the same question.
 ///
 /// The image decides which symbols the library publishes: a work is entered
 /// under the namespace and the name its own image carries, and the harness
@@ -148,14 +114,9 @@ pub fn host_call_symbol(named: u8) -> String {
 pub fn compile_shared_object(
     poly: &Path,
     out: &Path,
-    emitter: Emitter,
     shape: &::polytime_backend_jit::analysis::ShapeOptions,
 ) -> Result<()> {
-    match emitter {
-        Emitter::MachineHost => {
-            self::emitter::compile_shared_object(poly, out, shape)
-        }
-    }
+    self::emitter::compile_shared_object(poly, out, shape)
 }
 
 /// Compiles one `.poly` container into a standalone WebAssembly module.
@@ -186,28 +147,28 @@ pub fn compile_wasm_module(
 /// whichever lane retires its steps, and the first push lands inside the
 /// mapping.
 ///
-/// The runtime it reads the container with names zero frontends, plugins,
-/// backends and placements, because asking where the linker put the guest's
-/// bytes needs none of them.
+/// The runtime it reads the container with is the PolyASM frontend alone:
+/// where the linker put the guest's bytes is a question the frontend answers
+/// by itself.
 pub fn reserve_aot_guest_memory(
     poly: &Path,
 ) -> Result<::polytime_machine_host::sys::linux::virtual_memory::GuestMapping> {
     use ::wasm_direct_core::primitive::Primitive;
 
-    let progress = ::std::env::var_os("POLYTIME_AOT_PROGRESS").is_some();
+    let progress = crate::settings::settings().aot_progress;
     if progress {
-        ::wasm_direct_core::tracing::info!(
-            "Polytime AOT reserve reads container"
-        );
+        ::wasm_direct_core::tracing::info!("Polytime AOT reserve links image");
     }
 
     let bytes_read = fs::read(poly)?;
-    let container =
-        map_result(::polytime_core::portable::container::decode(&bytes_read))?;
     let width = self::emitter::pointer_width(&bytes_read)?;
-    let stack = ::polytime_machine_host::portable::memory::stack_top_for(width);
+    let artifact = self::emitter::translated(
+        &bytes_read,
+        ::polytime_core::geometry::stack_base_for(width),
+    )?;
+    let stack = ::polytime_core::geometry::stack_top_for(width);
     let Some(bytes) = stack
-        .map(|stack| container.header.memory_bytes.max(stack))
+        .map(|stack| artifact.header().memory_bytes.max(stack))
         .and_then(Primitive::try_to_usize)
     else {
         bail!(
@@ -253,14 +214,6 @@ pub fn reserve_aot_guest_memory(
             "the kernel commits none of the {bytes} reserved guest bytes"
         )
     })?;
-    if progress {
-        ::wasm_direct_core::tracing::info!("Polytime AOT reserve links image");
-    }
-    let runtime = ::polytime::Runtime::<(), (), (), ()>::default();
-    let artifact = map_result(runtime.image(
-        &bytes_read,
-        ::polytime_machine_host::portable::memory::stack_base_for(width),
-    ))?;
     let image = artifact.data();
     if progress {
         ::wasm_direct_core::tracing::info!(
@@ -303,22 +256,23 @@ pub fn reserve_aot_guest_memory(
 /// Makes the object lane stop the writes the image itself forbids.
 ///
 /// The stepping lane asks the host to keep the linker's non-writable extent
-/// and stops testing once it has it. This lane emits zero tests, so the page
-/// table stops the same stores here, and one body gets one answer whichever
-/// lane retires it.
+/// and stops each store there once it has it. This lane emits zero such
+/// checks, so the page table stops the same stores here, and one body gets
+/// one answer whichever lane retires it.
 ///
 /// Each extent is the linker's own and is narrowed inward to whole pages
-/// here, because a page is the smallest thing a host can stop, so every byte
+/// here, because a page is the smallest unit a host stops, so every byte
 /// the image allows stays writable. An extent shorter than one page keeps
 /// zero pages: a guest whose non-writable objects fill less than a page.
 ///
 /// # Why every extent stands on its own
 ///
 /// A linked image puts its writable heap between two runs of non-writable
-/// objects as often as not, so one hull `[first.start .. last.end]` would
-/// cover the heap. Each extent is kept on its own, which is the answer the
-/// list already holds. It costs one call per extent, before the guest is
-/// entered, and the page table enforces it at zero cost per step.
+/// objects in about half of the images, so one hull
+/// `[first.start .. last.end]` would cover the heap. Each extent is kept on its
+/// own, which is the answer the list already holds. It costs one call per
+/// extent, before the guest is entered, and the page table enforces it at zero
+/// cost per step.
 fn keep_read_only(
     base: *mut u8,
     bytes: usize,
@@ -374,18 +328,6 @@ pub struct PolytimeEngineBuilder {
     )]
     interpreter: bool,
 
-    /// Which lowering emits a guest of this engine
-    #[cfg_attr(
-        feature = "clap",
-        arg(
-            long = "polytime-emitter",
-            env = "POLYTIME_EMITTER",
-            value_enum,
-            default_value = crate::consts::DEFAULT_EMITTER.name(),
-        )
-    )]
-    emitter: Emitter,
-
     /// What the shape passes decide about every body
     #[cfg_attr(feature = "clap", command(flatten))]
     shape: ::polytime_backend_jit::analysis::ShapeOptions,
@@ -411,12 +353,8 @@ impl PolytimeEngineBuilder {
     #[inline]
     const fn default_interpreter() -> bool {
         cfg_select! {
-            feature = "runtime-interpreter" => {
-                true
-            },
-            _ => {
-                false
-            },
+            feature = "runtime-interpreter" => true,
+            _ => false,
         }
     }
 
@@ -427,10 +365,8 @@ impl PolytimeEngineBuilder {
         cfg_select! {
             target_pointer_width = "64" => {
                 ::polyasm_format::syscall::PointerWidth::Bits64
-            },
-            _ => {
-                ::polyasm_format::syscall::PointerWidth::Bits32
-            },
+            }
+            _ => ::polyasm_format::syscall::PointerWidth::Bits32,
         }
     }
 }
@@ -439,7 +375,6 @@ impl Default for PolytimeEngineBuilder {
     #[inline]
     fn default() -> Self {
         Self {
-            emitter: Emitter::default(),
             interpreter: Self::default_interpreter(),
             shape: ::polytime_backend_jit::analysis::ShapeOptions::default(),
             width: Self::default_width(),
@@ -457,7 +392,6 @@ impl PolytimeEngineBuilder {
     /// crate behind one is linked in.
     pub fn build(&self) -> Result<PolytimeEngine> {
         let &Self {
-            emitter,
             interpreter,
             shape,
             width,
@@ -466,11 +400,10 @@ impl PolytimeEngineBuilder {
             bail!(
                 Unsupported,
                 "this build compiled no stepping backend, so the interpreted \
-                 lane cannot be offered",
+                 lane stays closed",
             )
         }
         Ok(PolytimeEngine {
-            emitter,
             interpreter,
             shape,
             width,
@@ -485,11 +418,8 @@ impl PolytimeEngineBuilder {
 /// Nothing here binds a guest to the host's asynchronous runtime.
 #[derive(Copy, Clone, Debug)]
 pub struct PolytimeEngine {
-    /// The lowering every guest of this engine is emitted by.
-    emitter: Emitter,
-
-    /// Whether a guest of this engine may retire its steps on the
-    /// interpreted lane.
+    /// Whether a guest of this engine retires its steps on the interpreted
+    /// lane when asked.
     interpreter: bool,
 
     /// What the shape passes decide about every body this engine reaches.
@@ -507,14 +437,8 @@ impl TryDefault for PolytimeEngine {
     }
 }
 impl PolytimeEngine {
-    /// Returns the lowering every guest of this engine is emitted by.
-    #[inline]
-    pub const fn emitter(&self) -> Emitter {
-        self.emitter
-    }
-
-    /// Returns whether a guest of this engine may retire its steps on the
-    /// interpreted lane.
+    /// Returns whether a guest of this engine retires its steps on the
+    /// interpreted lane when asked.
     ///
     /// Declared on the engine, so what a measurement is taken on is read off
     /// the engine and every run reports its time under its own lane's name.
@@ -621,12 +545,8 @@ impl PolytimeEngine {
         bytes: &[u8],
     ) -> Result<self::work::JitModule> {
         cfg_select! {
-            feature = "runtime-interpreter" => {
-                self::work::load(bytes, self.shape)
-            },
-            _ => {
-                self::work::load(bytes)
-            },
+            feature = "runtime-interpreter" => self::work::load(bytes, self.shape),
+            _ => self::work::load(bytes),
         }
     }
 }

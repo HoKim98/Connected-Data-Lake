@@ -226,22 +226,21 @@ mod owned {
                         // ignore errors
                         let _ = crate::edma::blocking::pipe::close(fd).await;
                     });
-                },
+                }
                 feature = "runtime" => {
                     let fd = self.as_raw_fd();
                     crate::runtime::spawn_local(async move {
                         // ignore errors
                         let _ = crate::builtins::pipe::close(fd).await;
                     });
-                },
+                }
                 _ => {
                     let fd = self.as_raw_fd();
                     crate::future::block_on(async move {
                         // ignore errors
                         let _ = crate::builtins::pipe::close(fd).await;
                     });
-                },
-                // _ => panic!("must call `OwnedFd::close`"),
+                } // _ => panic!("must call `OwnedFd::close`"),
             }
         }
     }
@@ -314,14 +313,14 @@ mod owned {
                 ) => {
                     let fd = self.as_raw_fd();
                     let _ = unsafe { ::libc::close(fd) };
-                },
+                }
                 feature = "runtime" => {
                     let fd = self.as_raw_fd();
                     crate::runtime::spawn_local(async move {
                         // ignore errors
                         let _ = crate::builtins::pipe::close(fd).await;
                     });
-                },
+                }
                 _ => panic!("must call `CowFd::close`"),
             }
         }

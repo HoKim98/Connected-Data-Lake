@@ -1,9 +1,9 @@
 //! Every `static` this crate defines.
 //!
 //! State that outlives a call is the thing hardest to reason about, so it is
-//! gathered where it can be counted. A crate with none keeps this module
-//! anyway: an empty file states that the crate has none, and that is worth
-//! saying explicitly rather than leaving a reader to search.
+//! gathered where it is counted. A crate with none keeps this module anyway:
+//! an empty file states that the crate has none, and that is worth saying
+//! explicitly rather than leaving a reader to search.
 
 use ::core::cell::Cell;
 
@@ -25,9 +25,9 @@ use ::core::cell::Cell;
 ///
 /// Zero closes the window. The first page is mapped in no process this runs
 /// in, so no mapping answers zero and the number stands for nothing a mapping
-/// could be.
+/// produces.
 #[thread_local]
-#[unsafe(export_name = crate::linear_memory_base_symbol!())]
+#[unsafe(export_name = crate::library::linear_memory_base_symbol!())]
 static GUEST_MEMORY_BASE: Cell<usize> = Cell::new(0);
 
 /// Opens the window on `base`.

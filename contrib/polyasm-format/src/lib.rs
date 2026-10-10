@@ -1,9 +1,17 @@
 //! The PolyASM bytecode format: the opcode registry, the operand schemas,
 //! the register files and the `.poly` container.
 
+#![expect(
+    internal_features,
+    reason = "`rustc_attrs` gives the declarative macros of this crate the \
+              mixed-site hygiene that keeps the names of their items at the \
+              call site"
+)]
 #![feature(const_convert)]
 #![feature(const_index)]
 #![feature(const_trait_impl)]
+#![feature(decl_macro)]
+#![feature(rustc_attrs)]
 #![no_std]
 
 pub use crate::consts::{CLIF_SHARED_SETTINGS, POLY_MAGIC, SCHEMA_SLOTS};
@@ -16,16 +24,16 @@ extern crate std;
 /// The container stores its integers little-endian, so every canonical
 /// decoder reads one fail-closed cursor whose bounds and reported offsets
 /// are described exactly once. A site names only the accessors it reads, so
-/// no decoder carries a reader it never calls.
+/// every decoder carries exactly the readers it calls.
 ///
-/// A decoder opens one by writing the literal. There is no constructor,
-/// because the two things it would take are a slice and a number and a
-/// signature holding both accepts them in either order without a word — and
+/// A decoder opens one by writing the literal. The type offers zero
+/// constructors, because the two things one would take are a slice and a number
+/// and a signature holding both accepts them in either order in silence — and
 /// the number is the offset every error this cursor reports is measured
 /// from, so a caller that handed the wrong one would move every reported
 /// offset of a whole section.
-#[macro_export]
-macro_rules! little_endian_cursor {
+#[rustc_macro_transparency = "semiopaque"]
+pub macro little_endian_cursor {
     (
         $(#[$attribute:meta])*
         struct $name:ident {
@@ -78,7 +86,7 @@ macro_rules! little_endian_cursor {
 
             $($crate::little_endian_cursor!(@accessor $accessor);)*
         }
-    };
+    },
     (@accessor byte) => {
         #[inline]
         fn byte(&mut self) -> Result<u8> {
@@ -88,16 +96,17 @@ macro_rules! little_endian_cursor {
                 None => Err(self.error(ErrorKind::UnexpectedEnd)),
             }
         }
-    };
+    },
     (@accessor count) => {
-        /// Reads a record count, and stops on one the bytes left cannot hold.
+        /// Reads a record count, and stops on one larger than the bytes left
+        /// hold.
         ///
         /// The bound is `record_bytes`, the fewest bytes any one record of
         /// this kind occupies, so a count is bounded by what is present. That
         /// is the whole bound: a ceiling on top of it would be a policy, and
         /// a plugin owns every policy that stops an image.
         ///
-        /// A record of no bytes has no quotient, so the division is checked
+        /// A record of zero bytes has an absent quotient, so the division is checked
         /// and answers the same error.
         fn count(&mut self, record_bytes: usize) -> Result<usize> {
             let count = self.len()?;
@@ -106,24 +115,24 @@ macro_rules! little_endian_cursor {
                 _ => Err(self.error(ErrorKind::UnexpectedEnd)),
             }
         }
-    };
-    (@accessor i32) => { $crate::little_endian_cursor!(@integer i32, 4); };
-    (@accessor i64) => { $crate::little_endian_cursor!(@integer i64, 8); };
+    },
+    (@accessor i32) => { $crate::little_endian_cursor!(@integer i32, 4); },
+    (@accessor i64) => { $crate::little_endian_cursor!(@integer i64, 8); },
     (@accessor len) => {
         fn len(&mut self) -> Result<usize> {
             usize::try_from(self.u32()?)
                 .map_err(|_| self.error(ErrorKind::LimitExceeded))
         }
-    };
+    },
     (@accessor string) => {
         fn string(&mut self, len: usize) -> Result<String> {
             String::from_utf8(self.take(len)?.to_vec())
                 .map_err(|_| self.error(ErrorKind::InvalidSection))
         }
-    };
-    (@accessor u16) => { $crate::little_endian_cursor!(@integer u16, 2); };
-    (@accessor u32) => { $crate::little_endian_cursor!(@integer u32, 4); };
-    (@accessor u64) => { $crate::little_endian_cursor!(@integer u64, 8); };
+    },
+    (@accessor u16) => { $crate::little_endian_cursor!(@integer u16, 2); },
+    (@accessor u32) => { $crate::little_endian_cursor!(@integer u32, 4); },
+    (@accessor u64) => { $crate::little_endian_cursor!(@integer u64, 8); },
     (@integer $integer:ident, $size:literal) => {
         #[inline]
         fn $integer(&mut self) -> Result<$integer> {
@@ -134,7 +143,7 @@ macro_rules! little_endian_cursor {
                 None => Err(self.error(ErrorKind::UnexpectedEnd)),
             }
         }
-    };
+    },
 }
 
 /// Declares a little-endian writer over one owned byte buffer.
@@ -143,8 +152,8 @@ macro_rules! little_endian_cursor {
 /// buffer whose integer spellings are declared exactly once, and whose
 /// `with_capacity` reserves fallibly so an oversized section fails closed
 /// before any byte is written.
-#[macro_export]
-macro_rules! little_endian_writer {
+#[rustc_macro_transparency = "semiopaque"]
+pub macro little_endian_writer {
     (
         $(#[$attribute:meta])*
         struct $name:ident {
@@ -162,18 +171,18 @@ macro_rules! little_endian_writer {
 
             $($crate::little_endian_writer!(@accessor $accessor);)*
         }
-    };
+    },
     (@accessor byte) => {
         #[inline]
         fn byte(&mut self, value: u8) {
             self.0.push(value)
         }
-    };
-    (@accessor i32) => { $crate::little_endian_writer!(@integer i32); };
-    (@accessor i64) => { $crate::little_endian_writer!(@integer i64); };
-    (@accessor u16) => { $crate::little_endian_writer!(@integer u16); };
-    (@accessor u32) => { $crate::little_endian_writer!(@integer u32); };
-    (@accessor u64) => { $crate::little_endian_writer!(@integer u64); };
+    },
+    (@accessor i32) => { $crate::little_endian_writer!(@integer i32); },
+    (@accessor i64) => { $crate::little_endian_writer!(@integer i64); },
+    (@accessor u16) => { $crate::little_endian_writer!(@integer u16); },
+    (@accessor u32) => { $crate::little_endian_writer!(@integer u32); },
+    (@accessor u64) => { $crate::little_endian_writer!(@integer u64); },
     (@accessor with_capacity) => {
         fn with_capacity(capacity: usize) -> Result<Self> {
             let mut bytes = Vec::new();
@@ -182,38 +191,13 @@ macro_rules! little_endian_writer {
                 .map_err(|_| Error::module(ErrorKind::LimitExceeded))?;
             Ok(Self(bytes))
         }
-    };
+    },
     (@integer $integer:ident) => {
         #[inline]
         fn $integer(&mut self, value: $integer) {
             self.bytes(&value.to_le_bytes())
         }
-    };
-}
-
-/// Applies the one supported-host predicate to every gated item.
-///
-/// Compiler rule 7 admits Linux on arm, aarch64, riscv64 and x86_64 alone, so
-/// every compiler, runtime and `polytime` gate reads that architecture set
-/// from this one definition: `all(..)` gates each item that follows on the
-/// listed metas together with the supported host.
-#[macro_export]
-macro_rules! polyasm_supported_host {
-    (all($($meta:meta),*) $($item:item)*) => {
-        $(
-            #[cfg(all(
-                $($meta,)*
-                target_os = "linux",
-                any(
-                    target_arch = "arm",
-                    target_arch = "aarch64",
-                    target_arch = "riscv64",
-                    target_arch = "x86_64"
-                )
-            ))]
-            $item
-        )*
-    };
+    },
 }
 
 /// Declares a stable bytecode enum beside its byte-tag codec.
@@ -222,7 +206,7 @@ macro_rules! polyasm_supported_host {
 /// described exactly once for the container format and the instruction
 /// set alike. Naming an encoder after the decoder adds the other direction as
 /// a match over every variant, which is what lets a caller spell a tag
-/// without an `as` cast: `as` on an enum reads the `repr` silently and would
+/// with zero `as` casts: `as` on an enum reads the `repr` silently and would
 /// keep answering a number after a variant is renumbered, while an
 /// exhaustive match stops compiling until the new variant is given one.
 ///
@@ -234,13 +218,11 @@ macro_rules! polyasm_supported_host {
 ///
 /// The `num_enum` derives put the same two directions under the workspace's
 /// standard traits, so a consumer holding a `u8` reaches for `TryFrom` and a
-/// consumer holding a variant reaches for `Into` without knowing this macro
-/// exists. The named `const fn` pair stays beside them because `TryFrom` is
-/// not a const trait and this format decodes inside `const` items: the
-/// registry's own layout assertions run at compile time and call the
-/// decoder there.
-#[macro_export]
-macro_rules! stable_enum {
+/// consumer holding a variant reaches for `Into` and needs zero knowledge of
+/// this macro. The named `const fn` pair stays beside them because `TryFrom` is
+/// a runtime trait and this format decodes inside `const` items.
+#[rustc_macro_transparency = "semiopaque"]
+pub macro stable_enum {
     (
         $(
             $(#[$attribute:meta])*
@@ -282,7 +264,7 @@ macro_rules! stable_enum {
                 }
             }
         )+
-    };
+    },
 }
 
 pub mod access;
@@ -334,11 +316,17 @@ pub mod result {
 }
 
 pub use self::{
+    bank::{bank_file, bank_slots},
+    board::polyasm_for_each_fpga_board,
+    consts::{heap_boundaries, heap_symbol},
     container::{
         CONTAINER_HEADER_SIZE, Container, Header, SECTION_HEADER_SIZE, Spanned,
         View, decode_container, decode_sections, encode_container,
         encode_sections,
     },
     error::{Error, ErrorKind},
+    executable::opcode_registry,
+    operator::{operator_codes, operator_rows, operator_table},
     section::{Section, SectionKind},
+    signature::{operand_signature, operand_signatures},
 };

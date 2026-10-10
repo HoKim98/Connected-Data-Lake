@@ -29,10 +29,10 @@ use super::stationary::{
     source_stride,
 };
 use super::{
-    CacheOperation, FOLD_BYTES, OUT_ELEMENT, OUT_K, OUT_KIND, OUTPUTS, REGION,
-    REGION_BYTES, ROWS, SCALAR_BYTES, SLICE_WINDOW, W_BASE, W_STRIDE, WINDOW,
-    X_BASE, Y_BASE, cache_lines, globalize, phase_start, phase_stop,
-    publish_span_register, region_address,
+    CacheOperation, OUT_ELEMENT, OUT_K, OUT_KIND, OUTPUTS, REGION, ROWS,
+    SCALAR_BYTES, SLICE_WINDOW, W_BASE, W_STRIDE, WINDOW, X_BASE, Y_BASE,
+    cache_lines, globalize, phase_start, phase_stop, publish_span_register,
+    region_address,
 };
 use crate::consts::compiler::native_matmul::streamed::{
     B_BYTES, B_MAIN, B_MAIN_BF16, B_SCALARS, B_TRF, BATCH_CELLS, BATCH_WORDS,
@@ -48,7 +48,7 @@ pub(super) use crate::consts::compiler::native_matmul::streamed::{
 
 /// K widths of the streamed form.
 pub(super) const fn admits(columns: u64) -> bool {
-    columns > 0 && columns % 128 == 0 && columns <= MAX_K
+    columns > 0 && columns.is_multiple_of(128) && columns <= MAX_K
 }
 
 /// The least slices per PE at which the DPE runs a slice's rows within 60 %
@@ -110,63 +110,6 @@ pub(super) fn block(
     let label = a.append_data_aligned(&data, 256)?;
     a.bind(over)?;
     Ok(Some(label))
-}
-
-/// Whether one call takes the streamed form: one row, channels whole per
-/// fused PE, a slice count from the width's least count up to 64 dividing
-/// a PE's channels, slice rows and their weights within a slice, chunks
-/// within a batch table, 32-byte aligned operands with the weights in HBM,
-/// the gathered cells within SCM, and each PE's packed run of whole
-/// 32-byte units.
-#[allow(
-    clippy::too_many_arguments,
-    reason = "each argument is one independent input of this step, and a \
-              bundle of them would only rename them"
-)]
-pub(crate) fn accepts(
-    columns: u64,
-    rows: u64,
-    outputs: u64,
-    element: u64,
-    pes: u64,
-    aligned: bool,
-    weights_in_hbm: bool,
-    output_in_hbm: bool,
-) -> bool {
-    if !admits(columns)
-        || rows != 1
-        || pes == 0
-        || outputs % pes != 0
-        || !aligned
-        || !weights_in_hbm
-    {
-        return false;
-    }
-    let pe_rows = outputs / pes;
-    let mut slices = least_slices(columns);
-    while slices <= 64 && pe_rows % slices != 0 {
-        slices += 1;
-    }
-    if slices > 64 {
-        return false;
-    }
-    let slice_rows = pe_rows / slices;
-    let chunk_rows = 2 * ((slice_rows + 1) / 2).div_ceil(MAX_CHUNKS);
-    let scm = outputs * 8 + if output_in_hbm { outputs * element } else { 0 };
-    slice_rows <= u64::from(MAX_SLICE_ROWS)
-        && slice_rows * 2 * columns <= SRAM_END - WEIGHTS
-        && chunk_rows <= u64::from(MAX_CHUNK_ROWS)
-        && scm <= RING_BYTES
-        && (!output_in_hbm || (pe_rows * element) % 32 == 0)
-}
-
-/// The tree depth (`+0xe9`) the width's streamed Main gives its DPE roots.
-pub(crate) fn depth(columns: u64) -> Option<u8> {
-    let gemv = NativeGroupedBf16Gemv::new(columns).ok()?;
-    let configuration = gemv
-        .configuration(0x1000, 0x1_0000_0000, 0x3_0000_0000)
-        .ok()?;
-    Some(configuration.main_sfr.bytes()[0xe9])
 }
 
 /// Branch to REJECT unless frame word WORD has its low five bits clear.

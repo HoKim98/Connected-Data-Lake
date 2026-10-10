@@ -11,17 +11,19 @@
 //! with every compiler: whether the body is admitted at all.
 //! [`PulleyBackend::reach`] walks the shaped program and puts every question
 //! a [`Guard`] answers to it, stops what the check stops, and answers that it
-//! opened zero records. A caller that wants the body *run* asks
-//! [`crate::interpret::Interpreter`] for it, beside this trait, because a run
-//! answers more than the trait carries.
+//! opened zero records. A caller that wants the body *run* composes
+//! `polytime-backend-interpret`'s backend into a `polytime::Runtime`, whose
+//! form is stepping.
 
 use ::polyasm_format::{
-    access::{Direction, Span, access},
-    executable::Opcode,
+    access::{Direction, Run, RunExtent, access, run},
+    executable::OperandLayout,
+    fault::{Fault, fault},
     ir::Program,
 };
 use ::polytime_backend_jit::analysis::{
     Metrics,
+    options::ShapeOptions,
     steps::{Bodies, Step},
 };
 use ::polytime_core::{
@@ -35,44 +37,38 @@ use ::polytime_core::{
 };
 use ::wasm_direct_core::error::bail;
 
-use crate::options::PulleyOptions;
-
 /// The interpreting execution environment.
-#[derive(Clone, Debug, Default)]
+///
+/// The one choice a caller makes is what every pass is asked to do to a body
+/// before it is admitted; the passes and their flags are
+/// [`::polytime_backend_jit::analysis`]'s, flattened in so one flag names one
+/// decision. The options name zero triples: a backend is hardware-neutral,
+/// so the target stays with the machine.
+#[derive(Clone, Debug, Default, ::clap::Args)]
 pub struct PulleyBackend {
-    options: PulleyOptions,
+    /// What every pass is asked to do to a body before it is admitted.
+    #[command(flatten)]
+    shape: ShapeOptions,
 }
 
 impl PulleyBackend {
-    /// Reads an environment that steps what `options` asks for.
-    #[inline]
-    pub const fn new(options: PulleyOptions) -> Self {
-        Self { options }
-    }
-
-    /// Answers the policy this environment steps by.
-    #[inline]
-    pub const fn options(&self) -> &PulleyOptions {
-        &self.options
-    }
-
-    /// Opens one program into the form this environment steps.
+    /// Opens one program into the form this environment admits.
     ///
     /// The passes are `polytime-analysis`'s and so is the step form: what a
     /// body is shaped into is machine-neutral, so every backend shares it.
-    /// What comes back is what [`crate::interpret::Interpreter`] steps, and
-    /// what the passes did on the way.
+    /// What comes back is the shaped program and what the passes did on the
+    /// way.
     #[::wasm_direct_core::tracing::instrument(
         name = "pulley_backend_open",
         level = Level::INFO,
         err(Display),
     )]
     #[inline]
-    pub fn open(&self, program: &[u8]) -> Result<(Bodies, Metrics)> {
+    fn open(&self, program: &[u8]) -> Result<(Bodies, Metrics)> {
         let mut metrics = Metrics::default();
         let bodies = ::polytime_backend_jit::analysis::shape(
             program,
-            &self.options.shape,
+            &self.shape,
             &mut metrics,
         )?;
         Ok((bodies, metrics))
@@ -90,14 +86,14 @@ impl PulleyBackend {
         err(Display),
     )]
     #[inline]
-    pub fn open_ir<P>(&self, program: &P) -> Result<(Bodies, Metrics)>
+    fn open_ir<P>(&self, program: &P) -> Result<(Bodies, Metrics)>
     where
         P: Program + ?Sized,
     {
         let mut metrics = Metrics::default();
         let bodies = ::polytime_backend_jit::analysis::shape_ir(
             program,
-            &self.options.shape,
+            &self.shape,
             &mut metrics,
         )?;
         Ok((bodies, metrics))
@@ -128,7 +124,7 @@ impl PulleyBackend {
             }
             for step in bodies.window(body) {
                 if step.live {
-                    self.admit_step::<G>(body.record, step, plugin)?;
+                    self.admit_step(body.record, step, plugin)?;
                 }
             }
             plugin.settled(body.record)?;
@@ -188,7 +184,8 @@ impl PulleyBackend {
                 return halt(plugin, Stopped { site, stop });
             }
         }
-        if divides(step) && !plugin.admits_division() {
+        let divides = fault(step.opcode) == Some(Fault::Zero);
+        if divides && !plugin.admits_division() {
             return halt(
                 plugin,
                 Stopped {
@@ -215,74 +212,67 @@ where
 /// Answers every run of guest bytes one memory-run step names, each beside
 /// what the step does to it.
 ///
-/// A counted row reads its base and count registers out of the step in the
-/// order its operand schema names them, and a fixed copy reaches the width
-/// its opcode states from both of its registers.
+/// What a row moves is the registry's [`run`]: its extent and what it does at
+/// its destination and at its source. Which register holds each base and the
+/// count is the row's operand schema: a copy and a fill name the destination
+/// at slot zero, the source or the fill value at slot one and the count at
+/// slot two, and a comparison answers at slot zero and reads its two runs at
+/// slots one and two over the count at slot three.
 fn runs(step: &Step) -> Result<[Option<(Touched, Direction)>; 2]> {
-    let touched = |stretch| Touched {
-        offset: step.immediate,
-        stretch,
-        atomic: None,
+    let Some(Run {
+        extent,
+        destination,
+        source,
+        ..
+    }) = run(step.opcode)
+    else {
+        return Ok([None, None]);
     };
-    let counted = |base, count| touched(Stretch::Run(Counted { base, count }));
-    let fixed = |width| {
-        [
-            Some((touched(Stretch::Fixed(width)), Direction::Write)),
-            Some((touched(Stretch::Fixed(width)), Direction::Read)),
-        ]
+    let touched = |direction: Option<Direction>, stretch| {
+        direction.map(|direction| {
+            (
+                Touched {
+                    offset: step.immediate,
+                    stretch,
+                    atomic: None,
+                },
+                direction,
+            )
+        })
     };
-    Ok(match (step.opcode, step.regs) {
-        (
-            Opcode::MemoryCopy | Opcode::MemoryMove,
-            [Some(destination), Some(source), Some(count), ..],
-        ) => [
-            Some((counted(destination, count), Direction::Write)),
-            Some((counted(source, count), Direction::Read)),
+    let counted = |base, count| Stretch::Run(Counted { base, count });
+    Ok(match (extent, step.opcode.operand_layout(), step.regs) {
+        (RunExtent::Fixed(width), _, [Some(_), Some(_), ..]) => [
+            touched(destination, Stretch::Fixed(width)),
+            touched(source, Stretch::Fixed(width)),
         ],
-        (Opcode::MemorySet, [Some(destination), _, Some(count), ..]) => {
-            [Some((counted(destination, count), Direction::Write)), None]
-        }
-        (Opcode::MemoryCompare, [_, Some(lhs), Some(rhs), Some(count), ..]) => {
-            [
-                Some((counted(lhs, count), Direction::Read)),
-                Some((counted(rhs, count), Direction::Read)),
-            ]
-        }
-        (Opcode::MemoryCopy8, [Some(_), Some(_), ..]) => fixed(Span::Eight),
-        (Opcode::MemoryCopy64, [Some(_), Some(_), ..]) => {
-            fixed(Span::SixtyFour)
-        }
         (
-            Opcode::MemoryCopy
-            | Opcode::MemoryMove
-            | Opcode::MemorySet
-            | Opcode::MemoryCompare
-            | Opcode::MemoryCopy8
-            | Opcode::MemoryCopy64,
-            _,
-        ) => bail!(
+            RunExtent::Counted,
+            OperandLayout::CountedCompare,
+            [_, Some(lhs), Some(rhs), Some(count), ..],
+        ) => [
+            touched(Some(Direction::Read), counted(lhs, count)),
+            touched(Some(Direction::Read), counted(rhs, count)),
+        ],
+        (
+            RunExtent::Counted,
+            OperandLayout::CountedFill,
+            [Some(base), _, Some(count), ..],
+        ) => [touched(destination, counted(base, count)), None],
+        (
+            RunExtent::Counted,
+            OperandLayout::CountedCopy,
+            [Some(base), Some(beside), Some(count), ..],
+        ) => [
+            touched(destination, counted(base, count)),
+            touched(source, counted(beside, count)),
+        ],
+        _ => bail!(
             InvalidData,
             "{:?} carries fewer registers than its schema",
             step.opcode
         ),
-        _ => [None, None],
     })
-}
-
-/// Answers whether one step divides, which is the one arithmetic a check asks
-/// about.
-fn divides(step: &Step) -> bool {
-    matches!(
-        step.opcode,
-        Opcode::XDiv32S
-            | Opcode::XDiv32U
-            | Opcode::XDiv64S
-            | Opcode::XDiv64U
-            | Opcode::XRem32S
-            | Opcode::XRem32U
-            | Opcode::XRem64S
-            | Opcode::XRem64U
-    )
 }
 
 impl Reacher for PulleyBackend {
@@ -333,7 +323,7 @@ impl Reacher for PulleyBackend {
             machine: _,
         } = directing;
         let (bodies, _metrics) = self.open(program)?;
-        self.admit::<G>(&bodies, plugin)?;
+        self.admit(&bodies, plugin)?;
         Ok(0)
     }
 }
@@ -375,7 +365,7 @@ impl<P: Program + ?Sized> Backend<P> for PulleyBackend {
     /// are opened.
     ///
     /// The walk [`Reacher::reach`] runs over bytes, run over the IR, so a
-    /// program built without an encoding reaches the same admission.
+    /// program held as an IR alone reaches the same admission.
     #[::wasm_direct_core::tracing::instrument(
         name = "pulley_reach_ir",
         level = Level::INFO,
@@ -394,7 +384,7 @@ impl<P: Program + ?Sized> Backend<P> for PulleyBackend {
             machine: _,
         } = directing;
         let (bodies, _metrics) = self.open_ir(program)?;
-        self.admit::<G>(&bodies, plugin)?;
+        self.admit(&bodies, plugin)?;
         Ok(0)
     }
 }

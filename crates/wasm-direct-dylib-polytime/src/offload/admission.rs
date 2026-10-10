@@ -6,10 +6,14 @@
 //! serving does. A stage whose device calls complete serves; a device error
 //! or a declined call removes that bucket or class, so its calls keep their
 //! CPU body. The device answers alone decide: the bits a stage computes are
-//! held against the official serve's, never against a CPU result.
+//! held against the official serve's, apart from any CPU result.
 
 use alloc::{format, string::String, sync::Arc, vec::Vec};
 use std::{collections::BTreeMap, time::Instant};
+
+use wasm_direct_core::primitive::{
+    ShortPrimitive, SignedPrimitive, U64Primitive,
+};
 
 use super::{
     Arrival, CallContext, Deployed, Execution, Outcome,
@@ -32,12 +36,17 @@ fn select_observed(
 /// Run `replica`'s call through the serving path with `given` extents, bring
 /// every device byte back and answer the bytes of each `(output, port)`
 /// region the comparison names.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each argument is one part of the replayed call, and the \
+              callers name every part in place"
+)]
 fn device_call(
     execution: &Arc<Execution>,
     deployed: &Deployed,
     callee: u32,
     mut replica: Replica,
-    given: Option<&[(u64, Option<(u64, u64)>)]>,
+    given: Option<&super::Extents>,
     observation: &Observation,
     inputs: usize,
     read: &[(bool, usize, usize)],
@@ -76,7 +85,7 @@ fn device_call(
     execution.reclose()?;
     match outcome? {
         Outcome::Executed => {}
-        Outcome::Declined(reason) => {
+        Outcome::Declined(reason) | Outcome::Answered(reason) => {
             return Err(format!("the runtime declines the replay: {reason}"));
         }
     }
@@ -92,7 +101,7 @@ fn device_call(
         execution.materialize(
             &mut dirty,
             &mut **resident,
-            base as u64,
+            base.addr().to_u64(),
             length,
         )?;
     }
@@ -109,14 +118,15 @@ fn device_call(
         .filter(|(port, _)| {
             !port.words.is_empty()
                 && port.words.iter().all(|&(word, _)| {
-                    (word as usize) < observation.bucket.words.len()
+                    word.to_usize() < observation.bucket.words.len()
                 })
         })
         .map(|(port, &region)| {
             (
                 region,
                 port.bytes,
-                super::port_address(&observation.bucket.words, port) as u64,
+                super::port_address(&observation.bucket.words, port)
+                    .to_unsigned(),
             )
         })
         .collect::<Vec<_>>();
@@ -132,9 +142,8 @@ fn device_call(
             };
             let mut bytes = replica.memory.bytes(region, length).to_vec();
             if output && index < outputs && region % 8 == 0 {
-                for word in bytes.chunks_exact_mut(8) {
-                    let value =
-                        u64::from_le_bytes(word.try_into().unwrap_or_default());
+                for word in bytes.as_chunks_mut::<8>().0.iter_mut() {
+                    let value = u64::from_le_bytes(*word);
                     if let Some(&(start, _, captured)) =
                         ports.iter().find(|&&(start, extent, _)| {
                             value >= start && value < start + extent.max(1)
@@ -157,7 +166,8 @@ fn device_call(
             .map(|&(start, extent, captured)| (start, extent, captured))
             .collect::<Vec<_>>()
     );
-    let (start, end) = (base as u64, base as u64 + length as u64);
+    let start = base.addr().to_u64();
+    let end = start + length.to_u64();
     if let Ok(mut resident) = deployed.resident.lock() {
         resident.release(&|identity| (start..end).contains(&identity));
     }
@@ -189,12 +199,13 @@ fn live_constants(
         .enumerate()
         .map(|(index, port)| {
             if !port.words.iter().all(|&(word, _)| {
-                (word as usize) < observation.bucket.words.len()
+                word.to_usize() < observation.bucket.words.len()
             }) {
                 return None;
             }
-            let live = (observation.guest as u64).wrapping_add(
-                super::port_address(&observation.bucket.words, port) as u64,
+            let live = observation.guest.to_u64().wrapping_add(
+                super::port_address(&observation.bucket.words, port)
+                    .to_unsigned(),
             );
             match port.kind {
                 PortKind::Constant => Some(live),
@@ -208,10 +219,12 @@ fn live_constants(
                     .get(index)
                     .and_then(Option::as_ref)
                     .filter(|before| {
-                        before.len() as u64 >= STABLE_BYTES
+                        before.len().to_u64() >= STABLE_BYTES
                             && unsafe {
                                 core::slice::from_raw_parts(
-                                    live as *const u8,
+                                    core::ptr::with_exposed_provenance::<u8>(
+                                        live.to_usize(),
+                                    ),
                                     before.len(),
                                 )
                             } == before.as_slice()
@@ -251,7 +264,7 @@ fn replay(
         .map(|fresh| fresh.capacity.next_multiple_of(fresh.align.max(16)))
         .sum();
     let replica = classes::replica(
-        execution.image.data().len() as u64,
+        execution.image.data().len().to_u64(),
         observation,
         &sizes,
         None,

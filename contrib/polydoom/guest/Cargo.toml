@@ -35,13 +35,12 @@ default = []
 # `wasm-direct-core` hands `panic_impl` and the allocator to it; `unwind`
 # gives a `no_std` host build the unwinder of `wasm-direct-core`. The
 # polyasm32 guest build turns neither on.
-std = ["polyasm/std", "wasm-direct-core/std", "wasm-direct-x11/std"]
+std = ["wasm-direct-core/std", "wasm-direct-fs/std", "wasm-direct-x11/std"]
 unwind = ["wasm-direct-core/unwind"]
 
 [dependencies]
-polyasm = { workspace = true }
 polydoom-engine = { workspace = true }
-# The mailbox, the file protocol, the engine seams and the entry bodies.
+# The mailbox, the link protocol, the engine seams and the entry bodies.
 polydoom-pure = { workspace = true }
 # Allocation comes from wasm-direct-core: its `alloc` feature owns the global
 # allocator, and the `builtins-*` features carry the host calls the I/O loop
@@ -49,11 +48,14 @@ polydoom-pure = { workspace = true }
 wasm-direct-core = { workspace = true, features = [
     "alloc",
     "builtins-clock",
-    "builtins-fs",
+    "builtins-pipe",
     "builtins-socket",
     "builtins-stdio",
     "builtins-time",
     "macros",
 ] }
+# The store of every file a run reads and writes: WADs, savegames, demos and
+# final frames.
+wasm-direct-fs = { workspace = true }
 # The X11 window, its keys and its mouse.
 wasm-direct-x11 = { workspace = true }

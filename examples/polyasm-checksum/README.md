@@ -4,9 +4,9 @@
 just example polyasm-checksum
 ```
 
-추가 인자 없이 기본 예제를 실행합니다. 옵션은 `--help`로 확인합니다.
+인자를 생략하면 기본 예제를 실행합니다. 옵션은 `--help`로 확인합니다.
 
-[전체 예제](guest/src/lib.rs)는 버퍼의 바이트를 모두 더합니다. 용도는 단순 합계이며, 프로토콜 체크섬과 암호학적 요약에는 전용 알고리즘을 씁니다.
+[전체 예제](guest/src/lib.rs)는 버퍼의 바이트를 모두 더합니다.
 
 ## 1. 버퍼 받기
 
@@ -24,17 +24,17 @@ bytes.iter().fold(0_u64, |sum, byte| {
 })
 ```
 
-`fold`는 합계 `0`에서 시작하여 각 바이트를 더합니다. 빈 입력이면 `0`이 그대로 반환됩니다. `wrapping_add`는 합계가 64비트를 넘으면 순환하도록 정의합니다. `[0, 1, 127, 128, 255]`의 합계는 `511`입니다.
+`fold`는 합계 `0`에서 시작하여 각 바이트를 더합니다. 빈 입력의 결과는 `0`입니다. `wrapping_add`는 합계가 64비트를 넘으면 순환하도록 정의합니다. `[0, 1, 127, 128, 255]`의 합계는 `511`입니다.
 
-## 3. PolyASM 진입점과 속성 요구
-
-`polyasm_entry`는 같은 슬라이스를 그대로 `checksum`에 전달합니다. 다음 줄은 반복과 바이트 읽기를 포함한 `checksum` 함수 자체에 Wasm 타깃 조건을 컴파일 시점에 요구합니다.
+## 3. PolyASM 진입점
 
 ```rust
-require_always::<Wasm, arch::Wasm32, _>(checksum);
+pub fn polyasm_entry(bytes: &[u8]) -> u64 {
+    checksum(bytes)
+}
 ```
 
-이 조건은 바이트 반복과 순환 덧셈의 Wasm 적합성을 보장합니다. 호출자가 제공하는 동적 버퍼 범위는 함수의 안전한 슬라이스 타입과 실행 machine이 함께 지킵니다.
+`polyasm_entry`는 같은 슬라이스를 `checksum`에 전달합니다. 실행할 machine은 polytime placement가 고르고, 버퍼 범위는 안전한 슬라이스 타입과 실행 machine이 함께 지킵니다.
 
 ## 4. PolyASM으로 컴파일하기
 

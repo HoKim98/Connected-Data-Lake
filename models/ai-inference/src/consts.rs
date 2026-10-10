@@ -1,27 +1,55 @@
 //! Every constant this crate defines.
 
+/// The request field that closes the prompt with the assistant header.
+pub const ADD_GENERATION_PROMPT: &str = "add_generation_prompt";
 /// The request field of a message text.
 pub const CONTENT: &str = "content";
+/// The request field that continues the final assistant message in place.
+pub const CONTINUE_FINAL_MESSAGE: &str = "continue_final_message";
 /// The finish reason of a completion that reached its length limit.
 pub const FINISH_LENGTH: &str = "length";
 /// The finish reason of a completion that reached a stop token.
 pub const FINISH_STOP: &str = "stop";
+/// The request field that keeps generating past the completion-ending
+/// tokens.
+pub const IGNORE_EOS: &str = "ignore_eos";
 /// The first character a JSON string carries unescaped.
 pub const JSON_CONTROL_LIMIT: char = '\u{20}';
+/// The log probability a token of zero probability reports.
+pub const LOGPROB_FLOOR: f64 = -9999.0;
+/// The request field of the log-probability report.
+pub const LOGPROBS: &str = "logprobs";
 /// The request field of the completion length, OpenAI chat spelling.
 pub const MAX_COMPLETION_TOKENS: &str = "max_completion_tokens";
 /// The request field of the completion length, legacy spelling.
 pub const MAX_TOKENS: &str = "max_tokens";
 /// The request field of the message list.
 pub const MESSAGES: &str = "messages";
+/// The request field of the probability floor relative to the likeliest
+/// token.
+pub const MIN_P: &str = "min_p";
+/// The request field of the tokens generated before a stop token ends the
+/// completion.
+pub const MIN_TOKENS: &str = "min_tokens";
 /// The request field of the model name.
 pub const MODEL: &str = "model";
+/// The request field of the completions per prompt.
+pub const N: &str = "n";
 /// The `object` of a streamed completion chunk.
 pub const OBJECT_CHUNK: &str = "chat.completion.chunk";
 /// The `object` of a whole completion.
 pub const OBJECT_COMPLETION: &str = "chat.completion";
-/// The request field of the GPT-OSS reasoning effort.
+/// The `object` of a text completion, whole or streamed.
+pub const OBJECT_TEXT_COMPLETION: &str = "text_completion";
+/// The request field of a text completion's prompt.
+pub const PROMPT: &str = "prompt";
+/// The request field of the reasoning effort.
 pub const REASONING_EFFORT: &str = "reasoning_effort";
+/// The request field of the logit penalty on tokens the prompt or the
+/// completion holds.
+pub const REPETITION_PENALTY: &str = "repetition_penalty";
+/// The request field that asks for the token ids.
+pub const RETURN_TOKEN_IDS: &str = "return_token_ids";
 /// The request field of a message role.
 pub const ROLE: &str = "role";
 /// The assistant role.
@@ -32,6 +60,10 @@ pub const ROLE_DEVELOPER: &str = "developer";
 pub const ROLE_SYSTEM: &str = "system";
 /// The user role.
 pub const ROLE_USER: &str = "user";
+/// The request field of the sampling seed.
+pub const SEED: &str = "seed";
+/// The request field that leaves special tokens out of the decoded text.
+pub const SKIP_SPECIAL_TOKENS: &str = "skip_special_tokens";
 /// The prefix of one server-sent event.
 pub const SSE_DATA: &str = "data: ";
 /// The event that closes a completion stream.
@@ -42,6 +74,12 @@ pub const SSE_END: &str = "\n\n";
 pub const STREAM: &str = "stream";
 /// The request field of the sampling temperature.
 pub const TEMPERATURE: &str = "temperature";
+/// The request field of the likeliest tokens a draw keeps.
+pub const TOP_K: &str = "top_k";
+/// The request field of the alternatives per token of a chat report.
+pub const TOP_LOGPROBS_FIELD: &str = "top_logprobs";
+/// The request field of the probability mass a draw keeps.
+pub const TOP_P: &str = "top_p";
 /// The JSON `false` literal.
 pub const VALUE_FALSE: &str = "false";
 /// The JSON `null` literal.
@@ -106,7 +144,16 @@ pub mod layer {
 
 /// Constants of [`crate::request`].
 pub mod request {
-    /// Alternatives per token a chat request may ask for (`top_logprobs`).
+    /// The completions per prompt a request receives.
+    pub const CHOICES: usize = 1;
+    /// The sampling temperature of a request that leaves it open
+    /// (`SamplingParams.temperature`).
+    pub const DEFAULT_TEMPERATURE: f32 = 1.0;
+    /// The decimal exponent past which every `f64` stands at zero or
+    /// infinity.
+    pub const NUMBER_EXPONENT: usize = 330;
+    /// The bound on alternatives per token a chat request asks for
+    /// (`top_logprobs`).
     pub const TOP_LOGPROBS: usize = 20;
 }
 
@@ -114,27 +161,45 @@ pub mod request {
 pub(crate) mod sampling {
     /// Elements one block of the mark scan and the top-k scan covers.
     pub(crate) const BLOCK: usize = 64;
+    /// The temperature below which a draw takes the likeliest token
+    /// (`vllm` `_SAMPLING_EPS`).
+    pub(crate) const GREEDY_BELOW: f32 = 1e-5;
     /// Lanes of the probability sum.
     pub(crate) const LANES: usize = 16;
     /// BF16 patterns, one table entry each.
     pub(crate) const PATTERNS: usize = 1 << u16::BITS;
+    /// The SplitMix64 increment of the draw sequence.
+    pub(crate) const SPLITMIX_GAMMA: u64 = 0x9e37_79b9_7f4a_7c15;
+    /// The first SplitMix64 output multiplier.
+    pub(crate) const SPLITMIX_FIRST: u64 = 0xbf58_476d_1ce4_e5b9;
+    /// The second SplitMix64 output multiplier.
+    pub(crate) const SPLITMIX_SECOND: u64 = 0x94d0_49bb_1331_11eb;
+    /// The mantissa bits of one uniform `f32` draw.
+    pub(crate) const UNIT_BITS: u32 = f32::MANTISSA_DIGITS;
 }
 
 /// Constants of [`crate::serve`].
 pub mod serve {
     /// The status a malformed request answers with.
     pub const BAD_REQUEST: u16 = 400;
+    /// The prefix every text completion identifier carries.
+    pub const COMPLETION_ID_PREFIX: &str = "cmpl-";
+    /// The path of the text completions, its trailing slash trimmed.
+    pub const COMPLETIONS_PATH: &str = "/v1/completions";
+    /// Output tokens of a text completion request that leaves its bound
+    /// open.
+    pub const DEFAULT_COMPLETION_TOKENS: usize = 16;
     /// The media type one whole completion is read as.
     pub const CONTENT_JSON: &str = "application/json";
     /// The media type one streamed completion is read as.
     pub const CONTENT_STREAM: &str = "text/event-stream";
     /// The identifier of the completion a zero-length request answers.
     pub const CONTROL_ID: &str = "chatcmpl-control";
-    /// The control header value of an answer the decoder left untouched.
-    pub const CONTROL_NO_DECODER: &str = "no-decoder";
+    /// The control header value of an answer the decoder left idle.
+    pub const CONTROL_DECODER_IDLE: &str = "decoder-idle";
     /// Output tokens of a request that leaves its bound open.
     pub const DEFAULT_MAX_TOKENS: usize = 256;
-    /// Output tokens one request may ask for.
+    /// The bound on output tokens one request asks for.
     pub const GENERATION_CAPACITY: usize = 4096;
     /// The header naming the media type of a body.
     pub const HEADER_CONTENT_TYPE: &str = "Content-Type";
@@ -142,7 +207,7 @@ pub mod serve {
     pub const HEADER_CONTROL: &str = "X-Polytime-Control";
     /// Bytes of identifier entropy one completion carries.
     pub const ID_BYTES: usize = 16;
-    /// The prefix every completion identifier carries.
+    /// The prefix every chat completion identifier carries.
     pub const ID_PREFIX: &str = "chatcmpl-";
     /// The status a failed decode answers with.
     pub const INTERNAL_ERROR: u16 = 500;
@@ -162,13 +227,15 @@ pub mod serve {
     /// Bytes one request body occupies at most.
     pub const REQUEST_BYTES: usize = 65536;
     /// What an unreadable request states.
-    pub const REQUEST_ERROR: &str = "Invalid text-chat request.";
+    pub const REQUEST_ERROR: &str = "Invalid completion request.";
+    /// The separator between a model's organization and its own name.
+    pub const ORGANIZATION_SEPARATOR: char = '/';
     /// Tokens one served conversation reaches, prompt and completion
     /// together.
     pub const SERVED_CONTEXT: usize = 8192;
     /// The error family a failed decode belongs to.
     pub const SERVER_ERROR: &str = "server_error";
-    /// The error family a container without a checkpoint belongs to.
+    /// The error family a container still placing its checkpoint belongs to.
     pub const SERVICE_UNAVAILABLE: &str = "service_unavailable";
     /// What an oversized request states.
     pub const SIZE_ERROR: &str =
@@ -231,8 +298,8 @@ commentary, final. Channel must be included for every message.";
     pub const CHATML_START: &str = "<|im_start|>";
     /// Seconds per civil day.
     pub const DAY_SECONDS: u64 = 86_400;
-    /// Days from 0000-03-01 to 1970-01-01 in the proleptic Gregorian
-    /// calendar.
+    /// Days from the March-based origin of the proleptic Gregorian calendar
+    /// to the Unix epoch.
     pub const EPOCH_DAYS: u64 = 719_468;
     /// Days of one 400-year Gregorian era.
     pub const ERA_DAYS: u64 = 146_097;
@@ -243,7 +310,7 @@ commentary, final. Channel must be included for every message.";
 /// Constants of [`crate::tokenizer`].
 pub mod tokenizer {
     /// The split expression of a `ByteLevel` pre-tokenizer that carries its
-    /// own expression (`use_regex`), GPT-2's.
+    /// own expression (`use_regex`).
     pub const BYTE_LEVEL_SPLIT: &str = r"'s|'t|'re|'ve|'m|'ll|'d| ?\p{L}+| ?\p{N}+| ?[^\s\p{L}\p{N}]+|\s+(?!\S)|\s+";
     /// The pre-tokenizer that maps bytes onto the BPE alphabet.
     pub const BYTE_LEVEL: &str = "ByteLevel";
@@ -259,7 +326,7 @@ pub mod tokenizer {
     pub const SPLIT: &str = "Split";
     /// The tokenizer file every checkpoint publishes.
     pub const TOKENIZER_FILE: &str = "tokenizer.json";
-    /// The whitespace branch the expression engine reaches without
-    /// lookahead; the encoder applies its boundary itself.
+    /// The whitespace branch whose lookahead boundary the encoder applies
+    /// itself in place of the expression engine.
     pub const WHITESPACE_LOOKAHEAD: &str = r"\s+(?!\S)|";
 }

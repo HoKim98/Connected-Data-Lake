@@ -3,8 +3,8 @@
 //! Liveness here is one bit per (block, cell) pair, and both dimensions are
 //! known before the analysis starts, so a flat allocation answers every query
 //! without a second indirection. Every accessor answers `Option` or a default
-//! rather than indexing, so a row or column outside the rectangle is a miss and
-//! never a stop.
+//! rather than indexing, so a row or column outside the rectangle is a miss
+//! rather than a stop.
 
 /// A rectangle of bits, `rows` tall and `columns` wide.
 pub(crate) struct Grid {

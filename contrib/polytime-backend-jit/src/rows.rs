@@ -6,18 +6,16 @@
 //! argument: the row *is* the call, and a machine that spells three of a
 //! family and declines the fourth says exactly that.
 //!
-//! Three readings of one registry stand here, and all three are expanded from
+//! Two readings of one registry stand here, and both are expanded from
 //! [`::polyasm_format::opcode_registry`] rather than written out by hand:
 //!
 //! * [`issue`], the fan-out a walk directs through. One arm per row, each
 //!   calling that row's method with the operands the row's own signature names.
 //! * [`counted_rows`], the bodies [`crate::walk::Counting`] answers with.
-//! * [`recorded_rows`], the bodies
-//!   [`crate::analysis::recording::RecordingMachine`] answers with.
 //!
 //! **No operand table stands here.** It stands once, in
 //! [`::polyasm_format::operand_signature`], beside the registry it reads, and
-//! each of the three readings above is that one statement read a different way
+//! each of the two readings above is that one statement read a different way
 //! round: a declaration is written from the names and the types, and a call is
 //! written from the names and the **sources**. A table copied into this crate
 //! was a second statement of the first, and a second statement is short by
@@ -305,8 +303,8 @@ pub fn extent(issue: &Issue) -> Result<Option<::core::num::NonZeroU32>> {
 pub fn arms(issue: &Issue) -> Result<&'static [Option<u32>]> {
     bail!(
         Unsupported,
-        "{:?} is expanded into transfers by the walk and is never directed as \
-         itself",
+        "{:?} is expanded into transfers by the walk and directed as those \
+         transfers alone",
         issue.opcode
     )
 }
@@ -318,7 +316,7 @@ pub fn arms(issue: &Issue) -> Result<&'static [Option<u32>]> {
 /// where that field sits here: one arm per source, eleven of them, each one
 /// free of any row name. A source that is absent for some rows stops through
 /// the caller's own `?`, so which operands are fallible is the source's answer.
-macro_rules! operand {
+pub(crate) macro operand {
     ($issued:ident [$kind:ty] (spill_slot)) => {
         ::polyasm_format::spill::Slot {
             index: u16::try_from($issued.aux).map_err(|_| {
@@ -327,51 +325,50 @@ macro_rules! operand {
                 )
             })?,
         }
-    };
+    },
     ($issued:ident [$kind:ty] (register $slot:literal)) => {
         $crate::rows::register(&Slotted {
             issue: $issued,
             slot: $slot,
         })?
-    };
+    },
     ($issued:ident [$kind:ty] (signed)) => {
         $crate::rows::signed::<$kind>($issued)?
-    };
+    },
     ($issued:ident [$kind:ty] (unsigned)) => {
         $crate::rows::unsigned::<$kind>($issued)?
-    };
+    },
     ($issued:ident [$kind:ty] (extent)) => {
         $crate::rows::extent($issued)?
-    };
+    },
     ($issued:ident [$kind:ty] (step)) => {
         $issued.step
-    };
+    },
     ($issued:ident [$kind:ty] (wide)) => {
         $crate::rows::wide($issued)?
-    };
+    },
     ($issued:ident [$kind:ty] (target)) => {
         $crate::rows::target($issued)?
-    };
+    },
     ($issued:ident [$kind:ty] (address)) => {
         $issued.address
-    };
+    },
     ($issued:ident [$kind:ty] (target_index)) => {
         $issued.target_index
-    };
+    },
     ($issued:ident [$kind:ty] (target_offset)) => {
         $issued.target_offset
-    };
+    },
     ($issued:ident [$kind:ty] (record)) => {
         $crate::rows::record($issued)?
-    };
+    },
     ($issued:ident [$kind:ty] (arms)) => {
         $crate::rows::arms($issued)?
-    };
+    },
     ($issued:ident [$kind:ty] (pc)) => {
         $issued.site
-    };
+    },
 }
-pub(crate) use operand;
 
 /// Writes the call one directed row goes through.
 ///
@@ -383,7 +380,7 @@ pub(crate) use operand;
 ///
 /// An operand read out of the wrong source is still a type error, at the field
 /// rather than at the position.
-macro_rules! issued_row {
+pub(crate) macro issued_row {
     ([$machine:ident $issued:ident] $name:ident [$($banks:tt)*]
         [$($attribute:tt)*]
         [$($parameter:ident: $kind:ty = $source:tt),*]) => {
@@ -395,30 +392,22 @@ macro_rules! issued_row {
                 },
             ),
         )
-    };
+    },
 }
-pub(crate) use issued_row;
 
-/// Writes the fan-out one directed row goes through.
+/// Writes the fan-out one directed row goes through, as a function value.
 ///
 /// One arm per registry row, and each arm calls that row's own emission
-/// method. There is no arm that answers for a row nobody wrote and none that
-/// answers for a row twice, so a row joining the registry joins this by
-/// expansion: the count of arms is the count of rows, and nothing here
-/// subtracts.
-macro_rules! directed {
+/// method. Each row of the registry is one arm, exactly once, so a row joining
+/// the registry joins this by expansion: the count of arms is the count of
+/// rows.
+pub(crate) macro directed {
     (
         $($name:ident = $tag:literal => $layout:ident $(($named:tt))?
             => $banks:tt => $immediate:expr
             $(, $packed:expr)? $(=> $family:ident ($($declared:tt)*))?;)+
-    ) => {
-        /// Directs one row into `machine`.
-        ///
-        /// The one place a walk names an instruction. Which method is called is
-        /// the row, and the row alone: the call itself is the tag a machine
-        /// receives, and a machine that leaves a row unanswered is named by the
-        /// compiler at the method, well before run time.
-        pub fn issue<M>(directed: Directing<'_, M>) -> Result<()>
+    ) => {{
+        fn issue<M>(directed: Directing<'_, M>) -> Result<()>
         where
             M: Emitter + ?Sized,
         {
@@ -432,10 +421,23 @@ macro_rules! directed {
                     },)+
             }
         }
-    };
+        issue
+    }},
 }
 
-::polyasm_format::opcode_registry!(directed);
+/// Directs one row into `machine`.
+///
+/// The one place a walk names an instruction. Which method is called is the
+/// row, and the row alone: the call itself is the tag a machine receives, and
+/// the compiler names a machine that leaves a row unanswered at the method,
+/// well before run time.
+#[inline]
+pub fn issue<M>(directing: Directing<'_, M>) -> Result<()>
+where
+    M: Emitter + ?Sized,
+{
+    ::polyasm_format::opcode_registry!(directed)(directing)
+}
 
 /// Writes the body [`crate::walk::Counting`] answers every registry row with.
 ///
@@ -443,20 +445,19 @@ macro_rules! directed {
 /// row. An operator row keeps the `Emitter` default, which enters the row's
 /// portable body through `Call1` and is counted there, so the count of an
 /// operator row is the count of the call it becomes.
-macro_rules! counted_rows {
+pub(crate) macro counted_rows {
     (
         $($name:ident = $tag:literal => $layout:ident $(($named:tt))?
             => $banks:tt => $immediate:expr
             $(, $packed:expr)? $(=> $family:ident ($($declared:tt)*))?;)+
     ) => {
         $($crate::rows::counted_row! { $name $($family)? })+
-    };
+    },
 }
-pub(crate) use counted_rows;
 
 /// Writes one row of [`counted_rows`].
-macro_rules! counted_row {
-    ($name:ident described) => {};
+pub(crate) macro counted_row {
+    ($name:ident described) => {},
     ($name:ident $($family:ident)?) => {
         #[inline]
         fn ${concat(emit_, $name)}(
@@ -467,153 +468,5 @@ macro_rules! counted_row {
             self.opened = self.opened.saturating_add(1);
             Ok(())
         }
-    };
+    },
 }
-pub(crate) use counted_row;
-
-/// Writes the body [`crate::analysis::recording::RecordingMachine`] answers
-/// every registry row with.
-///
-/// What a row is written down as is read off the registry's own columns: a
-/// row whose layout names a landing records the landing, a row whose layout
-/// enters a record records the record, a row whose layout carries symbolic or
-/// packet operands records them whole, and a row naming a vector register is
-/// recorded only by a machine that holds a vector file. An operator row keeps
-/// the `Emitter` default, which is recorded as the `Call1` it becomes.
-macro_rules! recorded_rows {
-    (
-        $($name:ident = $tag:literal => $layout:ident $(($named:tt))?
-            => $banks:tt => $immediate:expr
-            $(, $packed:expr)? $(=> $family:ident ($($declared:tt)*))?;)+
-    ) => {
-        $($crate::rows::recorded_row! { $name $layout $banks $($family)? })+
-    };
-}
-pub(crate) use recorded_rows;
-
-/// Writes one row of [`recorded_rows`].
-macro_rules! recorded_row {
-    (@banks $name:ident [Vector $($rest:tt)*]) => {
-        #[inline]
-        fn ${concat(emit_, $name)}(
-            &mut self,
-            _operands: &::polyasm_format::operands::carried::$name<'_>,
-        ) -> ::polytime_core::Result<()> {
-            self.capabilities.vector_bytes().ok_or_else(|| {
-                ::wasm_direct_core::error::Error::from_kind(
-                    ::wasm_direct_core::error::ErrorKind::Unsupported,
-                )
-            })?;
-            $crate::rows::recorded_row!(@directed self $name None)
-        }
-    };
-    (@banks $name:ident [$first:tt $($rest:tt)*]) => {
-        $crate::rows::recorded_row! { @banks $name [$($rest)*] }
-    };
-    (@banks $name:ident []) => {
-        #[inline]
-        fn ${concat(emit_, $name)}(
-            &mut self,
-            _operands: &::polyasm_format::operands::carried::$name<'_>,
-        ) -> ::polytime_core::Result<()> {
-            $crate::rows::recorded_row!(@directed self $name None)
-        }
-    };
-    (@reached $name:ident $field:ident) => {
-        #[inline]
-        fn ${concat(emit_, $name)}(
-            &mut self,
-            operands: &::polyasm_format::operands::carried::$name<'_>,
-        ) -> ::polytime_core::Result<()> {
-            $crate::rows::recorded_row!(@directed self $name Some(operands.$field))
-        }
-    };
-    (@whole $name:ident) => {
-        #[inline]
-        fn ${concat(emit_, $name)}(
-            &mut self,
-            operands: &::polyasm_format::operands::carried::$name<'_>,
-        ) -> ::polytime_core::Result<()> {
-            $crate::rows::recorded_row!(@opened self);
-            self.steps += 1;
-            self.directives.push(
-                $crate::analysis::recording::Directive::$name(*operands),
-            );
-            Ok(())
-        }
-    };
-    (@directed $machine:ident $name:ident $reached:expr) => {{
-        $crate::rows::recorded_row!(@opened $machine);
-        $machine.steps += 1;
-        $machine.directives.push(
-            $crate::analysis::recording::Directive::Directed {
-                opcode: ::polyasm_format::executable::Opcode::$name,
-                reached: $reached,
-            },
-        );
-        Ok(())
-    }};
-    (@opened $machine:ident) => {
-        $machine.open.as_ref().ok_or_else(|| {
-            ::wasm_direct_core::error::Error::from_kind(
-                ::wasm_direct_core::error::ErrorKind::InvalidInput,
-            )
-        })?;
-    };
-    ($name:ident $layout:ident $banks:tt described) => {};
-    ($name:ident FourRegistersRecord $banks:tt $($family:ident)?) => {
-        $crate::rows::recorded_row! { @reached $name record }
-    };
-    ($name:ident IntegerRestore $banks:tt $($family:ident)?) => {
-        $crate::rows::recorded_row! { @whole $name }
-    };
-    ($name:ident IntegerSpill $banks:tt $($family:ident)?) => {
-        $crate::rows::recorded_row! { @whole $name }
-    };
-    ($name:ident OneRegisterRecord $banks:tt $($family:ident)?) => {
-        $crate::rows::recorded_row! { @reached $name record }
-    };
-    ($name:ident PacketAbsolute $banks:tt $($family:ident)?) => {
-        $crate::rows::recorded_row! { @whole $name }
-    };
-    ($name:ident PacketBoundary $banks:tt $($family:ident)?) => {
-        $crate::rows::recorded_row! { @whole $name }
-    };
-    ($name:ident PacketIndirect $banks:tt $($family:ident)?) => {
-        $crate::rows::recorded_row! { @whole $name }
-    };
-    ($name:ident PacketRange $banks:tt $($family:ident)?) => {
-        $crate::rows::recorded_row! { @whole $name }
-    };
-    ($name:ident Record $banks:tt $($family:ident)?) => {
-        $crate::rows::recorded_row! { @reached $name record }
-    };
-    ($name:ident RegisterImmediate32Target $banks:tt $($family:ident)?) => {
-        $crate::rows::recorded_row! { @reached $name target }
-    };
-    ($name:ident RegisterImmediate8Target $banks:tt $($family:ident)?) => {
-        $crate::rows::recorded_row! { @reached $name target }
-    };
-    ($name:ident RegisterRelocation $banks:tt $($family:ident)?) => {
-        $crate::rows::recorded_row! { @whole $name }
-    };
-    ($name:ident RegisterTarget $banks:tt $($family:ident)?) => {
-        $crate::rows::recorded_row! { @reached $name target }
-    };
-    ($name:ident Target $banks:tt $($family:ident)?) => {
-        $crate::rows::recorded_row! { @reached $name target }
-    };
-    ($name:ident ThreeRegistersRecord $banks:tt $($family:ident)?) => {
-        $crate::rows::recorded_row! { @reached $name record }
-    };
-    ($name:ident TwoRegistersRecord $banks:tt $($family:ident)?) => {
-        $crate::rows::recorded_row! { @reached $name record }
-    };
-    ($name:ident TwoRegistersTarget $banks:tt $($family:ident)?) => {
-        $crate::rows::recorded_row! { @reached $name target }
-    };
-    ($name:ident $layout:ident $banks:tt $($family:ident)?) => {
-        $crate::rows::recorded_row! { @banks $name $banks }
-    };
-}
-pub(crate) use recorded_row;

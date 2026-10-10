@@ -2,10 +2,12 @@
 
 use alloc::{vec, vec::Vec};
 
-pub use crate::consts::schedule::{IV_LEN, SUM_LEN, ZERO};
 use hmac::{Hmac, Mac};
 use sha2::{Digest, Sha256};
 use wasm_direct_core::{error::bail, result::Result};
+
+use crate::consts::handshake::{AES_128_GCM, CHACHA20_POLY1305};
+pub use crate::consts::schedule::{IV_LEN, SUM_LEN, ZERO};
 
 /// HMAC over SHA-256.
 type Mac256 = Hmac<Sha256>;
@@ -34,8 +36,8 @@ impl CipherSuite {
     /// Reads the server's cipher suite identifier.
     pub fn from_wire(value: u16) -> Result<Self> {
         match value {
-            0x1301 => Ok(Self::Aes128Gcm),
-            0x1303 => Ok(Self::ChaCha20Poly1305),
+            AES_128_GCM => Ok(Self::Aes128Gcm),
+            CHACHA20_POLY1305 => Ok(Self::ChaCha20Poly1305),
             _ => {
                 bail!(Unsupported, "the server chose cipher suite {value:#06x}")
             }
@@ -57,6 +59,28 @@ pub type Sum = [u8; SUM_LEN];
 /// Sums a transcript.
 pub fn sum(data: &[u8]) -> Sum {
     Sha256::digest(data).into()
+}
+
+/// A TLS 1.3 transcript as its running sum: each message enters once, and
+/// each read of the sum finishes a copy of the running state.
+#[derive(Clone)]
+pub struct Transcript(Sha256);
+
+impl Transcript {
+    /// Starts a transcript with the messages `data` holds.
+    pub fn new(data: &[u8]) -> Self {
+        Self(Sha256::new_with_prefix(data))
+    }
+
+    /// Appends one message.
+    pub fn push(&mut self, message: &[u8]) {
+        self.0.update(message);
+    }
+
+    /// The sum of every message so far.
+    pub fn sum(&self) -> Sum {
+        self.0.clone().finalize().into()
+    }
 }
 
 /// Runs `HKDF-Extract`.

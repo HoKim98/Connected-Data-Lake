@@ -8,22 +8,22 @@
 //! the closed seams that end every other operation needing a Polytime host
 //! with an error.
 //! It also publishes every record through the `wasm-direct` work ABI, so the
-//! bytes it answers may be handed straight back to that runtime.
+//! bytes it answers go straight back to that runtime.
 //!
 //! It is written into a slice the caller lends, so nothing here allocates
 //! either. Every section length and every function body length is written at a
 //! patchable width and filled in once its contents are known, which is what
 //! lets the module be produced in one forward pass over the bytes.
 //!
-//! # Every record is declared, opened or not
+//! # Every record is declared, opened or closed
 //!
 //! A call names a record by ordinal and a WebAssembly call names a function by
-//! index, so the mapping has to hold for records this machine never saw: an
-//! index that is not there is a module that does not load. Every ordinal up to
-//! the highest anything named therefore gets a function, and one that is never
-//! opened is a body of `unreachable`. That is the honest answer (the record
-//! exists and this module cannot run it), and it is what makes a partially
-//! placed program a module the engine loads.
+//! index, so the mapping has to hold for records this machine left unseen: a
+//! missing index is a module that fails to load. Every ordinal up to the
+//! highest anything named therefore gets a function, and one left unopened is
+//! a body of `unreachable`. That is the honest answer (the record exists and
+//! another machine runs it), and it is what makes a partially placed program a
+//! module the engine loads.
 
 use ::polyasm_format::{
     executable::STACK_POINTER,
@@ -41,16 +41,15 @@ use crate::{
         ANSWER_REGISTER, ASCII_DIGIT_ZERO, CLOSED_FUNCTIONS, DECIMAL_RADIX,
         EXPORT_ALLOC_NAME, EXPORT_ANSWER_NAME, EXPORT_DEALLOC_NAME,
         EXPORT_FUNC, EXPORT_GLOBAL, EXPORT_MEMORY, EXPORT_MEMORY_NAME,
-        EXPORT_RECORD_PREFIX, EXPORTED_WORK_FUNCTIONS, IMPORT_FUNC,
-        IMPORTED_FUNCTIONS, INITIAL_REGISTER, INITIAL_VECTOR, LIMITS_MIN,
-        LIMITS_MIN_64, LINKED_WORK_FUNCTIONS, LINKED_WORK_SYMBOL_PREFIX,
-        LINKED_WORK_SYMBOLS, LOCAL_GROUPS, MISC_MEMORY_COPY, MUTABLE, OP_CALL,
-        OP_END, OP_GLOBAL_GET, OP_GLOBAL_SET, OP_I32_ADD, OP_I32_CONST,
-        OP_I32_EQZ, OP_I32_SHL, OP_I32_STORE, OP_I32_STORE8, OP_I32_WRAP_I64,
-        OP_I64_ADD, OP_I64_CONST, OP_I64_EQZ, OP_I64_EXTEND_I32_U, OP_I64_SHL,
-        OP_I64_STORE, OP_LOCAL_GET, OP_LOCAL_SET, OP_MEMORY_GROW,
-        OP_PREFIX_MISC, OP_PREFIX_VECTOR, OP_UNREACHABLE, ORDINAL_DIGITS,
-        PADDED_LEB_BYTES, PAGE_BYTES_SHIFT, REGISTER_BANKS, RUNTIME_FUNCTIONS,
+        EXPORT_RECORD_PREFIX, IMPORT_FUNC, IMPORTED_FUNCTIONS,
+        INITIAL_REGISTER, INITIAL_VECTOR, LIMITS_MIN, LIMITS_MIN_64,
+        LINKED_WORK_FUNCTIONS, LINKED_WORK_SYMBOL_PREFIX, LINKED_WORK_SYMBOLS,
+        LOCAL_GROUPS, MISC_MEMORY_COPY, MUTABLE, OP_CALL, OP_END,
+        OP_GLOBAL_GET, OP_GLOBAL_SET, OP_I32_CONST, OP_I32_EQZ, OP_I32_SHL,
+        OP_I32_WRAP_I64, OP_I64_CONST, OP_I64_EQZ, OP_I64_EXTEND_I32_U,
+        OP_I64_SHL, OP_LOCAL_GET, OP_LOCAL_SET, OP_MEMORY_GROW, OP_PREFIX_MISC,
+        OP_PREFIX_VECTOR, OP_UNREACHABLE, ORDINAL_DIGITS, PADDED_LEB_BYTES,
+        PAGE_BYTES_SHIFT, REGISTER_BANKS, RUNTIME_FUNCTIONS,
         RUNTIME_IMPORT_MODULE, RUNTIME_WORK_ABORT_SYMBOL,
         RUNTIME_WORK_READ_SYMBOL, RUNTIME_WORK_WAKE_CURRENT_SYMBOL,
         RUNTIME_WORK_WAKE_SYMBOL, SCRATCH_LOCALS, SECTION_CODE, SECTION_DATA,
@@ -61,8 +60,7 @@ use crate::{
         SIGNATURE_WORK_ALLOC, SIGNATURE_WORK_RELEASE, SIGNATURE_WORK_STATUS,
         SIGNATURES, STACK_POINTER_GLOBALS, TABLE_FUNCREF, TYPE_FUNCTION,
         TYPE_I32, TYPE_I64, TYPE_V128, VECTOR_V128_CONST, WASM_MAGIC,
-        WASM_VERSION, WORK_LAYOUT, WORK_READY, WORK_RESULT_OK,
-        WORK_STATE_WORDS, WORK_SYMBOL_JOIN, WORK_SYMBOL_PREFIX, WORK_SYMBOLS,
+        WASM_VERSION, WORK_SYMBOL_JOIN,
     },
     emit::WasmMachine,
     leb,
@@ -90,7 +88,7 @@ pub struct LinkedModule<'a> {
     /// A work is entered under the namespace and the name the compiler put on
     /// the records its lifecycle points at, so this is where the module reads
     /// the pair it re-exports a work under. The identity beside the work is a
-    /// hash of the two and cannot be read back, and the manifest carries what
+    /// one-way number derived from the two, and the manifest carries what
     /// the guest declared about the work rather than what the work is called.
     ///
     /// A record this names nothing for is a record no work is exported under,
@@ -108,33 +106,12 @@ impl<
     const STEPS: usize,
 > WasmMachine<REGISTERS, CODE, RECORDS, STEPS>
 {
-    /// Writes every opened record as one module and answers its bytes.
-    #[::wasm_direct_core::tracing::instrument(
-        name = "wasm_module",
-        level = Level::INFO,
-        err(Display),
-    )]
-    pub fn module(&self, into: &mut [u8]) -> Result<usize> {
-        let mut at = leb::bytes(into, 0, &WASM_MAGIC)?;
-        at = leb::bytes(into, at, &WASM_VERSION)?;
-        at = self.types(into, at, false)?;
-        at = self.imports(into, at)?;
-        at = self.functions(into, at)?;
-        at = self.table(into, at)?;
-        at = self.memory(into, at)?;
-        at = self.globals(into, at)?;
-        at = self.exports(into, at)?;
-        at = self.elements(into, at)?;
-        self.bodies(into, at)
-    }
-
     /// Writes one fully linked PolyASM image as a standalone work module.
     ///
-    /// Unlike [`Self::module`], whose one synthetic work per opened record is
-    /// useful for instruction fixtures, this publishes only the works named by
-    /// `linked.lifecycle`. Their original namespace and name, heap allocator,
-    /// five distinct lifecycle records, manifests and relocated data are all
-    /// retained.
+    /// This publishes exactly the works named by `linked.lifecycle`. Their
+    /// original namespace and name, heap
+    /// allocator, five distinct lifecycle records, manifests and relocated
+    /// data are all retained.
     #[::wasm_direct_core::tracing::instrument(
         name = "wasm_linked_module",
         level = Level::INFO,
@@ -145,7 +122,7 @@ impl<
         linked: LinkedModule<'_>,
         into: &mut [u8],
     ) -> Result<usize> {
-        self.validate_linked(linked)?;
+        self.check_linked(linked)?;
         let mut at = leb::bytes(into, 0, &WASM_MAGIC)?;
         at = leb::bytes(into, at, &WASM_VERSION)?;
         at = self.types(into, at, true)?;
@@ -182,7 +159,7 @@ impl<
     ) -> Result<usize> {
         let bytes = at - length - PADDED_LEB_BYTES;
         let Ok(bytes) = u32::try_from(bytes) else {
-            bail!(OutOfMemory, "one section overran what a module may carry")
+            bail!(OutOfMemory, "one section overran what a module carries")
         };
         leb::patch(into, length, bytes)?;
         Ok(at)
@@ -192,7 +169,7 @@ impl<
     #[inline]
     fn name(&self, into: &mut [u8], at: usize, name: &str) -> Result<usize> {
         let Ok(length) = u64::try_from(name.len()) else {
-            bail!(OutOfMemory, "a name outgrew what a module can carry")
+            bail!(OutOfMemory, "a name outgrew what a module carries")
         };
         let at = leb::unsigned(into, at, length)?;
         leb::bytes(into, at, name.as_bytes())
@@ -297,32 +274,6 @@ impl<
         self.sealed(into, at, length)
     }
 
-    /// Gives every local function its signature.
-    fn functions(&self, into: &mut [u8], at: usize) -> Result<usize> {
-        let (mut at, length) = self.section(into, at, SECTION_FUNCTION)?;
-        at = leb::unsigned(into, at, u64::from(self.function_count()?))?;
-        at = leb::unsigned(into, at, u64::from(SIGNATURE_HOST))?;
-        at = leb::unsigned(into, at, u64::from(SIGNATURE_FOREIGN))?;
-        at = leb::unsigned(into, at, u64::from(SIGNATURE_FOREIGN))?;
-        for _ in 0..self.declared() {
-            at = leb::unsigned(into, at, u64::from(SIGNATURE_RECORD))?;
-        }
-        at = leb::unsigned(into, at, u64::from(SIGNATURE_ALLOC))?;
-        at = leb::unsigned(into, at, u64::from(SIGNATURE_DEALLOC))?;
-        for _ in 0..self.declared() {
-            for signature in [
-                SIGNATURE_WORK_ALLOC,
-                SIGNATURE_WORK_STATUS,
-                SIGNATURE_WORK_STATUS,
-                SIGNATURE_WORK_RELEASE,
-                SIGNATURE_WORK_RELEASE,
-            ] {
-                at = leb::unsigned(into, at, u64::from(signature))?;
-            }
-        }
-        self.sealed(into, at, length)
-    }
-
     /// Gives every function in a linked module its authoritative signature.
     fn linked_functions(
         &self,
@@ -395,19 +346,19 @@ impl<
     /// The guest file once per bank and one fallback pointer above all of
     /// them: the integer bank, the float bank, the vector bank where the
     /// module has one, and the fallback last. Every one is mutable. A full
-    /// PolyASM register file keeps the actual stack pointer in its contractual
-    /// `R30` cell; the final global exists so deliberately narrow test and
-    /// embedded files can still lower frame-only directives which name no
-    /// explicit register operand.
+    /// PolyASM register file keeps the actual stack pointer in its conventional
+    /// `R30` cell; the final global exists so deliberately narrow and embedded
+    /// files still lower frame-only directives which name no explicit register
+    /// operand.
     ///
-    /// Two of the banks are `i64` and one is not. A float register holds bits
-    /// until an instruction reads them, so it is an `i64` global and only its
-    /// position tells it from an integer one; a vector register holds a
-    /// `v128`, which is a different value type and a different constant to
-    /// initialise it with. That is also why the vector bank is declared only
-    /// where the module has one: an engine without the simd proposal stops at a
-    /// module carrying a `v128` global *whole*, so declaring one unasked would
-    /// take every record down with it.
+    /// Two of the banks are `i64` and one is `v128`. A float register holds
+    /// bits until an instruction reads them, so it is an `i64` global and
+    /// only its position tells it from an integer one; a vector register
+    /// holds a `v128`, which is a different value type and a different
+    /// constant to initialise it with. That is also why the vector bank is
+    /// declared only where the module has one: an engine without the simd
+    /// proposal stops at a module carrying a `v128` global *whole*, so
+    /// declaring one unasked would take every record down with it.
     fn globals(&self, into: &mut [u8], at: usize) -> Result<usize> {
         let (mut at, length) = self.section(into, at, SECTION_GLOBAL)?;
         let count = register_globals::<REGISTERS>(self.options())?;
@@ -443,89 +394,6 @@ impl<
                 },
             )?;
             at = leb::byte(into, at, OP_END)?;
-        }
-        self.sealed(into, at, length)
-    }
-
-    /// Names what an embedder and `wasm-direct` may reach.
-    ///
-    /// The ordinal exports preserve the low-level register-machine interface.
-    /// The allocator and lifecycle exports are the complete `wasm-direct`
-    /// interface, so the same bytes may instead be submitted directly to its
-    /// `run` or `bench` command without a Polytime-specific linker. Only
-    /// records this machine opened are published: the functions filling gaps
-    /// between record ordinals exist solely to keep call indices valid and
-    /// trap when reached, so advertising one as runnable would make an
-    /// unfiltered command enter a known error.
-    fn exports(&self, into: &mut [u8], at: usize) -> Result<usize> {
-        let (mut at, length) = self.section(into, at, SECTION_EXPORT)?;
-        let opened = u64::try_from(self.opened().len()).map_err(|_| {
-            error!(OutOfMemory, "too many opened records for an export table")
-        })?;
-        let records = if self.options().export_records {
-            opened
-        } else {
-            0
-        };
-        let works = opened
-            .checked_mul(u64::from(EXPORTED_WORK_FUNCTIONS))
-            .ok_or_else(|| {
-                error!(OutOfMemory, "too many works for an export table")
-            })?;
-        let exports = records
-            .checked_add(works)
-            .and_then(|exports| exports.checked_add(4))
-            .ok_or_else(|| {
-                error!(OutOfMemory, "too many entries for an export table")
-            })?;
-        at = leb::unsigned(into, at, exports)?;
-        at = self.name(into, at, EXPORT_MEMORY_NAME)?;
-        at = leb::byte(into, at, EXPORT_MEMORY)?;
-        at = leb::unsigned(into, at, 0)?;
-        at = self.name(into, at, EXPORT_ANSWER_NAME)?;
-        at = leb::byte(into, at, EXPORT_GLOBAL)?;
-        at = leb::unsigned(into, at, ANSWER_REGISTER)?;
-        at = self.name(into, at, EXPORT_ALLOC_NAME)?;
-        at = leb::byte(into, at, EXPORT_FUNC)?;
-        at = leb::unsigned(into, at, u64::from(self.allocator_index()?))?;
-        at = self.name(into, at, EXPORT_DEALLOC_NAME)?;
-        at = leb::byte(into, at, EXPORT_FUNC)?;
-        at = leb::unsigned(into, at, u64::from(self.deallocator_index()?))?;
-        if self.options().export_records {
-            for opened in self.opened() {
-                let record = opened.record;
-                let mut digits = [0_u8; ORDINAL_DIGITS + 1];
-                let written = ordinal(record, &mut digits);
-                let Ok(written_bytes) = u64::try_from(written) else {
-                    bail!(OutOfMemory, "an export name outgrew the module")
-                };
-                at = leb::unsigned(into, at, written_bytes)?;
-                let Some(name) = digits.get(..written) else {
-                    bail!(OutOfMemory, "an export name outgrew the module")
-                };
-                at = leb::bytes(into, at, name)?;
-                at = leb::byte(into, at, EXPORT_FUNC)?;
-                at = leb::unsigned(
-                    into,
-                    at,
-                    u64::from(RUNTIME_FUNCTIONS + record),
-                )?;
-            }
-        }
-        for opened in self.opened() {
-            let record = opened.record;
-            for (symbol, name) in WORK_SYMBOLS.iter().enumerate() {
-                at = self.work_name(into, at, record, name)?;
-                at = leb::byte(into, at, EXPORT_FUNC)?;
-                let Ok(symbol) = u32::try_from(symbol) else {
-                    bail!(OutOfMemory, "a work has too many lifecycle entries")
-                };
-                at = leb::unsigned(
-                    into,
-                    at,
-                    u64::from(self.work_index(record, symbol)?),
-                )?;
-            }
         }
         self.sealed(into, at, length)
     }
@@ -634,118 +502,6 @@ impl<
         self.sealed(into, at, length)
     }
 
-    /// Writes every closed seam, record and standalone ABI body.
-    fn bodies(&self, into: &mut [u8], at: usize) -> Result<usize> {
-        let (mut at, length) = self.section(into, at, SECTION_CODE)?;
-        at = leb::unsigned(into, at, u64::from(self.function_count()?))?;
-
-        for _ in 0..CLOSED_FUNCTIONS {
-            at = self.body(into, at, |_, into, at| {
-                let at = leb::unsigned(into, at, 0)?;
-                let at = leb::byte(into, at, OP_UNREACHABLE)?;
-                leb::byte(into, at, OP_END)
-            })?;
-        }
-
-        for record in 0..self.declared() {
-            at = self.body(into, at, |this, into, mut at| {
-                at = leb::unsigned(into, at, u64::from(LOCAL_GROUPS))?;
-                at = leb::unsigned(into, at, 1)?;
-                at = leb::byte(into, at, TYPE_I32)?;
-                let private_slots = this
-                    .opened()
-                    .iter()
-                    .find(|opened| opened.record == record)
-                    .map_or(0, |opened| opened.private_slots);
-                at = leb::unsigned(
-                    into,
-                    at,
-                    SCRATCH_LOCALS + 2 * u64::from(private_slots),
-                )?;
-                at = leb::byte(into, at, TYPE_I64)?;
-                match this.record(record) {
-                    Some(body) => leb::bytes(into, at, body),
-                    None => {
-                        let at = leb::byte(into, at, OP_UNREACHABLE)?;
-                        leb::byte(into, at, OP_END)
-                    }
-                }
-            })?;
-        }
-
-        at = self.body(into, at, |this, into, mut at| {
-            at = leb::unsigned(into, at, 0)?;
-            at = this.pointer_const(into, at, 1)?;
-            at = leb::byte(into, at, OP_MEMORY_GROW)?;
-            at = leb::unsigned(into, at, 0)?;
-            at = this.pointer_const(into, at, u64::from(PAGE_BYTES_SHIFT))?;
-            at = leb::byte(into, at, this.pointer_shift())?;
-            leb::byte(into, at, OP_END)
-        })?;
-
-        at = self.body(into, at, |_, into, at| {
-            let at = leb::unsigned(into, at, 0)?;
-            leb::byte(into, at, OP_END)
-        })?;
-
-        for record in 0..self.declared() {
-            at = self.body(into, at, |this, into, mut at| {
-                at = leb::unsigned(into, at, 0)?;
-                for (field, value) in WORK_LAYOUT.iter().enumerate() {
-                    at = this.layout_field(into, at, field, *value)?;
-                }
-                at = leb::byte(into, at, OP_LOCAL_GET)?;
-                at = leb::unsigned(into, at, 0)?;
-                let state = WORK_STATE_WORDS
-                    .checked_mul(this.pointer_bytes())
-                    .ok_or_else(|| {
-                        error!(
-                            OutOfMemory,
-                            "a work-state offset outgrew an address"
-                        )
-                    })?;
-                at = this.pointer_const(into, at, state)?;
-                at = leb::byte(into, at, this.pointer_add())?;
-                leb::byte(into, at, OP_END)
-            })?;
-
-            at = self.body(into, at, |_, into, mut at| {
-                at = leb::unsigned(into, at, 0)?;
-                at = leb::byte(into, at, OP_CALL)?;
-                at = leb::unsigned(
-                    into,
-                    at,
-                    u64::from(RUNTIME_FUNCTIONS + record),
-                )?;
-                at = leb::byte(into, at, OP_LOCAL_GET)?;
-                at = leb::unsigned(into, at, 0)?;
-                at = leb::byte(into, at, OP_I32_CONST)?;
-                at = leb::signed(into, at, WORK_RESULT_OK)?;
-                at = leb::byte(into, at, OP_I32_STORE8)?;
-                at = leb::unsigned(into, at, 0)?;
-                at = leb::unsigned(into, at, 0)?;
-                at = leb::byte(into, at, OP_I32_CONST)?;
-                at = leb::signed(into, at, WORK_READY)?;
-                leb::byte(into, at, OP_END)
-            })?;
-
-            at = self.body(into, at, |_, into, at| {
-                let at = leb::unsigned(into, at, 0)?;
-                let at = leb::byte(into, at, OP_I32_CONST)?;
-                let at = leb::signed(into, at, WORK_READY)?;
-                leb::byte(into, at, OP_END)
-            })?;
-
-            for _ in 0..2 {
-                at = self.body(into, at, |_, into, at| {
-                    let at = leb::unsigned(into, at, 0)?;
-                    leb::byte(into, at, OP_END)
-                })?;
-            }
-        }
-        self.sealed(into, at, length)
-    }
-
     /// Writes the records and authoritative wrappers of one linked image.
     fn linked_bodies(
         &self,
@@ -781,7 +537,7 @@ impl<
                 at = leb::unsigned(
                     into,
                     at,
-                    SCRATCH_LOCALS + 2 * u64::from(private_slots),
+                    u64::from(SCRATCH_LOCALS) + 2 * u64::from(private_slots),
                 )?;
                 at = leb::byte(into, at, TYPE_I64)?;
                 match this.record(record) {
@@ -795,8 +551,8 @@ impl<
         }
 
         // The loader's scratch allocator stays outside the linked guest heap:
-        // it reserves one whole new page and therefore cannot perturb the
-        // source allocator whose state lives in `linked.data`.
+        // it reserves one whole new page and therefore leaves the source
+        // allocator whose state lives in `linked.data` untouched.
         at = self.body(into, at, |this, into, mut at| {
             at = leb::unsigned(into, at, 0)?;
             at = this.pointer_const(into, at, 1)?;
@@ -954,31 +710,10 @@ impl<
         let opened = leb::padded(into, at, 0)?;
         let at = write(self, into, opened)?;
         let Ok(bytes) = u32::try_from(at - opened) else {
-            bail!(OutOfMemory, "one body overran what a module may carry")
+            bail!(OutOfMemory, "one body overran what a module carries")
         };
         leb::patch(into, size, bytes)?;
         Ok(at)
-    }
-
-    /// Answers how many local functions form every work wrapper.
-    fn work_function_count(&self) -> Result<u32> {
-        self.declared()
-            .checked_mul(EXPORTED_WORK_FUNCTIONS)
-            .ok_or_else(|| {
-                error!(OutOfMemory, "too many records for a work module")
-            })
-    }
-
-    /// Answers how many functions the code and function sections declare.
-    fn function_count(&self) -> Result<u32> {
-        let works = self.work_function_count()?;
-        CLOSED_FUNCTIONS
-            .checked_add(self.declared())
-            .and_then(|count| count.checked_add(2))
-            .and_then(|count| count.checked_add(works))
-            .ok_or_else(|| {
-                error!(OutOfMemory, "too many functions for a work module")
-            })
     }
 
     /// Answers the function index of the module allocator.
@@ -995,51 +730,6 @@ impl<
         self.allocator_index()?.checked_add(1).ok_or_else(|| {
             error!(OutOfMemory, "too many functions for a work module")
         })
-    }
-
-    /// Answers one record lifecycle entry's function index.
-    fn work_index(&self, record: u32, symbol: u32) -> Result<u32> {
-        let offset = record
-            .checked_mul(EXPORTED_WORK_FUNCTIONS)
-            .and_then(|offset| offset.checked_add(symbol))
-            .ok_or_else(|| {
-                error!(OutOfMemory, "too many records for a work module")
-            })?;
-        self.deallocator_index()?
-            .checked_add(1)
-            .and_then(|base| base.checked_add(offset))
-            .ok_or_else(|| {
-                error!(OutOfMemory, "too many functions for a work module")
-            })
-    }
-
-    /// Writes one `wasm-direct` lifecycle export name.
-    fn work_name(
-        &self,
-        into: &mut [u8],
-        at: usize,
-        record: u32,
-        symbol: &str,
-    ) -> Result<usize> {
-        let mut digits = [0_u8; ORDINAL_DIGITS];
-        let written = decimal(record, &mut digits);
-        let length = WORK_SYMBOL_PREFIX
-            .len()
-            .checked_add(written)
-            .and_then(|length| length.checked_add(WORK_SYMBOL_JOIN.len()))
-            .and_then(|length| length.checked_add(symbol.len()))
-            .and_then(|length| u64::try_from(length).ok())
-            .ok_or_else(|| {
-                error!(OutOfMemory, "a work name outgrew the module")
-            })?;
-        let mut at = leb::unsigned(into, at, length)?;
-        at = leb::bytes(into, at, WORK_SYMBOL_PREFIX.as_bytes())?;
-        let Some(digits) = digits.get(..written) else {
-            bail!(OutOfMemory, "a work name outgrew the module")
-        };
-        at = leb::bytes(into, at, digits)?;
-        at = leb::bytes(into, at, WORK_SYMBOL_JOIN.as_bytes())?;
-        leb::bytes(into, at, symbol.as_bytes())
     }
 
     /// Answers how many functions a linked module declares.
@@ -1174,7 +864,7 @@ impl<
 
     /// Stops with an error at a linked image whose address map or lifecycle is
     /// incomplete.
-    fn validate_linked(&self, linked: LinkedModule<'_>) -> Result<()> {
+    fn check_linked(&self, linked: LinkedModule<'_>) -> Result<()> {
         let expected = if self.options().wide() {
             PointerWidth::Bits64
         } else {
@@ -1211,7 +901,7 @@ impl<
         let mut previous = None;
         for (index, work) in linked.lifecycle.works.iter().enumerate() {
             if previous.is_some_and(|previous| previous >= work.id) {
-                bail!(InvalidData, "linked work identities are not canonical")
+                bail!(InvalidData, "linked work identities ascend strictly")
             }
             previous = Some(work.id);
             work_names(work, linked.names)?;
@@ -1241,11 +931,11 @@ impl<
                 }
             }
             for role in Work::roles() {
-                self.validate_linked_record(work.function(role))?;
+                self.check_linked_record(work.function(role))?;
             }
         }
-        self.validate_linked_record(linked.lifecycle.heap_alloc)?;
-        self.validate_linked_record(linked.lifecycle.heap_dealloc)?;
+        self.check_linked_record(linked.lifecycle.heap_alloc)?;
+        self.check_linked_record(linked.lifecycle.heap_dealloc)?;
         if data_end > self.options().stack_base {
             bail!(InvalidData, "linked data overlaps the guest stack")
         }
@@ -1258,9 +948,9 @@ impl<
         Ok(())
     }
 
-    /// Stops with an error at one lifecycle record that this machine did not
-    /// emit.
-    fn validate_linked_record(&self, record: u32) -> Result<()> {
+    /// Stops with an error at one lifecycle record that another machine
+    /// emits.
+    fn check_linked_record(&self, record: u32) -> Result<()> {
         if record >= self.declared() || self.record(record).is_none() {
             bail!(
                 InvalidData,
@@ -1280,26 +970,6 @@ impl<
         }
     }
 
-    /// Answers how many bytes one address occupies.
-    #[inline]
-    fn pointer_bytes(&self) -> u64 {
-        if self.options().wide() {
-            u64::from(u64::BITS / u8::BITS)
-        } else {
-            u64::from(u32::BITS / u8::BITS)
-        }
-    }
-
-    /// Answers the instruction that adds two addresses.
-    #[inline]
-    const fn pointer_add(&self) -> u8 {
-        if self.options().wide() {
-            OP_I64_ADD
-        } else {
-            OP_I32_ADD
-        }
-    }
-
     /// Answers the instruction that shifts one address.
     #[inline]
     const fn pointer_shift(&self) -> u8 {
@@ -1307,16 +977,6 @@ impl<
             OP_I64_SHL
         } else {
             OP_I32_SHL
-        }
-    }
-
-    /// Answers the instruction that stores one address.
-    #[inline]
-    const fn pointer_store(&self) -> u8 {
-        if self.options().wide() {
-            OP_I64_STORE
-        } else {
-            OP_I32_STORE
         }
     }
 
@@ -1338,32 +998,6 @@ impl<
         let at = leb::byte(into, at, opcode)?;
         leb::signed(into, at, value)
     }
-
-    /// Writes one field of a work layout descriptor.
-    fn layout_field(
-        &self,
-        into: &mut [u8],
-        at: usize,
-        field: usize,
-        value: u64,
-    ) -> Result<usize> {
-        let offset = u64::try_from(field)
-            .ok()
-            .and_then(|field| field.checked_mul(self.pointer_bytes()))
-            .ok_or_else(|| {
-                error!(OutOfMemory, "a work layout outgrew an address")
-            })?;
-        let mut at = leb::byte(into, at, OP_LOCAL_GET)?;
-        at = leb::unsigned(into, at, 0)?;
-        at = self.pointer_const(into, at, value)?;
-        at = leb::byte(into, at, self.pointer_store())?;
-        at = leb::unsigned(
-            into,
-            at,
-            u64::from(self.pointer_bytes().trailing_zeros()),
-        )?;
-        leb::unsigned(into, at, offset)
-    }
 }
 
 /// Answers the carried manifest without its optional C terminator.
@@ -1378,9 +1012,9 @@ fn manifest_bytes(work: &Work) -> &[u8] {
 ///
 /// Read off the record the work begins at, because the compiler names that
 /// record `wasm-direct::guest::<namespace>::<name>::start` and the linker
-/// keeps the name beside its bytes. The manifest is not read here: a work
+/// keeps the name beside its bytes. The manifest stays unread here: a work
 /// publishes there whatever its guest declared about it, which for a served
-/// work is a route pattern and never a symbol.
+/// work is a route pattern rather than a symbol.
 fn work_names<'a>(
     work: &Work,
     names: &[(u32, &'a str)],
@@ -1434,10 +1068,7 @@ fn decimal(record: u32, into: &mut [u8; ORDINAL_DIGITS]) -> usize {
     let mut reversed = [0_u8; ORDINAL_DIGITS];
     let mut value = record;
     let mut count = 0;
-    loop {
-        let Some(slot) = reversed.get_mut(count) else {
-            break;
-        };
+    while let Some(slot) = reversed.get_mut(count) {
         *slot = ASCII_DIGIT_ZERO + lowest_decimal_digit(value);
         value /= DECIMAL_RADIX;
         count += 1;
@@ -1466,10 +1097,10 @@ const fn lowest_decimal_digit(value: u32) -> u8 {
 /// Answers how many globals a module of this register width declares.
 ///
 /// The guest file once per bank the module has, and one more for the stack
-/// pointer. How many banks that is is the policy's answer and not a constant
-/// here, because a module without the simd proposal declares no vector bank at
-/// all. An overflowing count ends with an error: a count that wrapped would
-/// declare fewer globals than the body indexes into.
+/// pointer. How many banks that is is the policy's answer rather than a
+/// constant here, because a module without the simd proposal declares no vector
+/// bank at all. An overflowing count ends with an error: a count that wrapped
+/// would declare fewer globals than the body indexes into.
 #[inline]
 fn register_globals<const REGISTERS: usize>(
     options: &WasmMachineOptions,
@@ -1480,7 +1111,7 @@ fn register_globals<const REGISTERS: usize>(
         .ok_or_else(|| {
             error!(
                 OutOfMemory,
-                "a register file wider than a module can declare globals for"
+                "a register file outgrew the globals a module declares"
             )
         })
 }
@@ -1491,7 +1122,7 @@ fn register_width<const REGISTERS: usize>() -> Result<u64> {
     u64::try_from(REGISTERS).map_err(|_| {
         error!(
             OutOfMemory,
-            "a register file wider than a module can declare globals for"
+            "a register file outgrew the globals a module declares"
         )
     })
 }

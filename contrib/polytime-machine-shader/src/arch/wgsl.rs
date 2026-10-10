@@ -22,9 +22,6 @@ use crate::artifact::{
 
 mod emitter;
 
-/// The emitter is the machine's WGSL emission implementation.
-pub type ShaderEmitter = ShaderMachine;
-
 /// A typed PolyASM record compiler for portable WGSL.
 ///
 /// Records are ordinary WGSL functions. There is no bytecode dispatch loop
@@ -150,7 +147,7 @@ impl ShaderMachine {
             return Err(Error::from_kind(ErrorKind::InvalidInput));
         }
         let mut source = self.declarations()?;
-        // These ABI registers exist even when a record does not read them.
+        // These ABI registers exist whether a record reads them or skips them.
         let mut integer_abi =
             RegisterSet::EMPTY.with(Register::R0).with(Register::R1);
         let mut floating_abi =

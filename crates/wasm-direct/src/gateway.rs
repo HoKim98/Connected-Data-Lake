@@ -3,10 +3,7 @@ use std::{mem, pin::Pin};
 use clap::Parser;
 use wasm_direct_core::{
     RuntimeBuilder,
-    dylib::{
-        self,
-        handle::{GuestWorkHandleExt, TypedGuestWork, TypedGuestWorkCall},
-    },
+    dylib::handle::{GuestWorkHandleExt, TypedGuestWork, TypedGuestWorkCall},
     futures::{FutureExt, select},
     path::PathBuf,
     result::Result,
@@ -58,7 +55,7 @@ struct EngineSetBuilder {
 
     #[cfg(feature = "dylib-wasm-wasmtime")]
     #[command(flatten)]
-    wasmtime: dylib::wasmtime::WasmtimeEngineBuilder,
+    wasmtime: ::wasm_direct_core::dylib::wasmtime::WasmtimeEngineBuilder,
 }
 
 impl EngineSetBuilder {
@@ -86,7 +83,7 @@ struct EngineSet {
     polytime: polytime::PolytimeLane,
 
     #[cfg(feature = "dylib-wasm-wasmtime")]
-    wasmtime: dylib::wasmtime::WasmtimeEngine,
+    wasmtime: ::wasm_direct_core::dylib::wasmtime::WasmtimeEngine,
 }
 
 impl EngineSet {
@@ -116,7 +113,7 @@ impl EngineSet {
         // create a handler
         let span = ::wasm_direct_core::tracing::debug_span!(
             "handler",
-            instance = %filename,
+            instance = ?filename,
         );
         let handler = move || {
             // cast
@@ -150,14 +147,14 @@ impl EngineSet {
         filename: PathBuf,
         key: PathBuf,
     ) -> Result<()> {
-        use wasm_direct_core::{
-            dylib::{Symbol, handle::GuestWorkHandle},
-            edma::result::Return,
-            futures::future::Either,
-        };
+        use wasm_direct_core::{dylib::Symbol, futures::future::Either};
 
         // load
         let module = self.polytime.open(filename.to_std())?;
+
+        // The image's pointer width names the guest address type a handle
+        // travels as.
+        let wide = module.width().bytes() == ::core::mem::size_of::<u64>();
 
         // get the work
         let template = module.get(&Symbol {
@@ -171,44 +168,32 @@ impl EngineSet {
         // create a handler
         let span = ::wasm_direct_core::tracing::debug_span!(
             "handler",
-            instance = %filename,
+            instance = ?filename,
         );
         let handler = move || {
             // Instantiate on the serving thread that owns the guest mapping.
             let work = template.instantiate().ok()?;
-            macro_rules! delegate {
-                ($arch:ty) => {{
-                    let mut work: TypedGuestWork<($arch,), (), _> =
-                        work.typed().ok()?;
-                    let (virt, phy) =
-                        work.alloc_uninit::<LazyHttpHandle<$arch>>().ok()?;
-                    let virt = <$arch>::try_from(virt).ok()?;
-                    // SAFETY: initialize the allocated handle before cloning
-                    // reads its buffer state.
-                    unsafe { phy.write(LazyHttpHandle::default()) };
-                    move |mut handle: HttpHandle| {
-                        // SAFETY: the allocation belongs to the captured work.
-                        unsafe {
-                            phy.as_mut_unchecked().clone_from(&mut handle)
-                        };
-                        // SAFETY: the closure retains the work for this call.
-                        unsafe { erase_lifetime(work(virt)) }
-                    }
-                }};
-            }
-            let mut delegate =
-                if work.layout().validate_typed::<(u32,), Return<()>>().is_ok()
-                {
-                    Either::Left(delegate!(u32))
-                } else if work
-                    .layout()
-                    .validate_typed::<(u64,), Return<()>>()
-                    .is_ok()
-                {
-                    Either::Right(delegate!(u64))
-                } else {
-                    return None;
-                };
+            macro delegate($arch:ty) {{
+                let mut work: TypedGuestWork<($arch,), (), _> =
+                    work.typed().ok()?;
+                let (virt, phy) =
+                    work.alloc_uninit::<LazyHttpHandle<$arch>>().ok()?;
+                let virt = <$arch>::try_from(virt).ok()?;
+                // SAFETY: initialize the allocated handle before cloning
+                // reads its buffer state.
+                unsafe { phy.write(LazyHttpHandle::default()) };
+                move |mut handle: HttpHandle| {
+                    // SAFETY: the allocation belongs to the captured work.
+                    unsafe { phy.as_mut_unchecked().clone_from(&mut handle) };
+                    // SAFETY: the closure retains the work for this call.
+                    unsafe { erase_lifetime(work(virt)) }
+                }
+            }}
+            let mut delegate = if wide {
+                Either::Right(delegate!(u64))
+            } else {
+                Either::Left(delegate!(u32))
+            };
 
             span.in_scope(|| {
                 ::wasm_direct_core::tracing::debug!(
@@ -217,12 +202,9 @@ impl EngineSet {
             });
 
             // delegate
-            Some(move |handle: HttpHandle| {
-                let call = match &mut delegate {
-                    Either::Left(delegate) => Either::Left(delegate(handle)),
-                    Either::Right(delegate) => Either::Right(delegate(handle)),
-                };
-                call
+            Some(move |handle: HttpHandle| match &mut delegate {
+                Either::Left(delegate) => Either::Left(delegate(handle)),
+                Either::Right(delegate) => Either::Right(delegate(handle)),
             })
         };
 
@@ -256,7 +238,7 @@ impl EngineSet {
         // create a handler
         let span = ::wasm_direct_core::tracing::debug_span!(
             "handler",
-            instance = %filename,
+            instance = ?filename,
         );
         let handler = move || {
             // cast

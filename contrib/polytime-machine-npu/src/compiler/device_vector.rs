@@ -3,18 +3,18 @@
 use crate::compiler::isa::{
     DirectDmaDescriptor, FpClusterSource, MainSfrImage,
 };
-pub use crate::consts::compiler::device_vector::{
+pub(crate) use crate::consts::compiler::device_vector::{
     FP32_LANES_PER_PACKET, PACKET_BYTES, PHYSICAL_SLICES,
 };
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub enum UnaryOperation {
+pub(crate) enum UnaryOperation {
     Sqrt,
     Exp,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub enum BinaryOperation {
+pub(crate) enum BinaryOperation {
     Add,
     Mul,
     Sub,
@@ -24,7 +24,7 @@ pub enum BinaryOperation {
 }
 
 impl BinaryOperation {
-    pub const fn mode_offset(self) -> usize {
+    pub(crate) const fn mode_offset(self) -> usize {
         match self {
             Self::Add | Self::Sub => 0x340,
             Self::Mul | Self::SigmoidMul => 0x380,
@@ -34,7 +34,7 @@ impl BinaryOperation {
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub enum BinaryFormat {
+pub(crate) enum BinaryFormat {
     F32,
     Bf16,
     F32ToBf16,
@@ -46,21 +46,21 @@ pub enum BinaryFormat {
     SiluBf16ToBf16,
 }
 
-pub struct NativeBinaryConfiguration {
-    pub main_sfr: MainSfrImage,
+pub(crate) struct NativeBinaryConfiguration {
+    pub(crate) main_sfr: MainSfrImage,
     /// Left stream, VRF operand, result initialization, and result readback.
-    pub dma: [DirectDmaDescriptor; 4],
-    pub vrf_load: [u64; 4],
+    pub(crate) dma: [DirectDmaDescriptor; 4],
+    pub(crate) vrf_load: [u64; 4],
 }
 
 /// One four-lane FP32 packet, staged through two 32-byte HBM windows.
-pub struct NativeFp32UnaryConfiguration {
-    pub main_sfr: MainSfrImage,
+pub(crate) struct NativeFp32UnaryConfiguration {
+    pub(crate) main_sfr: MainSfrImage,
     /// Input, output initialization, and output readback.
-    pub dma: [DirectDmaDescriptor; 3],
+    pub(crate) dma: [DirectDmaDescriptor; 3],
 }
 
-pub fn configuration(
+pub(crate) fn configuration(
     operation: UnaryOperation,
     input: u64,
     output: u64,
@@ -131,7 +131,7 @@ pub fn configuration(
 }
 
 /// Distribute one four-lane packet to each physical slice and gather results.
-pub fn array_configuration(
+pub(crate) fn array_configuration(
     operation: UnaryOperation,
     input: u64,
     output: u64,
@@ -152,7 +152,7 @@ pub fn array_configuration(
 }
 
 /// Combine the stream with row zero of each slice's vector register file.
-pub fn binary_configuration(
+pub(crate) fn binary_configuration(
     operation: BinaryOperation,
     format: BinaryFormat,
     lhs: u64,
@@ -255,7 +255,7 @@ pub fn binary_configuration(
 
 /// The arithmetic unit takes its right operand from its scalar SRAM word.
 /// The caller supplies that word immediately before publishing the SFR image.
-pub fn scalar_configuration(
+pub(crate) fn scalar_configuration(
     operation: BinaryOperation,
     format: BinaryFormat,
     input: u64,
@@ -284,7 +284,7 @@ pub fn scalar_configuration(
 /// Each DMA packet also reads the following sixteen bytes; the caller supplies
 /// a complete trailing source window. Result packets retain their staged
 /// layout.
-pub fn contiguous_f32_input_configuration(
+pub(crate) fn contiguous_f32_input_configuration(
     operation: BinaryOperation,
     format: BinaryFormat,
     scalar: bool,

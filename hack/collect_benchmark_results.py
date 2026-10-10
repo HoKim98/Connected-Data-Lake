@@ -6,10 +6,10 @@ import csv
 import glob
 import json
 import os
+import re
 import sys
 from typing import Any, Generator
 
-from pyparsing import Regex
 import tqdm
 
 
@@ -17,7 +17,7 @@ def flatten_json_dict(
     data,
     parent_key: str = '',
     sep: str = '_',
-    ignore: Regex | None = None,
+    ignore: re.Pattern | None = None,
 ) -> Generator[tuple[str, str], Any, None]:
     '''Flatten a json dictionary'''
 
@@ -34,8 +34,8 @@ def flatten_json_dict(
         # Create a unique key
         new_key = f'{parent_key}{sep}{k}' if parent_key else k
 
-        # Skip parsing ansible data
-        if ignore is not None and ignore.matches(new_key):
+        # Skip the keys the ignore pattern finds
+        if ignore is not None and ignore.search(new_key):
             continue
 
         # Operations: the last entry stands for the list
@@ -59,7 +59,7 @@ def flatten_jsons_dict(
     data,
     path: str = '',
     sep: str = '_',
-    ignore: Regex | None = None,
+    ignore: re.Pattern | None = None,
 ) -> Generator[dict[str, str], Any, None]:
     '''Flatten a json stream dictionary'''
 
@@ -117,7 +117,7 @@ def flatten(
     data: str,
     path: str,
     sep: str = '_',
-    ignore: Regex | None = None,
+    ignore: re.Pattern | None = None,
 ) -> list[dict[str, str]]:
     '''Flatten a data with given type into its rows'''
     _, file_ext = os.path.splitext(path)
@@ -151,7 +151,7 @@ def main():
     )
     parser.add_argument(
         '--ignore',
-        type=Regex,
+        type=re.compile,
         required=False,
         help='Key patterns to ignore (i.e.: "^hostvars")'
     )

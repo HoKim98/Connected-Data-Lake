@@ -2,9 +2,8 @@
 //!
 //! Every input is built at compile time by a `const fn` here and named in
 //! [`crate::consts`], so each engine reads the same bytes from its read-only
-//! data and a measured work spends its time in the kernel alone. The runner
-//! links this module too, and its `kernel-data` command writes the same
-//! inputs and the answers these kernels compute over them.
+//! data and a measured work spends its time in the kernel alone. The
+//! runner's `kernel-data` command writes the same inputs.
 
 use wasm_direct_core::primitive::ShortPrimitive;
 

@@ -1,7 +1,7 @@
 //! The `.poly` container envelope and section-table codec.
 //!
-//! The envelope carries no version. There is one encoding of this format and
-//! this is its reader, so a number saying which encoding to expect could only
+//! The envelope carries zero revision fields. This format has one encoding and
+//! this is its reader, so a number saying which encoding to expect would only
 //! ever say what every reader assumes; the magic is what tells a
 //! reader it is holding a `.poly` at all, and that is a different question.
 
@@ -18,19 +18,19 @@ use crate::{
 
 /// Domain-independent fields in a `.poly` header.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-/// **The fields are public and there is no constructor.**
+/// **The fields are public and the type offers zero constructors.**
 /// `function_count` and `source_count` were adjacent `u32` parameters of a
 /// `Header::new`, so a call with them the wrong way round compiled and wrote
 /// a header whose two counts had changed places — a container every reader
 /// then walked with the wrong number of records and the wrong number of
 /// sources, and both walks are well-formed.
 pub struct Header {
-    /// The record a run begins at, absent where the image names no entry.
+    /// The record a run begins at, absent where the image names zero entries.
     ///
     /// An `Option` rather than the wire's reserved ordinal: [`NO_ENTRY`] is
     /// the **encoding's** spelling of absence and this is the decoded side of
-    /// it, so a reader here cannot forget the comparison and treat the
-    /// reserved value as a record ordinal it can index by.
+    /// it, so a reader here keeps the comparison by construction and the
+    /// reserved value stays out of the record ordinals it indexes by.
     pub entry: Option<u32>,
 
     /// How many domain function records the container holds.
@@ -38,24 +38,24 @@ pub struct Header {
 
     /// The whole of one guest's linear memory, in bytes.
     ///
-    /// A length and never an address. Guests run one to a thread and each one
-    /// maps its own memory of this length, so the image publishes how much a
-    /// guest gets and stays silent about where any of them sits. An address
-    /// here would name one mapping for every thread at once, and every thread
-    /// but one would read another guest's bytes.
+    /// A length rather than an address. Guests run one to a thread and each
+    /// one maps its own memory of this length, so the image publishes how
+    /// much a guest gets and stays silent about where any of them sits. An
+    /// address here would name one mapping for every thread at once, and
+    /// every thread but one would read another guest's bytes.
     ///
-    /// Bytes and not pages, and fixed: the linker decides how much memory a
-    /// program has and nothing grows it afterwards, so this is the one upper
-    /// bound every access is checked against. A page count would be a second
-    /// unit for the same fact, and the record a verifier or an FPGA synthesis
-    /// reads cannot express a memory that grows anyway.
+    /// Bytes rather than pages, and fixed: the linker decides how much memory
+    /// a program has and the amount stays fixed afterwards, so this is the one
+    /// upper bound every access is checked against. A page count would be
+    /// a second unit for the same fact, and the record an admission walk
+    /// or an FPGA synthesis reads expresses a fixed memory alone anyway.
     pub memory_bytes: u64,
 
     /// How many source records the container holds.
     pub source_count: u32,
 }
 
-/// A verified container header and its complete payload bytes.
+/// A checked container header and its complete payload bytes.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct View<'a> {
     header: Header,
@@ -63,7 +63,7 @@ pub struct View<'a> {
 }
 
 impl<'a> View<'a> {
-    /// Returns the verified header.
+    /// Returns the checked header.
     #[inline]
     pub const fn header(self) -> Header {
         self.header
@@ -106,16 +106,16 @@ impl<'a> View<'a> {
 
 /// How one container's payload is laid out.
 ///
-/// A closed pair and never an [`Option`] of a slice, because the two arms
+/// A closed pair rather than an [`Option`] of a slice, because the two arms
 /// carry different things: one is a section table a caller decodes, and the
-/// other is a payload whose table stands at an offset this crate cannot
+/// other is a payload whose table stands at an offset beyond this crate's
 /// measure. An `Option` would have made the second arm an absence, and it is
-/// not an absence — the bytes are all there and it is the boundary that is
+/// a presence — the bytes are all there and it is the boundary that is
 /// missing.
 ///
-/// The empty domain is not spelled here at all. A container with no domain
-/// answers [`Spanned::Table`], which is the honest reading of a span of no
-/// bytes: the table starts at zero and there is nothing in front of it.
+/// The empty domain shares the table's spelling here. A container with zero
+/// domain bytes answers [`Spanned::Table`], which is the honest reading of a
+/// span of zero bytes: the table starts at zero and stands first.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Spanned<'a> {
     /// The payload opens with domain records and the table stands after
@@ -133,7 +133,7 @@ pub enum Spanned<'a> {
         sources: u32,
     },
 
-    /// The payload is the canonical section table and nothing else.
+    /// The payload is the canonical section table alone.
     Table {
         /// The whole table, ready for [`decode_sections`].
         sections: &'a [u8],
@@ -142,7 +142,7 @@ pub enum Spanned<'a> {
 
 /// What one container is written out of.
 ///
-/// Three fields and not three arguments. The domain records and the section
+/// Three fields rather than three arguments. The domain records and the section
 /// table are both spans of the payload, they arrived as two slices side by
 /// side, and a call that handed them over the other way round wrote a
 /// container whose header counts are right and whose payload is inside out.
@@ -200,7 +200,7 @@ pub fn encode_container(container: Container<'_>) -> Result<Vec<u8>> {
     Ok(output.0)
 }
 
-/// Decodes and structurally validates a full container envelope.
+/// Decodes and structurally checks a full container envelope.
 pub fn decode_container(bytes: &[u8]) -> Result<View<'_>> {
     let mut cursor = Cursor {
         base: 0,
@@ -279,7 +279,7 @@ pub fn decode_sections(bytes: &[u8]) -> Result<Vec<Section>> {
     Ok(sections)
 }
 
-little_endian_writer! {
+crate::little_endian_writer! {
     #[derive(Debug, Default)]
     struct Writer {
         u16,
@@ -289,7 +289,7 @@ little_endian_writer! {
     }
 }
 
-little_endian_cursor! {
+crate::little_endian_cursor! {
     #[derive(Copy, Clone, Debug)]
     struct Cursor {
         count,

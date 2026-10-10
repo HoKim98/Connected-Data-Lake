@@ -13,14 +13,14 @@ cfg_select! {
     feature = "builtins-fs" => {
         mod driver;
         pub use self::driver::PciDriver;
-    },
-    _ => {},
+    }
+    _ => {}
 }
 
 cfg_select! {
     feature = "mmap" => {
         mod device;
         pub use self::device::PciDevice;
-    },
-    _ => {},
+    }
+    _ => {}
 }

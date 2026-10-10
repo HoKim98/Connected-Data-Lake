@@ -1,3 +1,4 @@
+use crate::console::doom_println;
 use crate::d_iwad::suggest_game_name;
 use crate::d_mode::GameMission;
 use crate::d_mode::GameMode;
@@ -16,7 +17,7 @@ use crate::filesystem::{DoomFileSystem, FileId};
 
 /// The number of a lump in the loaded WADs (an index into
 /// `WWadState::lumpinfo`).
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct LumpNum(pub u32);
 
 impl LumpNum {
@@ -79,21 +80,21 @@ pub struct LumpInfo {
     pub cache: Option<alloc::rc::Rc<[u8]>>,
     pub next: Option<u32>,
 }
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 #[repr(C, packed)]
 pub struct filelump_t {
     pub filepos: i32,
     pub size: i32,
     pub name: FixedCStr<8>,
 }
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 #[repr(C, packed)]
 pub struct wadinfo_t {
     pub identification: FixedCStr<4>,
     pub numlumps: i32,
     pub infotableofs: i32,
 }
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 pub struct UniqueLump {
     pub mission: GameMission,
     pub lumpname: &'static str,

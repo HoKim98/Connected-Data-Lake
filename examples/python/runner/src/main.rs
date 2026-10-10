@@ -39,7 +39,7 @@ use wasm_direct_fs::store::Store;
 mod consts;
 
 /// Code generator of the PolyASM toolchain.
-#[derive(Clone, Copy, ValueEnum)]
+#[derive(Copy, Clone, ValueEnum)]
 enum Backend {
     Cranelift,
     Llvm,
@@ -299,7 +299,7 @@ fn image(args: &Args) -> io::Result<PathBuf> {
     let status = Command::new(&args.cargo)
         .current_dir(repository())
         .arg(format!("+{}", args.toolchain))
-        .args(["-Z", "unstable-options", "build", "--lib"])
+        .args(["build", "-Zunstable-options", "--lib"])
         .args(["--package", consts::PACKAGE])
         .args(["--profile", &args.profile])
         .args(["--target", consts::POLYASM_TARGET, consts::BUILD_STD])

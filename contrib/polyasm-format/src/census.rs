@@ -1,5 +1,5 @@
 //! Counting one `.poly` in the words the format itself names, so that two of
-//! them can be told apart by a row name.
+//! them stand apart by a row name.
 //!
 //! # The question this answers
 //!
@@ -9,47 +9,50 @@
 //!
 //! A `.poly` is a closed set of rows, a closed set of register files and a
 //! closed set of immediate fills. Those are words the registry declares, so a
-//! count over them cannot be short by a row somebody added and cannot name a
-//! thing the format has no word for. Two such counts subtract, and what
+//! count over them covers every row somebody added and names only things the
+//! format has a word for. Two such counts subtract, and what
 //! survives the subtraction is the answer in the form it has to be given:
-//! **`Xmov` stands N times here and M times there**, never "a pattern moved".
+//! **`Xmov` stands N times here and M times there**, rather than "a pattern
+//! moved".
 //!
 //! # The axes, and why each is one
 //!
 //! * **records** and **steps** — the two sizes. A pair of images agreeing on
-//!   every other axis and disagreeing here has gained or lost a body, which no
-//!   per-row reading would separate from a body that merely changed.
+//!   every other axis and disagreeing here has gained or lost a body, which
+//!   every per-row reading would merge with a body that merely changed.
 //! * **rows** — one count per [`Opcode`]. The axis every other one is a
-//!   projection of, and the only one that answers in a name a reader can take
-//!   back to the registry.
+//!   projection of, and the only one that answers in a name a reader takes back
+//!   to the registry.
 //! * **banks** — one count per [`Bank`], over the slots a step actually filled.
-//!   Not the row's declaration summed, because a row may leave a slot the
-//!   schema names empty on the wire, and a reading that summed the declaration
-//!   would count a register nothing wrote.
+//!   The filled slots rather than the row's declaration summed, because a row
+//!   leaves a slot the schema names empty on the wire at times, and a reading
+//!   that summed the declaration would count a register every step left
+//!   unwritten.
 //! * **fills** — one count per [`Immediate`]. What a machine does with the
 //!   bytes above the field, which is the one thing two rows sharing a schema
-//!   and a width can still disagree about.
+//!   and a width still disagree about.
 //! * **magnitudes** — one count per [`Magnitude`], over the number a step
-//!   really carries. Two images may spell the same rows and hand them different
-//!   constants, and that is a difference in what runs.
+//!   really carries. Two images spell the same rows at times and hand them
+//!   different constants, and that is a difference in what runs.
 //! * **transitions** — one count per [`Pair`] of steps standing next to each
-//!   other **inside one record**. The axis that moves when nothing else does: a
-//!   reordering keeps every row count and changes what follows what.
+//!   other **inside one record**. The axis that moves when every other axis
+//!   holds still: a reordering keeps every row count and changes what follows
+//!   what.
 //!
 //! # Why a record is opened rather than announced
 //!
 //! A transition is only a transition within one body, and a caller that had
 //! to remember to say "a new record starts here" would eventually forget and
-//! the census would carry a pair that never stood in any image. So a record
+//! the census would carry a pair that stood outside every image. So a record
 //! is a **borrow**: [`Census::record`] hands back a [`Recording`] that holds
-//! the step standing before, and the pair can only be formed from two steps
-//! given to the same borrow. Forgetting is not spelled.
+//! the step standing before, and the pair forms only from two steps
+//! given to the same borrow. Forgetting has zero spellings.
 //!
-//! # Why counts travel in pairs and no difference is signed
+//! # Why counts travel in pairs and every difference stays unsigned
 //!
-//! [`Counts`] carries what each side counted and never their subtraction. A
-//! signed delta answers `0` for "both counted seventeen" and for "neither
-//! spells this row", and those are different readings of an image; and a
+//! [`Counts`] carries what each side counted rather than their subtraction. A
+//! signed delta answers `0` for "both counted seventeen" and for "both leave
+//! this row unspelled", and those are different readings of an image; and a
 //! reader wanting the subtraction has both numbers. The one thing this module
 //! promises is that a key stands in a [`Difference`] **only** where the two
 //! sides disagree, so an empty axis is an axis the two images agree on.
@@ -65,7 +68,7 @@ use crate::{
 /// The narrowest signed field of the format's four the number one step
 /// carries fits in.
 ///
-/// A reading of the value and never of the row: `Xconst64` handed the number
+/// A reading of the value rather than of the row: `Xconst64` handed the number
 /// three answers [`Magnitude::Eight`] here, because eight bits is what the
 /// number needs and the schema's eight bytes are what the wire spends. The
 /// schema is already the **rows** axis, so a second reading of it would be a
@@ -94,7 +97,7 @@ impl Magnitude {
     ///
     /// Written as one match over three conversions rather than as a chain of
     /// comparisons against bounds, so the bounds are the standard library's
-    /// own and no limit is spelled here. A limit spelled here would be a
+    /// own and every limit is spelled there. A limit spelled here would be a
     /// second statement of what a signed field holds.
     #[inline]
     #[must_use]
@@ -114,10 +117,10 @@ impl Magnitude {
 
 /// Two rows that stood next to each other inside one record.
 ///
-/// Named `lhs` and `rhs` and never `from` and `to`, because a transition here
-/// is an adjacency in the encoded order and not a claim that control reaches
-/// one from the other: a branch and the step after it are a pair here and are
-/// not a pair a run necessarily walks.
+/// Named `lhs` and `rhs` rather than `from` and `to`, because a transition
+/// here is an adjacency in the encoded order rather than a claim that control
+/// reaches one from the other: a branch and the step after it are a pair here
+/// whatever order a run walks them in.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Pair {
     /// The row standing first.
@@ -163,11 +166,11 @@ pub struct Census {
 }
 
 impl Census {
-    /// A census that has read nothing.
+    /// A census that has read zero steps.
     ///
-    /// A `const` and not a constructor, because there is nothing to hand one
-    /// and a `fn new` taking no argument is a name standing where a value
-    /// serves.
+    /// A `const` rather than a constructor, because a constructor would take
+    /// zero arguments and a `fn new` taking zero arguments is a name standing
+    /// where a value serves.
     pub const EMPTY: Self = Self {
         banks: BTreeMap::new(),
         fills: BTreeMap::new(),
@@ -201,9 +204,9 @@ impl Census {
     /// Opens one record and hands back the borrow its steps are counted
     /// through.
     ///
-    /// The record is counted the moment it opens, so a body of no steps is a
+    /// The record is counted the moment it opens, so a body of zero steps is a
     /// body this census has seen. An image that lost such a body differs here
-    /// and nowhere else, which is exactly the reading that would be missing
+    /// alone, which is exactly the reading that would be missing
     /// if a record were counted from its first step.
     #[inline]
     pub fn record(&mut self) -> Recording<'_> {
@@ -223,8 +226,9 @@ impl Census {
 
     /// Answers how many steps spell each row.
     ///
-    /// The axis a reading is reported in. A row no step spells is absent and
-    /// never a zero, so what this yields is the image's own alphabet.
+    /// The axis a reading is reported in. A row every step leaves unspelled is
+    /// absent and absent rather than zero, so what this yields is the
+    /// image's own alphabet.
     #[inline]
     pub fn rows(&self) -> impl Iterator<Item = (Opcode, u64)> + '_ {
         self.rows.iter().map(|(opcode, count)| (*opcode, *count))
@@ -247,8 +251,8 @@ impl Census {
 /// One record of a census, open for its steps.
 ///
 /// Holds the row standing before the next one, which is the whole reason a
-/// record is a borrow: the field cannot outlive the record, so no transition
-/// can be formed across a record boundary.
+/// record is a borrow: the field lives exactly as long as the record, so
+/// every transition forms inside one record.
 #[derive(Debug)]
 pub struct Recording<'a> {
     census: &'a mut Census,
@@ -259,9 +263,9 @@ impl Recording<'_> {
     /// Counts one step on every axis it speaks to.
     ///
     /// The step is a [`Fields`], which is this format's own name for what a
-    /// decoder read for one row, so nothing here is a second reading of the
-    /// wire and a producer holding a decoded image hands over what it already
-    /// has.
+    /// decoder read for one row, so every value here is the first reading of
+    /// the wire and a producer holding a decoded image hands over what it
+    /// already has.
     pub fn step(&mut self, step: &Fields<'_>) {
         self.census.steps = self.census.steps.saturating_add(1);
         counted(self.census.rows.entry(step.opcode).or_insert(0));
@@ -293,8 +297,8 @@ impl Recording<'_> {
 ///
 /// A struct because the two travel together and the reading depends on both:
 /// the field a number is read out of is chosen by the fill, and a caller that
-/// had the two as loose arguments could pass the fill of one row beside the
-/// fields of another and get a number the image does not hold.
+/// had the two as loose arguments would pass the fill of one row beside the
+/// fields of another and get a number absent from the image.
 struct Carried<'a, 'b> {
     /// How the row fills the bytes above its immediate.
     fill: Immediate,
@@ -307,9 +311,9 @@ struct Carried<'a, 'b> {
 /// magnitude axis is measured with.
 ///
 /// Which of the two immediate fields is read is the registry's own answer and
-/// not a guess off the schema: `Xadd64U32` and `Xband64S32` are one schema,
-/// one field width and two readings of the same four bytes, and only the
-/// fill separates them.
+/// rather than a guess off the schema: `Xadd64U32` and `Xband64S32` are one
+/// schema, one field width and two readings of the same four bytes, and only
+/// the fill separates them.
 fn carried(carried: Carried<'_, '_>) -> i64 {
     let Carried { fill, step } = carried;
     match fill {
@@ -320,9 +324,9 @@ fn carried(carried: Carried<'_, '_>) -> i64 {
 
 /// Advances one count by one.
 ///
-/// A named call and not an expression at each site, so the four axes counted
-/// per step advance by one statement and a site that advanced by something
-/// else would have to say so.
+/// A named call rather than an expression at each site, so the four axes
+/// counted per step advance by one statement and a site that advanced by
+/// something else would have to say so.
 #[inline]
 fn counted(count: &mut u64) {
     *count = count.saturating_add(1);
@@ -332,8 +336,8 @@ fn counted(count: &mut u64) {
 ///
 /// Named `lhs` and `rhs` for the reason every pair in this crate is: the two
 /// are the same kind of thing and a positional pair lets a caller hand them
-/// over the wrong way round, which negates every count in the answer without
-/// changing its shape.
+/// over the wrong way round, which negates every count in the answer and keeps
+/// its shape.
 pub struct Compared<'a> {
     /// The census on the left of the reading.
     pub lhs: &'a Census,
@@ -342,7 +346,7 @@ pub struct Compared<'a> {
     pub rhs: &'a Census,
 }
 
-/// Everything two censuses disagree about, and nothing they agree on.
+/// Everything two censuses disagree about, and those differences alone.
 ///
 /// A key stands in one of these maps **only** where the two sides counted
 /// differently, so two spellings of one image answer an empty difference on
@@ -431,7 +435,7 @@ impl Difference {
 /// Answers everything two censuses disagree about.
 ///
 /// One walk per axis, and each walk visits the union of the two sides' keys:
-/// a row only the right image spells stands here as `lhs` of nothing and
+/// a row only the right image spells stands here as `lhs` of zero and
 /// `rhs` of its count, which is the reading a walk over the left side alone
 /// would drop entirely — and a dropped row is the whole class of mistake the
 /// hand-written censuses beside this one kept making.
@@ -458,8 +462,8 @@ pub fn compared(compared: Compared<'_>) -> Difference {
 /// Answers the keys of one axis the two sides count differently.
 ///
 /// A key absent from a side is counted zero there, which is what absence
-/// means for a frequency and is not a reserved number: nothing is looked up
-/// by it and no reader can mistake it for a name.
+/// means for a frequency rather than a reserved number: zero lookups go
+/// by it and every reader reads it as a count.
 fn parted<Key: Copy + Ord>(
     lhs: &BTreeMap<Key, u64>,
     rhs: &BTreeMap<Key, u64>,

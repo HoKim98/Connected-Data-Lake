@@ -2,12 +2,12 @@
 # polydoom commands: builds, the CPU run, ssh -Y play and its node staging, the GPU viewer.
 #
 #   ./polydoom.sh build                       guest .poly (play-build) + viewer (x86_64)
-#   ./polydoom.sh play-build                  guest .poly (polyasm-stage1-current, cranelift) = $PLAY_POLY = $POLY
+#   ./polydoom.sh play-build                  guest .poly (polyasm-stage1, cranelift) = $PLAY_POLY = $POLY
 #   ./polydoom.sh runtime                     $WASM_DIRECT: wasm-direct with the polytime machine-host AOT lane
-#   ./polydoom.sh cpu [doom args...]          guest on wasm-direct alone, last frame to PNG
+#   ./polydoom.sh cpu [doom args...]          guest on wasm-direct alone, its final.frame to PNG
 #   ./polydoom.sh play [play.sh options...]   DOOM on your X11 screen (ssh -Y): wasm-direct run alone, see play.sh
 #   ./polydoom.sh play-stage                  play.sh, $WASM_DIRECT, $PLAY_POLY and the WADs to $NODE:$NODE_DIR
-#   ./polydoom.sh viewer [viewer options...]  GPU viewer spawns the guest (file protocol)
+#   ./polydoom.sh viewer [viewer options...]  GPU viewer spawns the guest (link socket)
 #
 # Environment knobs (defaults in brackets):
 #   POLYDOOM_TARGET [/mnt/build/polydoom/target]                  cargo target dir of the x86_64 tools and the runtime
@@ -16,9 +16,9 @@
 #   PLAY_POLY [$POLYDOOM_PLAY_TARGET/.../polydoom_guest.poly]     guest (play-build output), staged as polydoom_guest.poly
 #   IWAD [/mnt/build/polydoom/wad/doom1.wad]                      IWAD for `cpu`, `viewer` and `play-stage`
 #   POLY [$PLAY_POLY]                                             guest for `cpu` and `viewer`
-#   RUN [/mnt/build/polydoom/run]                                 run directory for `cpu`
+#   RUN [/mnt/build/polydoom/run]                                 run directory and store for `cpu`
 #   SHOTS [/mnt/build/polydoom/shots]                             PNG output
-#   NODE [furiosa-npu-sandbox]                                    ssh host of `play-stage`
+#   NODE                                                          ssh host of `play-stage`, named by the caller
 #   NODE_DIR [/mnt/build/polydoom]                                node directory of `play-stage`
 set -euo pipefail
 
@@ -31,7 +31,7 @@ PLAY_POLY="${PLAY_POLY:-$PLAY_TARGET/polyasm32-unknown-unknown/release/polydoom_
 IWAD="${IWAD:-/mnt/build/polydoom/wad/doom1.wad}"
 RUN="${RUN:-/mnt/build/polydoom/run}"
 SHOTS="${SHOTS:-/mnt/build/polydoom/shots}"
-NODE="${NODE:-furiosa-npu-sandbox}"
+NODE="${NODE:-}"
 NODE_DIR="${NODE_DIR:-/mnt/build/polydoom}"
 POLY="${POLY:-$PLAY_POLY}"
 VIEWER="$TARGET/release/polydoom-viewer"
@@ -55,10 +55,10 @@ cargo_release() {
         --manifest-path "$ROOT/Cargo.toml" --target-dir "$target_dir" --release "$@")
 }
 
-# polyasm32 guest with the polyasm-stage1-current toolchain (cranelift, core/alloc rebuilt) into $PLAY_TARGET.
+# polyasm32 guest with the polyasm-stage1 toolchain (cranelift, core/alloc rebuilt) into $PLAY_TARGET.
 build_guest() {
     (export CARGO_TARGET_POLYASM32_UNKNOWN_UNKNOWN_RUSTFLAGS=-Zcodegen-backend=cranelift
-        cargo_release +polyasm-stage1-current "$PLAY_TARGET" --lib -p polydoom-guest \
+        cargo_release +polyasm-stage1 "$PLAY_TARGET" --lib -p polydoom-guest \
             --target polyasm32-unknown-unknown -Zbuild-std=core,alloc)
 }
 
@@ -69,7 +69,6 @@ build)
     ls -la "$PLAY_POLY" "$VIEWER"
     ;;
 play-build)
-    # The four NPU entries keep their marker calls (guest/src/lib.rs boot_marked, frame_marked, tic_marked, render_marked).
     build_guest
     ls -la "$PLAY_POLY"
     ;;
@@ -84,16 +83,16 @@ cpu)
     shift
     mkdir -p "$RUN" "$SHOTS"
     ln -sfn "$(realpath "$IWAD")" "$RUN/$(basename "$IWAD")"
-    echo "-iwad $(basename "$IWAD") ${*:--polydoom-tics 350} -polydoom-files" > "$RUN/polydoom.args"
-    head -c 516 /dev/zero > "$RUN/input"
-    (cd "$RUN" && "$WASM_DIRECT" run --namespace polydoom --name play "$POLY")
-    "$VIEWER" snap "$RUN/frame" "$SHOTS/cpu-last.png"
+    (cd "$RUN" && "$WASM_DIRECT" run --namespace polydoom --name play "$POLY" \
+        <<<"-iwad $(basename "$IWAD") ${*:--polydoom-tics 350}")
+    "$VIEWER" snap --store "$RUN" final.frame "$SHOTS/cpu-last.png"
     ;;
 play)
     shift
     exec "$HERE/play.sh" "$@"
     ;;
 play-stage)
+    : "${NODE:?play-stage takes NODE, the ssh host the files go to}"
     ssh "$NODE" "mkdir -p $NODE_DIR"
     scp -q "$HERE/play.sh" "$IWAD" \
         /mnt/build/polydoom/wad/freedoom-0.13.0/freedoom1.wad /mnt/build/polydoom/wad/freedoom-0.13.0/freedoom2.wad \

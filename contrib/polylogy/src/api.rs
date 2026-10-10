@@ -51,6 +51,7 @@ struct ClaimRequest {
     holder: Option<String>,
 }
 
+/// The HTTP status a failure answers; [`kind_of`] reads the other way.
 fn status_of(fault: &Fault) -> u16 {
     match fault.kind() {
         ErrorKind::NotFound => 404,
@@ -59,6 +60,17 @@ fn status_of(fault: &Fault) -> u16 {
         ErrorKind::PermissionDenied => 403,
         ErrorKind::Unsupported => 405,
         _ => 500,
+    }
+}
+
+/// The failure kind an HTTP status answers.
+pub(crate) const fn kind_of(status: u16) -> ErrorKind {
+    match status {
+        400 | 422 => ErrorKind::InvalidInput,
+        403 => ErrorKind::PermissionDenied,
+        404 => ErrorKind::NotFound,
+        409 => ErrorKind::ResourceBusy,
+        _ => ErrorKind::Other,
     }
 }
 
@@ -144,14 +156,9 @@ pub async fn node_api(
                 to(node.renew(id, ttl).await?)
             }
             (HttpMethod::POST, ["leases", id, "vm"]) => {
-                let spec = if body.iter().all(u8::is_ascii_whitespace) {
-                    None
-                } else {
-                    Some(::serde_json::from_slice(body)?)
-                };
                 node.vm(&VmRequest {
                     lease: (*id).to_owned(),
-                    spec,
+                    spec: parse(body)?,
                     stop: false,
                 })
                 .await
@@ -200,7 +207,10 @@ pub async fn node_api(
                     _ => Format::Dot,
                 };
                 let namespace = Namespace::over(node).await?;
-                Ok(json!({ "format": format, "text": namespace.render(format) }))
+                Ok(json!({
+                    "format": format,
+                    "text": namespace.render(format),
+                }))
             }
             (HttpMethod::GET, ["path"]) => {
                 let namespace = Namespace::over(node).await?;
@@ -208,13 +218,16 @@ pub async fn node_api(
                     query.get("from").unwrap_or_default(),
                     query.get("to").unwrap_or_default(),
                 )?;
-                Ok(json!({ "solid": path.solid(), "dotted": path.dotted(), "text": path.text(), "path": path }))
+                Ok(crate::io::path_answer(&path))
             }
             (HttpMethod::POST, ["claims"]) => {
                 let request = parse::<ClaimRequest>(body)?;
-                let holder = request.holder.unwrap_or_else(|| "polylogy gateway client".to_owned());
+                let holder = request
+                    .holder
+                    .unwrap_or_else(|| "polylogy gateway client".to_owned());
                 let namespace = Namespace::over(node).await?;
-                let claim = namespace.claim_for(request.demand, holder, None).await?;
+                let claim =
+                    namespace.claim_for(request.demand, holder, None).await?;
                 let devices = claim.devices().to_vec();
                 Ok(json!({ "devices": devices, "lease": claim.into_lease() }))
             }
@@ -256,7 +269,10 @@ pub async fn serve(mut handle: HttpHandle) -> CoreResult<HttpResponse> {
         | HttpMethod::DELETE => handle.body().await?,
         _ => Vec::new(),
     };
-    let (code, value) = if path == PREFIX || path.starts_with("/polylogy/v1/") {
+    let node_path = path
+        .strip_prefix(PREFIX)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'));
+    let (code, value) = if node_path {
         node_api(method, &path, &query, &body).await
     } else {
         (

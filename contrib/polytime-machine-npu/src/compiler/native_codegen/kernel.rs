@@ -12,7 +12,7 @@ use std::{
 };
 
 use polyasm_format::executable::ScalarType;
-use polytime::RuntimeImage;
+use polytime_core::ir::Image;
 
 use super::float_offset;
 use super::structure::{
@@ -31,7 +31,7 @@ use crate::consts::compiler::native_codegen::kernel::{
 /// One record's device operation, with guest register numbers for its
 /// pointer, length and scalar arguments.
 #[derive(Clone, Debug)]
-pub enum Kernel {
+pub(crate) enum Kernel {
     Binary {
         operation: BinaryOperation,
         format: BinaryFormat,
@@ -128,7 +128,7 @@ type Cached = (usize, usize, Vec<(u32, Kernel)>);
 static SELECTED: Mutex<Option<Cached>> = Mutex::new(None);
 
 /// Every record of one image with a device kernel, read once per image.
-pub fn kernels(image: &RuntimeImage) -> Vec<(u32, Kernel)> {
+pub(crate) fn kernels(image: &Image) -> Vec<(u32, Kernel)> {
     let program = image.program();
     let key = (
         std::ptr::from_ref(program) as usize,

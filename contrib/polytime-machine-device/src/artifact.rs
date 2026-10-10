@@ -20,18 +20,9 @@ pub struct Artifact<K> {
 }
 
 impl<K> Artifact<K> {
-    /// Validates a pre-existing artifact before it reaches a runner.
+    /// Checks a pre-existing artifact before it reaches a runner.
     pub fn existing(path: &Path) -> Result<Self> {
-        let metadata =
-            fs::metadata(path).map_err(|error| Error::InputUnavailable {
-                path: path.into(),
-                kind: error.kind(),
-            })?;
-        if !metadata.is_file() {
-            return Err(Error::InvalidRequest {
-                detail: "an artifact must be a regular file",
-            });
-        }
+        let metadata = regular(path, "an artifact must be a regular file")?;
         if metadata.len() == 0 {
             return Err(Error::EmptyOutput { path: path.into() });
         }
@@ -42,7 +33,7 @@ impl<K> Artifact<K> {
         })
     }
 
-    /// The path whose contents were validated.
+    /// The path whose contents passed the check.
     #[inline]
     pub fn path(&self) -> &Path {
         &self.path
@@ -63,17 +54,21 @@ pub struct BuildOutput<K> {
 }
 
 pub(crate) fn input(path: &Path) -> Result<()> {
+    regular(path, "a compiler input must be a regular file").map(drop)
+}
+
+/// Reads the metadata of a regular file, answering `detail` for any other
+/// kind of entry.
+fn regular(path: &Path, detail: &'static str) -> Result<fs::Metadata> {
     let metadata =
         fs::metadata(path).map_err(|error| Error::InputUnavailable {
             path: path.into(),
             kind: error.kind(),
         })?;
     if !metadata.is_file() {
-        return Err(Error::InvalidRequest {
-            detail: "a compiler input must be a regular file",
-        });
+        return Err(Error::InvalidRequest { detail });
     }
-    Ok(())
+    Ok(metadata)
 }
 
 pub(crate) fn destination(path: &Path) -> Result<()> {

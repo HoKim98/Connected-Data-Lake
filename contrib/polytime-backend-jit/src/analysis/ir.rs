@@ -1,19 +1,19 @@
 //! The step form on both sides of [`Program`].
 //!
 //! [`Bodies`] is what every pass in this crate reads, and this file is the one
-//! place it meets the trait the pipeline is written against. It answers the
-//! trait, so everything downstream takes an opened program as an `&dyn
-//! Program`; and it is built from the trait, so a backend walks a program a
-//! frontend kept as an IR.
+//! place it meets the trait every role of a Runtime reads PolyASM IR through.
+//! It answers the trait, so every role that reads it takes an opened program
+//! as an `&dyn Program`; and it is built from the trait, so a backend walks a
+//! program a frontend kept as PolyASM IR.
 //!
 //! # Why the second direction is the one that matters
 //!
 //! A backend that takes `&[u8]` takes a `.poly` file, and a frontend that holds
-//! its own representation serialises into one before anything downstream looks
-//! at it, which is exactly the round trip [`Program::encoded`] exists to let a
-//! pipeline skip. [`Bodies::from_ir`] is the other end of that: an implementor
-//! answers steps and this reads them, so `.rs -> IR -> backend` and `.poly ->
-//! IR -> backend` are one path with two beginnings.
+//! its own representation serialises into one before any other role reads it,
+//! which is exactly the round trip [`Program::encoded`] exists to let a
+//! Runtime skip. [`Bodies::from_ir`] is the other end of that: an implementor
+//! answers steps and this reads them, so the PolyASM IR a frontend keeps and
+//! the PolyASM IR a `.poly` carries reach a backend alike.
 //!
 //! # What a step keeps
 //!
@@ -89,7 +89,7 @@ impl Bodies {
         level = Level::INFO,
         err(Display),
     )]
-    pub fn from_ir(program: &(impl Program + ?Sized)) -> Result<Self> {
+    pub(crate) fn from_ir(program: &(impl Program + ?Sized)) -> Result<Self> {
         let mut opened = Self::empty(Opening {
             entry: program.entry(),
             data: program.constants(),
@@ -163,7 +163,7 @@ impl Bodies {
                     bail!(
                         OutOfMemory,
                         "a jump table carries more arms than the numbering \
-                         can name"
+                         names"
                     )
                 };
                 step.table = opened.push_table(carried.arms)?;
@@ -203,14 +203,11 @@ impl Bodies {
         }
         for (at, callee) in calls {
             let Some(body) = opened.body_named(callee) else {
-                bail!(InvalidData, "a call names a record this program has not")
+                bail!(InvalidData, "a call names a record outside this program")
             };
             let first = body.first;
             let Some(step) = opened.steps_mut().get_mut(at.to_usize()) else {
-                bail!(
-                    InvalidData,
-                    "a call is noted at a step that is not there"
-                )
+                bail!(InvalidData, "a call is noted at a step outside the body")
             };
             step.target = Some(first);
         }
@@ -678,31 +675,31 @@ struct Writing<'a, 'writer> {
 /// outside the record — so the row that took a record's address was read as a
 /// transfer to somewhere or stopped outright, depending only on how far away
 /// the linker had put it.
-macro_rules! read_operand {
+pub(crate) macro read_operand {
     ($held:ident $carried:ident $window:ident $c:ident $p:ident (spill_slot)) => {
         $held.aux = u32::from($c.$p.index);
-    };
+    },
     ($held:ident $carried:ident $window:ident $c:ident $p:ident
         (register $slot:literal)) => {
         $held.regs[$slot] = Some($c.$p.register);
-    };
+    },
     ($held:ident $carried:ident $window:ident $c:ident $p:ident (signed)) => {
         $held.immediate = i64::from($c.$p);
-    };
+    },
     ($held:ident $carried:ident $window:ident $c:ident $p:ident
         (unsigned)) => {
         $held.aux = u32::from($c.$p);
-    };
+    },
     ($held:ident $carried:ident $window:ident $c:ident $p:ident (extent)) => {
         $held.immediate =
             i64::from($c.$p.map_or(0, ::core::num::NonZeroU32::get));
-    };
+    },
     ($held:ident $carried:ident $window:ident $c:ident $p:ident (step)) => {
         $held.step = $c.$p;
-    };
+    },
     ($held:ident $carried:ident $window:ident $c:ident $p:ident (pc)) => {
         $held.pc = $c.$p;
-    };
+    },
     ($held:ident $carried:ident $window:ident $c:ident $p:ident (target)) => {
         let Some(landing) =
             self::program_target($crate::analysis::steps::Rebasing {
@@ -716,50 +713,45 @@ macro_rules! read_operand {
             )
         };
         $held.target = Some(landing);
-    };
+    },
     ($held:ident $carried:ident $window:ident $c:ident $p:ident (address)) => {
         $held.address = $c.$p;
-    };
+    },
     ($held:ident $carried:ident $window:ident $c:ident $p:ident
         (target_index)) => {
         $held.target_index = $c.$p;
-    };
+    },
     ($held:ident $carried:ident $window:ident $c:ident $p:ident
         (target_offset)) => {
         $held.target_offset = $c.$p;
-    };
+    },
     ($held:ident $carried:ident $window:ident $c:ident $p:ident (record)) => {
         $carried.callee = Some($c.$p);
-    };
+    },
     ($held:ident $carried:ident $window:ident $c:ident $p:ident (wide)) => {
         $carried.mask = $c.$p;
-    };
+    },
     ($held:ident $carried:ident $window:ident $c:ident $p:ident (arms)) => {
         $carried.arms = $c.$p;
-    };
+    },
 }
 
 /// Reads one row's operands, off that row's own signature.
-macro_rules! read_row {
+pub(crate) macro read_row {
     ([$held:ident $carried:ident $window:ident $c:ident] $name:ident
         [$($banks:tt)*]
         [$($attribute:tt)*]
         [$($parameter:ident: $kind:ty = $source:tt),*]) => {{
         $(read_operand!($held $carried $window $c $parameter $source);)*
         Ok(())
-    }};
+    }},
 }
 
-/// Reads every row of the registry, one match arm each.
-macro_rules! reading {
+/// Reads every row of the registry, one match arm each, as a function value.
+pub(crate) macro reading {
     ($($name:ident = $tag:literal => $layout:ident $(($named:tt))?
         => $banks:tt => $immediate:expr
-        $(, $packed:expr)? $(=> $family:ident ($($declared:tt)*))?;)+) => {
-        /// Reads one instruction into a fresh step and what stands beside it.
-        ///
-        /// One arm per registry row and no `_`, so a row added to the
-        /// registry is a compile error here rather than a step opened with
-        /// every operand of the row it names left blank.
+        $(, $packed:expr)? $(=> $family:ident ($($declared:tt)*))?;)+) => {{
         fn read(reading: Reading<'_, '_>) -> Result<()> {
             let Reading {
                 carried,
@@ -776,10 +768,19 @@ macro_rules! reading {
                     },)+
             }
         }
-    };
+        read
+    }},
 }
 
-::polyasm_format::opcode_registry!(reading);
+/// Reads one instruction into a fresh step and what stands beside it.
+///
+/// One arm per registry row and zero `_` arms, so a row added to the registry
+/// is a compile error here, in place of a step opened with every operand of
+/// the row it names left blank.
+#[inline]
+fn read(reading: Reading<'_, '_>) -> Result<()> {
+    ::polyasm_format::opcode_registry!(reading)(reading)
+}
 
 /// Writes one instruction's operands over the step held at a site.
 ///
@@ -803,36 +804,36 @@ macro_rules! reading {
 /// **last** operand, so answering writes back exactly what an early return
 /// would write back and stops on
 /// exactly the same rows.
-macro_rules! written_operand {
+pub(crate) macro written_operand {
     ($held:ident $window:ident $c:ident $p:ident (spill_slot)) => {{
         $held.aux = u32::from($c.$p.index);
         Ok(())
-    }};
+    }},
     ($held:ident $window:ident $c:ident $p:ident (register $slot:literal)) => {{
         $held.regs[$slot] = Some($c.$p.register);
         Ok(())
-    }};
+    }},
     ($held:ident $window:ident $c:ident $p:ident (signed)) => {{
         $held.immediate = i64::from($c.$p);
         Ok(())
-    }};
+    }},
     ($held:ident $window:ident $c:ident $p:ident (unsigned)) => {{
         $held.aux = u32::from($c.$p);
         Ok(())
-    }};
+    }},
     ($held:ident $window:ident $c:ident $p:ident (extent)) => {{
         $held.immediate =
             i64::from($c.$p.map_or(0, ::core::num::NonZeroU32::get));
         Ok(())
-    }};
+    }},
     ($held:ident $window:ident $c:ident $p:ident (step)) => {{
         $held.step = $c.$p;
         Ok(())
-    }};
+    }},
     ($held:ident $window:ident $c:ident $p:ident (pc)) => {{
         $held.pc = $c.$p;
         Ok(())
-    }};
+    }},
     ($held:ident $window:ident $c:ident $p:ident (target)) => {{
         $held.target =
             self::program_target($crate::analysis::steps::Rebasing {
@@ -840,28 +841,28 @@ macro_rules! written_operand {
                 window: $window,
             });
         Ok(())
-    }};
+    }},
     ($held:ident $window:ident $c:ident $p:ident (address)) => {{
         $held.address = $c.$p;
         Ok(())
-    }};
+    }},
     ($held:ident $window:ident $c:ident $p:ident (target_index)) => {{
         $held.target_index = $c.$p;
         Ok(())
-    }};
+    }},
     ($held:ident $window:ident $c:ident $p:ident (target_offset)) => {{
         $held.target_offset = $c.$p;
         Ok(())
-    }};
+    }},
     ($held:ident $window:ident $c:ident $p:ident (record)) => {
         Err(Error::module(ErrorKind::InvalidSection))
-    };
+    },
     ($held:ident $window:ident $c:ident $p:ident (wide)) => {
         Err(Error::module(ErrorKind::InvalidSection))
-    };
+    },
     ($held:ident $window:ident $c:ident $p:ident (arms)) => {
         Err(Error::module(ErrorKind::InvalidSection))
-    };
+    },
 }
 
 /// Writes one row's operands, read off that row's own signature.
@@ -871,7 +872,7 @@ macro_rules! written_operand {
 /// answer. `and` evaluates both sides, so every operand of the row is written
 /// whatever the one before it answered, and the opcode itself is written over
 /// the step before any operand is read.
-macro_rules! written_row {
+pub(crate) macro written_row {
     ([$held:ident $window:ident $c:ident] $name:ident [$($banks:tt)*]
         [$($attribute:tt)*]
         [$($parameter:ident: $kind:ty = $source:tt),*]) => {{
@@ -881,19 +882,14 @@ macro_rules! written_row {
                 .and(written_operand!($held $window $c $parameter $source));
         )*
         answered
-    }};
+    }},
 }
 
-/// Writes every row of the registry, one match arm each.
-macro_rules! writing {
+/// Writes every row of the registry, one match arm each, as a function value.
+pub(crate) macro writing {
     ($($name:ident = $tag:literal => $layout:ident $(($named:tt))?
         => $banks:tt => $immediate:expr
-        $(, $packed:expr)? $(=> $family:ident ($($declared:tt)*))?;)+) => {
-        /// Writes one instruction over the step held at a site.
-        ///
-        /// One arm per registry row and no `_`, so a row added to the
-        /// registry is a compile error here rather than a replacement that
-        /// silently changed nothing.
+        $(, $packed:expr)? $(=> $family:ident ($($declared:tt)*))?;)+) => {{
         fn written(writing: Writing<'_, '_>) -> FormatResult<()> {
             let Writing {
                 held,
@@ -909,7 +905,16 @@ macro_rules! writing {
                     },)+
             }
         }
-    };
+        written
+    }},
 }
 
-::polyasm_format::opcode_registry!(writing);
+/// Writes one instruction over the step held at a site.
+///
+/// One arm per registry row and zero `_` arms, so a row added to the registry
+/// is a compile error here, in place of a replacement that silently changed
+/// nothing.
+#[inline]
+fn written(writing: Writing<'_, '_>) -> FormatResult<()> {
+    ::polyasm_format::opcode_registry!(writing)(writing)
+}

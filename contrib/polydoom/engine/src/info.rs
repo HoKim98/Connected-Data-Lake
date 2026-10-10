@@ -21,7 +21,7 @@ use crate::p_pspr::{
 };
 use crate::sounds::SfxName;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct StateId(pub u32);
 
 const fn state(

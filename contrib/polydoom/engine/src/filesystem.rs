@@ -2,12 +2,13 @@ use alloc::string::String;
 use alloc::vec::Vec;
 /// Handle to a file opened through a [`DoomFileSystem`]. Only meaningful to
 /// the filesystem that returned it, and only until it is passed to `close`.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct FileId(pub u32);
 
 /// Everything the engine needs from the host's filesystem. The engine itself
-/// never touches `std::fs`; the host (see the `doomgeneric_fs` crate) hands in
-/// an implementation, exactly like [`DoomPlatform`](crate::DoomPlatform).
+/// reaches files through this trait alone; the host (see the `doomgeneric_fs`
+/// crate) hands in an implementation, exactly like
+/// [`DoomPlatform`](crate::DoomPlatform).
 pub trait DoomFileSystem {
     /// Opens `path` for random-access reading.
     fn open(&mut self, path: &str) -> Option<FileId>;

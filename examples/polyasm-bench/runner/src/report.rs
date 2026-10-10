@@ -1,10 +1,10 @@
-//! Reads criterion's records of one run, or of two runs side by side, per
-//! scenario and lane.
+//! Summaries of the criterion records of one run, or of two runs side by
+//! side, per scenario and lane.
 //!
 //! Each row carries criterion's arithmetic mean per work invocation, the
-//! bootstrap interval around it and the samples behind it, all copied from the
-//! lane that measured it. A ratio between two rows is a ratio of two point
-//! means: the two intervals bound each mean on its own.
+//! bootstrap interval around it and the samples behind it, as the lane
+//! recorded them. A ratio between two rows is a ratio of two point means;
+//! each interval bounds its own mean.
 
 use std::{
     collections::BTreeMap,
@@ -18,8 +18,9 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::{
     consts::{
-        BASELINES, BENCHMARK_JSON, ESTIMATES_JSON, ID_SEPARATOR, LANES, NEW,
-        OUTPUT, PACKAGE, SAMPLE_JSON, SCENARIOS, UNIT,
+        BASELINES, BENCHMARK_JSON, ESTIMATES_JSON, EXIT_PREFIX, EXIT_SUFFIX,
+        ID_SEPARATOR, LANES, NEW, OUTPUT, PACKAGE, PERCENT, SAMPLE_JSON,
+        SCENARIOS, UNIT,
     },
     lane::Lane,
     output, scenarios,
@@ -46,7 +47,7 @@ pub(crate) struct Selection {
     package: String,
 }
 
-/// Summarize one run's criterion records per scenario and lane
+/// Summarize the criterion records of one run per scenario and lane
 #[derive(Debug, Args)]
 pub(crate) struct ReportArgs {
     /// The criterion records of the run
@@ -65,7 +66,7 @@ pub(crate) struct ReportArgs {
     output: PathBuf,
 }
 
-/// Compare two runs' criterion records per scenario and lane
+/// Compare the criterion records of two runs per scenario and lane
 #[derive(Debug, Args)]
 pub(crate) struct CompareArgs {
     /// The criterion records of the earlier run
@@ -103,7 +104,6 @@ struct Estimates {
 struct Estimate {
     /// The bootstrap interval around the estimate.
     confidence_interval: Interval,
-
     /// The estimate itself.
     point_estimate: f64,
 }
@@ -111,13 +111,11 @@ struct Estimate {
 /// One bootstrap interval.
 #[derive(Copy, Clone, Debug, Deserialize)]
 struct Interval {
-    /// The confidence the interval is taken at.
+    /// The confidence of the interval.
     confidence_level: f64,
-
-    /// The interval's lower edge.
+    /// The lower edge.
     lower_bound: f64,
-
-    /// The interval's upper edge.
+    /// The upper edge.
     upper_bound: f64,
 }
 
@@ -133,24 +131,16 @@ struct Sample {
 struct Measured {
     /// The arithmetic mean per invocation.
     mean: f64,
-
-    /// The interval's lower edge.
+    /// The lower edge of its interval.
     ci_lower: f64,
-
-    /// The interval's upper edge.
+    /// The upper edge of its interval.
     ci_upper: f64,
-
-    /// The confidence the interval is taken at.
+    /// The confidence of the interval.
     confidence: f64,
-
     /// The samples behind the estimate.
     samples: usize,
-
     /// The benchmarker's name for the row.
     id: String,
-
-    /// The criterion directory the row is read from.
-    source: PathBuf,
 }
 
 /// One row of a report.
@@ -158,30 +148,24 @@ struct Measured {
 struct Row<'a> {
     /// The scenario.
     scenario: &'a str,
-
     /// The lane.
     lane: Lane,
-
     /// The exit status of the lane's benchmarker, where the facts carry it.
     lane_exit: Option<i32>,
-
     /// The measurement, where the lane recorded one.
     measured: Option<Measured>,
 }
 
-/// One PolyASM row over one other lane's row of the same scenario.
+/// One PolyASM row over one baseline row of the same scenario.
 #[derive(Clone, Debug, Serialize)]
 struct Ratio<'a> {
     /// The scenario.
     scenario: &'a str,
-
     /// The PolyASM lane.
     lane: Lane,
-
-    /// The lane it is divided by.
+    /// The baseline lane it is divided by.
     over: Lane,
-
-    /// The PolyASM mean over the other mean.
+    /// The PolyASM mean over the baseline mean.
     ratio: f64,
 }
 
@@ -190,20 +174,15 @@ struct Ratio<'a> {
 struct Report<'a> {
     /// The unit of every mean and interval.
     unit: &'static str,
-
     /// Every scenario on every lane.
     rows: Vec<Row<'a>>,
-
-    /// Every PolyASM row over every other lane's row of its scenario.
+    /// Every PolyASM row over every baseline row of its scenario.
     ratios: Vec<Ratio<'a>>,
-
     /// The rows the selection names.
     expected_rows: usize,
-
     /// The rows criterion recorded.
     measured_rows: usize,
-
-    /// The ratios above one: PolyASM rows slower than the other lane.
+    /// The ratios above one: PolyASM rows slower than their baseline.
     slower_ratios: usize,
 }
 
@@ -212,19 +191,14 @@ struct Report<'a> {
 struct Comparison<'a> {
     /// The scenario.
     scenario: &'a str,
-
     /// The lane.
     lane: Lane,
-
     /// The earlier run's measurement.
     before: Option<Measured>,
-
     /// The later run's measurement.
     after: Option<Measured>,
-
     /// The later mean over the earlier mean.
     ratio: Option<f64>,
-
     /// The change of the mean, in percent.
     change_percent: Option<f64>,
 }
@@ -234,15 +208,22 @@ struct Comparison<'a> {
 struct Comparisons<'a> {
     /// The unit of every mean and interval.
     unit: &'static str,
-
     /// Every scenario on every lane.
     comparisons: Vec<Comparison<'a>>,
 }
 
 /// Reads one JSON file.
 fn read_json<T: DeserializeOwned>(path: &Path) -> io::Result<T> {
-    let text = fs::read_to_string(path)?;
-    ::serde_json::from_str(&text).map_err(io::Error::other)
+    ::serde_json::from_str(&fs::read_to_string(path)?).map_err(io::Error::other)
+}
+
+/// Writes one JSON value and a closing newline.
+fn write_json(path: &Path, value: &impl Serialize) -> io::Result<()> {
+    let mut sink = output::open(path)?;
+    ::serde_json::to_writer_pretty(&mut sink, value)
+        .map_err(io::Error::other)?;
+    writeln!(sink)?;
+    sink.flush()
 }
 
 /// Reads every criterion row under `root` that one of `lanes` recorded,
@@ -255,31 +236,28 @@ fn read_rows(
     let mut rows = BTreeMap::new();
     for entry in fs::read_dir(root)? {
         let directory = entry?.path().join(NEW);
-        let Ok(benchmark) =
+        let Ok(Benchmark { full_id }) =
             read_json::<Benchmark>(&directory.join(BENCHMARK_JSON))
         else {
             continue;
         };
-        let id = benchmark.full_id;
-        let Some(lane) = Lane::of(&id, stem, lanes) else {
-            continue;
-        };
-        let Some(name) = id.split(ID_SEPARATOR).nth(2) else {
+        let (Some(lane), Some(name)) = (
+            Lane::of(&full_id, stem, lanes),
+            full_id.split(ID_SEPARATOR).nth(2),
+        ) else {
             continue;
         };
         let Estimates { mean } = read_json(&directory.join(ESTIMATES_JSON))?;
         let Sample { iters } = read_json(&directory.join(SAMPLE_JSON))?;
-        let key = (name.to_owned(), lane);
         rows.insert(
-            key,
+            (name.to_owned(), lane),
             Measured {
                 mean: mean.point_estimate,
                 ci_lower: mean.confidence_interval.lower_bound,
                 ci_upper: mean.confidence_interval.upper_bound,
                 confidence: mean.confidence_interval.confidence_level,
                 samples: iters.len(),
-                id,
-                source: directory,
+                id: full_id,
             },
         );
     }
@@ -287,29 +265,29 @@ fn read_rows(
 }
 
 /// Reads each lane's exit status from a run's facts; the last line of a lane
-/// wins.
+/// stands.
 fn read_exits(path: Option<&Path>) -> io::Result<BTreeMap<String, i32>> {
     let Some(path) = path else {
         return Ok(BTreeMap::new());
     };
-    let text = fs::read_to_string(path)?;
-    Ok(text
+    Ok(fs::read_to_string(path)?
         .lines()
         .filter_map(|line| {
             let (key, value) = line.split_once('\t')?;
-            let lane = key.strip_prefix("bench_")?.strip_suffix("_exit")?;
+            let lane =
+                key.strip_prefix(EXIT_PREFIX)?.strip_suffix(EXIT_SUFFIX)?;
             Some((lane.to_owned(), value.trim().parse().ok()?))
         })
         .collect())
 }
 
-/// Writes one JSON value and a closing newline.
-fn write_json(path: &Path, value: &impl Serialize) -> io::Result<()> {
-    let mut sink = output::open(path)?;
-    ::serde_json::to_writer_pretty(&mut sink, value)
-        .map_err(io::Error::other)?;
-    writeln!(sink)?;
-    sink.flush()
+/// Answers the baseline lanes a lane's rows are divided by: the native and
+/// Wasmtime lanes for a PolyASM lane, and none for the others.
+fn baselines(lane: Lane) -> &'static [Lane] {
+    match lane.mode() {
+        Some(_) => &BASELINES,
+        None => &[],
+    }
 }
 
 /// Summarizes one run.
@@ -320,27 +298,26 @@ pub(crate) fn report(args: &ReportArgs) -> io::Result<()> {
         ref package,
     } = args.selection;
     let scenarios = scenarios::read(scenarios)?;
-    let stem = package.replace('-', "_");
-    let mut measured = read_rows(&args.criterion, &stem, lanes)?;
+    let mut measured =
+        read_rows(&args.criterion, &package.replace('-', "_"), lanes)?;
     let exits = read_exits(args.facts.as_deref())?;
 
     let mut rows = Vec::new();
     let mut ratios = Vec::new();
     for scenario in &scenarios {
+        let key = |lane| (scenario.clone(), lane);
         for &lane in lanes {
             for &over in baselines(lane) {
-                let key = |lane| (scenario.clone(), lane);
-                let (Some(top), Some(bottom)) =
+                if let (Some(top), Some(bottom)) =
                     (measured.get(&key(lane)), measured.get(&key(over)))
-                else {
-                    continue;
-                };
-                ratios.push(Ratio {
-                    scenario,
-                    lane,
-                    over,
-                    ratio: top.mean / bottom.mean,
-                });
+                {
+                    ratios.push(Ratio {
+                        scenario,
+                        lane,
+                        over,
+                        ratio: top.mean / bottom.mean,
+                    });
+                }
             }
         }
         for &lane in lanes {
@@ -348,28 +325,27 @@ pub(crate) fn report(args: &ReportArgs) -> io::Result<()> {
                 scenario,
                 lane,
                 lane_exit: exits.get(lane.name()).copied(),
-                measured: measured.remove(&(scenario.clone(), lane)),
+                measured: measured.remove(&key(lane)),
             });
         }
     }
-    let report = Report {
-        unit: UNIT,
-        expected_rows: rows.len(),
-        measured_rows: rows.iter().filter(|row| row.measured.is_some()).count(),
-        slower_ratios: ratios.iter().filter(|ratio| ratio.ratio > 1.0).count(),
-        rows,
-        ratios,
-    };
-    write_json(&args.output, &report)
-}
-
-/// Answers the lanes a lane's rows are divided by: the native and Wasmtime
-/// lanes for a PolyASM lane, and an empty list for the others.
-fn baselines(lane: Lane) -> &'static [Lane] {
-    match lane.mode() {
-        Some(_) => &BASELINES,
-        None => &[],
-    }
+    write_json(
+        &args.output,
+        &Report {
+            unit: UNIT,
+            expected_rows: rows.len(),
+            measured_rows: rows
+                .iter()
+                .filter(|row| row.measured.is_some())
+                .count(),
+            slower_ratios: ratios
+                .iter()
+                .filter(|ratio| ratio.ratio > 1.0)
+                .count(),
+            rows,
+            ratios,
+        },
+    )
 }
 
 /// Compares two runs.
@@ -402,7 +378,7 @@ pub(crate) fn compare(args: &CompareArgs) -> io::Result<()> {
                 before,
                 after,
                 ratio,
-                change_percent: ratio.map(|ratio| (ratio - 1.0) * 100.0),
+                change_percent: ratio.map(|ratio| (ratio - 1.0) * PERCENT),
             });
         }
     }

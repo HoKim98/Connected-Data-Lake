@@ -3,19 +3,16 @@
 use crate::compiler::{
     device::NativeDeviceTask,
     device_vector::{self, BinaryFormat, BinaryOperation, UnaryOperation},
-    isa::{
-        Condition, Label, RngdAssembler, TUC_YIELD_STACK_BYTES, TucCommand,
-        TucOperand, Width,
-    },
+    isa::{Condition, Label, RngdAssembler, TucCommand, TucOperand, Width},
     native_reduce::{self, ReduceArguments, ReduceOperation},
 };
-pub use crate::consts::compiler::native_scalar::STACK_BYTES;
+pub(crate) use crate::consts::compiler::native_scalar::STACK_BYTES;
 use crate::consts::compiler::native_scalar::{
-    COMPOSITE_FRAME_BYTES, FRAME_BYTES, PART_STACK_BYTES,
+    COMPOSITE_FRAME_BYTES, FRAME_BYTES,
 };
 
 #[derive(Copy, Clone, Debug)]
-pub enum ScalarValue {
+pub(crate) enum ScalarValue {
     /// Byte offset in the guest register file.
     Register(u32),
     Constant(u32),
@@ -23,7 +20,7 @@ pub enum ScalarValue {
 }
 
 #[derive(Copy, Clone, Debug)]
-pub enum ScalarOperation {
+pub(crate) enum ScalarOperation {
     Add,
     Sub,
     Mul,
@@ -33,49 +30,51 @@ pub enum ScalarOperation {
 }
 
 #[derive(Copy, Clone, Debug)]
-pub struct ScalarInstruction {
-    pub operation: ScalarOperation,
-    pub lhs: ScalarValue,
-    pub rhs: Option<ScalarValue>,
+pub(crate) struct ScalarInstruction {
+    pub(crate) operation: ScalarOperation,
+    pub(crate) lhs: ScalarValue,
+    pub(crate) rhs: Option<ScalarValue>,
 }
 
 #[derive(Clone, Debug)]
-pub struct ScalarExpression {
-    pub instructions: Vec<ScalarInstruction>,
-    pub result: ScalarValue,
-    pub output_float: u32,
+pub(crate) struct ScalarExpression {
+    pub(crate) instructions: Vec<ScalarInstruction>,
+    pub(crate) result: ScalarValue,
+    pub(crate) output_float: u32,
     /// A device reduction whose FP32 result enters the expression through
     /// its output register before the expression runs.
-    pub prologue: Option<ReducedPrologue>,
+    pub(crate) prologue: Option<ReducedPrologue>,
 }
 
 /// One array reduction ahead of a scalar expression, as in `1/sqrt(sum(x*x)/n +
 /// e)`.
 #[derive(Clone, Debug)]
-pub struct ReducedPrologue {
-    pub operation: ReduceOperation,
-    pub square_bf16: bool,
-    pub arguments: ReduceArguments,
+pub(crate) struct ReducedPrologue {
+    pub(crate) operation: ReduceOperation,
+    pub(crate) square_bf16: bool,
+    pub(crate) arguments: ReduceArguments,
     /// Floating register copies made before the reduction writes its output,
     /// as (source, destination) byte offsets in the guest register file.
-    pub moves: Vec<(u32, u32)>,
+    pub(crate) moves: Vec<(u32, u32)>,
     /// An integer slot converted to FP32 into a floating register offset,
     /// signed or unsigned.
-    pub converted: Option<ConvertedInteger>,
+    pub(crate) converted: Option<ConvertedInteger>,
 }
 
 #[derive(Copy, Clone, Debug)]
-pub struct ConvertedInteger {
-    pub slot: u32,
-    pub signed: bool,
-    pub float: u32,
+pub(crate) struct ConvertedInteger {
+    pub(crate) slot: u32,
+    pub(crate) signed: bool,
+    pub(crate) float: u32,
 }
 
 fn expression_bytes(expression: &ScalarExpression) -> u64 {
     (64 + expression.instructions.len() as u64 * 4).next_multiple_of(64)
 }
 
-pub fn workspace_bytes(expression: &ScalarExpression) -> Result<u64, String> {
+pub(crate) fn workspace_bytes(
+    expression: &ScalarExpression,
+) -> Result<u64, String> {
     let bytes = expression_bytes(expression);
     Ok(match expression.prologue {
         Some(_) => bytes.next_multiple_of(256) + native_reduce::WORKSPACE_BYTES,
@@ -87,7 +86,7 @@ pub fn workspace_bytes(expression: &ScalarExpression) -> Result<u64, String> {
 /// intermediate value belongs exclusively to the next operation. A reduced
 /// prologue runs its reduction body first and hands its result over through
 /// the guest register file.
-pub fn emit_callable(
+pub(crate) fn emit_callable(
     expression: &ScalarExpression,
     workspace: u64,
 ) -> Result<NativeDeviceTask, String> {
@@ -103,7 +102,7 @@ fn embed(
     body: &[u8],
     label: Label,
 ) -> Result<(), String> {
-    while a.word_count() % 64 != 0 {
+    while !a.word_count().is_multiple_of(64) {
         a.emit_word(0);
     }
     a.bind(label)?;

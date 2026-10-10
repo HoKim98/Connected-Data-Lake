@@ -6,17 +6,18 @@
 #
 # The game process is exactly
 #   wasm-direct-production run --namespace polydoom --name play polydoom_guest.poly
-# (default eDMA kind io-uring) started with exec in a fresh run directory under /tmp. RUN/polydoom.args carries
+# (default eDMA kind io-uring) started with exec in a fresh run directory under /tmp. Its standard input carries
 # -display $DISPLAY -xauth ${XAUTHORITY:-$HOME/.Xauthority}; the guest connects to the forwarded X server (ssh -Y: localhost:10.0 = TCP 6010),
 # opens a window "polydoom (wasm-direct run)" and reads the keyboard and the mouse from it.
 #
 # Runtime: wasm-direct-production = current tree, machine-host AOT lane (polydoom.sh runtime): the runtime emits the
-# guest into the shared object the AOT lane loads. The guest is the polyasm-stage1-current (cranelift) build of guest/
+# guest into the shared object the AOT lane loads. The guest is the polyasm-stage1 (cranelift) build of guest/
 # (polydoom.sh play-build).
 # Host paths: next to this script when it sits in a staged directory with wasm-direct-production
 # and polydoom_guest.poly (polydoom.sh play-stage: the NPU node /mnt/build/polydoom), the workstation build tree otherwise.
-# Saves: every run directory links .savegame (the engine's savegame directory, guest/src/consts.rs SAVE_DIR) to
-# POLYDOOM_SAVES, one persistent directory per user, so F2 saves of one session load with F3 in the next.
+# Store: -polydoom-store POLYDOOM_SAVES, one persistent wasm-direct-fs store per user, keeps the guest's files: the IWAD it
+# imports from the run directory, F2 saves (guest/src/consts.rs SAVE_DIR) that load with F3 in the next session, and demos.
+# The run directory links .savegame to the same directory, so savegames kept there as plain files come in on first load.
 # Knobs: WASM_DIRECT, POLY, WAD_DIR, POLYDOOM_PLAY_TMP [/tmp], POLYDOOM_SAVES [/mnt/build/polydoom/saves/$USER].
 set -euo pipefail
 
@@ -86,7 +87,7 @@ EOF
     exit 1
 fi
 
-# The guest reads its display and Xauthority file from RUN/polydoom.args.
+# The guest reads its display, its Xauthority file and its store from standard input.
 X11_ARGS="-display $DISPLAY -xauth ${XAUTHORITY:-$HOME/.Xauthority}"
 
 TMP_ROOT="${POLYDOOM_PLAY_TMP:-/tmp}/polydoom-play-$(id -un)"
@@ -96,8 +97,8 @@ RUN="$(mktemp -d "$TMP_ROOT/run.XXXXXX")"
 ln -s "$IWAD" "$RUN/$(basename "$IWAD")"
 mkdir -p "$SAVES"
 ln -s "$SAVES" "$RUN/.savegame"
-echo "-iwad $(basename "$IWAD") ${WARP[*]} ${SKILL[*]} $X11_ARGS -polydoom-scale $SCALE -polydoom-fps $FPS ${FLAGS[*]} ${EXTRA[*]}" \
-    | tr -s ' ' >"$RUN/polydoom.args"
+ARGS="$(echo "-iwad $(basename "$IWAD") ${WARP[*]} ${SKILL[*]} $X11_ARGS -polydoom-store $SAVES -polydoom-scale $SCALE \
+-polydoom-fps $FPS ${FLAGS[*]} ${EXTRA[*]}" | tr -s ' ')"
 
 cat <<EOF
 polydoom on $(hostname): window "polydoom (wasm-direct run)" on DISPLAY $DISPLAY
@@ -110,10 +111,10 @@ polydoom on $(hostname): window "polydoom (wasm-direct run)" on DISPLAY $DISPLAY
   mouse       left fire, right strafe, middle forward, drag to turn (--mouse: pointer motion alone turns)
   quit        F10 then Y, Esc > Quit Game > Y, or close the window
 run dir $RUN
-saves   $SAVES (RUN/.savegame, $(find "$SAVES" -maxdepth 1 -name 'doomsav*.dsg' | wc -l) of 8 slots filled)
-args    $(cat "$RUN/polydoom.args")
-exec    $WASM_DIRECT run --namespace polydoom --name play $POLY
+saves   $SAVES ($(find "$SAVES" -name 'doomsav*.dsg*' 2>/dev/null | sed 's|.*/||; s|[.]parquet$||' | sort -u | wc -l) of 8 slots filled)
+args    $ARGS
+exec    $WASM_DIRECT run --namespace polydoom --name play $POLY <<<"\$ARGS"
 EOF
 
 cd "$RUN"
-exec "$WASM_DIRECT" run --namespace polydoom --name play "$POLY"
+exec "$WASM_DIRECT" run --namespace polydoom --name play "$POLY" <<<"$ARGS"

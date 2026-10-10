@@ -48,6 +48,8 @@ crate::stable_enum! {
         SocketConnectUnixRaw = 54,
         SocketBindUdpRaw = 55,
         SocketConnectUdpRaw = 56,
+        SocketAcceptRaw = 57,
+        SocketBindUnixRaw = 58,
         FilesystemOpenFileRaw = 64,
         FilesystemOpenFileWithStatxRaw = 65,
         FilesystemStatxRaw = 66,
@@ -63,6 +65,7 @@ crate::stable_enum! {
         ClockWallClockNowRaw = 96,
         ClockFillRandomRaw = 97,
         EpipeHostSubmit = 113,
+        EpipeSpawnRaw = 114,
         ProcessSpawnRaw = 128,
         ProcessStatus = 129,
         ProcessWait = 130,
@@ -77,7 +80,7 @@ crate::stable_enum! {
 ///
 /// A guest address occupies exactly one scalar and which one is the target's
 /// answer, so this is what a caller hands the table when it asks whether a
-/// signature matches. Two widths and no other, because the ISA admits two.
+/// signature matches. Two widths alone, because the ISA admits two.
 #[derive(
     Copy,
     Clone,
@@ -119,25 +122,24 @@ impl PointerWidth {
     /// Returns how many bytes one guest address occupies at this width.
     ///
     /// The absence this closes is the one [`crate::executable::ScalarType`]
-    /// was in: a tag whose width a consumer could read only out of the
+    /// was in: a tag whose width a consumer read only out of the
     /// *number in its name*. Two of them read it that way.
     /// `polytime_core::consts::guest_layout_field_bytes` matched the two
     /// variants and wrote `size_of::<u32>()` and `size_of::<u64>()`, and the
     /// x86-64 host stub matched them again a few lines from where it called
     /// that very function — so the width of a guest address stood written
     /// down three times, and the guest-work layout block the two sides pass
-    /// through the guest's own allocator could be written at one of them and
-    /// read at another.
+    /// through the guest's own allocator was free to be written at one of
+    /// them and read at another.
     ///
-    /// The discriminants spell the same two numbers and are not what answers:
+    /// The discriminants spell the same two numbers and stay out of the answer:
     /// reaching one is a cast, and a cast is the reading that goes on
     /// compiling once the variant it names has been renumbered.
     ///
     /// `usize` because every caller of it is placing or striding host memory,
     /// which is what [`crate::executable::AtomicSpelling::bytes`] answers in
-    /// too. It is held against [`PointerWidth::address`] in this module's own
-    /// tests, so the scalar an address is spelled as and the bytes it takes
-    /// cannot come apart.
+    /// too, and it agrees with [`PointerWidth::address`], so the scalar an
+    /// address is spelled as and the bytes it takes stay one.
     #[inline]
     pub const fn bytes(self) -> usize {
         match self {
@@ -149,10 +151,10 @@ impl PointerWidth {
 
 /// One argument or result slot of a registered syscall.
 ///
-/// A slot carrying a guest address states no scalar. The width of an address
-/// is the target's answer and never the table's, and a table that wrote one
+/// A slot carrying a guest address states zero scalars. The width of an address
+/// is the target's answer rather than the table's, and a table that wrote one
 /// anyway would be making a second statement about the same fact: the two
-/// could disagree, and in this table they did, one call spelling its leading
+/// disagreed in this table, one call spelling its leading
 /// out-pointer thirty-two bits wide while its neighbours spelled the same slot
 /// as a full word.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -217,7 +219,7 @@ impl Descriptor {
     /// Returns whether one argument slot carries a guest address.
     ///
     /// Read off the slot itself, so this and the signature the table publishes
-    /// are one statement rather than two that can drift apart.
+    /// are one statement rather than two free to drift apart.
     #[inline]
     pub const fn is_pointer(self, index: usize) -> bool {
         index < self.params.len() && self.params[index].is_address()
@@ -236,7 +238,7 @@ pub fn by_id(id: u8) -> Option<&'static Descriptor> {
 /// [`Offered::params`] and [`Offered::returns`] are both `&[AbiParam]` and
 /// were adjacent parameters, which accepts them in each other's places in
 /// silence: a body whose arguments are the syscall's results and whose
-/// results are its arguments would match a descriptor it does not implement.
+/// results are its arguments would match a descriptor it leaves unimplemented.
 /// The named fields keep each list in its place.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Offered<'a> {
@@ -255,8 +257,9 @@ pub struct Offered<'a> {
 
 /// Answers whether one call's signature is exactly the one the table declares.
 ///
-/// The check a verifier runs before it grants a body the syscall's number:
-/// the numeric id names the contract and this is what holds a caller to it,
+/// The check an admission walk runs before it grants a body the syscall's
+/// number: the numeric id names the signature and this is what holds a caller
+/// to it,
 /// so a body that spelled the right id with the wrong arguments stops here,
 /// well before the host boundary.
 pub fn matches_executable(offered: Offered<'_>) -> bool {
@@ -270,7 +273,7 @@ pub fn matches_executable(offered: Offered<'_>) -> bool {
 /// Answers whether one emitted list fills the slots the table declares.
 ///
 /// An address slot admits exactly the scalar `width` names, so the same table
-/// holds a thirty-two-bit and a sixty-four-bit image to the one contract
+/// holds a thirty-two-bit and a sixty-four-bit image to the one signature
 /// where a second table would restate it for the other width.
 fn slots_match(
     slots: &[Param],
@@ -286,15 +289,16 @@ fn slots_match(
 
 /// Answers how many arguments the operation one numeric ID names takes.
 ///
-/// A `const fn` and not a read through [`by_id`], because whoever emits a host
-/// call knows which operation it reaches while it is being written, and the
-/// arity is the whole of what the marshalling needs. Answered at compile time
-/// it is a fixed-width copy out of the guest's register file; answered at run
-/// time it is a search of this table on every call the guest makes.
+/// A `const fn` rather than a read through [`by_id`], because whoever emits a
+/// host call knows which operation it reaches while it is being written, and
+/// the arity is the whole of what the marshalling needs. Answered at compile
+/// time it is a fixed-width copy out of the guest's register file; answered at
+/// run time it is a search of this table on every call the guest makes.
 ///
-/// Nothing, where no operation is spelled that way, for the same reason
-/// [`by_id`] answers nothing: an unregistered number names no contract, and a
-/// zero arity would let it through as an operation that takes no arguments.
+/// An absent arity, where every operation is spelled another way, for the same
+/// reason [`by_id`] answers an absent descriptor: an unregistered number names
+/// zero signatures, and a zero arity would let it through as an operation that
+/// takes zero arguments.
 pub const fn arity(id: u8) -> Option<usize> {
     let mut index = 0;
     while index < DESCRIPTORS.len() {
@@ -309,7 +313,7 @@ pub const fn arity(id: u8) -> Option<usize> {
 
 /// Returns a descriptor by its compile-time and audit-only symbol name.
 ///
-/// A name is not execution authority: the numeric [`Id`] is, and
+/// The numeric [`Id`] is execution authority, the name is audit text, and
 /// [`by_id`] is the lookup a decoder uses. This one exists for the frontends,
 /// which see a called symbol before anything has assigned it a number.
 #[inline]
@@ -321,10 +325,11 @@ pub fn compiler_by_name(name: &str) -> Option<&'static Descriptor> {
 
 /// Returns the dedicated instruction one imported runtime builtin selects.
 ///
-/// These builtins carry no syscall descriptor and leave no imported record:
-/// a frontend selects the typed opcode at the call, so the executable holds
-/// the operation and its named registers and no raw syscall byte beside it.
-/// Every frontend reads this one table, so the five names stand once.
+/// These builtins carry zero syscall descriptors and leave zero imported
+/// records: a frontend selects the typed opcode at the call, so the executable
+/// holds the operation and its named registers and zero raw syscall bytes
+/// beside it. Every frontend reads this one table, so the five names stand
+/// once.
 #[inline]
 pub fn dedicated_by_name(name: &str) -> Option<Opcode> {
     match name {

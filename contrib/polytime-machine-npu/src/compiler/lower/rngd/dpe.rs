@@ -18,319 +18,23 @@
 //! [`Order::dot`] computes exactly this, so the CPU reference of any shape
 //! gives the device's bits.
 
-use crate::target::numerics::{Format, root};
 use polyasm_format::{
     executable::Opcode,
-    operator::{Descriptor, Encoding},
+    operator::{self, Encoding, Role},
 };
 
-use crate::compiler::{
-    device::NativeDeviceTask,
-    native_matmul::{
-        MatmulPlan, MatrixOutput, emit_callable_shared, forms,
-        schedule::{self, Factor, Matrix, Post, Product, Run, Schedule, Slot},
-    },
+use crate::compiler::native_matmul::{
+    MatrixOutput,
+    schedule::{self, Factor, Matrix, Post, Product, Run, Schedule, Slot},
 };
 
-use super::rows::{self, Address, Form as RowForm, View};
-pub use crate::consts::compiler::lower::rngd::dpe::PROGRAMS;
+use super::rows::{self, Address, Base, Form as RowForm, View};
+pub(crate) use crate::consts::compiler::lower::rngd::dpe::PROGRAMS;
 use crate::consts::compiler::lower::rngd::dpe::{
-    DIAGONAL_ROWS, DIAGONAL_WEIGHT_BYTES, IDENTITY, POSITION_PAD, STATIONARY_K,
+    DIAGONAL_ROWS, DIAGONAL_WEIGHT_BYTES, IDENTITY, MAX_KEYS, POSITION_PAD,
+    STATIONARY_K, TAIL_KEYS,
 };
-
-/// One call of a stage of sums of products.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub struct Call {
-    /// Rows M of X and Y.
-    pub rows: u64,
-    /// Channels N: rows of W, columns of Y.
-    pub channels: u64,
-    /// Reduction length K.
-    pub columns: u64,
-    pub output: MatrixOutput,
-    /// X, W and Y bases and the X and W row strides are 32-byte multiples.
-    pub aligned: bool,
-    /// W lies in HBM rather than lead SCM.
-    pub weights_in_hbm: bool,
-    /// Y lies in HBM rather than lead SCM.
-    pub output_in_hbm: bool,
-}
-
-/// The walk one call takes.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Form {
-    /// K = 0, M = 0 or N = 0: zero rows, no products.
-    Empty,
-    /// Weight-stationary panels of `channels` per slice.
-    Stationary { channels: u64 },
-    /// One-row narrow slices of `channels` per slice.
-    Narrow { channels: u64 },
-    /// One input row in the TRF, the weights streamed through the DPE.
-    Streamed,
-    /// K split over the slices of a group; `parts` in slice order.
-    Groups { parts: Vec<(u64, u64)> },
-    /// The lead core's column loop.
-    Core,
-}
-
-/// How the products of one output value add up.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub enum Accumulation {
-    /// MAC roots of `1 << depth` products, exponent-zero operands
-    /// contributing nothing.
-    Roots { depth: u8 },
-    /// IEEE FP32 products added one at a time.
-    Columns,
-}
-
-/// The accumulation order of one call.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Order {
-    /// `(first column, columns)` in fold order.
-    pub parts: Vec<(u64, u64)>,
-    pub accumulation: Accumulation,
-}
-
-fn element_bytes(output: MatrixOutput) -> u64 {
-    match output {
-        MatrixOutput::F32 => 4,
-        MatrixOutput::Bf16 => 2,
-    }
-}
-
-/// The form [`emit_callable_shared`] built with `plan` and the call's K among
-/// its widths runs for `call`: its compile-time blocks and its run-time
-/// admissions, in its own order.
-pub fn form(call: &Call, plan: &MatmulPlan) -> Form {
-    let (k, layout) = (call.columns, plan.stationary);
-    if k == 0 || call.rows == 0 || call.channels == 0 {
-        return Form::Empty;
-    }
-    let pes = forms::pes(plan);
-    let one_row = plan.max_rows == Some(1);
-    // One-row buckets stream the weights of K wider than a stationary panel;
-    // a call the streamed walk declines continues at its width.
-    let mut streamed_width = false;
-    if one_row && k > forms::STATIONARY_MAX_K && forms::streamed_width(k) {
-        if forms::streamed_accepts(
-            k,
-            call.rows,
-            call.channels,
-            element_bytes(call.output),
-            pes,
-            call.aligned,
-            call.weights_in_hbm,
-            call.output_in_hbm,
-        ) {
-            return Form::Streamed;
-        }
-        streamed_width = !plan.one_row_groups;
-    }
-    let stationary = [MatrixOutput::F32, MatrixOutput::Bf16]
-        .map(|output| forms::stationary_channels(k, output, layout, None));
-    let groups = (forms::groups_enabled(layout) && !streamed_width)
-        .then(|| forms::group_parts(k, layout))
-        .flatten();
-    let narrow_groups = (forms::narrow_groups(layout)
-        || (!one_row && forms::whole_groups(k)))
-        && groups.is_some();
-    if let [Some(_), Some(_)] = stationary
-        && !narrow_groups
-    {
-        let mut slice = stationary
-            [usize::from(call.output == MatrixOutput::Bf16)]
-        .unwrap_or(0);
-        let mut narrow = false;
-        if one_row && plan.narrow_mac_rows > 0 {
-            let narrow_blocks =
-                [MatrixOutput::F32, MatrixOutput::Bf16].map(|output| {
-                    forms::stationary_channels(
-                        k,
-                        output,
-                        layout,
-                        Some(plan.narrow_mac_rows),
-                    )
-                });
-            if let [Some(f32_channels), Some(bf16_channels)] = narrow_blocks
-                && call.channels <= 64 * pes * 2 * plan.narrow_mac_rows
-            {
-                slice = if call.output == MatrixOutput::Bf16 {
-                    bf16_channels
-                } else {
-                    f32_channels
-                };
-                narrow = true;
-            }
-        }
-        if slice == 0 || call.channels % slice != 0 || !call.aligned {
-            return Form::Core;
-        }
-        return if narrow {
-            Form::Narrow { channels: slice }
-        } else {
-            Form::Stationary { channels: slice }
-        };
-    }
-    if let Some((parts, counts)) = groups {
-        let admitted = call.aligned
-            && counts
-                .iter()
-                .any(|&entries| call.channels % (8 * entries * pes) == 0);
-        return if admitted {
-            Form::Groups { parts }
-        } else {
-            Form::Core
-        };
-    }
-    Form::Core
-}
-
-/// The accumulation of `form` over K = `columns`, the root depth read from
-/// the Main image the form's block carries.
-pub fn order(
-    form: &Form,
-    columns: u64,
-    output: MatrixOutput,
-    plan: &MatmulPlan,
-) -> Order {
-    let whole = vec![(0, columns)];
-    let roots = |depth: Option<u8>| {
-        depth.map_or(Accumulation::Columns, |depth| Accumulation::Roots {
-            depth,
-        })
-    };
-    match form {
-        Form::Empty => Order {
-            parts: Vec::new(),
-            accumulation: Accumulation::Columns,
-        },
-        Form::Stationary { .. } => Order {
-            parts: whole,
-            accumulation: roots(forms::stationary_depth(columns, output, None)),
-        },
-        Form::Narrow { .. } => Order {
-            parts: whole,
-            accumulation: roots(forms::stationary_depth(
-                columns,
-                output,
-                Some(plan.narrow_mac_rows),
-            )),
-        },
-        Form::Streamed => Order {
-            parts: whole,
-            accumulation: roots(forms::streamed_depth(columns)),
-        },
-        Form::Groups { parts } => Order {
-            parts: parts.clone(),
-            accumulation: roots(forms::group_depth(
-                columns,
-                output,
-                plan.stationary,
-            )),
-        },
-        Form::Core => Order {
-            parts: whole,
-            accumulation: Accumulation::Columns,
-        },
-    }
-}
-
-fn bf16_value(bits: u16) -> f32 {
-    f32::from_bits(u32::from(bits) << 16)
-}
-
-/// FP32 to BF16, nearest even; a NaN keeps its sign and becomes quiet.
-pub(crate) fn to_bf16(value: f32) -> u16 {
-    let bits = value.to_bits();
-    if value.is_nan() {
-        return ((bits >> 16) | 0x40) as u16;
-    }
-    ((bits + 0x7fff + ((bits >> 16) & 1)) >> 16) as u16
-}
-
-impl Order {
-    /// One output value: `Σ_k x[k]·w[k]` over the order's parts.
-    pub fn dot(&self, x: &[u16], w: &[u16]) -> f32 {
-        let mut total: Option<f32> = None;
-        for &(first, columns) in &self.parts {
-            let (first, end) = (first as usize, (first + columns) as usize);
-            let partial = match self.accumulation {
-                Accumulation::Columns => {
-                    let mut sum = 0.0_f32;
-                    for index in first..end {
-                        sum += bf16_value(x[index]) * bf16_value(w[index]);
-                    }
-                    sum
-                }
-                Accumulation::Roots { depth } => {
-                    let width = 1_usize << depth;
-                    let mut sum: Option<f32> = None;
-                    let (mut xs, mut ws) = ([0_u32; 64], [0_u32; 64]);
-                    let mut start = first;
-                    while start < end {
-                        let stop = (start + width).min(end);
-                        for (slot, index) in (start..stop).enumerate() {
-                            xs[slot] = u32::from(x[index]);
-                            ws[slot] = u32::from(w[index]);
-                        }
-                        let value = root(
-                            Format::BF16,
-                            &xs[..stop - start],
-                            &ws[..stop - start],
-                        );
-                        sum = Some(sum.map_or(value, |sum| sum + value));
-                        start = stop;
-                    }
-                    sum.unwrap_or(0.0)
-                }
-            };
-            total = Some(total.map_or(partial, |total| total + partial));
-        }
-        total.unwrap_or(0.0)
-    }
-
-    /// `Y[m, n]` as the output element's little-endian bytes, row-major,
-    /// over X `[rows, columns]` and W `[channels, columns]` of BF16 bits.
-    pub fn rows(
-        &self,
-        x: &[u16],
-        w: &[u16],
-        rows: usize,
-        channels: usize,
-        columns: usize,
-        output: MatrixOutput,
-    ) -> Vec<u8> {
-        let mut bytes = Vec::with_capacity(
-            rows * channels * element_bytes(output) as usize,
-        );
-        for row in 0..rows {
-            let input = &x[row * columns..(row + 1) * columns];
-            for channel in 0..channels {
-                let value = self
-                    .dot(input, &w[channel * columns..(channel + 1) * columns]);
-                match output {
-                    MatrixOutput::F32 => {
-                        bytes.extend_from_slice(&value.to_le_bytes())
-                    }
-                    MatrixOutput::Bf16 => {
-                        bytes.extend_from_slice(&to_bf16(value).to_le_bytes())
-                    }
-                }
-            }
-        }
-        bytes
-    }
-}
-
-/// The matrix body of one stage over the reduction lengths `columns`; its
-/// entry takes X, W, Y, M, N, K and the row strides in X10..X17 and the output
-/// element in X9 (0 FP32, 1 BF16).
-pub fn body(
-    columns: &[u64],
-    plan: MatmulPlan,
-) -> Result<NativeDeviceTask, String> {
-    emit_callable_shared(columns, plan)
-}
+use crate::consts::compiler::lower::rngd::replay::{BINARY_ADD, BINARY_MUL};
 
 pub(crate) fn convolve_program(
     form: &RowForm,
@@ -343,7 +47,7 @@ pub(crate) fn convolve_program(
     let Ok(plan) = convolve(form, pes, &mut |bytes| unit.scratch(bytes)) else {
         return Ok(false);
     };
-    plan.schedule.into_unit(unit)?;
+    plan.schedule.write_into(unit)?;
     Ok(true)
 }
 
@@ -359,19 +63,206 @@ pub(crate) fn grouped_program(
     else {
         return Ok(false);
     };
-    plan.schedule.into_unit(unit)?;
+    plan.schedule.write_into(unit)?;
     Ok(true)
 }
 
-pub(crate) fn gemm_program(form: &RowForm, unit: &mut rows::Unit) -> Result<bool, String> {
+pub(crate) fn gemm_program(
+    form: &RowForm,
+    unit: &mut rows::Unit,
+) -> Result<bool, String> {
     if form.row != Opcode::Gemm {
         return Ok(false);
     }
+    if fused_mxfp4(form, unit)? {
+        return Ok(true);
+    }
+    // The last program a `Gemm` meets: its reason names the form's stop.
     let pes = usize::from(unit.pes());
-    let Ok(plan) = gemm(form, pes, &mut |bytes| unit.scratch(bytes)) else {
+    let plan = gemm(form, pes, &mut |bytes| unit.scratch(bytes))?;
+    plan.schedule.write_into(unit)?;
+    Ok(true)
+}
+
+/// A `Gemm` of at most `GEMV_MAX_ROWS` BF16 rows A against MXFP4 codes B
+/// (unit stride along K, an E8M0 exponent operand) and one batch point as
+/// the fused MXFP4 GEMV ([`schedule::mxfp4_gemv`]): the weight rows
+/// dequantize into slice SRAM and stay there for the grouped GEMV Main, the
+/// FP32 sums land as eight-byte cells in scratch, and one vector row takes
+/// the first word of each cell into Y with the bias (one run of N) or alpha
+/// and the rounding to Y's encoding. Answers `Ok(false)` for any other form,
+/// with nothing written into `unit`.
+fn fused_mxfp4(form: &RowForm, unit: &mut rows::Unit) -> Result<bool, String> {
+    use crate::consts::compiler::native_mxfp4::GEMV_MAX_ROWS;
+    let (Some(a), Some(b), Some(y)) =
+        (form.operand(0), form.operand(1), form.operand(2))
+    else {
         return Ok(false);
     };
-    plan.schedule.into_unit(unit)?;
+    let (a, b, y) = (*a, *b, *y);
+    let Some(scales) = exponents(form) else {
+        return Ok(false);
+    };
+    let bias = form.operand(3).copied();
+    let rank = y.rank;
+    if b.encoding != Encoding::E2m1
+        || a.encoding != Encoding::Bf16
+        || rank < 2
+        || a.rank != rank
+        || b.rank != rank
+        || scales.rank != rank
+        || f64::from_bits(form.attribute(1)) != 0.0
+    {
+        return Ok(false);
+    }
+    let (m, n, k) = (
+        y.extents[rank - 2],
+        y.extents[rank - 1],
+        a.extents[rank - 1],
+    );
+    let single = |view: &View| view.extents[..rank - 2].iter().all(|&e| e == 1);
+    if m == 0
+        || m > GEMV_MAX_ROWS
+        || a.extents[rank - 2] != m
+        || b.extents[rank - 2] != k
+        || b.extents[rank - 1] != n
+        || !single(&y)
+        || !single(&a)
+        || !single(&b)
+        || !single(&scales)
+        || (k > 1 && a.strides[rank - 1] != 1)
+        || (k > 1 && b.strides[rank - 2] != 1)
+        || b.strides[rank - 1] <= 0
+        || b.strides[rank - 1] % 2 != 0
+        || scales.strides[rank - 1] <= 0
+    {
+        return Ok(false);
+    }
+    let alpha = form.attribute(0);
+    let alpha = if alpha == 0 {
+        1.0
+    } else {
+        f64::from_bits(alpha)
+    };
+    // The vector row after the sums: cells [M, N] at stride two words.
+    let cells_view = |at: Address| View {
+        at,
+        encoding: Encoding::F32,
+        rank: 2,
+        extents: {
+            let mut extents = [1; operator::RANK];
+            extents[..2].copy_from_slice(&[m, n]);
+            extents
+        },
+        strides: {
+            let mut strides = [0; operator::RANK];
+            strides[..2].copy_from_slice(&[2 * n as i64, 2]);
+            strides
+        },
+        role: Role::Read,
+    };
+    let narrowed = |view: &View, role: Role, rows: i64| View {
+        rank: 2,
+        extents: {
+            let mut extents = [1; operator::RANK];
+            extents[..2].copy_from_slice(&[m, n]);
+            extents
+        },
+        strides: {
+            let mut strides = [0; operator::RANK];
+            strides[..2].copy_from_slice(&[rows, view.strides[rank - 1]]);
+            strides
+        },
+        role,
+        ..*view
+    };
+    let output = narrowed(&y, Role::Write, y.strides[rank - 2]);
+    let epilogue = |at: Address| -> Option<RowForm> {
+        Some(match bias {
+            Some(bias) => {
+                if alpha != 1.0
+                    || bias.rank != rank
+                    || bias.extents[rank - 2] != 1
+                    || bias.extents[rank - 1] != n
+                    || !single(&bias)
+                {
+                    return None;
+                }
+                RowForm {
+                    row: Opcode::MapBinary,
+                    operands: vec![
+                        Some(cells_view(at)),
+                        Some(narrowed(&bias, Role::Read, 0)),
+                        Some(output),
+                    ],
+                    attributes: vec![BINARY_ADD, 0, 1.0_f64.to_bits()],
+                }
+            }
+            None => RowForm {
+                row: Opcode::MapBinary,
+                operands: vec![Some(cells_view(at)), None, Some(output)],
+                attributes: vec![BINARY_MUL, alpha.to_bits(), 0],
+            },
+        })
+    };
+    let pes = usize::from(unit.pes());
+    let input = Matrix::of(
+        a.at,
+        if m > 1 {
+            (2 * a.strides[rank - 2]) as u64
+        } else {
+            0
+        },
+    );
+    let codes = Matrix::of(b.at, (b.strides[rank - 1] / 2) as u64);
+    let exponents = Matrix::of(scales.at, scales.strides[rank - 1] as u64);
+    // Every rule first: the geometry over a stand-in cell area (a scratch
+    // address, aligned as the real one) and the vector row; then the
+    // scratch, the product and the row.
+    let probe = Address {
+        base: Base::Scratch,
+        addend: 0,
+        index: None,
+    };
+    let Some(probe_form) = epilogue(probe) else {
+        return Ok(false);
+    };
+    if schedule::mxfp4_gemv(
+        &mut schedule::Schedule::default(),
+        &input,
+        &codes,
+        &exponents,
+        m,
+        n,
+        k,
+        probe,
+        pes,
+    )
+    .is_err()
+        || !super::vector::admits(&probe_form, unit.pes())
+    {
+        return Ok(false);
+    }
+    let cells = unit.scratch(8 * m * n);
+    let mut product = schedule::Schedule::default();
+    schedule::mxfp4_gemv(
+        &mut product,
+        &input,
+        &codes,
+        &exponents,
+        m,
+        n,
+        k,
+        cells,
+        pes,
+    )?;
+    product.write_into(unit)?;
+    let Some(row) = epilogue(cells) else {
+        return Err(String::from("fused MXFP4 vector row"));
+    };
+    if !super::vector::program(&row, unit)? {
+        return Err(String::from("fused MXFP4 vector row"));
+    }
     Ok(true)
 }
 
@@ -386,38 +277,16 @@ pub(crate) fn attend_program(
     let Ok(plan) = attend(form, pes, &mut |bytes| unit.scratch(bytes)) else {
         return Ok(false);
     };
-    plan.schedule.into_unit(unit)?;
+    plan.schedule.write_into(unit)?;
     Ok(true)
-}
-
-/// The form of one descriptor whose operands sit at their guest addresses
-/// in linear memory.
-pub(crate) fn linear_form(words: &[u64]) -> Option<RowForm> {
-    let descriptor = Descriptor::read(words)?;
-    let row = Opcode::from_tag(descriptor.head.tag)?;
-    let operands = (0..usize::from(descriptor.head.operands))
-        .map(|slot| {
-            descriptor.operand(slot).map(|operand| {
-                View::of(operand, Address::linear(operand.address))
-            })
-        })
-        .collect();
-    let attributes = (0..usize::from(descriptor.head.attributes))
-        .map(|index| descriptor.attribute(index))
-        .collect();
-    Some(RowForm {
-        row,
-        operands,
-        attributes,
-    })
 }
 
 /// The static command schedule of one operator row and the walks it takes,
 /// one label per product (`walk MxNxK`).
 #[derive(Clone, Debug, Default)]
-pub struct Plan {
-    pub schedule: Schedule,
-    pub walks: Vec<String>,
+pub(crate) struct Plan {
+    pub(crate) schedule: Schedule,
+    pub(crate) walks: Vec<String>,
 }
 
 fn identity() -> Vec<u8> {
@@ -605,12 +474,11 @@ fn k_parts(
     pes: usize,
 ) -> Option<Vec<(u64, u64)>> {
     if columns <= STATIONARY_K
-        || columns % 16 != 0
+        || !columns.is_multiple_of(16)
         || pes < 2
         || rows < 64 * pes as u64
-        || channels % 16 != 0
+        || !channels.is_multiple_of(16)
         || channels.div_ceil(16) > 64
-        || std::env::var("POLYTIME_K_PARTS").is_ok_and(|value| value == "0")
     {
         return None;
     }
@@ -640,7 +508,7 @@ fn k_parts(
 /// other batch point is its own product. Rows, bases and strides on 32-byte
 /// boundaries. `scratch` answers the address of a span of linear memory of
 /// the bytes asked.
-pub fn gemm(
+pub(crate) fn gemm(
     form: &RowForm,
     pes: usize,
     scratch: &mut dyn FnMut(u64) -> Address,
@@ -1190,7 +1058,7 @@ pub(crate) fn grouped_scratch(form: &RowForm) -> u64 {
 /// its integers naming groups below G; weight `[T, S]` FP32; bias `[G, N]`
 /// FP32 or BF16 with unit stride along N; Y `[T, N]` (or `[T, S, N]`) F32 or
 /// BF16 with unit stride along N; N in whole flits up to 128 a slice.
-pub fn gemm_grouped(
+pub(crate) fn gemm_grouped(
     form: &RowForm,
     pes: usize,
     scratch: &mut dyn FnMut(u64) -> Address,
@@ -1287,10 +1155,12 @@ pub fn gemm_grouped(
                     * (t as i64 * route.strides[0]
                         + s as i64 * route.strides[1]);
             let select = |scale: i64| rows::Index {
-                word,
+                word: Some(word),
                 offset: at,
                 bytes: index_bytes,
                 scale,
+                late: false,
+                bounds: None,
             };
             let weights = Address {
                 index: Some(select(2 * w.strides[0])),
@@ -1430,7 +1300,7 @@ pub(crate) fn convolve_scratch(form: &RowForm) -> u64 {
 /// `[O, C, ...]` BF16 dense along their spatial axes, W dense over
 /// `(c, ky, kx)`; Y `[B, O, ...]` F32 or BF16 dense along its spatial axes;
 /// `C·kh·kw` and the output positions in whole flits.
-pub fn convolve(
+pub(crate) fn convolve(
     form: &RowForm,
     pes: usize,
     scratch: &mut dyn FnMut(u64) -> Address,
@@ -1595,10 +1465,14 @@ pub fn convolve(
     Ok(plan)
 }
 
-/// The scratch layout of one `Attend` row: scores, `Vᵀ`, the length table
-/// (`2A` entries), the position table (`L` entries; with several queries
-/// eight phase tables of `periods` periods each) and the staged runs.
+/// The scratch layout of one `Attend` row: scores and `Vᵀ` over the row's
+/// score columns, the length table (`2A` entries), the position table (`L`
+/// entries; with several queries eight phase tables of `periods` periods
+/// each), the staged runs and, for a tail flit, its staged keys and values
+/// (zero rows past the keys), its additive runs and its sink runs.
 struct AttendSpace {
+    /// Score columns: the keys, or their whole flits and one tail flit.
+    width: u64,
     transposed: u64,
     lengths: u64,
     positions: u64,
@@ -1607,6 +1481,17 @@ struct AttendSpace {
     /// Periods of one phase table (1 with one query a product).
     periods: u64,
     staged: u64,
+    /// Tail flit: the keys and values of each image and KV head, the FP32
+    /// additive run of each image and query, the FP32 sink run of each head.
+    tail_keys: u64,
+    tail_values: u64,
+    runs: u64,
+    sinks: u64,
+    /// Several queries a product: the queries of every head, head after
+    /// head, so the heads of one KV head form one product's rows; and the
+    /// FP32 additive rows of the queries once for every head of a KV head.
+    gathered: u64,
+    masks: u64,
     bytes: u64,
 }
 
@@ -1616,9 +1501,17 @@ impl AttendSpace {
         if q.rank != 4 || k.rank != 4 || v.rank != 4 {
             return None;
         }
-        let [batch, queries, heads] =
-            [q.extents[0], q.extents[1], q.extents[2]];
-        let (keys, value_depth) = (k.extents[1], v.extents[3]);
+        let [batch, queries, heads, depth] =
+            [q.extents[0], q.extents[1], q.extents[2], q.extents[3]];
+        let (keys, kv, value_depth) =
+            (k.extents[1], k.extents[2], v.extents[3]);
+        let flit =
+            if keys.is_multiple_of(TAIL_KEYS) && form.operand(5).is_none() {
+                0
+            } else {
+                TAIL_KEYS
+            };
+        let width = keys - keys % TAIL_KEYS + flit;
         let per_query = queries == 1 || form.operand(6).is_some();
         let period = (POSITION_PAD + 2 * keys + 24).next_multiple_of(8);
         let (phases, periods) = if per_query {
@@ -1627,31 +1520,43 @@ impl AttendSpace {
             (8, queries.div_ceil(8) + POSITION_PAD / 8 + 1)
         };
         let transposed =
-            (batch * queries * heads * 2 * keys).next_multiple_of(256);
+            (batch * queries * heads * 2 * width).next_multiple_of(256);
         let lengths =
-            transposed + (value_depth * 2 * keys).next_multiple_of(256);
+            transposed + (value_depth * 2 * width).next_multiple_of(256);
         let positions = lengths + (8 * keys).next_multiple_of(256);
         let staged =
             positions + (4 * period * periods * phases).next_multiple_of(256);
         // One staged run per image for the length, one per image and query
         // for the position.
-        let bytes =
+        let tail_keys =
             staged + batch * (queries + 1) * (4 * keys).next_multiple_of(256);
+        let tail_values =
+            tail_keys + (batch * kv * flit * 2 * depth).next_multiple_of(256);
+        let runs = tail_values
+            + (batch * kv * flit * 2 * value_depth).next_multiple_of(256);
+        let sinks = runs + (batch * queries * 4 * flit).next_multiple_of(256);
+        let gathered = sinks + (heads * 4 * flit).next_multiple_of(256);
+        let masks = gathered
+            + (batch * heads * queries * 2 * depth).next_multiple_of(256);
+        let group = heads.checked_div(kv).unwrap_or(1);
+        let bytes = masks + (group * queries * 4 * keys).next_multiple_of(256);
         Some(Self {
+            width,
             transposed,
             lengths,
             positions,
             period,
             periods,
             staged,
+            tail_keys,
+            tail_values,
+            runs,
+            sinks,
+            gathered,
+            masks,
             bytes,
         })
     }
-}
-
-/// Bytes of the scratch span [`attend`] takes for `form`.
-pub(crate) fn attend_scratch(form: &RowForm) -> u64 {
-    AttendSpace::of(form).map_or(0, |space| space.bytes)
 }
 
 /// The address the stage entry forms from an integer operand element:
@@ -1673,10 +1578,12 @@ fn indexed(
         ));
     };
     let index = rows::Index {
-        word,
+        word: Some(word),
         offset: view.at.addend + i64::from(bytes) * element,
         bytes,
         scale,
+        late: false,
+        bounds: None,
     };
     Ok(Address {
         index: Some(index),
@@ -1705,17 +1612,29 @@ fn indexed(
 /// positions take one head's queries as rows, the causal runs one entry
 /// apart from row to row.
 ///
+/// Tail flit: keys off whole flits of [`TAIL_KEYS`], or sinks, add one
+/// flit of score columns past the keys' whole flits. Its keys and values
+/// reach scratch first (the flit's keys, zero rows past them), so the
+/// products read every row inside K and V; its FP32 additive run holds the
+/// mask's entries over the flit's keys, +0 at the sink column and
+/// [`schedule::MASKED`] past them, and each head's sink run holds the sink
+/// at the sink column, so the softmax over the flit answers the sink's
+/// share and `P·V` reads a zero value row there.
+///
 /// Rules: Q `[B, Q, H, D]`, K `[B, A, KV, D]`, V `[B, A, KV, DV]` BF16 with
 /// unit stride along D and DV; Y `[B, Q, H, DV]` F32 or BF16, unit stride
-/// along DV; A a multiple of 16 up to 4096; positions `[B, Q]` and lengths
-/// `[B]` I32 or I64 at invocation words, lengths at most A and positions
-/// below A (several queries take positions and lengths of their own one
-/// query a product, or a causal or window bound from `A − Q` without
-/// lengths); at most 16 query heads a KV head with one query, at most 16
-/// queries with positions; an additive mask FP32 (or BF16 when its query
-/// axis broadcasts) with unit stride along A; at most three steps of
-/// scale, mask, position and length; no sinks or cap.
-pub fn attend(
+/// along DV; score columns (A, or A's whole flits and the tail flit) up to
+/// 4096; positions `[B, Q]` and lengths `[B]` I32 or I64 at invocation
+/// words, lengths at most A and positions below A (several queries take
+/// positions and lengths of their own one query a product, or a causal or
+/// window bound from `A − Q` without lengths); at most 16 query heads a KV
+/// head with one query, at most 16 queries with positions; an additive
+/// mask FP32 (or BF16 when its query axis broadcasts) with unit stride
+/// along A; sinks `[H]` BF16 or F32; a tail flit takes neither positions,
+/// lengths nor a causal or window bound, D and DV in whole flits, and with
+/// several queries whole flits of keys; at most three steps of scale,
+/// mask, position and length; no cap.
+pub(crate) fn attend(
     form: &RowForm,
     pes: usize,
     scratch: &mut dyn FnMut(u64) -> Address,
@@ -1729,9 +1648,7 @@ pub fn attend(
             .ok_or_else(|| format!("Attend operand {slot} absent"))
     };
     let (q, k, v, y) = (operand(0)?, operand(1)?, operand(2)?, operand(3)?);
-    if form.operand(5).is_some() {
-        return Err(String::from("Attend sinks"));
-    }
+    let sinks = form.operand(5).copied();
     let mask = form.operand(4).copied();
     let (positions, lengths) =
         (form.operand(6).copied(), form.operand(7).copied());
@@ -1778,14 +1695,41 @@ pub fn attend(
     let group = heads / kv;
     // One product per query: rows are the query heads of a KV head.
     let per_query = queries == 1 || positions.is_some();
-    if keys % 16 != 0
-        || keys > 4096
-        || (per_query && (group > 16 || queries > 16))
-    {
+    // The keys' whole flits the products read in place, and the keys of
+    // the tail flit.
+    let full = keys - keys % TAIL_KEYS;
+    let real = keys - full;
+    let tail = real > 0 || sinks.is_some();
+    let width = if tail { full + TAIL_KEYS } else { keys };
+    if width > MAX_KEYS || (per_query && (group > 16 || queries > 16)) {
         return Err(format!(
             "Attend of {queries} queries, {group} heads a KV head, {keys} keys, window {window}"
         ));
     }
+    if tail
+        && (positions.is_some()
+            || lengths.is_some()
+            || causal
+            || window != 0
+            || !depth.is_multiple_of(TAIL_KEYS)
+            || !value_depth.is_multiple_of(TAIL_KEYS)
+            || (!per_query && real > 0))
+    {
+        return Err(format!(
+            "Attend tail flit of {real} keys over {queries} queries with positions, lengths, a bound or depths off whole flits"
+        ));
+    }
+    let sink_bytes = match sinks {
+        None => 0,
+        Some(s) if s.rank != 1 || s.extents[0] != heads => {
+            return Err(String::from("Attend sinks off one per head"));
+        }
+        Some(s) => match s.encoding {
+            Encoding::Bf16 => 2_u64,
+            Encoding::F32 => 4,
+            other => return Err(format!("Attend sinks {other:?}")),
+        },
+    };
     if q.strides[3] != 1
         || k.strides[3] != 1
         || v.strides[3] != 1
@@ -1804,8 +1748,11 @@ pub fn attend(
         ));
     }
     let space = AttendSpace::of(form).ok_or("Attend operands")?;
+    if space.width != width {
+        return Err(String::from("Attend score columns"));
+    }
     let base = scratch(space.bytes);
-    let pitch = 2 * keys;
+    let pitch = 2 * width;
     let scores = batch * queries * heads;
     let transposed = base.offset(space.transposed as i64);
     let length_table = base.offset(space.lengths as i64);
@@ -2008,6 +1955,9 @@ pub fn attend(
     let k_at = |b: u64, g: u64| {
         k.at.offset(2 * (b as i64 * k.strides[0] + g as i64 * k.strides[2]))
     };
+    let v_at = |b: u64, g: u64| {
+        v.at.offset(2 * (b as i64 * v.strides[0] + g as i64 * v.strides[2]))
+    };
     // Score rows: (b, query, head) one query at a time, else (b, head, query).
     let row_of = |b: u64, query: u64, head: u64| {
         if per_query {
@@ -2017,6 +1967,133 @@ pub fn attend(
         }
     };
     let s_at = |row: u64| base.offset((row * pitch) as i64);
+    // Tail flit: its keys and values (zero rows past the keys), its FP32
+    // additive runs (+0 over its keys and the sink column, MASKED past
+    // them, the mask's entries over its keys; one run a query, or one run
+    // for every row with several queries) and each head's sink run.
+    let tail_keys_at = |b: u64, g: u64| {
+        base.offset(
+            (space.tail_keys + (b * kv + g) * TAIL_KEYS * 2 * depth) as i64,
+        )
+    };
+    let tail_values_at = |b: u64, g: u64| {
+        base.offset(
+            (space.tail_values + (b * kv + g) * TAIL_KEYS * 2 * value_depth)
+                as i64,
+        )
+    };
+    let run_at = |b: u64, query: u64| {
+        base.offset((space.runs + (b * queries + query) * 4 * TAIL_KEYS) as i64)
+    };
+    let sink_at =
+        |head: u64| base.offset((space.sinks + head * 4 * TAIL_KEYS) as i64);
+    if tail {
+        schedule::fill_run(
+            &mut plan.schedule,
+            [0; 32],
+            base.offset(space.tail_keys as i64),
+            space.runs - space.tail_keys,
+        )?;
+        for b in 0..batch {
+            for g in 0..kv {
+                schedule::copy_runs(
+                    &mut plan.schedule,
+                    k_at(b, g).offset(2 * full as i64 * k.strides[1]),
+                    (2 * k.strides[1]) as u64,
+                    tail_keys_at(b, g),
+                    2 * depth,
+                    real,
+                    2 * depth,
+                )?;
+                schedule::copy_runs(
+                    &mut plan.schedule,
+                    v_at(b, g).offset(2 * full as i64 * v.strides[1]),
+                    (2 * v.strides[1]) as u64,
+                    tail_values_at(b, g),
+                    2 * value_depth,
+                    real,
+                    2 * value_depth,
+                )?;
+            }
+        }
+        let open = real + u64::from(sinks.is_some());
+        schedule::mask_table(
+            &mut plan.schedule,
+            run_at(0, 0),
+            TAIL_KEYS,
+            &[(0, open)],
+        )?;
+        let runs = if per_query { batch * queries } else { 1 };
+        if runs > 1 {
+            schedule::replicate(
+                &mut plan.schedule,
+                run_at(0, 0),
+                4 * TAIL_KEYS,
+                runs - 1,
+            )?;
+        }
+        // A BF16 entry is the high half of its FP32 entry.
+        for b in 0..if per_query && real > 0 { batch } else { 0 } {
+            for query in 0..queries {
+                if let Some(at) = mask_run(b, query) {
+                    schedule::copy_runs(
+                        &mut plan.schedule,
+                        at.offset(mask_bytes * full as i64),
+                        mask_bytes as u64,
+                        run_at(b, query).offset(4 - mask_bytes),
+                        4,
+                        real,
+                        mask_bytes as u64,
+                    )?;
+                }
+            }
+        }
+        if let Some(s) = sinks {
+            schedule::fill_run(
+                &mut plan.schedule,
+                [0; 32],
+                sink_at(0),
+                heads * 4 * TAIL_KEYS,
+            )?;
+            schedule::copy_runs(
+                &mut plan.schedule,
+                s.at,
+                sink_bytes * s.strides[0] as u64,
+                sink_at(0).offset((4 * real + 4 - sink_bytes) as i64),
+                4 * TAIL_KEYS,
+                heads,
+                sink_bytes,
+            )?;
+        }
+    }
+    // The tail flit's steps: the scale, its additive run, the sink run.
+    let tail_post = |b: u64, query: u64, head: u64| -> [Option<Post>; 3] {
+        let mut post = [None; 3];
+        let mut at = 0;
+        if scale != 1.0 {
+            post[at] = Some(Post::Mul(Run::Constant(scale as f32)));
+            at += 1;
+        }
+        post[at] = Some(Post::Add(Run::Channels {
+            at: run_at(b, query),
+            wide: true,
+        }));
+        at += 1;
+        if sinks.is_some() {
+            post[at] = Some(Post::Add(if per_query {
+                Run::Rows {
+                    at: sink_at(head),
+                    stride: (4 * TAIL_KEYS) as i64,
+                }
+            } else {
+                Run::Channels {
+                    at: sink_at(head),
+                    wide: true,
+                }
+            }));
+        }
+        post
+    };
     for b in 0..batch {
         // The image's runs move together, then one WAIT.
         let before = staged.get();
@@ -2042,30 +2119,50 @@ pub fn attend(
                     wide: mask_bytes == 4,
                 });
                 for g in 0..kv {
-                    let product_of = Product {
-                        rows: group,
-                        channels: keys,
-                        columns: depth,
-                        input: Matrix::of(
-                            q_at(b, query, g * group),
-                            if group > 1 {
-                                (2 * q.strides[2]) as u64
-                            } else {
-                                0
-                            },
-                        ),
-                        weights: Matrix::of(
-                            k_at(b, g),
-                            (2 * k.strides[1]) as u64,
-                        ),
-                        output: Matrix::of(
-                            s_at(row_of(b, query, g * group)),
+                    let input = Matrix::of(
+                        q_at(b, query, g * group),
+                        if group > 1 {
+                            (2 * q.strides[2]) as u64
+                        } else {
+                            0
+                        },
+                    );
+                    let output = |column: u64| {
+                        Matrix::of(
+                            s_at(row_of(b, query, g * group))
+                                .offset(2 * column as i64),
                             if group > 1 { pitch } else { 0 },
-                        ),
-                        element: MatrixOutput::Bf16,
-                        post: steps(position, masked, length),
+                        )
                     };
-                    product(&mut plan, &product_of, pes)?;
+                    if full > 0 {
+                        let product_of = Product {
+                            rows: group,
+                            channels: full,
+                            columns: depth,
+                            input,
+                            weights: Matrix::of(
+                                k_at(b, g),
+                                (2 * k.strides[1]) as u64,
+                            ),
+                            output: output(0),
+                            element: MatrixOutput::Bf16,
+                            post: steps(position, masked, length),
+                        };
+                        product(&mut plan, &product_of, pes)?;
+                    }
+                    if tail {
+                        let product_of = Product {
+                            rows: group,
+                            channels: TAIL_KEYS,
+                            columns: depth,
+                            input,
+                            weights: Matrix::of(tail_keys_at(b, g), 2 * depth),
+                            output: output(full),
+                            element: MatrixOutput::Bf16,
+                            post: tail_post(b, query, g * group),
+                        };
+                        product(&mut plan, &product_of, pes)?;
+                    }
                 }
             }
         } else {
@@ -2095,24 +2192,119 @@ pub fn attend(
                     wide: mask_bytes == 4,
                 }),
             };
-            for head in 0..heads {
-                let product_of = Product {
-                    rows: queries,
-                    channels: keys,
-                    columns: depth,
-                    input: Matrix::of(
-                        q_at(b, 0, head),
-                        (2 * q.strides[1]) as u64,
-                    ),
-                    weights: Matrix::of(
-                        k_at(b, head / group),
-                        (2 * k.strides[1]) as u64,
-                    ),
-                    output: Matrix::of(s_at(row_of(b, 0, head)), pitch),
-                    element: MatrixOutput::Bf16,
-                    post: steps(position, masked, length),
+            // The heads of one KV head form one product's rows: their
+            // queries move head after head into scratch, and the FP32
+            // additive rows repeat once for every head of the KV head.
+            let merged = !tail
+                && full > 0
+                && group > 1
+                && position.is_none()
+                && length.is_none();
+            if merged {
+                let masked = match masked {
+                    Some(Run::Rows { at, stride }) => {
+                        let masks = base.offset(space.masks as i64);
+                        schedule::copy_runs(
+                            &mut plan.schedule,
+                            at,
+                            stride as u64,
+                            masks,
+                            4 * keys,
+                            queries,
+                            4 * keys,
+                        )?;
+                        schedule::replicate(
+                            &mut plan.schedule,
+                            masks,
+                            queries * 4 * keys,
+                            group - 1,
+                        )?;
+                        Some(Run::Rows {
+                            at: masks,
+                            stride: (4 * keys) as i64,
+                        })
+                    }
+                    other => other,
                 };
-                product(&mut plan, &product_of, pes)?;
+                for g in 0..kv {
+                    let gathered = base.offset(
+                        (space.gathered
+                            + (b * heads + g * group) * queries * 2 * depth)
+                            as i64,
+                    );
+                    schedule::copy_planes(
+                        &mut plan.schedule,
+                        q_at(b, 0, g * group),
+                        (2 * q.strides[1]) as u64,
+                        (2 * q.strides[2]) as u64,
+                        gathered,
+                        2 * depth,
+                        queries * 2 * depth,
+                        queries,
+                        group,
+                        2 * depth,
+                    )?;
+                    let product_of = Product {
+                        rows: group * queries,
+                        channels: full,
+                        columns: depth,
+                        input: Matrix::of(gathered, 2 * depth),
+                        weights: Matrix::of(
+                            k_at(b, g),
+                            (2 * k.strides[1]) as u64,
+                        ),
+                        output: Matrix::of(
+                            s_at(row_of(b, 0, g * group)),
+                            pitch,
+                        ),
+                        element: MatrixOutput::Bf16,
+                        post: steps(None, masked, None),
+                    };
+                    product(&mut plan, &product_of, pes)?;
+                }
+                continue;
+            }
+            for head in 0..heads {
+                let input =
+                    Matrix::of(q_at(b, 0, head), (2 * q.strides[1]) as u64);
+                let output = |column: u64| {
+                    Matrix::of(
+                        s_at(row_of(b, 0, head)).offset(2 * column as i64),
+                        pitch,
+                    )
+                };
+                if full > 0 {
+                    let product_of = Product {
+                        rows: queries,
+                        channels: full,
+                        columns: depth,
+                        input,
+                        weights: Matrix::of(
+                            k_at(b, head / group),
+                            (2 * k.strides[1]) as u64,
+                        ),
+                        output: output(0),
+                        element: MatrixOutput::Bf16,
+                        post: steps(position, masked, length),
+                    };
+                    product(&mut plan, &product_of, pes)?;
+                }
+                if tail {
+                    let product_of = Product {
+                        rows: queries,
+                        channels: TAIL_KEYS,
+                        columns: depth,
+                        input,
+                        weights: Matrix::of(
+                            tail_keys_at(b, head / group),
+                            2 * depth,
+                        ),
+                        output: output(full),
+                        element: MatrixOutput::Bf16,
+                        post: tail_post(0, 0, head),
+                    };
+                    product(&mut plan, &product_of, pes)?;
+                }
             }
         }
     }
@@ -2127,44 +2319,66 @@ pub fn attend(
         &mut plan.schedule,
         &Matrix::of(base, pitch),
         block_rows,
-        keys,
+        width,
         scores / block_rows,
         block_rows * pitch,
         pes,
     )?;
-    plan.walks.push(format!("softmax {scores}x{keys}"));
+    plan.walks.push(format!("softmax {scores}x{width}"));
     let identity = plan.schedule.place(&identity(), 256);
+    let unit = Matrix {
+        at: Address::block(identity),
+        stride: 2 * IDENTITY,
+        align: 256,
+    };
     for b in 0..batch {
         for g in 0..kv {
-            // Vᵀ of the KV head: DV rows of A, 64-column blocks.
-            let va = v.at.offset(
-                2 * (b as i64 * v.strides[0] + g as i64 * v.strides[2]),
-            );
+            // Vᵀ of the KV head: DV rows of the score columns, 64-column
+            // blocks; the tail flit's columns from its staged values.
+            let va = v_at(b, g);
             let mut column = 0;
             while column < value_depth {
-                let width = (value_depth - column).min(IDENTITY);
-                let t = Product {
-                    rows: width,
-                    channels: keys,
-                    columns: width,
-                    input: Matrix {
-                        at: Address::block(identity),
-                        stride: 2 * IDENTITY,
-                        align: 256,
-                    },
-                    weights: Matrix::of(
-                        va.offset((2 * column) as i64),
-                        (2 * v.strides[1]) as u64,
-                    ),
-                    output: Matrix::of(
-                        transposed.offset((column * pitch) as i64),
-                        pitch,
-                    ),
-                    element: MatrixOutput::Bf16,
-                    post: [None; 3],
-                };
-                product(&mut plan, &t, pes)?;
-                column += width;
+                let block = (value_depth - column).min(IDENTITY);
+                if full > 0 {
+                    let t = Product {
+                        rows: block,
+                        channels: full,
+                        columns: block,
+                        input: unit,
+                        weights: Matrix::of(
+                            va.offset((2 * column) as i64),
+                            (2 * v.strides[1]) as u64,
+                        ),
+                        output: Matrix::of(
+                            transposed.offset((column * pitch) as i64),
+                            pitch,
+                        ),
+                        element: MatrixOutput::Bf16,
+                        post: [None; 3],
+                    };
+                    product(&mut plan, &t, pes)?;
+                }
+                if tail {
+                    let t = Product {
+                        rows: block,
+                        channels: TAIL_KEYS,
+                        columns: block,
+                        input: unit,
+                        weights: Matrix::of(
+                            tail_values_at(b, g).offset((2 * column) as i64),
+                            2 * value_depth,
+                        ),
+                        output: Matrix::of(
+                            transposed
+                                .offset((column * pitch + 2 * full) as i64),
+                            pitch,
+                        ),
+                        element: MatrixOutput::Bf16,
+                        post: [None; 3],
+                    };
+                    product(&mut plan, &t, pes)?;
+                }
+                column += block;
             }
             let values = |rows: u64,
                           p: Address,
@@ -2173,7 +2387,7 @@ pub fn attend(
                           out_stride: u64| Product {
                 rows,
                 channels: value_depth,
-                columns: keys,
+                columns: width,
                 input: Matrix::of(p, if rows > 1 { stride } else { 0 }),
                 weights: Matrix::of(transposed, pitch),
                 output: Matrix::of(out, if rows > 1 { out_stride } else { 0 }),
@@ -2191,6 +2405,18 @@ pub fn attend(
                     );
                     product(&mut plan, &product_of, pes)?;
                 }
+            } else if group > 1 && y.strides[2] == queries as i64 * y.strides[1]
+            {
+                // Y walks the heads after the queries: the KV head's score
+                // rows take one product into its rows.
+                let product_of = values(
+                    group * queries,
+                    s_at(row_of(b, 0, g * group)),
+                    pitch,
+                    y_at(b, 0, g * group),
+                    (y_bytes * y.strides[1]) as u64,
+                );
+                product(&mut plan, &product_of, pes)?;
             } else {
                 for head in g * group..(g + 1) * group {
                     let product_of = values(
@@ -2206,38 +2432,4 @@ pub fn attend(
         }
     }
     Ok(plan)
-}
-
-/// The accumulation order of the static walk [`gemm`] takes for a product
-/// of `rows` rows, `channels` channels and K = `columns` on `pes` fused
-/// PEs: the stationary walk's roots in one part, the K-group parts in slice
-/// order.
-pub(crate) fn walk_order(
-    rows: u64,
-    channels: u64,
-    columns: u64,
-    output: MatrixOutput,
-    pes: usize,
-) -> Order {
-    let plan = MatmulPlan::default();
-    let shell = Matrix::of(Address::linear(0), 0);
-    let shape = Product {
-        rows,
-        channels,
-        columns,
-        input: shell,
-        weights: shell,
-        output: shell,
-        element: output,
-        post: [None; 3],
-    };
-    match walk(&shape, pes) {
-        Some(Walk::Groups) => {
-            let parts = forms::group_parts(columns, 0)
-                .map(|(parts, _)| parts)
-                .unwrap_or_default();
-            order(&Form::Groups { parts }, columns, output, &plan)
-        }
-        _ => order(&Form::Stationary { channels: 16 }, columns, output, &plan),
-    }
 }

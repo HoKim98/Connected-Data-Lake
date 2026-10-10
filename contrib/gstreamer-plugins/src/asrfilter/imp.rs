@@ -1,14 +1,14 @@
 //! The element's GObject implementation.
 
 use std::{
-    io, slice,
+    io,
     sync::{LazyLock, Mutex},
 };
 
 use gst::{
-    Buffer, BufferMap, BufferRef, Caps, CapsIntersectMode, ErrorMessage,
-    FlowError, FlowSuccess, LibraryError, PadDirection, PadPresence,
-    PadTemplate, debug, error_msg,
+    Buffer, BufferRef, Caps, CapsIntersectMode, ErrorMessage, FlowError,
+    FlowSuccess, LibraryError, PadDirection, PadPresence, PadTemplate, debug,
+    error_msg,
     glib::{
         self,
         subclass::{object::ObjectImpl, types::ObjectSubclass},
@@ -184,7 +184,10 @@ impl BaseTransformImpl for Plugin {
         // Read the device
         let device = device.parse().map_err(|_| {
             let kind = LibraryError::Init;
-            error_msg!(kind, ("invalid device: {device:?}"))
+            error_msg!(
+                kind,
+                ("the device requires `cpu` or `gpu:<index>`: {device:?}")
+            )
         })?;
         let language = (!language.is_empty()).then_some(language);
 
@@ -202,7 +205,7 @@ impl BaseTransformImpl for Plugin {
                 let kind = LibraryError::Init;
                 error_msg!(
                     kind,
-                    ("failed to instantiate an ASR model: {error}")
+                    ("instantiating the ASR model answers {error}")
                 )
             })?;
         debug!(&*super::CAT, imp = self, "start: instantiated");
@@ -276,17 +279,6 @@ impl BaseTransformImpl for Plugin {
     ) -> Result<FlowSuccess, FlowError> {
         debug!(&*super::CAT, imp = self, "transform: invoked");
 
-        /// Reads a mapped buffer as a slice of samples.
-        fn convert_buffer_reader<'a, M, T>(
-            reader: BufferMap<'a, M>,
-        ) -> &'a [T] {
-            unsafe {
-                let data = reader.as_ptr().cast();
-                let len = reader.size() / size_of::<T>();
-                slice::from_raw_parts(data, len)
-            }
-        }
-
         // Take the next buffer
         let reader = inbuf.map_readable().map_err(|_| FlowError::Error)?;
         debug!(
@@ -296,8 +288,10 @@ impl BaseTransformImpl for Plugin {
             reader.size(),
         );
 
-        // Convert the buffer into samples
-        let samples = convert_buffer_reader(reader);
+        // SAFETY: every pattern of four bytes is one `f32`, and `align_to`
+        // hands out the aligned middle of the mapped bytes, which `reader`
+        // keeps mapped while `samples` lives.
+        let (_, samples, _) = unsafe { reader.as_slice().align_to::<f32>() };
 
         // Execute the service
         let output = {
@@ -307,81 +301,28 @@ impl BaseTransformImpl for Plugin {
                 .expect("`start` builds the recognizer before `transform`");
             state.forward(samples).map_err(|_| FlowError::Error)?
         };
+        drop(reader);
         debug!(&*super::CAT, imp = self, "transform: executed");
 
         // Skip if the output is empty
-        let output = match output {
-            Some(output) => output,
-            None => {
-                outbuf.set_size(0);
-                return Ok(FlowSuccess::Ok);
-            }
+        let Some(output) = output else {
+            outbuf.set_size(0);
+            return Ok(FlowSuccess::Ok);
         };
 
-        /// Writes into an output buffer and sizes it to what it took.
-        struct BufferWriter<'a> {
-            buf: &'a mut BufferRef,
-            filled: usize,
-            pos: usize,
-        }
-
-        impl<'a> BufferWriter<'a> {
-            #[inline]
-            fn new(buf: &'a mut BufferRef) -> Self {
-                Self {
-                    buf,
-                    filled: 0,
-                    pos: 0,
-                }
-            }
-        }
-
-        impl io::Write for BufferWriter<'_> {
-            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-                let len = buf.len();
-                let copied = match self.buf.copy_from_slice(self.pos, buf) {
-                    Ok(()) => len,
-                    Err(copied) => copied,
-                };
-                self.filled += copied;
-                self.pos += len;
-                Ok(copied)
-            }
-
-            #[inline]
-            fn flush(&mut self) -> io::Result<()> {
-                Ok(())
-            }
-        }
-
-        impl Drop for BufferWriter<'_> {
-            #[inline]
-            fn drop(&mut self) {
-                let Self { buf, filled, pos } = self;
-                let filled = *filled;
-                let pos = *pos;
-
-                if let Some(remaining) = pos.checked_sub(filled)
-                    && remaining > 0
-                {
-                    panic!(
-                        "Buffer overflow: expected {pos} bytes but filled {filled} bytes (>{remaining} bytes)"
-                    );
-                }
-                buf.set_size(self.pos)
-            }
-        }
-
-        // Encode to JSON
-        {
-            let mut writer = BufferWriter::new(outbuf);
-            ::serde_json::to_writer(&mut writer, &output)
+        // Encode one JSON line, which the output buffer holds whole
+        let written = {
+            let mut writer =
+                outbuf.map_writable().map_err(|_| FlowError::Error)?;
+            let capacity = writer.len();
+            let mut rest = writer.as_mut_slice();
+            ::serde_json::to_writer(&mut rest, &output)
                 .map_err(|_| FlowError::Error)?;
-            // A newline closes each record, and `write_all` answers a short
-            // write as an error.
-            ::std::io::Write::write_all(&mut writer, b"\n")
+            io::Write::write_all(&mut rest, b"\n")
                 .map_err(|_| FlowError::Error)?;
-        }
+            capacity - rest.len()
+        };
+        outbuf.set_size(written);
         debug!(&*super::CAT, imp = self, "transform: sent");
 
         Ok(FlowSuccess::Ok)

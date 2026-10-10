@@ -1,0 +1,452 @@
+% Polylogy Base Specification.
+% Build in this directory: lualatex -output-directory=/mnt/build/spec main.tex (three passes),
+% with TEXMFAUXTREES=/mnt/build/spec-tex/root/usr/share/texlive/texmf-dist, in the environment
+% (the tree that carries luaotfload) and /mnt/build/spec/chapters present.
+% Page, heading, figure and table forms follow the NVM Express Base Specification;
+% /mnt/build/spec-tools/style.md records the measured form and the use of every macro below.
+\documentclass[10pt,letterpaper,twoside,openany]{book}
+
+% Fonts. Liberation Sans carries the Arial metrics of the NVMe page, Liberation
+% Sans Narrow the Arial Narrow metrics, Liberation Mono the Courier New metrics,
+% Lato stands for Calibri and DejaVu Sans Condensed for Tahoma in drawings, and
+% an emboldened Liberation Sans Bold stands for Arial Black in the chapter
+% entries of the Table of Contents.
+\usepackage{fontspec}
+\setmainfont{Liberation Sans}
+\setsansfont{Liberation Sans}
+\setmonofont{Liberation Mono}
+\newfontfamily\specblackfont{Liberation Sans Bold}[RawFeature={embolden=1.6}]
+\newfontfamily\specnarrowfont{Liberation Sans Narrow}
+\newfontfamily\speccalibrifont{Lato}
+\newfontfamily\spectahomafont{DejaVu Sans Condensed}
+
+% Text block 6.5 in by 9 in on US Letter: 1 in margins on every side, the
+% header baseline 51.4 pt below the page top, the footer baseline 38 pt above
+% the page bottom.
+\usepackage[letterpaper,top=1in,bottom=1in,inner=1in,outer=1in,
+  headheight=12bp,headsep=17.03bp,footskip=34bp]{geometry}
+
+% Body 10 pt on an 11.52 pt line, tables 9 pt on a 10.35 pt line. Every
+% measured length is in PostScript points (bp), the unit of the NVMe page.
+\makeatletter
+\renewcommand\normalsize{\@setfontsize\normalsize{10}{11.52bp}%
+  \abovedisplayskip 6bp\belowdisplayskip 6bp%
+  \abovedisplayshortskip\z@\belowdisplayshortskip 6bp}
+\renewcommand\small{\@setfontsize\small{9bp}{10.35bp}}
+\renewcommand\footnotesize{\@setfontsize\footnotesize{8.04bp}{9.2bp}}
+\renewcommand\large{\@setfontsize\large{12bp}{13.8bp}}
+\renewcommand\Large{\@setfontsize\Large{14.04bp}{16.1bp}}
+\makeatother
+\normalsize
+\setlength{\topskip}{9.4bp}
+
+\usepackage[table]{xcolor}
+\usepackage{array,longtable,booktabs,tabularx,multirow,makecell,hhline}
+\usepackage{enumitem}
+\usepackage{needspace}
+\usepackage{tikz}
+\usetikzlibrary{positioning,arrows.meta,shapes.geometric,fit,calc,backgrounds,
+  decorations.pathreplacing}
+\usepackage{titlesec}
+\usepackage{titletoc}
+\usepackage{fancyhdr}
+\usepackage{caption}
+\usepackage{chngcntr}
+\usepackage[unicode,bookmarksnumbered,colorlinks=true,linkcolor=black,
+  citecolor=black,urlcolor=specblue,linktoc=page,
+  pdftitle={Polylogy Base Specification}]{hyperref}
+
+% Colors measured from the NVMe page and drawings.
+\definecolor{specblue}{HTML}{0000FF}       % URL text
+\definecolor{specshade}{HTML}{E6E6E6}      % table heading rows and alternate layout fields
+\definecolor{specyellow}{HTML}{FFFF99}     % layout row labels, arbitration nodes
+\definecolor{specnavy}{HTML}{002060}
+\definecolor{specdeepnavy}{HTML}{17355D}
+\definecolor{specmidblue}{HTML}{548BD4}
+\definecolor{specpaleblue}{HTML}{C0CFE2}
+\definecolor{specsteel}{HTML}{5880B3}
+\definecolor{specteal}{HTML}{31859B}
+\definecolor{specorange}{HTML}{EA700D}
+\definecolor{specslate}{HTML}{7F7F7F}
+\definecolor{specport}{HTML}{969696}       % port arrows of the controller drawings
+\definecolor{specdark}{HTML}{3F3F3F}       % text on the light layers
+\definecolor{speclayerA}{HTML}{0F233E}
+\definecolor{speclayerB}{HTML}{002060}
+\definecolor{speclayerC}{HTML}{5880B3}
+\definecolor{speclayerD}{HTML}{8DB1E2}
+\definecolor{speclayerE}{HTML}{C6D8F0}
+\definecolor{speclayerF}{HTML}{D8D8D8}
+\definecolor{speclayerrule}{HTML}{02263C}
+\definecolor{specfamilygreen}{HTML}{D7E3BF}
+\definecolor{specfamilyblue}{HTML}{B7DDE8}
+\definecolor{specfamilygold}{HTML}{FEE599}
+\definecolor{specfamilygray}{HTML}{D8D8D8}
+\definecolor{specouter}{HTML}{F2F2F2}
+\definecolor{specdomain}{HTML}{EBF1DF}
+\definecolor{specgroup}{HTML}{FCEBDD}
+\definecolor{specset}{HTML}{DBEEF3}
+\definecolor{specrose}{HTML}{E5B9B5}
+\definecolor{specqueue}{HTML}{A6CAE1}
+\definecolor{specqueueshadow}{HTML}{808080}
+\definecolor{specarrow}{HTML}{3366FF}
+\definecolor{specslot}{HTML}{ECF8FF}
+\definecolor{specladder}{HTML}{C00000}
+\definecolor{speclifeline}{HTML}{41719C}
+\definecolor{specbrace}{HTML}{C8C8C8}
+\definecolor{specpanel}{HTML}{404040}
+\definecolor{specpanelA}{HTML}{6699FF}
+\definecolor{specpanelB}{HTML}{0066FF}
+\definecolor{specpanelC}{HTML}{0033CC}
+\definecolor{specpanelD}{HTML}{003399}
+\definecolor{specbar}{HTML}{CCCCCC}
+\definecolor{specsignal}{HTML}{FFFF00}
+
+% Paragraphs: flush left, justified, 6 pt after each paragraph, every word kept
+% whole at the line end, one space after a period, pages filled from the top.
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{6bp}
+\raggedbottom
+\frenchspacing
+\hyphenpenalty=10000
+\tolerance=2000
+\emergencystretch=3em
+\setcounter{secnumdepth}{5}
+\setcounter{tocdepth}{2}
+
+% Lists. Level 1 marker at 0.25 in and text at 0.5 in; a bullet list's level 2
+% "o" at 0.75 in and text at 1 in; a procedure's level 2 marker at 0.5 in and
+% text at 0.75 in, level 3 marker ending at 0.85 in and text at 1 in.
+% "a)" lists carry requirements, "1." lists carry procedure steps with "a."
+% and "i." below them, bullet lists carry examples and conditions with "o"
+% below them.
+\setlist{topsep=0pt,partopsep=0pt,parsep=0pt,itemsep=0pt,labelsep=0pt,align=left}
+\newcommand\specbullet{\raisebox{-1.57bp}{\fontsize{13.1bp}{0}\selectfont\textbullet}}
+\setlist[itemize,1]{label=\specbullet,leftmargin=0.5in,labelindent=0.25in,labelwidth=0.25in,itemsep=0.72bp,before={\vspace{0.6bp}}}
+\setlist[itemize,2]{label={\ttfamily o},leftmargin=0.5in,labelindent=0.25in,labelwidth=0.25in,before={\vspace{5.88bp}},after={\vspace{5.88bp}}}
+\setlist[itemize,3]{label=\specbullet,leftmargin=0.25in,labelindent=0pt,labelwidth=0.25in}
+\setlist[enumerate,1]{label=\alph*),leftmargin=0.5in,labelindent=0.25in,labelwidth=0.25in}
+\setlist[enumerate,2]{label=\arabic*.,leftmargin=0.25in,labelindent=0pt,labelwidth=0.25in}
+\setlist[enumerate,3]{label=\roman*.,leftmargin=0.25in,labelindent=0pt,labelwidth=0.15in,align=right,labelsep=0.1in}
+\newlist{steps}{enumerate}{4}
+\setlist[steps,1]{label=\arabic*.,leftmargin=0.5in,labelindent=0.25in,labelwidth=0.25in}
+\setlist[steps,2]{label=\alph*.,leftmargin=0.25in,labelindent=0pt,labelwidth=0.25in,before={\vspace{6bp}},after={\vspace{6bp}}}
+\setlist[steps,3]{label=\roman*.,leftmargin=0.25in,labelindent=0pt,labelwidth=7.2bp,align=right,labelsep=10.8bp,before={\vspace{6bp}}}
+\setlist[steps,4]{label=\arabic*.,leftmargin=0.25in,labelindent=0pt,labelwidth=0.25in}
+
+% Headings. "1 Introduction" 14 pt bold with the title at 0.3 in; every
+% numbered heading below it 10 pt bold with the title at 0.4 in, 0.5 in,
+% 0.6 in, 0.7 in and 0.8 in for "1.1", "1.1.1", "1.1.1.1", "1.1.1.1.1" and
+% "1.1.1.1.1.1". Every chapter opens a page.
+\titleformat{\chapter}[hang]{\bfseries\fontsize{14.04bp}{16.1bp}\selectfont}{\rule{0pt}{13.1bp}\makebox[0.3in][l]{\thechapter}}{0pt}{}
+\titlespacing*{\chapter}{0pt}{-18.4bp}{4.6bp}
+\newcommand\specaftertable[1]{\ifdim\lastskip=3.84bp\relax\vskip-\lastskip\vskip#1\relax\fi}
+\titleformat{\section}[hang]{\specaftertable{0.84bp}\bfseries\normalsize}{\makebox[0.4in][l]{\thesection}}{0pt}{}
+\titlespacing*{\section}{0pt}{3.1bp}{3bp}
+\titleformat{\subsection}[hang]{\specaftertable{-0.12bp}\bfseries\normalsize}{\makebox[0.5in][l]{\thesubsection}}{0pt}{}
+\titlespacing*{\subsection}{0pt}{2bp}{2bp}
+\titleformat{\subsubsection}[hang]{\specaftertable{-0.12bp}\bfseries\normalsize}{\makebox[0.6in][l]{\thesubsubsection}}{0pt}{}
+\titlespacing*{\subsubsection}{0pt}{2bp}{2bp}
+\titleformat{\paragraph}[hang]{\specaftertable{-0.12bp}\bfseries\normalsize}{\makebox[0.7in][l]{\theparagraph}}{0pt}{}
+\titlespacing*{\paragraph}{0pt}{2bp}{2bp}
+\titleformat{\subparagraph}[hang]{\specaftertable{-0.12bp}\bfseries\normalsize}{\makebox[0.8in][l]{\thesubparagraph}}{0pt}{}
+\titlespacing*{\subparagraph}{0pt}{2bp}{2bp}
+
+% Running header: the document name at the left of odd pages and at the
+% right of even pages, 10 pt. Footer: a 1.4 pt rule 4.8 pt below the text
+% block across 470.9 pt, and the page number 10 pt, centered at 3.25 in from
+% the left margin on even pages and 3.5 in on odd pages.
+\newcommand\specname{Polylogy Base Specification}
+\newcommand\specfooterrule{\rlap{\hspace*{-1.4bp}\raisebox{27.8bp}[0pt][0pt]{\rule{470.9bp}{1.4bp}}}}
+\fancypagestyle{fancy}{%
+  \fancyhf{}%
+  \fancyhead[LO]{\specname}%
+  \fancyhead[RE]{\specname}%
+  \fancyfoot[L]{\specfooterrule}%
+  \fancyfoot[CE]{\thepage}%
+  \fancyfoot[CO]{\hspace*{36bp}\thepage}%
+  \renewcommand{\headrulewidth}{0pt}%
+  \renewcommand{\footrulewidth}{0pt}}
+\fancypagestyle{plain}{\pagestyle{fancy}}
+% The title page and the first body page carry the footer alone.
+\fancypagestyle{opening}{%
+  \fancyhf{}%
+  \fancyfoot[L]{\specfooterrule}%
+  \fancyfoot[C]{\thepage}%
+  \renewcommand{\headrulewidth}{0pt}%
+  \renewcommand{\footrulewidth}{0pt}}
+\pagestyle{fancy}
+
+% Every table and every drawing is a Figure, numbered through the whole
+% document, listed in the Table of Figures, with a bold centered caption
+% above it: "Figure 1: Polytime Family of Specifications". A longtable caption
+% steps the same counter and writes to the same list.
+\counterwithout{figure}{chapter}
+\counterwithout{table}{chapter}
+\makeatletter
+\let\c@table\c@figure
+\renewcommand\thetable{\thefigure}
+\def\ext@table{lof}
+% The body follows the Table of Figures on the next page, odd or even.
+\renewcommand\mainmatter{\clearpage\@mainmattertrue\pagenumbering{arabic}}
+\makeatother
+\captionsetup{position=above,labelsep=colon,font={normalsize,bf},
+  justification=centering,singlelinecheck=false,skip=0pt}
+\setlength{\abovecaptionskip}{0pt}
+\setlength{\belowcaptionskip}{0pt}
+\captionsetup[table]{name=Figure}
+\captionsetup[longtable]{name=Figure}
+\setlength{\LTcapwidth}{\linewidth}
+\newcommand\figureref[1]{Figure~\ref{#1}}
+\newcommand\sectionref[1]{section~\ref{#1}}
+
+% Tables: 9 pt on a 10.35 pt line, every cell ruled at 0.72 pt, 5.04 pt of
+% padding left and right, a row strut 8.4 pt above and 1.9 pt below the
+% baseline, heading cells shaded and bold, field names bold with a colon, 6 pt
+% between paragraphs inside a cell, every column centered on the row height.
+% The outer rules stand on the margins: the left rule centered on the left
+% margin, the right rule 0.1 pt outside the right margin, 468.8 pt in all.
+\setlength{\arrayrulewidth}{0.72bp}
+\setlength{\tabcolsep}{5.04bp}
+\renewcommand{\arraystretch}{1}
+\setlength{\LTpre}{0pt}
+\setlength{\LTpost}{0pt}
+\setlength{\LTleft}{-0.36bp}
+\setlength{\LTright}{0pt plus 1fill minus 1fill}
+\newcommand{\figtablehead}{\rowcolor{specshade}}
+\newcommand\spechd[1]{\cellcolor{specshade}\textbf{#1}}
+\newcommand\specstrut{\setbox\strutbox\hbox{\vrule height 8.4bp depth 1.9bp width 0pt}}
+\newcommand\speccell{\setlength{\parskip}{6bp}\hyphenpenalty=10000\relax}
+\newcolumntype{C}[1]{>{\centering\arraybackslash}m{#1}}
+\newcolumntype{D}[1]{>{\speccell}m{#1}}
+\newcolumntype{L}[1]{>{\raggedright\arraybackslash}m{#1}}
+
+% A figure that carries a table: caption, heading row, body rows, across the
+% text width. The caption and the heading row repeat on every page the table
+% reaches. 23.5 pt from the baseline above to the caption baseline, 9.84 pt
+% from the caption baseline to the top of the first rule, 21.36 pt from the
+% last rule to the baseline of a paragraph below, 18.36 pt to a "1.1" heading
+% below, 17.4 pt to any deeper heading below and 28.56 pt to the caption of a
+% figure that follows at once.
+%   \begin{spectable}{<caption>}{<column spec>}{<heading cells>} rows \end{spectable}
+\NewDocumentEnvironment{spectable}{m m m}
+ {\par\ifdim\lastskip=3.84bp\relax\addvspace{20.16bp}\else\addvspace{15bp}\fi
+  \small\specstrut
+  \begin{longtable}{#2}
+  \caption{#1}\\[7.94bp]
+  \hline #3\\\hline
+  \endfirsthead
+  \caption[]{#1}\\[7.94bp]
+  \hline #3\\\hline
+  \endhead}
+ {\end{longtable}\par\addvspace{3.84bp}}
+
+% The width of the last text column of a table of <n> columns whose other text
+% columns take <w>: 468.8 pt less n + 1 rules, 2n paddings and <w>.
+%   \specrest{<n>}{<w>}
+\newcommand\specrest[2]{\dimexpr468.8bp-#1\dimexpr10.8bp\relax-0.72bp-#2\relax}
+
+% The table forms of the command sections. The first column text is 35.4 pt
+% wide and centered (an optional width sizes it to the figure at hand, as each
+% NVMe figure sizes its first column to its values), the description column
+% fills the rest.
+\NewDocumentEnvironment{specbits}{m O{35.4bp}}
+ {\begin{spectable}{#1}{|C{#2}|D{\specrest{2}{#2}}|}{\spechd{Bits} & \spechd{Description}}}
+ {\end{spectable}}
+\NewDocumentEnvironment{specbytes}{m O{35.4bp}}
+ {\begin{spectable}{#1}{|C{#2}|D{\specrest{2}{#2}}|}{\spechd{Bytes} & \spechd{Description}}}
+ {\end{spectable}}
+\NewDocumentEnvironment{specvalues}{m O{Description} O{35.4bp}}
+ {\begin{spectable}{#1}{|C{#3}|D{\specrest{2}{#3}}|}{\spechd{Value} & \spechd{#2}}}
+ {\end{spectable}}
+% The property form: Bits 45.48 pt, Type 25.68 pt, Reset 27.74 pt, Description
+% the rest, as in "Offset 0h: CAP – Controller Capabilities".
+\NewDocumentEnvironment{specproperty}{m}
+ {\begin{spectable}{#1}{|C{45.48bp}|C{25.68bp}|C{27.74bp}|D{\specrest{4}{98.9bp}}|}%
+   {\spechd{Bits} & \spechd{Type} & \spechd{Reset} & \spechd{Description}}}
+ {\end{spectable}}
+
+% A table inside a cell: ruled at 0.48 pt, 5.16 pt of padding, the outer
+% rules flush with the cell text on both sides, the top rule 7.92 pt below the
+% baseline above it; a table that closes the cell rests on the cell's bottom
+% rule. Heading cells use \spechd.
+%   \begin{specsubtable}{<column spec>}{<heading cells>} rows \end{specsubtable}
+\newcommand\specsubwidth{\linewidth}
+\newcommand\specsubrest[2]{\dimexpr\specsubwidth-#1\dimexpr10.8bp\relax-0.48bp-#2\relax}
+\newsavebox\specsubbox
+\NewDocumentEnvironment{specsubtable}{m m}
+ {\par\vspace{-0.94bp}\noindent\setbox\specsubbox\hbox\bgroup
+  \setlength{\arrayrulewidth}{0.48bp}\setlength{\tabcolsep}{5.16bp}%
+  \begin{tabular}[b]{#1}\hline #2\\\hline}
+ {\end{tabular}\egroup\lower1.9bp\box\specsubbox}
+\NewDocumentEnvironment{specsubvalues}{O{Definition} O{56.04bp}}
+ {\begin{specsubtable}{|C{#2}|D{\specsubrest{2}{#2}}|}{\spechd{Value} & \spechd{#1}}}
+ {\end{specsubtable}}
+\NewDocumentEnvironment{specsubbits}{O{Description} O{17.16bp}}
+ {\begin{specsubtable}{|C{#2}|D{\specsubrest{2}{#2}}|}{\spechd{Bits} & \spechd{#1}}}
+ {\end{specsubtable}}
+
+% The Notes row that closes a figure: "Notes:" at the cell text, 6 pt above
+% the first note, each note numbered "1." 1.2 pt left of the cell text with the
+% note text 16.92 pt right of the cell text, 1.9 pt from the last baseline to
+% the closing rule.
+%   \specnotes{<column count>}{\item ... \item ...}
+\newcounter{specnote}
+\newcommand\specnotes[2]{\multicolumn{#1}{|p{\specrest{1}{0bp}}|}{\parskip=0pt
+  \setcounter{specnote}{0}%
+  \def\item{\par\hangindent16.92bp\hangafter1\noindent\hspace*{-1.2bp}%
+    \stepcounter{specnote}\makebox[18.12bp][l]{\arabic{specnote}.}}%
+  Notes:\par\vspace{6bp}#2}\\\hline}
+
+% A row that spans the whole table and names a group of rows, bold and centered.
+%   \specgroup{<column count>}{<name>}
+\newcommand\specgroup[2]{\multicolumn{#1}{|c|}{\textbf{#2}}\\\hline}
+
+% A figure that carries a drawing: 23.5 pt from the baseline above to the
+% caption baseline, 11.1 pt from the caption baseline to the drawing, the
+% drawing centered, 23.2 pt from the drawing to the baseline below.
+%   \begin{specdrawing}{<caption>} \begin{tikzpicture}[spec] ... \end{tikzpicture} \end{specdrawing}
+\NewDocumentEnvironment{specdrawing}{m}
+ {\par\ifdim\lastskip=3.84bp\relax\addvspace{17.16bp}\else\addvspace{12bp}\fi
+  \needspace{8\baselineskip}%
+  {\centering\captionof{figure}{#1}\par}\nopagebreak\vspace{1.24bp}\nopagebreak
+  \centering}
+ {\par\addvspace{5.34bp}}
+
+% TikZ styles of the NVMe drawings. Coordinates are PostScript points with y
+% growing downward, measured from the drawing box: x from the left margin, y
+% from 10.74 pt below the caption baseline. Every drawing sets its box with
+% \useasboundingbox (0,0) rectangle (468,<H>), H being the distance from the
+% box top to 22.84 pt above the baseline of the paragraph below.
+\tikzset{
+  spec/.style={x=1bp,y=-1bp,font=\fontsize{10}{12}\selectfont,line join=miter},
+  specframe/.style={draw=black,line width=0.72bp,fill=white},
+  specfamily/.style={draw=black,line width=0.72bp,align=center,inner sep=0pt},
+  specstack/.style={draw=white,line width=0.76bp,rounded corners=3.42bp},
+  specset/.style={draw=white,line width=2.15bp,rounded corners=4.3bp},
+  specnest/.style={draw=black,line width=0.77bp},
+  spectree/.style={draw=specorange,line width=2.27bp},
+  speclink/.style={draw=specorange,line width=5.98bp},
+  specpanel/.style={inner sep=0pt,text=white,font=\bfseries\itshape\fontsize{10.77bp}{12.9bp}\selectfont},
+  specsignal/.style={draw=specsignal,line width=1.61bp,-{Triangle[length=8.03bp,width=4.84bp]}},
+  specarb/.style={draw=specarrow,line width=2.4bp,-{Triangle[length=17.7bp,width=11.8bp]}},
+  specnode/.style={ellipse,draw=black,line width=0.57bp,fill=specyellow,minimum width=54.08bp,minimum height=51.03bp,inner sep=0pt,font=\specnarrowfont\fontsize{14.13bp}{17bp}\selectfont},
+  specmsg/.style={draw=specladder,line width=1bp,-{Straight Barb[length=5.64bp,width=5.6bp]}},
+  speclife/.style={draw=speclifeline,line width=1bp},
+  speclabel/.style={fill=white,inner sep=1bp,font=\speccalibrifont\fontsize{9.73bp}{11.7bp}\selectfont},
+}
+
+% The words of the chapter entries in the Table of Contents: lowercase letters
+% print as 8 pt capitals. The title page lines carry a gray shadow 0.8 pt to
+% the lower right.
+\directlua{
+  function polytime_caps(s)
+    local out, inmacro = {}, false
+    for _, c in utf8.codes(s) do
+      local ch = utf8.char(c)
+      if ch == "\string\\" then
+        inmacro = true
+        table.insert(out, ch)
+      elseif inmacro and ch:match("[A-Za-z@]") then
+        table.insert(out, ch)
+      else
+        inmacro = false
+        if ch:match("[a-z]") then
+          table.insert(out, "{\string\\fontsize{8.04bp}{0}\string\\selectfont " .. ch:upper() .. "}")
+        else
+          table.insert(out, ch)
+        end
+      end
+    end
+    tex.sprint(table.concat(out))
+  end
+}
+\newcommand\speccaps[1]{\directlua{polytime_caps("\luaescapestring{\detokenize{#1}}")}}
+\newcommand\spectitleline[1]{\tikz[baseline=(t.base)]{%
+  \node[inner sep=0pt,text=black!45] at (0.8bp,-0.8bp) {#1};
+  \node[inner sep=0pt] (t) at (0pt,0pt) {#1};}}
+
+% Table of Contents: chapter entries in Arial Black at 10 pt with 8 pt
+% capitals and the title at 20.1 pt; "1.1" entries at 10 pt with the number
+% at 10.1 pt and the title at 43.2 pt; "1.1.1" entries at 9 pt with the number
+% at 20.8 pt and the title at 60 pt; dot leaders to the page number at the
+% right margin. Table of Figures: "Figure 1: ..." entries at 9 pt.
+\makeatletter
+\def\ttll@figure{1}
+\def\ttll@table{1}
+\makeatother
+% Consecutive entries stand as the lines of the NVMe page stand: a 10 pt entry
+% after a 9 pt entry sits 0.24 pt closer than two 10 pt entries, and a 9 pt
+% entry after a 10 pt entry 0.24 pt farther than two 9 pt entries (10.56 pt,
+% 11.28 pt, 11.52 pt and 10.32 pt in all); 19.2 pt from a "1.1" entry and
+% 18.96 pt from a "1.1.1" entry to a chapter entry, 18.36 pt from a chapter
+% entry to the entry below.
+%   \specline{<depth this entry meets>}{<depth this entry leaves>}
+\gdef\specprevd{0bp}
+\newcommand\specline[2]{\vskip\dimexpr\specprevd-#1\relax\gdef\specprevd{#2}}
+\contentsmargin{22bp}
+\titlecontents{chapter}[0pt]
+  {\addvspace{6.66bp}\specline{0bp}{0.24bp}\specblackfont\fontsize{10}{12.3bp}\selectfont}
+  {\makebox[20.1bp][l]{\thecontentslabel}\speccaps}
+  {\speccaps}
+  {\leaders\hbox{.}\hfill\contentspage\hspace*{0.42bp}}
+  [\addvspace{6.84bp}]
+\titlecontents{section}[43.2bp]
+  {\specline{0.24bp}{0.24bp}\fontsize{10}{11.52bp}\selectfont}
+  {\hspace*{-33.1bp}\makebox[33.1bp][l]{\thecontentslabel}}
+  {}
+  {\leaders\hbox{.}\hfill\contentspage\hspace*{0.42bp}}
+\titlecontents{subsection}[60bp]
+  {\specline{0bp}{0bp}\fontsize{9bp}{10.35bp}\selectfont}
+  {\hspace*{-39.24bp}\makebox[39.24bp][l]{\thecontentslabel}}
+  {}
+  {\leaders\hbox{.}\hfill\contentspage\hspace*{0.42bp}}
+\titlecontents{figure}[0pt]
+  {\fontsize{9bp}{10.35bp}\selectfont}
+  {Figure \thecontentslabel: }
+  {}
+  {\leaders\hbox{.}\hfill\contentspage\hspace*{0.42bp}}
+\titlecontents{table}[0pt]
+  {\fontsize{9bp}{10.35bp}\selectfont}
+  {Figure \thecontentslabel: }
+  {}
+  {\leaders\hbox{.}\hfill\contentspage\hspace*{0.42bp}}
+\makeatletter
+\renewcommand\tableofcontents{\clearpage
+  {\parskip\z@\centering\bfseries\fontsize{12bp}{13.8bp}\selectfont
+   \rule{0pt}{11.3bp}Table of Contents\par}%
+  \vspace{0.6bp}{\parskip\z@\lineskiplimit-\maxdimen\@starttoc{toc}}}
+\renewcommand\listoffigures{\clearpage
+  {\parskip\z@\centering\bfseries\fontsize{12bp}{13.8bp}\selectfont
+   \rule{0pt}{11.3bp}Table of Figures\par}%
+  \vspace{0.55bp}{\parskip\z@\lineskiplimit-\maxdimen\let\addvspace\@gobble\@starttoc{lof}}}
+\makeatother
+
+\begin{document}
+\frontmatter
+\thispagestyle{opening}
+\begin{tikzpicture}[remember picture,overlay]
+  \node[anchor=base,font=\bfseries\fontsize{26.04bp}{30bp}\selectfont]
+    at ([yshift=-372.5bp]current page.north) {\spectitleline{Polylogy}};
+  \node[anchor=base,font=\bfseries\fontsize{26.04bp}{30bp}\selectfont]
+    at ([yshift=-419.5bp]current page.north) {\spectitleline{Base Specification}};
+\end{tikzpicture}
+\tableofcontents
+\listoffigures
+\mainmatter
+\assignpagestyle{\chapter}{opening}
+\include{chapters/01-introduction}
+\assignpagestyle{\chapter}{fancy}
+\include{chapters/02-theory-of-operation}
+\include{chapters/03-architecture}
+\include{chapters/04-data-structures}
+\include{chapters/05-namespace-operation-set}
+\include{chapters/06-discovery-operation-set}
+\include{chapters/07-graph-operation-set}
+\include{chapters/08-control-operation-set}
+\include{chapters/09-lease-operation-set}
+\include{chapters/10-placement-operation-set}
+\include{chapters/11-gateway-operation-set}
+\include{chapters/12-kubernetes-shim-operation-set}
+\include{chapters/13-node-agent-operation-set}
+\include{chapters/14-error-reporting-and-recovery}
+\end{document}

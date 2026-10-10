@@ -32,7 +32,7 @@ use crate::{
 };
 
 /// Which file one elementary operand or answer word sits in.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 enum Seat {
     /// An integer guest register.
     Integer(::polyasm_format::register::Register),
@@ -40,7 +40,7 @@ enum Seat {
     Float(::polyasm_format::register::Register),
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 struct Opened {
     record: u32,
     code: usize,
@@ -444,7 +444,7 @@ impl Environment for Emission<'_> {
     fn enter(&mut self, record: u32) -> Result<u32> {
         bail!(
             Unsupported,
-            "record {record} is being emitted and cannot be entered"
+            "record {record} is being emitted, so entering it stops here"
         )
     }
 
@@ -452,7 +452,7 @@ impl Environment for Emission<'_> {
     fn call(&mut self, calling: Calling<'_>) -> Result<usize> {
         bail!(
             Unsupported,
-            "host operation {} is being emitted and cannot be called",
+            "host operation {} is being emitted, so calling it stops here",
             calling.ordinal
         )
     }
@@ -460,14 +460,14 @@ impl Environment for Emission<'_> {
 
 /// Answers every operator row through its operator host entry; expanded
 /// over `polyasm_format::operator_table`.
-macro_rules! host_operators {
+pub(crate) macro host_operators {
     ($($method:ident => $row:ident;)+) => {$(
         #[doc = concat!("Answers `", stringify!($row), "` through its operator host entry.")]
         #[inline]
         fn $method(&mut self, operands: &carried::$row<'_>) -> Result<()> {
             self.operator(Opcode::$row, ::polyasm_format::operands::Call1 { argument0: operands.argument0, record: operands.record })
         }
-    )+};
+    )+},
 }
 
 impl Emitter for Emission<'_> {
@@ -6715,10 +6715,7 @@ impl Emitter for Emission<'_> {
     ) -> Result<()> {
         let carried::PushFrameSave { extent, preserved } = *operands;
         if !saved::preservable(preserved) {
-            bail!(
-                InvalidInput,
-                "a frame names a register no body may preserve"
-            )
+            bail!(InvalidInput, "a frame names a register no body preserves")
         }
         self.assembler.word(0xf81f_0ff5)?;
         self.assembler.load_guest(GuestLoad {
@@ -6781,7 +6778,7 @@ impl Emitter for Emission<'_> {
     ) -> Result<()> {
         let carried::PopFrameRestore { extent, preserved } = *operands;
         if !saved::preservable(preserved) {
-            bail!(InvalidInput, "a frame names a register no body may restore")
+            bail!(InvalidInput, "a frame names a register no body restores")
         }
         for extent in extent.as_slice() {
             self.assembler.load_guest(GuestLoad {
@@ -8280,7 +8277,8 @@ impl Emitter for Emission<'_> {
     #[inline]
     fn emit_XmovFp(&mut self, operands: &carried::XmovFp<'_>) -> Result<()> {
         let carried::XmovFp { into } = *operands;
-        // X21 is the saved unwind position, not the reserved guest frame.
+        // X21 is the saved unwind position, apart from the reserved guest
+        // frame.
         self.assembler.load_guest(GuestLoad {
             destination: scratch(),
             source: ::polyasm_format::register::Register::R30,
@@ -22903,7 +22901,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0xf240_059f)?; // tst x12, #3
         let unaligned =
             self.assembler.pending_conditional(Condition::NotEqual)?;
-        // 128-byte spans fold their differences into one register and test
+        // 128-byte spans fold their differences into one register and check
         // it once; a span with a difference returns to its start for the
         // 32-byte blocks, which find the differing block.
         let wide_start = self.assembler.written;
@@ -23799,7 +23797,7 @@ impl Emitter for Emission<'_> {
         let Selecting { opcode, .. } = selecting;
         bail!(
             Unsupported,
-            "{:?} at {:?} is emitted directly and cannot be selected",
+            "{:?} at {:?} is emitted directly, outside selection",
             opcode.opcode(),
             self.pc
         )
@@ -23809,7 +23807,7 @@ impl Emitter for Emission<'_> {
     fn finish(&self, finishing: Finishing<'_, Self::Emit>) -> Result<usize> {
         bail!(
             Unsupported,
-            "{} selected emissions cannot be finished by a direct AArch64 writer",
+            "{} selected emissions reach a direct AArch64 writer, which finishes none",
             finishing.emits.len()
         )
     }

@@ -14,11 +14,11 @@
 //! Frame format per chunk: [len: u64 LE][payload: len bytes].
 //! End of stream: len = 0 followed by [fold: u64 LE] (whole-stream fold).
 //!
-//! Producer:  exp-foldpipe stamp  --fold fnv --chunk-size 65536 < input > sink
-//! Consumer:  exp-foldpipe verify --fold fnv --chunk-size 65536 < sink
-//! TCP:       consumer `verify --listen 127.0.0.1:PORT`,
+//! Producer:  exp-foldpipe stamp   --fold fnv --chunk-size 65536 < input > sink
+//! Consumer:  exp-foldpipe consume --fold fnv --chunk-size 65536 < sink
+//! TCP:       consumer `consume --listen 127.0.0.1:PORT`,
 //!            producer `stamp --connect 127.0.0.1:PORT < input`.
-//! Prepared TCP: consumer `verify --listen-fd FD`, where the parent binds the
+//! Prepared TCP: consumer `consume --listen-fd FD`, where the parent binds the
 //!               listener ahead of the common measured process boundary.
 
 use std::{
@@ -28,12 +28,12 @@ use std::{
     net::{TcpListener, TcpStream},
     num::NonZeroUsize,
     os::fd::{AsRawFd, FromRawFd, RawFd},
-    path::PathBuf,
+    path::{Path, PathBuf},
 };
 
 use clap::{Parser, ValueEnum};
 use wasm_direct_example_cxl_experiments::{
-    Fold, die, inherited_fd, output, run_tag,
+    Fold, die, emit, inherited_fd, run_tag,
 };
 
 /// Failure of a transfer buffer request on its way to the OS interface.
@@ -273,9 +273,10 @@ fn listener_from_inherited_fd(fd: RawFd) -> io::Result<TcpListener> {
     Ok(listener)
 }
 
-/// Writes the terminal record of one stream side to `records`.
+/// Appends the terminal record of one stream side to the file `records`
+/// names, or logs it when `records` is absent.
 fn emit_terminal(
-    records: &mut impl Write,
+    records: Option<&Path>,
     run_tag: u64,
     arm: &str,
     role: &str,
@@ -287,17 +288,19 @@ fn emit_terminal(
         Some(value) => value.to_string(),
         None => "na".to_owned(),
     };
-    writeln!(
+    emit(
         records,
-        "EPIPE_TERMINAL v=1 role={role} origin={arm} run_tag={run_tag} observed_bytes={} fold={fold_kind} fold_value={} terminal=success transport={} endpoint={} direction={} requested={} effective={} set_ok={} nodelay={nodelay}",
-        result.bytes,
-        result.fold,
-        transport.kind,
-        transport.endpoint,
-        transport.direction,
-        transport.requested,
-        transport.effective,
-        transport.set_ok,
+        format_args!(
+            "EPIPE_TERMINAL v=1 role={role} origin={arm} run_tag={run_tag} observed_bytes={} fold={fold_kind} fold_value={} terminal=success transport={} endpoint={} direction={} requested={} effective={} set_ok={} nodelay={nodelay}",
+            result.bytes,
+            result.fold,
+            transport.kind,
+            transport.endpoint,
+            transport.direction,
+            transport.requested,
+            transport.effective,
+            transport.set_ok,
+        ),
     )
     .unwrap_or_else(|error| die(format_args!("write terminal record: {error}")));
 }
@@ -448,7 +451,7 @@ enum Mode {
     /// Frame standard input and send it with the whole-stream fold.
     Stamp,
     /// Receive frames and compare the whole-stream fold.
-    Verify,
+    Consume,
 }
 
 /// One side of the copy-transport fold baseline.
@@ -491,9 +494,14 @@ struct Arguments {
     /// Frame sink of the pipe producer.
     #[arg(long, default_value = "/dev/stdout")]
     output: PathBuf,
-    /// File the terminal records append to.
-    #[arg(long, default_value = "/dev/stderr")]
-    records: PathBuf,
+    /// File the terminal records append to; the log when unset.
+    #[arg(long)]
+    records: Option<PathBuf>,
+
+    /// The log level and export of every event the tool records.
+    #[cfg(feature = "tracing")]
+    #[command(flatten)]
+    runtime: ::wasm_direct_core::RuntimeBuilder,
 }
 
 fn main() {
@@ -511,7 +519,11 @@ fn main() {
         connect,
         output: sink,
         records,
+        #[cfg(feature = "tracing")]
+        runtime,
     } = Arguments::parse();
+    #[cfg(feature = "tracing")]
+    ::wasm_direct_core::edma::EDMABuilder::observe(runtime.edma.openark);
     let chunk = chunk_size.get();
     let buffer_chunks = buffer_chunks.get();
     let credit_chunks = credit_chunks.map(NonZeroUsize::get);
@@ -530,16 +542,13 @@ fn main() {
             "TCP credits use the connected socket; an acknowledgement FIFO serves the pipe alone",
         );
     }
-    let mut records = output(&records).unwrap_or_else(|error| {
-        die(format_args!("open {}: {error}", records.display()))
-    });
-    let mut emit = |arm: &str,
-                    role: &str,
-                    result: StreamResult,
-                    buffers: &[TransportBuffer]| {
+    let record_all = |arm: &str,
+                      role: &str,
+                      result: StreamResult,
+                      buffers: &[TransportBuffer]| {
         for transport in buffers {
             emit_terminal(
-                &mut records,
+                records.as_deref(),
                 run_tag,
                 arm,
                 role,
@@ -567,7 +576,7 @@ fn main() {
                     ack,
                     credit_chunks.unwrap_or(1),
                 );
-                emit("tcp", "stamp", result, &buffers);
+                record_all("tcp", "stamp", result, &buffers);
             } else {
                 let sink: File = OpenOptions::new()
                     .write(true)
@@ -582,7 +591,7 @@ fn main() {
                 });
                 if ack_path.is_some() && ack_write.is_some() {
                     die(
-                        "pipe stamp takes --ack-read; --ack-write belongs to verify",
+                        "pipe stamp takes --ack-read; --ack-write belongs to consume",
                     );
                 }
                 let buffer = deepen_pipe(
@@ -606,10 +615,10 @@ fn main() {
                     ack,
                     credit_chunks.unwrap_or(1),
                 );
-                emit("pipe", "stamp", result, &[buffer]);
+                record_all("pipe", "stamp", result, &[buffer]);
             }
         }
-        Mode::Verify => {
+        Mode::Consume => {
             if listen.is_some() || listen_fd.is_some() {
                 let listener = match (listen, listen_fd) {
                     (Some(addr), None) => {
@@ -626,24 +635,24 @@ fn main() {
                     sock.try_clone().expect("clone TCP acknowledgement stream")
                 });
                 let result = consume(BufReader::new(sock), fold, chunk, ack);
-                emit("tcp", "verify", result, &buffers);
+                record_all("tcp", "consume", result, &buffers);
             } else {
                 let stdin = io::stdin().lock();
                 let ack_path = credit_chunks.map(|_| {
                     ack_write.as_deref().unwrap_or_else(|| {
-                        die("credited pipe verify requires --ack-write")
+                        die("credited pipe consume requires --ack-write")
                     })
                 });
                 if ack_path.is_some() && ack_read.is_some() {
                     die(
-                        "pipe verify takes --ack-write; --ack-read belongs to stamp",
+                        "pipe consume takes --ack-write; --ack-read belongs to stamp",
                     );
                 }
                 let buffer = deepen_pipe(
                     stdin.as_raw_fd(),
                     chunk,
                     credit_chunks.unwrap_or(buffer_chunks),
-                    "verify",
+                    "consume",
                     "receive",
                 );
                 let ack = ack_path.map(|path| {
@@ -653,7 +662,7 @@ fn main() {
                         .expect("open acknowledgement FIFO for writing")
                 });
                 let result = consume(BufReader::new(stdin), fold, chunk, ack);
-                emit("pipe", "verify", result, &[buffer]);
+                record_all("pipe", "consume", result, &[buffer]);
             }
         }
     }

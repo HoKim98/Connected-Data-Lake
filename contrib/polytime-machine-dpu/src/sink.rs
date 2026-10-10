@@ -2,7 +2,7 @@
 //!
 //! A compilation answers a length, so everything the
 //! generator writes goes through one fail-closed writer over the caller's
-//! slice. Nothing here allocates, not even to spell a number.
+//! slice. Nothing here allocates, spelling a number included.
 
 use ::polytime_core::Result;
 use ::wasm_direct_core::{error::bail, primitive::Primitive};
@@ -47,7 +47,7 @@ impl<'a> Sink<'a> {
             let Some(digit) =
                 u8::try_from_usize((rest % DECIMAL_RADIX).to_usize_or_max())
             else {
-                bail!(InvalidInput, "a decimal digit is not a digit")
+                bail!(InvalidInput, "a decimal digit outgrew one digit")
             };
             let (Some(slot), Some(spelled)) = (
                 digits.get_mut(position),

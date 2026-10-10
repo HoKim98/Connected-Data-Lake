@@ -93,7 +93,7 @@ impl Object {
 
     /// Reads a run of objects written back to back, the local one first.
     ///
-    /// Every object states its own extent, so a run needs no index: this is
+    /// Every object states its own extent, so a run needs zero indices: this is
     /// the interchange source the frontend translates.
     ///
     /// # Errors
@@ -111,15 +111,16 @@ impl Object {
     /// Reads one object from where `reader` stands.
     fn read(reader: &mut Reader<'_>) -> Result<Self, String> {
         if reader.bytes(MAGIC.len())? != MAGIC {
-            return Err("not a compiler-private PolyASM object".to_owned());
+            return Err(
+                "the bytes lack the compiler-private PolyASM object magic"
+                    .to_owned(),
+            );
         }
         let version = reader.u16()?;
         if !(OLDEST_VERSION..=VERSION).contains(&version) || reader.u16()? != 0
         {
-            return Err(
-                "unsupported compiler-private PolyASM object version"
-                    .to_owned(),
-            );
+            return Err("unsupported compiler-private PolyASM object version"
+                .to_owned());
         }
         let crate_name = reader.string()?;
         let entry = reader.optional_string()?;
@@ -207,7 +208,8 @@ fn decode_interchange_function(
         ));
     }
     let compiler_instance = flags & FUNCTION_FLAG_COMPILER_INSTANCE != 0;
-    // An object that set neither callable bit is an untrusted declaration,
+    // An object that left both callable bits clear is an untrusted
+    // declaration,
     // and a concrete definition refines it before a semantic fallback root is
     // published.
     let callable_kind = match flags & FUNCTION_CALLABLE_FLAGS {
@@ -376,7 +378,7 @@ enum Operand<'a> {
     Displacement(i32),
     /// A symbol.
     Name(&'a str),
-    /// Nothing.
+    /// The empty operand.
     None,
     /// An unsigned 32-bit operand.
     Unsigned(u32),
@@ -487,5 +489,5 @@ fn decode_relocations(
 /// Reads one packet displacement, which the wire widens to an `i64`.
 fn displacement(reader: &mut Reader<'_>) -> Result<i32, String> {
     i32::try_from(reader.i64()?)
-        .map_err(|_| "packet displacement is not an i32".to_owned())
+        .map_err(|_| "packet displacement lies outside i32".to_owned())
 }

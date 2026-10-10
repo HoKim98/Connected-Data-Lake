@@ -1,16 +1,17 @@
 """The furiosa-smi surface, answered by polylogy.
 
 Every device is a PCI function of class `furiosa.ai/rngd` in
-`GET <POLYLOGY_ENDPOINT>/polylogy/v1/devices`, the availability polylogy
-observes on each machine of its cluster; `POLYLOGY_ENDPOINT` is by default
-`http://127.0.0.1:8000`. Polylogy is the one path to the hardware, so every
-answer comes from its read-only status.
+`GET <endpoint>/polylogy/v1/devices`, the availability polylogy observes on
+each machine of its cluster; the `endpoint` argument of `list_devices` is by
+default `http://127.0.0.1:8000`, and a program hands its own endpoint over as
+that argument.
+Polylogy is the one path to the hardware, so every answer comes from its
+read-only status.
 """
 
 import enum
 import http.client
 import json
-import os
 import urllib.parse
 
 __all__ = [
@@ -156,9 +157,9 @@ def init():
     """Polylogy holds the device state, so `init` completes at once."""
 
 
-def list_devices():
-    """Every RNGD card polylogy reports, local machine first."""
-    url = urllib.parse.urlsplit(os.environ.get("POLYLOGY_ENDPOINT", DEFAULT_ENDPOINT))
+def list_devices(endpoint=DEFAULT_ENDPOINT):
+    """Every RNGD card polylogy reports at `endpoint`, local machine first."""
+    url = urllib.parse.urlsplit(endpoint)
     connection = http.client.HTTPConnection(url.hostname or "127.0.0.1", url.port or 80, timeout=TIMEOUT)
     try:
         connection.request("GET", url.path.rstrip("/") + DEVICES, headers={"Accept": "application/json"})

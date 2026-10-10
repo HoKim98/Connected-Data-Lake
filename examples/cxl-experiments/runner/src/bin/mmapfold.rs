@@ -5,16 +5,11 @@
 //! copy-based delivery): the fold and so the checksum match, and the delivery
 //! copy is the one difference.
 use std::{
-    fs::File,
-    io::{self, Write},
-    os::fd::AsRawFd,
-    path::PathBuf,
-    process::ExitCode,
-    ptr, slice,
+    fs::File, io, os::fd::AsRawFd, path::PathBuf, process::ExitCode, ptr, slice,
 };
 
 use clap::Parser;
-use wasm_direct_example_cxl_experiments::{Fold, execute, output};
+use wasm_direct_example_cxl_experiments::{Fold, emit, execute};
 
 /// Folds one file through a private read-only mapping.
 #[derive(Parser)]
@@ -22,16 +17,25 @@ use wasm_direct_example_cxl_experiments::{Fold, execute, output};
 struct Arguments {
     /// File to map and fold.
     file: PathBuf,
-    /// File the fold appends to.
-    #[arg(long, default_value = "/dev/stdout")]
-    output: PathBuf,
+    /// File the fold appends to; the log when unset.
+    #[arg(long)]
+    output: Option<PathBuf>,
+
+    /// The log level and export of every event the tool records.
+    #[cfg(feature = "tracing")]
+    #[command(flatten)]
+    runtime: ::wasm_direct_core::RuntimeBuilder,
 }
 
 fn main() -> ExitCode {
     let Arguments {
         file: path,
         output: target,
+        #[cfg(feature = "tracing")]
+        runtime,
     } = Arguments::parse();
+    #[cfg(feature = "tracing")]
+    ::wasm_direct_core::edma::EDMABuilder::observe(runtime.edma.openark);
     execute(|| {
         let file = File::open(&path)?;
         let len = usize::try_from(file.metadata()?.len())
@@ -56,6 +60,6 @@ fn main() -> ExitCode {
         let fold = Fold::Fnv.fold(Fold::Fnv.init(), bytes);
         // SAFETY: `base` and `len` name the mapping above, unused from here.
         unsafe { ::libc::munmap(base, len) };
-        writeln!(output(&target)?, "{fold:016x}")
+        emit(target.as_deref(), format_args!("{fold:016x}"))
     })
 }

@@ -1,9 +1,9 @@
-//! The contract a guest library keeps with the host process that loads it.
+//! The terms a guest library shares with the host process that loads it.
 //!
 //! The native machine emitter of `wasm-direct-dylib-polytime` writes a guest
 //! library. It takes the symbols a library imports, the way it is linked and
 //! the resident call bindings it enters from this module, so every library
-//! keeps one contract.
+//! keeps one set of terms.
 
 #[cfg(any(
     target_arch = "aarch64",
@@ -24,47 +24,36 @@ pub use crate::consts::library::{
 ///
 /// A macro beside [`HOST_CALL_SYMBOL_PREFIX`] because the defining side spells
 /// the symbol inside `#[unsafe(export_name = concat!(...))]`, which takes a
-/// literal. Both sides expand this one literal.
-#[macro_export]
-macro_rules! host_call_symbol_prefix {
-    () => {
-        "wasm-direct::polytime::host-call::"
-    };
+/// literal. Both sides expand this one literal, under the `runtime` namespace
+/// of `wasm-direct-core`.
+pub macro host_call_symbol_prefix() {
+    "wasm-direct::runtime::polytime::host-call::"
 }
 
 /// Expands to the literal every elementary host entry begins with.
 ///
 /// A macro for the reason [`host_call_symbol_prefix`] is one: the defining
-/// side in [`crate::elementary`] spells each symbol inside
-/// `#[unsafe(export_name = concat!(...))]`, which takes a literal.
-#[macro_export]
-macro_rules! elementary_symbol_prefix {
-    () => {
-        "wasm-direct::polytime::elementary::"
-    };
+/// side spells each symbol inside `#[unsafe(export_name = concat!(...))]`,
+/// which takes a literal.
+pub macro elementary_symbol_prefix() {
+    "wasm-direct::runtime::polytime::elementary::"
 }
 
 /// Expands to the literal every operator host entry begins with.
 ///
 /// A macro for the reason [`elementary_symbol_prefix`] is one: the defining
 /// side spells each symbol inside a `concat!`, which takes a literal.
-#[macro_export]
-macro_rules! operator_symbol_prefix {
-    () => {
-        "wasm-direct::polytime::operator::"
-    };
+pub macro operator_symbol_prefix() {
+    "wasm-direct::runtime::polytime::operator::"
 }
 
 /// Expands to the symbol of the thread-local linear-memory base word.
 ///
 /// A macro beside [`LINEAR_MEMORY_BASE_SYMBOL`] for the reason
-/// [`host_call_symbol_prefix`] is one: [`crate::global`] exports the word
+/// [`host_call_symbol_prefix`] is one: [`crate::global`] publishes the word
 /// under this literal.
-#[macro_export]
-macro_rules! linear_memory_base_symbol {
-    () => {
-        "wasm-direct::polytime::linear-memory-base"
-    };
+pub macro linear_memory_base_symbol() {
+    "wasm-direct::runtime::polytime::linear-memory-base"
 }
 
 /// Answers the host entry an elementary row is answered by.
@@ -90,7 +79,7 @@ pub fn operator_symbol(
 ///
 /// The call at `call_pc` of `caller_record` into `callee_record` enters
 /// `entry` with `context` in place of the guest body.
-#[derive(Clone, Copy, Debug)]
+#[derive(Copy, Clone, Debug)]
 pub struct OffloadBinding {
     /// The record the call site stands in.
     pub caller_record: u32,

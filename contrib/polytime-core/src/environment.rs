@@ -465,6 +465,13 @@ impl<T: Environment + ?Sized> Environment for &mut T {
         (**self).enter(record)
     }
 
+    /// Forwards to the value borrowed, for the reason [`Environment::floats`]
+    /// is forwarded: the default declines every placed record.
+    #[inline]
+    fn offload(&mut self, record: u32, source_pc: u32) -> Result<bool> {
+        (**self).offload(record, source_pc)
+    }
+
     /// Forwards to the value borrowed.
     #[inline]
     fn call(&mut self, calling: Calling<'_>) -> Result<usize> {
@@ -565,6 +572,13 @@ impl<T: Environment + ?Sized> Environment for Box<T> {
     #[inline]
     fn enter(&mut self, record: u32) -> Result<u32> {
         (**self).enter(record)
+    }
+
+    /// Forwards to the value held, for the reason [`Environment::floats`]
+    /// is forwarded: the default declines every placed record.
+    #[inline]
+    fn offload(&mut self, record: u32, source_pc: u32) -> Result<bool> {
+        (**self).offload(record, source_pc)
     }
 
     /// Forwards to the value held.

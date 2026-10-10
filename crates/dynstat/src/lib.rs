@@ -123,7 +123,7 @@ cfg_select! {
             Err(unsupported_clock_error())
         }
 
-        /// Builds the error a target without [`CLOCK_ID`] answers.
+        /// Builds the error the clock reads answer on this target.
         fn unsupported_clock_error() -> io::Error {
             clock_error(
                 io::ErrorKind::Unsupported,
@@ -150,7 +150,7 @@ fn timespec_to_ns(value: ::libc::timespec) -> io::Result<u64> {
 
     if nanoseconds >= NANOS_PER_SECOND {
         return Err(invalid_clock_data(format_args!(
-            "reported invalid subsecond nanoseconds: {nanoseconds}"
+            "reported a whole second as subsecond nanoseconds: {nanoseconds}"
         )));
     }
 

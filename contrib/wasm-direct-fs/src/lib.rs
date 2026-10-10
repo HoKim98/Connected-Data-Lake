@@ -50,20 +50,20 @@ use core::ops::Range;
 use serde_json::{Value, json};
 use wasm_direct_core::{
     builtins,
-    error::{Error, ErrorKind, bail},
+    error::{Error, bail},
     fd::IntoRawFd,
     fs::FileOptions,
-    futures::TryStreamExt,
     result::Result,
 };
 
 use crate::consts::TAIL;
 pub use crate::{
     clock::hex,
+    host::{read_host, write_host},
     key::ContentKey,
     layout::missing,
     parquet::{ColumnExtent, Physical},
-    rows::Values,
+    rows::{Values, encode_rows},
     side::Ordered,
 };
 use crate::{
@@ -85,16 +85,14 @@ pub struct Stat {
     pub modified: i64,
 }
 
-impl Stat {
-    fn json(&self, name: &str) -> Value {
-        json!({
-            "name": name,
-            "algorithm": object::ALGORITHM,
-            "object": self.object,
-            "size": self.size,
-            "created": self.created,
-            "modified": self.modified,
-        })
+impl From<table::Row> for Stat {
+    fn from(row: table::Row) -> Self {
+        Self {
+            object: row.object,
+            size: row.size,
+            created: row.created,
+            modified: row.modified,
+        }
     }
 }
 
@@ -143,8 +141,20 @@ fn signed(value: u64) -> i64 {
     i64::try_from(value).unwrap_or(i64::MAX)
 }
 
+fn widen(length: usize) -> u64 {
+    u64::try_from(length).unwrap_or(u64::MAX)
+}
+
 fn size(bytes: &[u8]) -> u64 {
-    u64::try_from(bytes.len()).unwrap_or(u64::MAX)
+    widen(bytes.len())
+}
+
+/// The JSON row of the one file of a group commit under `name`, `null`
+/// for a row the commit left standing.
+fn first_json(rows: &[Option<table::Row>], name: &str) -> Value {
+    rows.first()
+        .and_then(Option::as_ref)
+        .map_or(Value::Null, |row| row.json(name))
 }
 
 /// Up to `length` bytes of `bytes` from `offset`, clamped to its end.
@@ -193,8 +203,8 @@ impl Filesystem {
 
     /// The host path of the published object `key`: an immutable file whose
     /// bytes have the SHA-256 `key`, for `dlopen`, file mappings and the edge
-    /// to a host tool. `None` when no object stands under `key`, which
-    /// includes contents a table row carries itself.
+    /// to a host tool. `None` when the store holds zero objects under `key`,
+    /// contents a table row carries itself included.
     #[cfg(feature = "std")]
     pub fn object_path(&self, key: &str) -> Option<String> {
         if !object::is_key(key) {
@@ -235,15 +245,7 @@ impl Filesystem {
                 .await?;
             }
             let path = layout::object(self.root, &row.object);
-            Ok((
-                Stat {
-                    object: row.object,
-                    size: row.size,
-                    created: row.created,
-                    modified: row.modified,
-                },
-                path,
-            ))
+            Ok((Stat::from(row), path))
         }
         .await;
         self.finish(started, note, &result, false).await;
@@ -297,19 +299,9 @@ impl Filesystem {
 
     /// Lists one directory: `[{name, directory, file, symlink}]` by name.
     pub async fn list(&self, directory: &str) -> Result<Vec<Value>> {
-        let started = clock::micros().await?;
-        let result = self.list_entries(directory).await;
-        let mut note = Note::new("list", directory);
-        note.length =
-            result.as_ref().map_or(0, |entries| size_of_list(entries));
-        self.finish(started, note, &result, false).await;
-        result
-    }
-
-    async fn list_entries(&self, directory: &str) -> Result<Vec<Value>> {
-        let entries =
-            table::children(self.root, layout::directory(directory)?).await?;
-        Ok(entries
+        Ok(self
+            .entries(directory)
+            .await?
             .into_iter()
             .map(|(name, directory)| {
                 json!({
@@ -320,6 +312,23 @@ impl Filesystem {
                 })
             })
             .collect())
+    }
+
+    /// Lists one directory as `(name, is_directory)` by name: the lean form
+    /// of [`Filesystem::list`].
+    pub(crate) async fn entries(
+        &self,
+        directory: &str,
+    ) -> Result<Vec<(String, bool)>> {
+        let started = clock::micros().await?;
+        let result = async {
+            table::children(self.root, layout::directory(directory)?).await
+        }
+        .await;
+        let mut note = Note::new("list", directory);
+        note.length = result.as_ref().map_or(0, |entries| widen(entries.len()));
+        self.finish(started, note, &result, false).await;
+        result
     }
 
     /// Lists the file names of one directory by name: the lean form of
@@ -333,9 +342,7 @@ impl Filesystem {
         }
         .await;
         let mut note = Note::new("list", directory);
-        note.length = result
-            .as_ref()
-            .map_or(0, |names| u64::try_from(names.len()).unwrap_or(u64::MAX));
+        note.length = result.as_ref().map_or(0, |names| widen(names.len()));
         self.finish(started, note, &result, false).await;
         result
     }
@@ -358,9 +365,7 @@ impl Filesystem {
         }
         .await;
         let mut note = Note::new("list", directory);
-        note.length = result
-            .as_ref()
-            .map_or(0, |(total, _)| u64::try_from(*total).unwrap_or(u64::MAX));
+        note.length = result.as_ref().map_or(0, |(total, _)| widen(*total));
         self.finish(started, note, &result, false).await;
         result
     }
@@ -445,7 +450,7 @@ impl Filesystem {
         note.object = key.to_string();
         let result = async {
             if !object::is_key(key) {
-                bail!(InvalidInput, "invalid object key");
+                bail!(InvalidInput, "an object key requires 64 hex digits");
             }
             note.length = object::read_parts(self.root, key, visit).await?;
             Ok(())
@@ -474,76 +479,61 @@ impl Filesystem {
                 usize::try_from(object::PART).unwrap_or_default() + 65_536,
             );
             let last = fill(&mut buffer);
-            if last && size(&buffer) <= table::INLINE {
-                let key = object::key(&buffer);
-                note.object.clone_from(&key);
-                note.length = size(&buffer);
-                let entry = group::Entry {
-                    name,
-                    key,
-                    size: size(&buffer),
-                    modified: started.div_euclid(1000),
-                    expected: Some(expected),
-                    keep: false,
-                    contents: Some(buffer.as_slice()),
-                };
-                let rows = group::commit(
+            let carried = last && size(&buffer) <= table::INLINE;
+            let (key, length, objects) = if carried {
+                (object::key(&buffer), size(&buffer), Vec::new())
+            } else {
+                let mut stream = object::Stream::open(
                     self.root,
-                    &token,
-                    async { Ok(Vec::new()) },
-                    &[entry],
+                    &stage::stem(&token, 'o', 0),
                 )
                 .await?;
-                return Ok(rows
-                    .first()
-                    .and_then(Option::as_ref)
-                    .map_or(Value::Null, |row| row.json(name)));
-            }
-            let mut stream =
-                object::Stream::open(self.root, &stage::stem(&token, 'o', 0))
-                    .await?;
-            let streamed = async {
-                stream.append(&buffer).await?;
-                let mut last = last;
-                while !last {
-                    buffer.clear();
-                    last = fill(&mut buffer);
+                let streamed = async {
                     stream.append(&buffer).await?;
+                    let mut last = last;
+                    while !last {
+                        buffer.clear();
+                        last = fill(&mut buffer);
+                        stream.append(&buffer).await?;
+                    }
+                    Ok::<_, Error>(())
                 }
-                Ok::<_, Error>(())
-            }
-            .await;
-            if let Err(error) = streamed {
-                stream.discard().await;
-                return Err(error);
-            }
-            drop(buffer);
-            let (staged, key, size) = stream.finish();
+                .await;
+                if let Err(error) = streamed {
+                    stream.discard().await;
+                    return Err(error);
+                }
+                buffer = Vec::new();
+                let (staged, key, length) = stream.finish();
+                let pending = object::adopt(
+                    self.root,
+                    key.clone(),
+                    length,
+                    staged,
+                    started,
+                )
+                .await?;
+                (key, length, pending.into_iter().collect())
+            };
             note.object.clone_from(&key);
-            note.length = size;
-            let pending =
-                object::adopt(self.root, key.clone(), size, staged, started)
-                    .await?;
+            note.length = length;
             let entry = group::Entry {
                 name,
                 key,
-                size,
+                size: length,
                 modified: started.div_euclid(1000),
                 expected: Some(expected),
                 keep: false,
-                contents: None,
+                contents: carried.then_some(buffer.as_slice()),
             };
             let rows = group::commit(
                 self.root,
                 &token,
-                async { Ok(pending.into_iter().collect()) },
+                async { Ok(objects) },
                 &[entry],
             )
             .await?;
-            Ok(rows
-                .first()
-                .and_then(Option::as_ref)
-                .map_or(Value::Null, |row| row.json(name)))
+            Ok(first_json(&rows, name))
         }
         .await;
         self.finish(started, note, &result, true).await;
@@ -597,10 +587,7 @@ impl Filesystem {
     pub async fn metadata(&self, name: &str) -> Result<Value> {
         let started = clock::micros().await?;
         let mut note = Note::new("metadata", name);
-        let result = self
-            .stat_row(name, &mut note)
-            .await
-            .map(|stat| stat.json(name));
+        let result = self.row(name, &mut note).await.map(|row| row.json(name));
         self.finish(started, note, &result, false).await;
         result
     }
@@ -609,20 +596,15 @@ impl Filesystem {
     pub async fn stat(&self, name: &str) -> Result<Stat> {
         let started = clock::micros().await?;
         let mut note = Note::new("stat", name);
-        let result = self.stat_row(name, &mut note).await;
+        let result = self.row(name, &mut note).await.map(Stat::from);
         self.finish(started, note, &result, false).await;
         result
     }
 
-    async fn stat_row(&self, name: &str, note: &mut Note<'_>) -> Result<Stat> {
+    async fn row(&self, name: &str, note: &mut Note<'_>) -> Result<table::Row> {
         let row = table::load(self.root, layout::file(name)?, false).await?;
         note.object.clone_from(&row.object);
-        Ok(Stat {
-            object: row.object,
-            size: row.size,
-            created: row.created,
-            modified: row.modified,
-        })
+        Ok(row)
     }
 
     /// Finds where each column of the stored Parquet file `name` lives:
@@ -645,7 +627,7 @@ impl Filesystem {
                 },
                 None => self.extents(&row.object, row.size).await?,
             };
-            note.length = u64::try_from(extents.len()).unwrap_or(u64::MAX);
+            note.length = widen(extents.len());
             Ok(Columns {
                 object: row.object,
                 size: row.size,
@@ -752,7 +734,7 @@ impl Filesystem {
         note.offset = offset;
         let result = async {
             if !object::is_key(key) {
-                bail!(InvalidInput, "invalid object key");
+                bail!(InvalidInput, "an object key requires 64 hex digits");
             }
             object::read_into(self.root, key, offset, length, buffer).await
         }
@@ -823,10 +805,7 @@ impl Filesystem {
             };
             let rows =
                 group::commit(self.root, &token, objects, &[entry]).await?;
-            Ok(rows
-                .first()
-                .and_then(Option::as_ref)
-                .map_or(Value::Null, |row| row.json(name)))
+            Ok(first_json(&rows, name))
         }
         .await;
         self.finish(started, note, &result, true).await;
@@ -899,23 +878,15 @@ impl Filesystem {
                 object::WIDTH,
             )
             .await;
-            let mut objects = Vec::with_capacity(prepared.len());
-            let mut failure = None;
-            for outcome in prepared {
-                match outcome {
-                    Ok(pending) => objects.extend(pending),
-                    Err(error) => {
-                        failure.get_or_insert(error);
-                    }
-                }
-            }
+            let (prepared, failure) = stage::split(prepared);
+            let objects = prepared.into_iter().flatten();
             if let Some(error) = failure {
                 for pending in objects {
                     pending.staged.discard().await;
                 }
                 return Err(error);
             }
-            Ok(objects)
+            Ok(objects.collect())
         };
         let entries: Vec<group::Entry<'_>> = files
             .iter()
@@ -1158,8 +1129,7 @@ impl Filesystem {
                 raw_entries(&format!("{objects}/{shard}")).await?
             {
                 if is_directory
-                    || key.len() != 64
-                    || !key.bytes().all(|byte| byte.is_ascii_hexdigit())
+                    || !object::is_key(&key)
                     || referenced.contains(&key)
                 {
                     continue;
@@ -1186,10 +1156,6 @@ impl Filesystem {
     }
 }
 
-fn size_of_list(entries: &[Value]) -> u64 {
-    u64::try_from(entries.len()).unwrap_or(u64::MAX)
-}
-
 /// Removes a detached directory tree of table rows.
 async fn remove_tree(root: &str) -> Result<()> {
     let mut pending = alloc::vec![(root.to_string(), false)];
@@ -1213,19 +1179,12 @@ async fn remove_tree(root: &str) -> Result<()> {
 
 /// Lists raw directory entries, or an empty list for a missing directory.
 async fn raw_entries(directory: &str) -> Result<Vec<(String, bool)>> {
-    let mut stream =
-        match builtins::fs_stream::listdir(&layout::path(directory)?).await {
-            Ok(stream) => stream,
-            Err(error) if layout::missing(&error) => return Ok(Vec::new()),
-            Err(error) => return Err(error),
-        };
     let mut entries = Vec::new();
-    while let Some(entry) = stream.try_next().await? {
-        let name = entry.name().map_err(|_| ErrorKind::InvalidData)?;
-        let name = name.to_str().map_err(|_| ErrorKind::InvalidData)?;
+    layout::list(directory, |name, is_directory, _| {
         if name != "." && name != ".." {
-            entries.push((name.to_string(), entry.is_dir()));
+            entries.push((name.to_string(), is_directory));
         }
-    }
+    })
+    .await?;
     Ok(entries)
 }

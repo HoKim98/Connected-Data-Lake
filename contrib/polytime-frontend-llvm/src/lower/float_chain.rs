@@ -4,9 +4,10 @@ use super::*;
 
 impl Lowering<'_, '_> {
     /// The final update already shares its phi's permanent seat. Earlier
-    /// additions may use that seat too when each old sum is read exactly
+    /// additions take that seat too when each old sum is read exactly
     /// once, as the next addition's left operand in the same loop block.
-    /// No pinned seat enters the free list and no operand is reordered.
+    /// Every pinned seat stays out of the free list and every operand keeps its
+    /// order.
     pub(super) fn pin_float_chains(&mut self, sharing: &HashMap<usize, usize>) {
         if sharing.is_empty() {
             return;
@@ -80,8 +81,8 @@ impl Lowering<'_, '_> {
                 };
                 let left = key_basic(self.resolved(left));
                 let right = key_basic(self.resolved(right));
-                // A right operand can never be overwritten while walking
-                // the chain. Multi-use earlier sums are rejected below too.
+                // A right operand stays intact while walking the chain.
+                // Multi-use earlier sums are rejected below too.
                 if right == left
                     || right == phi
                     || self.pinned.get(&right) == Some(&register)
@@ -154,7 +155,8 @@ impl Lowering<'_, '_> {
                 continue;
             }
             // Skip the already-shared final update. Intermediate additions
-            // become aliases of an existing permanent seat, not new seats.
+            // become aliases of an existing permanent seat rather than new
+            // seats.
             planned.extend(
                 chain.into_iter().skip(1).map(|(key, _)| (key, register)),
             );

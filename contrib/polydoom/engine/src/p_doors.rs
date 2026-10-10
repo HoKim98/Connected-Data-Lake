@@ -1,3 +1,4 @@
+use crate::console::doom_eprintln;
 use crate::doomdef::TICRATE;
 use crate::game_state::GameState;
 use crate::index::ToIndex;
@@ -32,7 +33,7 @@ use crate::p_tick::ThinkerPayload;
 use crate::s_sound::SoundOrigin;
 use crate::s_sound::s_start_sound;
 use crate::sounds::SfxName;
-#[derive(Clone, Copy, Eq, PartialEq)]
+#[derive(Copy, Clone, PartialEq, Eq)]
 pub enum VldoorE {
     Normal,
     Close30ThenOpen,
@@ -43,7 +44,7 @@ pub enum VldoorE {
     BlazeOpen,
     BlazeClose,
 }
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 pub struct VlDoor {
     pub thinker: Thinker,
     pub kind: VldoorE,
@@ -55,8 +56,8 @@ pub struct VlDoor {
     pub topcountdown: i32,
 }
 // Every real field gets explicitly set by the caller within a few lines of
-// spawn() returning (confirmed by reading every spawn site below) -- this
-// placeholder's values are never read, only its shape matters.
+// spawn() returning -- this placeholder's shape alone matters, and the caller
+// overwrites its values.
 impl Default for VlDoor {
     fn default() -> Self {
         Self {
@@ -75,11 +76,10 @@ impl Default for VlDoor {
 }
 
 // Generation-checked handle into PDoorsState's arena -- mirrors MobjId.
-// Unlike Mobj, a door slot is freed in one step (dealloc), not a
-// retire()-then-deallocate() split: nothing keeps dereferencing a door's
-// raw pointer after it's removed the way remove_mobj's body does, so
-// there's no use-after-free window to guard against by deferring the free.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+// Unlike Mobj, a door slot is freed in one step (dealloc) in place of a
+// retire()-then-deallocate() split: a removed door's slot sees zero further
+// reads, so the free happens at once.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct DoorId {
     index: u32,
     generation: u32,
@@ -147,10 +147,8 @@ impl PDoorsState {
     }
 }
 /// The live door `id` of `state`, mutably.
-macro_rules! door_mut {
-    ($state:expr, $id:expr) => {
-        $state.world.p_doors.get_mut($id).expect("live door")
-    };
+pub macro door_mut($state:expr, $id:expr) {
+    $state.world.p_doors.get_mut($id).expect("live door")
 }
 
 /// The door waits at the top; when the wait runs out it starts closing.
@@ -415,8 +413,8 @@ pub fn do_door(state: &mut GameState, line: LineId, kind: VldoorE) -> bool {
     }
     rtn
 }
-/// Whether the user may open the door: a locked door needs its key (the player
-/// is told when it is missing) and monsters cannot open locked doors.
+/// Whether the user opens the door: a locked door needs its key (the player
+/// is told when it is missing) and stays shut to monsters.
 fn has_the_key(
     state: &mut GameState,
     linev: Line,
@@ -457,8 +455,8 @@ fn has_the_key(
 }
 
 /// A mover is already at work on the sector: pressing the door again reverses
-/// it. Returns true when the use is dealt with (whether or not anything
-/// changed).
+/// it. Returns true when the use is dealt with, the door changed or
+/// unchanged.
 fn reuse_moving_door(
     state: &mut GameState,
     linev: Line,

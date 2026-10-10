@@ -4,6 +4,7 @@ use crate::enum_array::EnumArray;
 use crate::index::ToIndex;
 use crate::m_bbox::BBox;
 use crate::m_bbox::BoxIndex;
+use crate::raw_enum::raw_enum;
 
 use crate::doomdef::MAXPLAYERS;
 use crate::doomdef::TICRATE;
@@ -61,13 +62,13 @@ use crate::tables::Angle;
 use crate::tables::fine_cosine;
 use crate::tables::fine_sine;
 
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 pub enum StateAction {
     None,
     Mobj(fn(&mut GameState, MobjId)),
     Weapon(fn(&mut GameState, PlayerId, i32)),
 }
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 pub enum ThinkerFn {
     Paused,
     Removed,
@@ -82,18 +83,18 @@ pub enum ThinkerFn {
     Strobe(fn(&mut GameState, StrobeId)),
     Glow(fn(&mut GameState, GlowId)),
 }
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 pub enum SectorSpecial {
     Door(ThinkerId),
     Ceiling(ThinkerId),
     Floor(ThinkerId),
     Plat(ThinkerId),
 }
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 pub struct Thinker {
     pub function: ThinkerFn,
 }
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 pub struct MapThing {
     pub x: i16,
     pub y: i16,
@@ -102,7 +103,7 @@ pub struct MapThing {
     pub options: i16,
 }
 raw_enum! {
-    #[derive(Clone, Copy, Eq, PartialEq)]
+    #[derive(Copy, Clone, PartialEq, Eq)]
     pub enum SpriteNum, spritenum_from_raw, "spritenum" {
         Troo,
         Shtg,
@@ -245,7 +246,7 @@ raw_enum! {
     }
 }
 raw_enum! {
-    #[derive(Clone, Copy, Eq, PartialEq)]
+    #[derive(Copy, Clone, PartialEq, Eq)]
     pub enum StateNum, statenum_from_raw, "statenum" {
         Null,
         Lightdone,
@@ -1216,7 +1217,7 @@ raw_enum! {
         Tech2lamp4,
     }
 }
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 pub struct State {
     pub sprite: SpriteNum,
     pub frame: i32,
@@ -1227,7 +1228,7 @@ pub struct State {
     pub misc2: i32,
 }
 raw_enum! {
-    #[derive(Clone, Copy, Eq, PartialEq)]
+    #[derive(Copy, Clone, PartialEq, Eq)]
     pub enum MobjType, mobjtype_from_raw, "mobjtype" {
         Player,
         Possessed,
@@ -1370,7 +1371,7 @@ raw_enum! {
 }
 bitflags::bitflags! {
     /// Behaviour flags of a mobj (`MF_*` in the C source).
-    #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+    #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
     pub struct MobjFlags: i32 {
         const SPECIAL = 1;
         const SOLID = 2;
@@ -1407,7 +1408,7 @@ impl MobjFlags {
 }
 bitflags::bitflags! {
     /// Flags of a map line (`ML_*` in the C source).
-    #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+    #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
     pub struct LineFlags: i16 {
         const BLOCKING = 1;
         const BLOCKMONSTERS = 2;
@@ -1421,7 +1422,7 @@ bitflags::bitflags! {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 pub struct MobjInfo {
     pub doomednum: i32,
     pub spawnstate: StateNum,
@@ -1447,7 +1448,7 @@ pub struct MobjInfo {
     pub flags: MobjFlags,
     pub raisestate: StateNum,
 }
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 pub struct Mobj {
     pub thinker: Thinker,
     pub x: Fixed,
@@ -1485,14 +1486,14 @@ pub struct Mobj {
     pub tracer: Option<MobjId>,
     pub id: MobjId,
 }
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 pub struct PspDef {
     pub state: Option<StateId>,
     pub tics: i32,
     pub sx: Fixed,
     pub sy: Fixed,
 }
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 pub struct Subsector {
     pub sector: SectorId,
     pub numlines: i16,
@@ -1517,7 +1518,7 @@ pub struct Sector {
     pub linecount: i32,
     pub lines: Vec<LineId>,
 }
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 pub struct Line {
     pub v1: VertexId,
     pub v2: VertexId,
@@ -1546,19 +1547,19 @@ impl Line {
         self.frontsector.expect("line without a front sector")
     }
 }
-#[derive(Clone, Copy, Eq, PartialEq)]
+#[derive(Copy, Clone, PartialEq, Eq)]
 pub enum SlopeType {
     Horizontal,
     Vertical,
     Positive,
     Negative,
 }
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 pub struct Vertex {
     pub x: Fixed,
     pub y: Fixed,
 }
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 pub struct DegenMobj {
     pub thinker: Thinker,
     pub x: Fixed,
@@ -2149,17 +2150,17 @@ pub fn spawn_mobj(
     id
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct MobjId {
     index: u32,
     generation: u32,
 }
 
 impl MobjId {
-    /// Exposes the raw arena slot index. Not meant for constructing or
-    /// comparing ids (generation is deliberately hidden for that) -- just
-    /// for callers that need a plain distinguishing number, e.g. the
-    /// vanilla-demo-compatibility overrun emulation in `p_maputl.rs`.
+    /// Exposes the raw arena slot index for callers that need a plain
+    /// distinguishing number, e.g. the vanilla-demo-compatibility overrun
+    /// emulation in `p_maputl.rs`. Ids compare and build through the hidden
+    /// generation as well.
     pub fn raw_index(self) -> u32 {
         self.index
     }
@@ -2167,13 +2168,11 @@ impl MobjId {
 
 struct MobjSlot {
     generation: u32,
-    // Owns the mobj's memory (unlike the raw pointer this replaces) -- see
-    // PMobjState::spawn/retire/deallocate for why retirement and
-    // deallocation are two separate steps despite that.
+    // Owns the mobj's memory -- see PMobjState::spawn/retire/deallocate for
+    // why retirement and deallocation are two separate steps.
     mobj: Option<Box<Mobj>>,
-    // Set by retire() (mirrors the old ptr=None, but must NOT drop `mobj`
-    // yet -- see deallocate()); is_live() reports "gone" once this is
-    // true, matching the old ptr=None-based check exactly.
+    // Set by retire(), which keeps `mobj` until deallocate(); is_live()
+    // reports "gone" once this is true.
     retired: bool,
 }
 
@@ -2258,13 +2257,11 @@ impl Default for PMobjState {
 
 impl PMobjState {
     // Takes a fully-constructed Mobj *value*, moves it onto the heap (a
-    // fresh Box, not a Z_Malloc'd block), and hands back both a stable
-    // generation-checked handle and a raw pointer for the caller's
-    // remaining post-spawn field writes (set_thing_position, floorz/
-    // ceilingz/z, thinker linkage -- exactly as before). The only two call
-    // sites are spawn_mobj and p_saveg.rs's un_archive_thinkers
-    // mobj-reconstruction branch -- the only two places that construct a
-    // Mobj from scratch.
+    // fresh Box), and hands back a stable generation-checked handle for the
+    // caller's remaining post-spawn field writes (set_thing_position,
+    // floorz/ceilingz/z, thinker linkage). The two call sites are
+    // spawn_mobj and p_saveg.rs's un_archive_thinkers mobj-reconstruction
+    // branch -- the two places that construct a Mobj from scratch.
     pub fn spawn(&mut self, mut value: Mobj) -> MobjId {
         let (index, generation) = if let Some(index) = self.free_list.pop() {
             let slot = &mut self.mobjs[index as usize];
@@ -2288,14 +2285,10 @@ impl PMobjState {
     }
 
     // Logical removal: marks the slot retired so is_live() immediately
-    // reports "gone", without touching the backing memory yet. A slot's
-    // index is NOT reused (see deallocate()) until the memory is actually
-    // freed -- reusing it any earlier, now that the slot *owns* a Box
-    // instead of just remembering a Z_Malloc'd address, would drop (and so
-    // free) the old mobj's memory out from under whoever still holds its
-    // raw pointer (the reaper, mid-deferred-free-schedule; remove_mobj's
-    // own remaining body, which keeps dereferencing its `mobj` parameter
-    // after calling retire()).
+    // reports "gone", leaving the backing memory in place. A slot's index
+    // returns to reuse in deallocate(), once the memory is freed: the reaper
+    // and remove_mobj's own remaining body keep reading the mobj after
+    // retire().
     pub fn retire(&mut self, id: MobjId) {
         if let Some(slot) = self.mobjs.get_mut(id.index as usize)
             && slot.generation == id.generation
@@ -2317,8 +2310,8 @@ impl PMobjState {
         }
     }
 
-    // Safe borrows. These still resolve a retired-but-not-yet-deallocated
-    // mobj (the memory stays valid until the reaper runs) -- e.g. a blockmap
+    // Safe borrows. These still resolve a retired mobj awaiting deallocation
+    // (the memory stays valid until the reaper runs) -- e.g. a blockmap
     // iteration must read `bnext` of a mobj its own callback just removed.
     // None only for a stale id (freed / slot reused); is_live() is the
     // stricter check that also treats a retired mobj as gone.
@@ -2646,7 +2639,7 @@ pub fn check_missile_spawn(state: &mut GameState, th: MobjId) {
     }
 }
 // Stand-in for a missing target (vanilla's `dummy_mobj`): a permanent arena
-// slot, so callers can treat it like any other mobj id. Its position/flags
+// slot, so callers treat it like any other mobj id. Its position/flags
 // are reset on every substitution, as vanilla does.
 pub fn subst_null_mobj(state: &mut PMobjState, mobj: Option<MobjId>) -> MobjId {
     if let Some(id) = mobj {

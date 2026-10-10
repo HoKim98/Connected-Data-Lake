@@ -18,14 +18,14 @@ pub enum Origin {
 
 impl Origin {
     /// The byte offset inside the object or file.
-    pub fn offset(&self) -> u64 {
+    pub(crate) fn offset(&self) -> u64 {
         match self {
             Self::Object { offset, .. } | Self::Host { offset, .. } => *offset,
         }
     }
 
     /// The same object or file at `offset`.
-    pub fn at(&self, offset: u64) -> Self {
+    pub(crate) fn at(&self, offset: u64) -> Self {
         match self {
             Self::Object { key, .. } => Self::Object {
                 key: key.clone(),
@@ -39,7 +39,7 @@ impl Origin {
     }
 
     /// The object key, for an object.
-    pub fn key(&self) -> Option<&str> {
+    pub(crate) fn key(&self) -> Option<&str> {
         match self {
             Self::Object { key, .. } => Some(key),
             Self::Host { .. } => None,
@@ -71,14 +71,8 @@ pub trait Store: Sync + Send {
     fn entries(&self, directory: &str) -> Result<Vec<(String, bool)>, String>;
     /// Replaces a file and answers the object key of its contents.
     fn write(&self, name: &str, bytes: Vec<u8>) -> Result<String, String>;
-    /// Replaces a file with what `produce` writes part by part and answers
-    /// the object key of its contents.
-    fn write_stream(
-        &self,
-        name: &str,
-        produce: &mut dyn FnMut(&mut dyn std::io::Write) -> Result<(), String>,
-    ) -> Result<String, String>;
     /// Removes a file or a directory.
+    #[cfg(all(feature = "linux", target_os = "linux"))]
     fn delete(&self, name: &str) -> Result<(), String>;
     /// The host path of the published object `key`.
     fn object_path(&self, key: &str) -> Result<PathBuf, String>;
@@ -129,7 +123,8 @@ fn failed(error: wasm_direct_core::error::Error) -> String {
 
 impl FsStore {
     /// The root this process attached.
-    pub fn attached() -> Option<Self> {
+    #[cfg(all(feature = "linux", target_os = "linux"))]
+    pub(crate) fn attached() -> Option<Self> {
         wasm_direct_fs::store::attached().map(|store| Self { store })
     }
 
@@ -142,7 +137,7 @@ impl FsStore {
 
     /// The root this process attached, else the root of the user's cache
     /// directory.
-    pub fn attached_or_default() -> Option<Self> {
+    pub(crate) fn attached_or_default() -> Option<Self> {
         wasm_direct_fs::store::attached_or_default().map(|store| Self { store })
     }
 
@@ -154,11 +149,6 @@ impl FsStore {
             ));
         }
         Ok(key)
-    }
-
-    /// The wasm-direct-fs store behind this one.
-    pub fn store(&self) -> &'static wasm_direct_fs::store::Store {
-        self.store
     }
 }
 
@@ -218,20 +208,7 @@ impl Store for FsStore {
         self.published(name, key)
     }
 
-    fn write_stream(
-        &self,
-        name: &str,
-        produce: &mut dyn FnMut(&mut dyn std::io::Write) -> Result<(), String>,
-    ) -> Result<String, String> {
-        let mut writer = self.store.writer(name).map_err(failed)?;
-        produce(&mut writer)?;
-        let key = writer
-            .finish()
-            .map_err(failed)
-            .map_err(|error| format!("{name}: {error}"))?;
-        self.published(name, key)
-    }
-
+    #[cfg(all(feature = "linux", target_os = "linux"))]
     fn delete(&self, name: &str) -> Result<(), String> {
         self.store
             .delete(name)
@@ -250,8 +227,10 @@ impl Store for FsStore {
 /// [`Store`] of host files alone, by [`Origin::Host`]: what a process reads
 /// before a root attaches.
 #[derive(Copy, Clone)]
-pub struct HostFiles;
+#[cfg(all(feature = "linux", target_os = "linux"))]
+pub(crate) struct HostFiles;
 
+#[cfg(all(feature = "linux", target_os = "linux"))]
 impl Store for HostFiles {
     fn read(&self, name: &str) -> Result<Vec<u8>, String> {
         Err(format!("{name} needs an attached wasm-direct-fs root"))
@@ -287,14 +266,7 @@ impl Store for HostFiles {
         Err(format!("{name} needs an attached wasm-direct-fs root"))
     }
 
-    fn write_stream(
-        &self,
-        name: &str,
-        _produce: &mut dyn FnMut(&mut dyn std::io::Write) -> Result<(), String>,
-    ) -> Result<String, String> {
-        Err(format!("{name} needs an attached wasm-direct-fs root"))
-    }
-
+    #[cfg(all(feature = "linux", target_os = "linux"))]
     fn delete(&self, name: &str) -> Result<(), String> {
         Err(format!("{name} needs an attached wasm-direct-fs root"))
     }

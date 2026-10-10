@@ -5,8 +5,8 @@ use crate::Limits;
 /// An executable and its arguments, with no shell expansion or PATH lookup.
 ///
 /// The environment is explicit; an empty vector supplies an empty environment.
-/// Input and output are anonymous files, so a guest cannot wait on the
-/// caller's terminal and full pipes cannot deadlock a runner.
+/// Input and output are anonymous files, so a guest stays clear of the
+/// caller's terminal and a runner stays clear of full-pipe deadlocks.
 #[derive(Clone, Debug)]
 pub struct Command {
     pub executable: CString,

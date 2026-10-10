@@ -10,13 +10,13 @@ use crate::consts::runtime::pe_bootstrap::{
     HBM_GIB, INPUT, PROGRAM_CACHE, PROGRAM_CACHE_EXTRA, PROGRAM_CACHE_LIMIT,
     SLICE_CONTROL, SLICES, STACK, STATE, TABLES, TASK_STACK, TASKS, TUC,
 };
-pub use crate::consts::runtime::pe_bootstrap::{
+pub(crate) use crate::consts::runtime::pe_bootstrap::{
     BOOT_REPORT, HBM_WRITE_BACK_ALIAS, PROGRAM_CACHE_REGIONS, TUC_RING_REPORT,
 };
 
 /// Emit the host-independent image; each cluster lead receives its bound queue
 /// ID.
-pub fn emit_image() -> Result<Vec<u8>, String> {
+pub(crate) fn emit_image() -> Result<Vec<u8>, String> {
     let mut a = Image::default();
     a.label("start");
     boot_stage(&mut a, 0x10);
@@ -1112,8 +1112,8 @@ pub fn emit_image() -> Result<Vec<u8>, String> {
     a.addi(31, 31, 48);
     a.ret();
 
-    // A running task can wait for a completion without yielding to the host
-    // loop.
+    // A running task waits for a completion in place, with the host loop
+    // left to run.
     a.label("tuc_interrupt");
     a.subi(31, 31, 800);
     for pair in 0..16 {
@@ -1257,20 +1257,20 @@ pub fn emit_image() -> Result<Vec<u8>, String> {
 /// Fused-group words a PE publishes into its own slice, TUC and tensor-DMA
 /// resources at EL3, before any other code runs.
 #[derive(Copy, Clone, Debug, Default)]
-pub struct PeControls {
+pub(crate) struct PeControls {
     /// Physical slice the board reserves as the spare.
-    pub reserved_slice: u32,
+    pub(crate) reserved_slice: u32,
     /// Slice-control `+8`.
-    pub control_word: u64,
+    pub(crate) control_word: u64,
     /// TUC and tensor-DMA `+8`.
-    pub fusion_word: u64,
+    pub(crate) fusion_word: u64,
     /// PE address of the tensor-DMA endpoint resource.
-    pub dma_base: u64,
+    pub(crate) dma_base: u64,
     /// Mode-one tensor DMA: tensor-DMA `+16 = 1`.
-    pub dma_enable: bool,
+    pub(crate) dma_enable: bool,
 }
 
-pub fn bind_image(
+pub(crate) fn bind_image(
     image: &[u8],
     chip: u32,
     pe: u8,
@@ -1322,7 +1322,7 @@ pub fn bind_image(
 }
 
 /// Linux AArch64 program that configures the selected PE ATUs through tee0.
-pub fn emit_management_atu(
+pub(crate) fn emit_management_atu(
     mask: u8,
     virtual_id: u32,
     fusion_mask: u32,
@@ -1344,7 +1344,10 @@ pub fn emit_management_atu(
 }
 
 /// Linux AArch64 program that publishes the selected PE's secure run state.
-pub fn emit_management_run(mask: u8, enabled: bool) -> Result<Vec<u8>, String> {
+pub(crate) fn emit_management_run(
+    mask: u8,
+    enabled: bool,
+) -> Result<Vec<u8>, String> {
     if mask == 0 {
         return Err("management PE run mask".to_owned());
     }

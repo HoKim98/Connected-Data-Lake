@@ -13,7 +13,7 @@
 //! at, so it is written down elsewhere: [`crate::emit::PolyasmMachine::finish`]
 //! walks the whole selection and computes it, and because the length of an
 //! instruction is decided by its opcode and its operands alone, a second walk
-//! reproduces the first walk's offsets exactly. That is what lets a transfer
+//! yields the first walk's offsets again exactly. That is what lets a transfer
 //! be resolved without a map buffer beside the emits.
 
 use ::core::num::NonZeroU32;
@@ -21,19 +21,13 @@ use ::core::num::NonZeroU32;
 use ::polyasm_format::{
     access::{AddressFamily, GuardedRegisters, access},
     bank::SCHEMA_SLOTS,
-    executable::{
-        Opcode, OperandLayout, PACKED_REGISTER_BITS, PACKED_REGISTER_MASK,
-        PACKED_REGISTERS, PACKED_SHIFT_AMOUNT_MASK, TRANSFER_BYTES,
-    },
+    executable::{Opcode, OperandLayout, TRANSFER_BYTES},
     operands::OpCode,
-    register::Register,
+    register::{Register, packed_amount, packed_registers},
     spill,
     transfer::trailing_landing_bytes,
 };
-use ::wasm_direct_core::{
-    error::{bail, error},
-    primitive::Primitive,
-};
+use ::wasm_direct_core::error::{bail, error};
 
 use crate::{
     Result,
@@ -72,7 +66,7 @@ pub struct Selected {
     /// The invocation-private slot, separate from arithmetic immediates.
     pub spill_slot: Option<spill::Slot>,
 
-    /// The amount a stepped transfer adds to the register it tests.
+    /// The amount a stepped transfer adds to the register it compares.
     ///
     /// Apart from [`Selected::immediate`] because a row carrying one carries
     /// an unsigned comparand beside it and a displacement besides: folding
@@ -179,7 +173,7 @@ impl Default for Selected {
 ///
 /// Read from the schema alone, which is what makes an instruction's length
 /// decidable before the operands are encoded and a second walk able to
-/// reproduce the first walk's offsets. A schema outside this machine's
+/// yield the first walk's offsets again. A schema outside this machine's
 /// spellings answers `None`, and the caller stops with an error.
 pub fn operand_bytes(opcode: Opcode) -> Option<usize> {
     Some(match opcode.operand_layout() {
@@ -294,14 +288,6 @@ fn word(opcode: Opcode, selected: &Selected) -> Result<u32> {
     if !guarded {
         return Ok(selected.auxiliary);
     }
-    let Ok(immediate) = u16::try_from(selected.auxiliary) else {
-        bail!(
-            InvalidInput,
-            "{opcode:?} carries sixteen bits beside its registers and is \
-             given {}",
-            selected.auxiliary
-        )
-    };
     let (Some(Some(base)), Some(Some(bound)), Some(Some(address))) = (
         selected.registers.get(1).copied(),
         selected.registers.get(2).copied(),
@@ -309,18 +295,41 @@ fn word(opcode: Opcode, selected: &Selected) -> Result<u32> {
     ) else {
         bail!(InvalidData, "{opcode:?} names a register a step lacks")
     };
-    let named = GuardedRegisters {
-        address,
-        base,
-        bound,
-    };
-    let Some(word) = named.into_word(immediate) else {
+    guarded_word(
+        GuardedRegisters {
+            address,
+            base,
+            bound,
+        },
+        selected.auxiliary,
+    )
+}
+
+/// Answers the operand word one guarded access carries: its three registers
+/// packed beside the displacement its row declares.
+///
+/// The piece every guarded row's emission calls. It knows no row: the row
+/// names its registers and its displacement and chooses this piece, and a
+/// displacement wider than the sixteen bits beside the registers, or a
+/// register wider than its field, stops here.
+#[inline]
+pub(crate) fn guarded_word(
+    named: GuardedRegisters,
+    displacement: u32,
+) -> Result<u32> {
+    let Ok(immediate) = u16::try_from(displacement) else {
         bail!(
             InvalidInput,
-            "{opcode:?} names a register the guarded word cannot hold"
+            "a guarded access carries sixteen bits beside its registers and \
+             is given {displacement}"
         )
     };
-    Ok(word)
+    named.into_word(immediate).ok_or_else(|| {
+        error!(
+            InvalidInput,
+            "a guarded access names a register wider than its field"
+        )
+    })
 }
 
 /// Writes one instruction's operand bytes, and answers how many.
@@ -347,8 +356,8 @@ pub fn encode(
     let Some(length) = operand_bytes(opcode) else {
         bail!(
             Unsupported,
-            "{opcode:?} carries a {:?} operand, which this machine does not \
-             spell yet",
+            "{opcode:?} carries a {:?} operand outside this machine's \
+             spelling",
             opcode.operand_layout()
         )
     };
@@ -379,9 +388,7 @@ pub fn encode(
             at = 3;
         }
         OperandLayout::SyscallId => {
-            let Some(narrow) =
-                u8::try_from_usize(selected.auxiliary.to_usize_or_max())
-            else {
+            let Ok(narrow) = u8::try_from(selected.auxiliary) else {
                 bail!(
                     InvalidInput,
                     "{opcode:?} spells one byte and is given {}",
@@ -544,54 +551,29 @@ pub fn encode(
             else {
                 bail!(InvalidData, "{opcode:?} names registers a step lacks")
             };
-            let Some(by) =
-                u16::try_from_usize(selected.auxiliary.to_usize_or_max())
+            let Some(bits) = u8::try_from(selected.auxiliary)
+                .ok()
+                .and_then(|by| packed_amount(*first, *second, by))
             else {
                 bail!(
                     InvalidInput,
-                    "{opcode:?} shifts by {}, which its field cannot hold",
+                    "{opcode:?} shifts by {}, which outgrows its field",
                     selected.auxiliary
                 )
             };
-            if u16::from(first.number()) > PACKED_REGISTER_MASK
-                || u16::from(second.number()) > PACKED_REGISTER_MASK
-            {
-                bail!(
-                    InvalidInput,
-                    "{opcode:?} packs a register wider than its field"
-                )
-            }
-            if by > PACKED_SHIFT_AMOUNT_MASK {
-                bail!(
-                    InvalidInput,
-                    "{opcode:?} shifts by {by}, which its field cannot hold"
-                )
-            }
-            let bits = u16::from(first.number())
-                | (u16::from(second.number()) << PACKED_REGISTER_BITS)
-                | (by << (2 * PACKED_REGISTER_BITS));
             for value in bits.to_le_bytes() {
                 byte(value, &mut at, into)?;
             }
         }
         OperandLayout::PackedRegisters => {
-            let mut bits = 0_u16;
-            for index in 0..PACKED_REGISTERS {
-                let Some(Some(register)) = registers.get(index) else {
-                    bail!(InvalidData, "{opcode:?} names too many registers")
-                };
-                if u16::from(register.number()) > PACKED_REGISTER_MASK {
-                    bail!(
-                        InvalidInput,
-                        "{opcode:?} packs register {register:?}, which is \
-                         wider than the field"
-                    )
-                }
-                let shift = PACKED_REGISTER_BITS
-                    .saturating_mul(u16::try_from_usize(index).unwrap_or(0));
-                bits |= u16::from(register.number()) << shift;
-            }
-            for value in bits.to_le_bytes() {
+            let (Some(Some(first)), Some(Some(second)), Some(Some(third))) =
+                (registers.first(), registers.get(1), registers.get(2))
+            else {
+                bail!(InvalidData, "{opcode:?} names registers a step lacks")
+            };
+            for value in
+                packed_registers([*first, *second, *third]).to_le_bytes()
+            {
                 byte(value, &mut at, into)?;
             }
         }
@@ -705,9 +687,7 @@ pub fn encode(
         }
         OperandLayout::AddressIndexedLoad => {
             let displacement = displacement_of(opcode, selected)?;
-            let Some(scale) =
-                u8::try_from_usize(selected.auxiliary.to_usize_or_max())
-            else {
+            let Ok(scale) = u8::try_from(selected.auxiliary) else {
                 bail!(
                     InvalidInput,
                     "{opcode:?} scales by one byte and is given {}",
@@ -729,9 +709,7 @@ pub fn encode(
         }
         OperandLayout::AddressIndexedStore => {
             let displacement = displacement_of(opcode, selected)?;
-            let Some(scale) =
-                u8::try_from_usize(selected.auxiliary.to_usize_or_max())
-            else {
+            let Ok(scale) = u8::try_from(selected.auxiliary) else {
                 bail!(
                     InvalidInput,
                     "{opcode:?} scales by one byte and is given {}",
@@ -753,8 +731,8 @@ pub fn encode(
         }
         layout => bail!(
             Unsupported,
-            "{opcode:?} carries a {layout:?} operand, which this machine does \
-             not spell yet"
+            "{opcode:?} carries a {layout:?} operand outside this machine's \
+             spelling"
         ),
     }
     if let Some(distance) = distance {

@@ -46,7 +46,7 @@ impl<'a> Cursor<'a> {
         Self { bytes }
     }
 
-    /// Whether every byte has been read.
+    /// Whether the cursor stands at the end of its bytes.
     pub(crate) fn empty(&self) -> bool {
         self.bytes.is_empty()
     }

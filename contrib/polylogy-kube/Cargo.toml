@@ -39,7 +39,6 @@ std = [
     "wasm-direct-core/std",
     "wasm-direct-http/std",
 ]
-tracing = ["wasm-direct-core/tracing"]
 works = [
     "wasm-direct-core/builtins-stdio",
     "wasm-direct-core/macros",

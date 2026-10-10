@@ -18,13 +18,13 @@ cfg_select! {
         mod func;
         mod linker;
 
+        pub(crate) use self::linker::link;
         pub use self::{
             func::{Func, Type},
             linker::{GenericLinker, Linker},
         };
-        pub(crate) use self::linker::link;
-    },
-    _ => {},
+    }
+    _ => {}
 }
 
 cfg_select! {
@@ -47,6 +47,6 @@ cfg_select! {
             },
             work_module::WorkModule,
         };
-    },
-    _ => {},
+    }
+    _ => {}
 }

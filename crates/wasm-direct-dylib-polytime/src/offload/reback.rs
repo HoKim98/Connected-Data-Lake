@@ -30,6 +30,8 @@ use std::{
     time::Instant,
 };
 
+use wasm_direct_core::primitive::{Primitive, U64Primitive, UnsignedPrimitive};
+
 use super::origin;
 use crate::consts::offload::reback::{
     KEY_SEARCH, MLOCK_ONFAULT, PAGE_IS_FILE, PAGE_IS_PRESENT, PAGEMAP_SCAN,
@@ -63,7 +65,7 @@ impl Object {
         let bytes = unsafe {
             libc::mmap(
                 core::ptr::null_mut(),
-                size as usize,
+                size.to_usize_or_max(),
                 libc::PROT_READ,
                 libc::MAP_SHARED,
                 file.as_raw_fd(),
@@ -81,8 +83,8 @@ impl Object {
         // SAFETY: callers keep `offset + page` inside the object.
         unsafe {
             core::slice::from_raw_parts(
-                self.bytes.add(offset as usize),
-                page as usize,
+                self.bytes.add(offset.to_usize_or_max()),
+                page.to_usize_or_max(),
             )
         }
     }
@@ -92,7 +94,10 @@ impl Drop for Object {
     fn drop(&mut self) {
         // SAFETY: the view this value mapped.
         unsafe {
-            libc::munmap(self.bytes.cast_mut().cast(), self.size as usize)
+            libc::munmap(
+                self.bytes.cast_mut().cast(),
+                self.size.to_usize_or_max(),
+            )
         };
     }
 }
@@ -137,14 +142,14 @@ static SETTLED: Condvar = Condvar::new();
 /// the answer of the work that read the objects leaves at once; the next
 /// work on that memory waits for it ([`wait_settled`]).
 pub(crate) fn settle_later(base: *mut u8, len: usize, module: &str) {
-    let (base, module) = (base as usize, String::from(module));
+    let (base, module) = (base.expose_provenance(), String::from(module));
     if let Ok(mut settling) = SETTLING.lock() {
         settling.insert(base);
     }
     let spawned = std::thread::Builder::new()
         .name(String::from("polytime-settle"))
         .spawn(move || {
-            settle(base as *mut u8, len, &module);
+            settle(core::ptr::with_exposed_provenance_mut(base), len, &module);
             if let Ok(mut settling) = SETTLING.lock() {
                 settling.remove(&base);
             }
@@ -176,7 +181,7 @@ pub(crate) fn wait_settled(base: usize) {
 /// read, then publishes the read tally of `module`. Runs while the memory
 /// rests between works.
 pub(crate) fn settle(base: *mut u8, len: usize, module: &str) {
-    let Some(loading) = origin::take_loading(base as usize) else {
+    let Some(loading) = origin::take_loading(base.addr()) else {
         return;
     };
     let usage = ranges(loading.spans.clone());
@@ -208,7 +213,10 @@ fn usage_rows(module: &str, usage: &BTreeMap<String, Vec<(u64, u64)>>) {
     }
     let integer = |values: Vec<u64>| {
         wasm_direct_fs::Values::Integer(
-            values.into_iter().map(|value| value as i64).collect(),
+            values
+                .into_iter()
+                .map(UnsignedPrimitive::to_signed)
+                .collect(),
         )
     };
     let columns = vec![
@@ -240,8 +248,8 @@ fn usage_rows(module: &str, usage: &BTreeMap<String, Vec<(u64, u64)>>) {
 }
 
 /// One re-backing pass over the guest memory `[base, base + len)` for the
-/// object reads `spans`; `pending` lists guest ranges a host operation may
-/// still write, which keep their own pages.
+/// object reads `spans`; `pending` lists guest ranges a host operation still
+/// writes, which keep their own pages.
 pub(crate) fn pass(
     base: *mut u8,
     len: usize,
@@ -252,10 +260,16 @@ pub(crate) fn pass(
         return;
     }
     let began = Instant::now();
-    let rebacked = rebacked(base as u64, len as u64, spans, pending);
+    let rebacked = rebacked(
+        base.expose_provenance().to_u64(),
+        len.to_u64(),
+        spans,
+        pending,
+    );
     origin::tally(|tally| {
         tally.rebacked += rebacked;
-        tally.settle_micros += began.elapsed().as_micros() as u64;
+        tally.settle_micros +=
+            u64::try_from(began.elapsed().as_micros()).unwrap_or(u64::MAX);
     });
     ::wasm_direct_core::tracing::info!(
         "Polytime re-backs {rebacked} guest bytes with object pages in {:.2} s",
@@ -335,7 +349,12 @@ fn rebacked(
     let resident = |at: u64| within(&anonymous, at) && !within(&joined, at);
     let guest = |at: u64| -> &[u8] {
         // SAFETY: `at` names a present page of the guest window.
-        unsafe { core::slice::from_raw_parts(at as *const u8, page as usize) }
+        unsafe {
+            core::slice::from_raw_parts(
+                core::ptr::with_exposed_provenance::<u8>(at.to_usize_or_max()),
+                page.to_usize_or_max(),
+            )
+        }
     };
     let mut total = 0u64;
     // Pages below `floor` belong to a run already re-backed.
@@ -390,36 +409,36 @@ fn rebacked(
             };
             let start = at - low * page;
             let pages = low + high;
+            let Ok(offset) = libc::off_t::try_from(keyed - low * page) else {
+                at += page;
+                continue;
+            };
+            let window = core::ptr::with_exposed_provenance_mut::<libc::c_void>(
+                start.to_usize_or_max(),
+            );
+            let length = (pages * page).to_usize_or_max();
             // SAFETY: `[start, start + pages * page)` lies in the guest window,
             // every work on it has answered, and the object pages
             // hold exactly its bytes.
             let mapped = unsafe {
                 libc::mmap(
-                    start as *mut libc::c_void,
-                    (pages * page) as usize,
+                    window,
+                    length,
                     libc::PROT_READ | libc::PROT_WRITE,
                     libc::MAP_PRIVATE | libc::MAP_FIXED,
                     objects[object].file.as_raw_fd(),
-                    (keyed - low * page) as libc::off_t,
+                    offset,
                 )
             };
-            if mapped as u64 == start {
+            if mapped.addr().to_u64() == start {
                 total += pages * page;
                 // SAFETY: the mapping just made. Read population keeps it
                 // shared, and the lock (on present pages and later faults, so
                 // it copies nothing) keeps the guest's constants resident as
                 // its anonymous copy stood, wherever the lock limit admits it.
                 unsafe {
-                    libc::madvise(
-                        start as *mut libc::c_void,
-                        (pages * page) as usize,
-                        libc::MADV_POPULATE_READ,
-                    );
-                    libc::mlock2(
-                        start as *const libc::c_void,
-                        (pages * page) as usize,
-                        MLOCK_ONFAULT,
-                    );
+                    libc::madvise(window, length, libc::MADV_POPULATE_READ);
+                    libc::mlock2(window.cast_const(), length, MLOCK_ONFAULT);
                 }
             }
             at = start + pages * page;
@@ -455,13 +474,13 @@ fn anonymous_ranges(start: u64, end: u64) -> Option<Vec<(u64, u64)>> {
     let mut from = start;
     while from < end {
         let mut argument = ScanArgument {
-            size: core::mem::size_of::<ScanArgument>() as u64,
+            size: core::mem::size_of::<ScanArgument>().to_u64(),
             flags: 0,
             start: from,
             end,
             walk_end: 0,
-            vec: regions.as_mut_ptr() as u64,
-            vec_len: regions.len() as u64,
+            vec: regions.as_mut_ptr().expose_provenance().to_u64(),
+            vec_len: regions.len().to_u64(),
             max_pages: 0,
             category_inverted: PAGE_IS_FILE,
             category_mask: PAGE_IS_PRESENT | PAGE_IS_FILE,
@@ -473,13 +492,13 @@ fn anonymous_ranges(start: u64, end: u64) -> Option<Vec<(u64, u64)>> {
             libc::ioctl(
                 file.as_raw_fd(),
                 PAGEMAP_SCAN,
-                &mut argument as *mut ScanArgument,
+                core::ptr::from_mut(&mut argument),
             )
         };
-        if found < 0 {
+        let Ok(found) = usize::try_from(found) else {
             return None;
-        }
-        for region in &regions[..found as usize] {
+        };
+        for region in &regions[..found] {
             match ranges.last_mut() {
                 Some(last) if last.1 == region[0] => last.1 = region[1],
                 _ => ranges.push((region[0], region[1])),

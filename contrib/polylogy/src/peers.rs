@@ -10,7 +10,7 @@ use serde_json::Value;
 use wasm_direct_core::error::ErrorKind;
 use wasm_direct_http::HttpClient;
 
-use crate::{Fault, Result};
+use crate::{Fault, Result, api::kind_of};
 
 /// One peer gateway.
 #[derive(Clone, Debug)]
@@ -41,18 +41,7 @@ impl Peer {
 
     /// `GET path`, answered as JSON.
     pub async fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T> {
-        let mut client = HttpClient::connect(self.addr).await?;
-        let answer = async {
-            let request = client.get(path).send().await?;
-            let response = request.response().await?;
-            let status = response.status();
-            let body = response.body().await?;
-            Ok::<_, Fault>((status, body))
-        }
-        .await;
-        let _ = client.close().await;
-        let (status, body) = answer?;
-        self.decode(path, status, &body)
+        self.call(path, None).await
     }
 
     /// `POST path` with a JSON body, answered as JSON.
@@ -61,12 +50,26 @@ impl Peer {
         path: &str,
         body: &B,
     ) -> Result<T> {
-        let payload = ::serde_json::to_vec(body)?;
+        self.call(path, Some(::serde_json::to_vec(body)?)).await
+    }
+
+    /// `POST path` with a JSON `payload`, or `GET path` without one,
+    /// answered as JSON.
+    async fn call<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        payload: Option<Vec<u8>>,
+    ) -> Result<T> {
         let mut client = HttpClient::connect(self.addr).await?;
         let answer = async {
-            let mut builder = client.post(path);
-            builder.header("content-type", "application/json")?;
-            let request = builder.body(payload).await?;
+            let request = match payload {
+                Some(payload) => {
+                    let mut builder = client.post(path);
+                    builder.header("content-type", "application/json")?;
+                    builder.body(payload).await?
+                }
+                None => client.get(path).send().await?,
+            };
             let response = request.response().await?;
             let status = response.status();
             let body = response.body().await?;
@@ -95,14 +98,8 @@ impl Peer {
                         .map(String::from)
                 })
                 .unwrap_or_else(|| String::from_utf8_lossy(body).into_owned());
-            let kind = match status {
-                400 => ErrorKind::InvalidInput,
-                404 => ErrorKind::NotFound,
-                409 => ErrorKind::ResourceBusy,
-                _ => ErrorKind::Other,
-            };
             return Err(Fault::new(
-                kind,
+                kind_of(status),
                 format!("{} {path} answers {status}: {message}", self.name),
             ));
         }

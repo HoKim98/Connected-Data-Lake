@@ -15,17 +15,16 @@ use wasm_direct_http::{
     StaticHttpRouter,
 };
 
-/// Yields once and answers a fixed value, measuring an empty work.
+/// Yields once, measuring an empty work.
 #[export]
-async fn bench_empty() -> Result<u32> {
+async fn bench_empty() -> Result<()> {
     yield_now().await;
-    Ok(42)
+    Ok(())
 }
 
-/// Serves one echo request over HTTP and answers a fixed value.
+/// Serves one echo request over HTTP.
 #[export]
-pub async fn foo() -> Result<u32> {
-    // parse arguments
+pub async fn foo() -> Result<()> {
     let addr: SocketAddr = "127.0.0.1:8080".parse()?;
     let backlog = 128;
     let path = "/echo";
@@ -72,7 +71,7 @@ pub async fn foo() -> Result<u32> {
     // define a server future
     let server = async move {
         // handle
-        assert!(server.handle().await.unwrap().is_some());
+        server.handle().await?;
 
         // close
         server.close().await
@@ -81,15 +80,15 @@ pub async fn foo() -> Result<u32> {
     // define a client future
     let client = async move {
         // connect
-        let mut client = HttpClient::connect(addr).await.unwrap();
+        let mut client = HttpClient::connect(addr).await?;
 
         // send
         let path = format!("{path}?foo=bar");
         let body = b"hello world!";
-        let request = client.post(&path).body(body).await.unwrap();
+        let request = client.post(&path).body(body).await?;
 
         // receive
-        let body = request.body().await.unwrap();
+        let body = request.body().await?;
         ::wasm_direct_core::tracing::info!(
             "response: {}",
             str::from_utf8(&body).unwrap_or("???")
@@ -102,7 +101,5 @@ pub async fn foo() -> Result<u32> {
     // wait
     let (server, client) = join!(server, client).await;
     server?;
-    client?;
-
-    Ok(42)
+    client
 }

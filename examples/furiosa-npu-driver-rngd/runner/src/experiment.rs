@@ -1,57 +1,154 @@
 //! One experiment on RNGD cards: the arm a goal names and the official arm
-//! serve the same requests on the same leased cards, one after the other,
-//! and their answers compare bit for bit.
+//! serve the same requests on the same leased cards in alternating blocks,
+//! and their numbers and answers compare.
 //!
-//! | Goal | Arm | Serve |
-//! |---|---|---|
-//! | 1 | `own-driver` | the official serve and artifact over the own module |
-//! | 2 | `own-fxb` | the official serve over the FXB the own compiler wrote (`--fxb`) |
-//! | 3 | `gateway` | `wasm-direct gateway` serving the PolyASM guest (`--guest`), the own module beside it |
+//! | Goal | Arm          | Serve                                                                                 |
+//! | ---- | ------------ | ------------------------------------------------------------------------------------- |
+//! | 1    | `own-driver` | the official serve and artifact over the own module                                   |
+//! | 2    | `polytime`   | `wasm-direct gateway` serving the guest's device stages, PE time per stage            |
+//! | 3    | `gateway`    | `wasm-direct gateway` serving the PolyASM guest (`--guest`), the own module beside it |
+//! | 4    | `run`        | `wasm-direct run` of one work (`--work`) of the PolyASM guest over the leased cards   |
+//!
+//! Goal 4 runs a work in place of serving requests: per case (`--input`, the
+//! work's standard input) it runs the work `--warmup` times, their numbers
+//! left out (the first run's warm-up profile ranks the candidates the later
+//! runs bind), then `--requests` measured times, each in the run directory
+//! that holds the `--run-file` files, and keeps each run's exit status,
+//! wall time and standard output. It runs zero official arm.
 //!
 //! The official arm is the vendor module, the official serve and the
-//! official artifact. Every arm answers the same streamed `/v1/completions`
-//! requests over prompt token ids; the answer of a request is its token ids
-//! and the IEEE-754 bits of each step's log-probability.
+//! official artifact: the model directory's `artifact.json`, or its FXB built
+//! for the serve release of `--sdk` (`--fxb` names another). The artifact's
+//! chip count is the card count the run leases; `--npus` names another.
 //!
-//! The cards are numbered in PCI order on the node (`0000:9d` is 0).
-//! `--available` names the numbers the run may take (every card by default),
-//! `--npus` how many it leases (every available one by default).
+//! Blocks alternate the two arms in ABBA order (`--blocks`), after
+//! `--warmup-blocks` blocks of the arm under study and the official arm in
+//! turn whose numbers stay out of the comparison: they take the first use of
+//! the VM, the host, the cards and each arm's serve caches, and the own
+//! module of the first one hands every PE group an earlier VM left owned
+//! back to the firmware (management command 103), a group the vendor
+//! module answers with -16. A block resets
+//! the cards, loads the arm's module, starts the arm's server and waits for
+//! its answer; then per shape (`--prompt-length` by `--max-tokens`) it sends
+//! `--warmup` requests whose numbers stay out and `--requests` measured
+//! requests at each `--concurrency`; then it stops the server and unloads
+//! the module. A request takes the API `--endpoint` names: a streamed
+//! `/v1/completions` request over prompt token ids answers its token ids,
+//! the IEEE-754 bits of each step's log-probability, its time to the first
+//! token and its mean inter-token time; an `/v1/embeddings` or `/v1/score`
+//! request answers the bits of its values. Every request answers its
+//! end-to-end time.
+//!
+//! Every block restarts the serve, so each block's level is one sample. Per
+//! shape and concurrency the comparison holds the ratio of the arms' block
+//! geometric means with its 95% interval (Welch t on their logarithms) for
+//! the end-to-end, first-token and inter-token times, and at a concurrency
+//! above one for the block throughput; beside each stands the requests' own
+//! interval (Welch t on the request logarithms, each mean's variance at least
+//! its Bartlett lag-5 estimate). `parity` reads true when every block
+//! end-to-end interval at concurrency one and every throughput interval
+//! reads equal or better.
+//!
+//! The cards are numbered in the PCI order polylogy surveys on the node.
+//! `--available` names the numbers the run takes from (every card by
+//! default).
 //!
 //! Three roles carry one run. `local` (this machine) builds the modules, the
 //! gateway and the runner, ships them to `--node` and starts the node role
 //! there; `node` takes the node's hardware lock, leases the cards through
 //! polylogy in VFIO mode, stages the gateway's fs root and boots one VM over
-//! the cards; `guest` runs inside that VM over the node's root (9p): per arm
-//! it loads the arm's module, starts the arm's server, warms it, sends the
-//! requests and stops it, then writes `control/results.json`.
+//! the cards; `guest` runs inside that VM over the node's root (9p): it runs
+//! every block, then writes `control/results.json`.
 
 use std::{
-    collections::BTreeMap,
     io::{BufRead, BufReader, Read, Write},
     net::TcpStream,
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
+    sync::Mutex,
     time::{Duration, Instant},
 };
 
 use serde_json::{Value, json};
 
 use crate::{
-    Layout, Outcome, Refusal, copy_file, make_directory, run, tolerate,
-    write_file,
+    Fault, Layout, Outcome,
+    consts::{
+        experiment::{
+            CLASS, CLASS_FILE, FS_WORKS_BACKEND, FS_WORKS_LANE,
+            FS_WORKS_TARGET, GATEWAY_FEATURES, LAGS, LEASE_TTL_MS, LOCK,
+            NORMAL_95, OWNER, POLL_SECONDS, POLYLOGY, PORT, TICK_NS,
+            VM_BASE_GIB,
+        },
+        kbuild::MODULE,
+    },
+    copy_file, make_directory, run, tolerate, write_file,
 };
 
-/// The port every arm's server listens on inside the VM.
-const PORT: u16 = 8000;
-/// The node's hardware lock: a directory whose `owner` file names its holder.
-const LOCK: &str = "/mnt/build/npu-hw.lock";
-const OWNER: &str = "npu-runner";
-/// RNGD PCI identity.
-const VENDOR: &str = "0x1ed2";
-const DEVICE: &str = "0x0001";
-/// The gateway's cargo features.
-const GATEWAY_FEATURES: &str = "npu,bench-http,runtime-jit";
+/// The goal an experiment measures.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, clap::ValueEnum)]
+pub enum Goal {
+    /// The own driver under the official serve and artifact.
+    #[value(name = "1")]
+    Driver,
+    /// polytime's device stages of the PolyASM guest on the own driver,
+    /// each stage's PE time beside the official EDF tasks' PE time.
+    #[value(name = "2")]
+    Compiler,
+    /// The gateway offloading the PolyASM guest, the own driver beside it.
+    #[value(name = "3")]
+    Gateway,
+    /// One work of the PolyASM guest under `wasm-direct run` over the leased
+    /// cards, the own driver beside it.
+    #[value(name = "4")]
+    Run,
+}
 
+impl Goal {
+    /// The number the command line names the goal by.
+    fn number(self) -> u8 {
+        match self {
+            Self::Driver => 1,
+            Self::Compiler => 2,
+            Self::Gateway => 3,
+            Self::Run => 4,
+        }
+    }
+
+    /// Whether the arm under study is the gateway binary over the guest.
+    fn serves_guest(self) -> bool {
+        self != Self::Driver
+    }
+
+    /// Whether the arm under study serves the guest's HTTP requests.
+    fn serves_requests(self) -> bool {
+        matches!(self, Self::Compiler | Self::Gateway)
+    }
+}
+
+/// The API the measured requests take.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, clap::ValueEnum)]
+pub enum Endpoint {
+    /// Streamed generation over prompt token ids, `/v1/completions`.
+    Completions,
+    /// One embedding per prompt of token ids, `/v1/embeddings`.
+    Embeddings,
+    /// One score per query and document pair, `/v1/score`.
+    Score,
+}
+
+impl Endpoint {
+    /// The name the command line and the plan carry.
+    fn name(self) -> &'static str {
+        match self {
+            Self::Completions => "completions",
+            Self::Embeddings => "embeddings",
+            Self::Score => "score",
+        }
+    }
+}
+
+/// The role one runner process plays in an experiment.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, clap::ValueEnum)]
 pub enum Role {
     Local,
@@ -62,32 +159,56 @@ pub enum Role {
 /// One experiment's arguments.
 #[derive(Clone, Debug, clap::Args)]
 pub struct Experiment {
-    /// NPUs the run leases; every available one by default.
+    /// NPUs the run leases; the official artifact's chip count by default.
     #[arg(long)]
     pub npus: Option<usize>,
-    /// Card numbers the run may take, comma separated; every card of the node
-    /// by default.
+    /// Card numbers the run takes from, comma separated; every card of the
+    /// node by default.
     #[arg(long, value_delimiter = ',')]
     pub available: Vec<usize>,
-    /// Goal: 1 own driver, 2 own compiler (FXB), 3 gateway offload.
-    #[arg(long, default_value_t = 3, value_parser = clap::value_parser!(u8).range(1..=3))]
-    pub goal: u8,
+    /// Goal: 1 own driver, 2 polytime device stages, 3 gateway offload.
+    #[arg(long, value_enum, default_value = "3")]
+    pub goal: Goal,
+    /// The accelerator class polylogy keeps on file for the cards.
+    #[arg(long, default_value = CLASS)]
+    pub class: String,
+    /// The class description on the node that the lease writes to
+    /// polylogy's state when polylogy keeps no class of `--class`.
+    #[arg(long, default_value = CLASS_FILE)]
+    pub class_file: PathBuf,
     /// The NPU node (an ssh host).
     #[arg(long, default_value = "furiosa-npu-sandbox")]
     pub node: String,
-    /// The reference model directory on the node (`config.json`,
-    /// `artifact.json`).
+    /// The reference model directory on the node (`config.json`, and
+    /// `artifact.json` or an FXB), for goals 1 to 3.
     #[arg(long)]
-    pub model: PathBuf,
-    /// The PolyASM guest image the gateway serves (goal 3), on this machine.
-    #[arg(long)]
-    pub guest: Option<PathBuf>,
-    /// The FXB the own compiler wrote (goal 2), on the node.
+    pub model: Option<PathBuf>,
+    /// The FXB the official serve loads, on the node; by default the model
+    /// directory's newest FXB built for the serve release of `--sdk`.
     #[arg(long)]
     pub fxb: Option<PathBuf>,
+    /// The PolyASM guest image the gateway serves (goals 2 and 3) or runs
+    /// (goal 4), on this machine.
+    #[arg(long)]
+    pub guest: Option<PathBuf>,
+    /// The work goal 4 runs, as `NAMESPACE/NAME`.
+    #[arg(long, value_name = "NAMESPACE/NAME")]
+    pub work: Option<String>,
+    /// One case of goal 4, repeatable: the text every run of the case
+    /// reads on its standard input.
+    #[arg(long, allow_hyphen_values = true)]
+    pub input: Vec<String>,
+    /// One file the runs of goal 4 read, repeatable, on this machine: it
+    /// lands in the run directory every run works in.
+    #[arg(long = "run-file", value_name = "PATH")]
+    pub run_files: Vec<PathBuf>,
     /// The vendor SDK environment on the node.
     #[arg(long, default_value = "/mnt/build/venvs/furiosa-llm-2026.3.0")]
     pub sdk: PathBuf,
+    /// The directory the vendor serve reads the Harmony vocabulary from
+    /// (`TIKTOKEN_RS_CACHE_DIR`), on the node.
+    #[arg(long, default_value = "/mnt/build/tiktoken-rs-cache")]
+    pub vocabulary_cache: PathBuf,
     /// The vendor module source on this machine.
     #[arg(
         long,
@@ -100,39 +221,67 @@ pub struct Experiment {
     pub kernel_inputs: PathBuf,
     /// The polylogy runtime (`wasm-direct-npu`) and control
     /// (`polylogy_control.poly`), on the node.
-    #[arg(long, default_value = "/mnt/build/polydoom")]
+    #[arg(long, default_value = POLYLOGY)]
     pub polylogy: PathBuf,
     /// The wasm-direct-fs root the gateway's root links, on the node.
-    #[arg(long, default_value = "/mnt/build/fs-origins-node/fs")]
+    #[arg(long, default_value = "/data/npu-runner/fs-origins/fs")]
     pub fs_root: PathBuf,
     /// The directory the fs root's `models/` mirrors, on the node.
     #[arg(long, default_value = "/mnt/build/models")]
     pub models_root: PathBuf,
-    /// The wasm-direct-fs works image, on this machine.
-    #[arg(
-        long,
-        default_value = "/mnt/build/discover/target-fs/polyasm32-unknown-unknown/release/wasm_direct_fs.poly"
-    )]
-    pub fs_works: PathBuf,
+    /// The wasm-direct-fs works image, on this machine; by default the
+    /// runner builds it on the current PolyASM lane (`FS_WORKS_LANE` for
+    /// `FS_WORKS_TARGET`) under `--gateway-target`, the image format the
+    /// gateway it builds reads.
+    #[arg(long)]
+    pub fs_works: Option<PathBuf>,
     /// The gateway's cargo target directory, on this machine.
     #[arg(long, default_value = "/mnt/build/npu-runner/gateway-target")]
     pub gateway_target: PathBuf,
-    /// Prompt token ids, comma separated; a window of `--prompt-length` ids
-    /// per request by default.
+    /// The API the requests take: streamed generation, embeddings or
+    /// scores.
+    #[arg(long, value_enum, default_value_t = Endpoint::Completions)]
+    pub endpoint: Endpoint,
+    /// Prompt token ids, comma separated, for every request; a window of
+    /// `--prompt-length` ids per request by default.
     #[arg(long, value_delimiter = ',')]
     pub prompt: Vec<u64>,
-    #[arg(long, default_value_t = 128)]
-    pub prompt_length: usize,
-    /// Tokens each request generates.
-    #[arg(long, default_value_t = 16)]
-    pub max_tokens: u64,
-    /// Measured requests per arm.
+    /// Prompt lengths in tokens, comma separated: each request takes a
+    /// window of ids of its own.
+    #[arg(long, value_delimiter = ',', default_value = "128")]
+    pub prompt_length: Vec<u64>,
+    /// Tokens each request generates, comma separated.
+    #[arg(long, value_delimiter = ',', default_value = "16")]
+    pub max_tokens: Vec<u64>,
+    /// Requests in flight at once, comma separated; a concurrency above one
+    /// also measures the block throughput.
+    #[arg(long, value_delimiter = ',', default_value = "1")]
+    pub concurrency: Vec<u64>,
+    /// Measured requests per shape, concurrency and block; a concurrency
+    /// above one takes at least twice its own count. Goal 4: measured runs
+    /// per case.
     #[arg(long, default_value_t = 2)]
-    pub requests: usize,
-    /// VM memory in GiB (at most four fifths of the node's available memory
-    /// when the VM boots) and processors.
-    #[arg(long, default_value_t = 48)]
-    pub vm_memory: u64,
+    pub requests: u64,
+    /// Requests per worker, shape, concurrency and block whose numbers stay
+    /// out. Goal 4: warm-up runs per case.
+    #[arg(long, default_value_t = 1)]
+    pub warmup: u64,
+    /// Blocks per run: the arm under study and the official arm alternate
+    /// in ABBA order.
+    #[arg(long, default_value_t = 2)]
+    pub blocks: usize,
+    /// Blocks ahead of the ABBA blocks, the arm under study and the
+    /// official arm in turn, their numbers left out: they take the first use
+    /// of the VM, the host, the cards and each arm's serve caches.
+    #[arg(long, default_value_t = 1)]
+    pub warmup_blocks: usize,
+    /// VM memory in GiB, at most four fifths of the node's available memory
+    /// when the VM boots; by default the bytes the run holds resident (the
+    /// model directory, and the guest image of goals 2 and 3) over a base
+    /// for the serve itself.
+    #[arg(long)]
+    pub vm_memory: Option<u64>,
+    /// VM processors.
     #[arg(long, default_value_t = 64)]
     pub vm_cpus: usize,
     /// Seconds an arm's server is given to load and warm.
@@ -146,6 +295,25 @@ pub struct Experiment {
         allow_hyphen_values = true
     )]
     pub gateway_arguments: Vec<String>,
+    /// A shell command each block runs inside the VM beside its measured
+    /// requests, such as a `bpftrace` or `strace -p "$SERVER_PID"` probe:
+    /// it starts once the arm serves, takes the server's process id in
+    /// `SERVER_PID`, and stops with an interrupt when the requests end; its
+    /// output lands in `control/<block>-probe.txt`.
+    #[arg(long, allow_hyphen_values = true)]
+    pub block_probe: Option<String>,
+    /// Serves the arm under study in one block and holds it serving in
+    /// place of the measured requests: the node's `127.0.0.1:PORT` forwards
+    /// to the server inside the VM, and this machine's `PORT` reaches it
+    /// through the runner's ssh session, until `control/release` appears in
+    /// the node's run directory or the VM's time ends.
+    #[arg(long, value_name = "PORT")]
+    pub hold: Option<u16>,
+    /// One module parameter the own module's load carries in goal 1,
+    /// repeatable, as `NAME=VALUE`, such as `pe_idle=1` for the PE worker
+    /// that rests while zero requests stand outstanding.
+    #[arg(long = "own-parameter", value_name = "NAME=VALUE")]
+    pub own_parameters: Vec<String>,
     /// Seconds one request is given to answer.
     #[arg(long, default_value_t = 900)]
     pub request_seconds: u64,
@@ -159,6 +327,10 @@ pub struct Experiment {
     /// subdirectory per run, on this machine.
     #[arg(long, default_value = "/mnt/build/npu-runner/kept")]
     pub keep: PathBuf,
+    /// The node directory each run's files land in, one subdirectory per
+    /// run.
+    #[arg(long, default_value = "/data/npu-runner")]
+    pub remote: PathBuf,
     #[arg(long, value_enum, default_value_t = Role::Local, hide = true)]
     pub role: Role,
     /// The run directory on the node.
@@ -167,6 +339,23 @@ pub struct Experiment {
 }
 
 impl Experiment {
+    /// The model directory goals 1 to 3 serve.
+    fn model(&self) -> Outcome<&Path> {
+        self.model.as_deref().ok_or_else(|| {
+            Fault::new("goals 1 to 3 serve the model --model names")
+        })
+    }
+
+    /// The gateway root this experiment's goal-2 and goal-3 arms stage.
+    fn staging(&self) -> Outcome<Staging<'_>> {
+        Ok(Staging {
+            fs_root: &self.fs_root,
+            model: self.model()?,
+            models_root: &self.models_root,
+            capacity: capacity(&self.prompt_length, &self.max_tokens),
+        })
+    }
+
     /// The node-role arguments: every option the node and guest read.
     fn forwarded(&self, run_directory: &Path) -> Vec<String> {
         let mut out = vec![
@@ -176,7 +365,7 @@ impl Experiment {
             "--run".to_owned(),
             run_directory.display().to_string(),
             "--goal".to_owned(),
-            self.goal.to_string(),
+            self.goal.number().to_string(),
         ];
         let mut put = |name: &str, value: String| {
             out.push(format!("--{name}"));
@@ -186,31 +375,25 @@ impl Experiment {
             put("npus", npus.to_string());
         }
         if !self.available.is_empty() {
-            put(
-                "available",
-                self.available
-                    .iter()
-                    .map(usize::to_string)
-                    .collect::<Vec<_>>()
-                    .join(","),
-            );
+            put("available", joined(&self.available));
         }
-        put("model", self.model.display().to_string());
+        if let Some(model) = &self.model {
+            put("model", model.display().to_string());
+        }
+        if let Some(work) = &self.work {
+            put("work", work.clone());
+        }
         if let Some(fxb) = &self.fxb {
             put("fxb", fxb.display().to_string());
         }
+        put("class", self.class.clone());
+        put("class-file", self.class_file.display().to_string());
         if !self.prompt.is_empty() {
-            put(
-                "prompt",
-                self.prompt
-                    .iter()
-                    .map(u64::to_string)
-                    .collect::<Vec<_>>()
-                    .join(","),
-            );
+            put("prompt", joined(&self.prompt));
         }
         for (name, value) in [
             ("sdk", &self.sdk),
+            ("vocabulary-cache", &self.vocabulary_cache),
             ("kernel-inputs", &self.kernel_inputs),
             ("polylogy", &self.polylogy),
             ("fs-root", &self.fs_root),
@@ -218,16 +401,35 @@ impl Experiment {
         ] {
             put(name, value.display().to_string());
         }
-        put("prompt-length", self.prompt_length.to_string());
-        put("max-tokens", self.max_tokens.to_string());
+        put("endpoint", self.endpoint.name().to_owned());
+        put("prompt-length", joined(&self.prompt_length));
+        put("max-tokens", joined(&self.max_tokens));
+        put("concurrency", joined(&self.concurrency));
         put("requests", self.requests.to_string());
-        put("vm-memory", self.vm_memory.to_string());
+        put("warmup", self.warmup.to_string());
+        put("blocks", self.blocks.to_string());
+        put("warmup-blocks", self.warmup_blocks.to_string());
+        if let Some(memory) = self.vm_memory {
+            put("vm-memory", memory.to_string());
+        }
         put("vm-cpus", self.vm_cpus.to_string());
         put("load-seconds", self.load_seconds.to_string());
         put("request-seconds", self.request_seconds.to_string());
         put("vm-seconds", self.vm_seconds.to_string());
+        if let Some(port) = self.hold {
+            put("hold", port.to_string());
+        }
         for argument in &self.gateway_arguments {
             out.push(format!("--gateway-argument={argument}"));
+        }
+        for input in &self.input {
+            out.push(format!("--input={input}"));
+        }
+        for parameter in &self.own_parameters {
+            out.push(format!("--own-parameter={parameter}"));
+        }
+        if let Some(probe) = &self.block_probe {
+            out.push(format!("--block-probe={probe}"));
         }
         out
     }
@@ -238,29 +440,28 @@ pub fn experiment(layout: &Layout, arguments: &Experiment) -> Outcome<()> {
     match arguments.role {
         Role::Local => local(layout, arguments),
         Role::Node => node(arguments),
-        Role::Guest => guest(arguments).inspect_err(|refused| {
+        Role::Guest => guest(arguments).inspect_err(|failed| {
             if let Some(run_directory) = &arguments.run {
                 let _ = write_file(
-                    &run_directory.join("control/guest-refusal.txt"),
-                    &format!("{refused}\n"),
+                    &run_directory.join("control/guest-fault.txt"),
+                    &format!("{failed}\n"),
                 );
             }
         }),
     }
 }
 
-fn refusal(
+fn fault(
     context: impl std::fmt::Display,
     source: impl std::fmt::Display,
-) -> Refusal {
-    Refusal::new(format!("{context}: {source}"))
+) -> Fault {
+    Fault::new(format!("{context}: {source}"))
 }
 
-fn read_json(path: &Path) -> Outcome<Value> {
+pub(crate) fn read_json(path: &Path) -> Outcome<Value> {
     let text = std::fs::read_to_string(path)
-        .map_err(|source| refusal(path.display(), source))?;
-    serde_json::from_str(&text)
-        .map_err(|source| refusal(path.display(), source))
+        .map_err(|source| fault(path.display(), source))?;
+    serde_json::from_str(&text).map_err(|source| fault(path.display(), source))
 }
 
 fn write_json(path: &Path, value: &Value) -> Outcome<()> {
@@ -269,6 +470,30 @@ fn write_json(path: &Path, value: &Value) -> Outcome<()> {
 
 fn strings(values: &[&str]) -> Vec<String> {
     values.iter().map(|&value| value.to_owned()).collect()
+}
+
+/// Values as one comma-separated word.
+fn joined<T: ToString>(values: &[T]) -> String {
+    values
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+/// The unsigned integers a plan keeps under `key`.
+fn list(plan: &Value, key: &str) -> Vec<u64> {
+    plan[key]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_u64)
+        .collect()
+}
+
+/// A count as a real number.
+fn real(count: usize) -> f64 {
+    f64::from(u32::try_from(count).unwrap_or(u32::MAX))
 }
 
 // ------------------------------------------------------------------ local
@@ -298,7 +523,7 @@ fn local(layout: &Layout, arguments: &Experiment) -> Outcome<()> {
     let official = layout.work.join("official");
     if official.exists() {
         std::fs::remove_dir_all(&official)
-            .map_err(|source| refusal(official.display(), source))?;
+            .map_err(|source| fault(official.display(), source))?;
     }
     run(
         Path::new("cp"),
@@ -324,51 +549,77 @@ fn local(layout: &Layout, arguments: &Experiment) -> Outcome<()> {
         &[],
     )?;
     let runner = std::fs::read_link("/proc/self/exe")
-        .map_err(|source| refusal("runner executable", source))?;
-    let remote = PathBuf::from(format!(
-        "/mnt/build/npu-runner/run-{}",
-        std::process::id()
-    ));
+        .map_err(|source| fault("runner executable", source))?;
+    let remote = arguments.remote.join(format!("run-{}", std::process::id()));
     let at = |name: &str| remote.join(name).display().to_string();
-    ssh(&format!("mkdir -p {} {}", at("gateway"), at("control")))?;
+    // The run directories belong to the ssh user, wherever `--remote` sits.
+    // Each module keeps its own name, the name polylogy reads back after
+    // the load, in a directory of its arm.
+    ssh(&format!(
+        "sudo -n install -d -o \"$(id -un)\" {} {} {} {} {} {} {}",
+        shell_word(&arguments.remote.display().to_string()),
+        at(""),
+        at("gateway"),
+        at("control"),
+        at("own"),
+        at("official"),
+        at("files")
+    ))?;
     scp(&runner, &at("runner"))?;
-    scp(&layout.object(), &at("own.ko"))?;
-    scp(&official.join("src/furiosa_rngd.ko"), &at("official.ko"))?;
-    if arguments.goal == 3 {
+    scp(&layout.object(), &at(&format!("own/{MODULE}.ko")))?;
+    scp(
+        &official.join(format!("src/{MODULE}.ko")),
+        &at(&format!("official/{MODULE}.ko")),
+    )?;
+    if arguments.goal.serves_guest() {
         let guest = arguments.guest.as_ref().ok_or_else(|| {
-            Refusal::new("goal 3 serves the image --guest names")
+            Fault::new("goals 2 and 3 serve the image --guest names")
         })?;
-        run(
-            Path::new("cargo"),
-            &[
-                "build".to_owned(),
-                "--release".to_owned(),
-                "-p".to_owned(),
-                "wasm-direct".to_owned(),
-                "--no-default-features".to_owned(),
-                "--features".to_owned(),
-                GATEWAY_FEATURES.to_owned(),
-                "--target-dir".to_owned(),
-                arguments.gateway_target.display().to_string(),
-            ],
-            Some(&layout.repository),
-            &[],
-        )?;
         scp(
-            &arguments.gateway_target.join("release/wasm-direct"),
+            &gateway(layout, &arguments.gateway_target)?,
             &at("gateway/wasm-direct"),
         )?;
         scp(&layout.object(), &at("gateway/furiosa_rngd.ko"))?;
         scp(guest, &at("guest.poly"))?;
-        scp(&arguments.fs_works, &at("wasm_direct_fs.poly"))?;
+        if arguments.goal.serves_requests() {
+            let works = match &arguments.fs_works {
+                Some(works) => works.clone(),
+                None => fs_works(layout, &arguments.gateway_target)?,
+            };
+            scp(&works, &at("wasm_direct_fs.poly"))?;
+        }
+    }
+    for file in &arguments.run_files {
+        let name = file
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .ok_or_else(|| {
+                Fault::new(format!(
+                    "{}: a run file names a file",
+                    file.display()
+                ))
+            })?;
+        scp(file, &at(&format!("files/{name}")))?;
     }
     let mut line = format!("sudo -n {}", at("runner"));
     for word in arguments.forwarded(&remote) {
         line.push(' ');
         line.push_str(&shell_word(&word));
     }
-    let (finished, _) =
-        tolerate(Path::new("ssh"), &[arguments.node.clone(), line], None, &[])?;
+    // A held arm answers on this machine's port through the session.
+    let mut session = Vec::new();
+    if let Some(port) = arguments.hold {
+        session.push("-L".to_owned());
+        session.push(format!("{port}:127.0.0.1:{port}"));
+        ::wasm_direct_core::tracing::info!(
+            port,
+            release = %remote.join("control/release").display(),
+            "the arm holds once it serves; the release file on the node ends the hold",
+        );
+    }
+    session.push(arguments.node.clone());
+    session.push(line);
+    let (finished, _) = tolerate(Path::new("ssh"), &session, None, &[])?;
     let fetched = tolerate(
         Path::new("scp"),
         &[
@@ -396,7 +647,10 @@ fn local(layout: &Layout, arguments: &Experiment) -> Outcome<()> {
         None,
         &[],
     );
-    println!("node logs: {}", kept.display());
+    ::wasm_direct_core::tracing::info!(
+        logs = %kept.display(),
+        "the node logs landed",
+    );
     let _ = tolerate(
         Path::new("ssh"),
         &[
@@ -407,18 +661,83 @@ fn local(layout: &Layout, arguments: &Experiment) -> Outcome<()> {
         &[],
     );
     if !finished || !fetched.is_ok_and(|(copied, _)| copied) {
-        return Err(Refusal::new(format!(
-            "the node role ended without results; {}",
+        return Err(Fault::new(format!(
+            "the node role ended before its results landed; {}",
             remote.display()
         )));
     }
     let results = read_json(&arguments.out)?;
-    println!(
-        "{}",
-        serde_json::to_string_pretty(&results["comparison"])
-            .unwrap_or_default()
+    ::wasm_direct_core::tracing::info!(
+        parity = %results["comparison"]["parity"],
+        "the experiment finished",
     );
     Ok(())
+}
+
+/// Builds the gateway (`wasm-direct` with `GATEWAY_FEATURES`) under
+/// `target`, and answers its path.
+pub(crate) fn gateway(layout: &Layout, target: &Path) -> Outcome<PathBuf> {
+    run(
+        Path::new("cargo"),
+        &[
+            "build".to_owned(),
+            "--release".to_owned(),
+            "--offline".to_owned(),
+            "-j".to_owned(),
+            layout.jobs.to_string(),
+            "-p".to_owned(),
+            "wasm-direct".to_owned(),
+            "--no-default-features".to_owned(),
+            "--features".to_owned(),
+            GATEWAY_FEATURES.to_owned(),
+            "--target-dir".to_owned(),
+            target.display().to_string(),
+        ],
+        Some(&layout.repository),
+        &[],
+    )?;
+    Ok(target.join("release/wasm-direct"))
+}
+
+/// Builds the wasm-direct-fs works image on the current PolyASM lane under
+/// `target`, and answers its path.
+pub(crate) fn fs_works(layout: &Layout, target: &Path) -> Outcome<PathBuf> {
+    let target = target.join("fs-works");
+    run(
+        Path::new("rustup"),
+        &[
+            "run".to_owned(),
+            FS_WORKS_LANE.to_owned(),
+            "cargo".to_owned(),
+            "rustc".to_owned(),
+            "--offline".to_owned(),
+            "--release".to_owned(),
+            "-j".to_owned(),
+            layout.jobs.to_string(),
+            "--lib".to_owned(),
+            "-p".to_owned(),
+            "wasm-direct-fs".to_owned(),
+            "--features".to_owned(),
+            "works".to_owned(),
+            "--target".to_owned(),
+            FS_WORKS_TARGET.to_owned(),
+            "--target-dir".to_owned(),
+            target.display().to_string(),
+            "--config".to_owned(),
+            format!(
+                "target.{FS_WORKS_TARGET}.rustflags=\
+                 [\"-Zcodegen-backend={FS_WORKS_BACKEND}\"]"
+            ),
+            "-Zbuild-std=core,alloc".to_owned(),
+            "--crate-type".to_owned(),
+            "cdylib".to_owned(),
+        ],
+        Some(&layout.repository),
+        &[],
+    )?;
+    Ok(target
+        .join(FS_WORKS_TARGET)
+        .join("release/wasm_direct_fs.poly"))
 }
 
 fn shell_word(word: &str) -> String {
@@ -434,75 +753,208 @@ fn shell_word(word: &str) -> String {
 
 // ------------------------------------------------------------------- node
 
-/// The RNGD functions of this machine in PCI order.
-fn functions() -> Outcome<Vec<String>> {
-    let mut found = Vec::new();
-    let entries = std::fs::read_dir("/sys/bus/pci/devices")
-        .map_err(|source| refusal("/sys/bus/pci/devices", source))?;
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let read = |name: &str| {
-            std::fs::read_to_string(path.join(name))
-                .unwrap_or_default()
-                .trim()
-                .to_owned()
-        };
-        if read("vendor") == VENDOR && read("device") == DEVICE {
-            found.push(entry.file_name().to_string_lossy().into_owned());
-        }
+/// One `discover` run.
+#[derive(Clone, Debug, clap::Args)]
+pub struct Discover {
+    /// The machine polylogy surveys, an ssh host; this machine when absent.
+    #[arg(long)]
+    pub node: Option<String>,
+    /// The polylogy runtime (`wasm-direct-npu`) and control
+    /// (`polylogy_control.poly`) on that machine.
+    #[arg(long, default_value = POLYLOGY)]
+    pub polylogy: PathBuf,
+    /// The accelerator class polylogy keeps on file.
+    #[arg(long, default_value = CLASS)]
+    pub class: String,
+}
+
+/// Reports every function of the class `discover` names as polylogy
+/// surveys it.
+pub fn discover(arguments: &Discover) -> Outcome<()> {
+    let node = arguments.node.as_deref();
+    let class =
+        polylogy_on(node, &arguments.polylogy, &json!({"op": "classes"}))?
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|class| class["name"] == arguments.class.as_str())
+            .cloned()
+            .ok_or_else(|| {
+                Fault::new(format!(
+                    "polylogy keeps class {} on file",
+                    arguments.class
+                ))
+            })?;
+    let survey = polylogy_on(
+        node,
+        &arguments.polylogy,
+        &json!({"op": "survey", "class": class}),
+    )?;
+    let rows = survey.as_array().cloned().unwrap_or_default();
+    for row in &rows {
+        ::wasm_direct_core::tracing::info!(
+            function = row["function"]["address"].as_str().unwrap_or_default(),
+            row = %row,
+            "the function stands",
+        );
     }
+    ::wasm_direct_core::tracing::info!(
+        class = arguments.class,
+        functions = rows.len(),
+        "the survey answered",
+    );
+    Ok(())
+}
+
+/// The accelerator class `--class` names, as polylogy keeps it on file;
+/// where polylogy keeps none of that name (a node boot empties its state),
+/// the description in `--class-file`, which the run's lease writes back.
+fn class(arguments: &Experiment) -> Outcome<Value> {
+    if let Some(class) = polylogy(arguments, &json!({"op": "classes"}))?
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|class| class["name"] == arguments.class.as_str())
+        .cloned()
+    {
+        return Ok(class);
+    }
+    read_json(&arguments.class_file)
+        .ok()
+        .filter(|class| class["name"] == arguments.class.as_str())
+        .ok_or_else(|| {
+            Fault::new(format!(
+                "polylogy keeps class {} on file, and {} describes another",
+                arguments.class,
+                arguments.class_file.display()
+            ))
+        })
+}
+
+/// The functions of a class on this machine in PCI order, as polylogy
+/// surveys them; `class` is the class itself or its name on file.
+fn cards(arguments: &Experiment, class: &Value) -> Outcome<Vec<String>> {
+    let survey = polylogy(arguments, &json!({"op": "survey", "class": class}))?;
+    let mut found = survey
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|row| row["function"]["address"].as_str())
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
     found.sort();
     Ok(found)
 }
 
+/// Applies hardware actions through polylogy, in order; the first action
+/// that answers an error ends the call with that error.
+fn act(arguments: &Experiment, actions: &[Value]) -> Outcome<Value> {
+    let outcomes =
+        polylogy(arguments, &json!({"op": "act", "actions": actions}))?;
+    match outcomes
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|outcome| outcome.get("error").is_some())
+    {
+        Some(failed) => Err(Fault::new(format!("polylogy act: {failed}"))),
+        None => Ok(outcomes),
+    }
+}
+
 fn polylogy(arguments: &Experiment, call: &Value) -> Outcome<Value> {
-    let mut child = Command::new(arguments.polylogy.join("wasm-direct-npu"))
-        .args(["run", "--namespace", "polylogy", "--name", "control"])
-        .arg(arguments.polylogy.join("polylogy_control.poly"))
+    polylogy_on(None, &arguments.polylogy, call)
+}
+
+/// One polylogy control call on this machine, or over ssh on `node`, with
+/// the runtime and control image under `root` there.
+fn polylogy_on(
+    node: Option<&str>,
+    root: &Path,
+    call: &Value,
+) -> Outcome<Value> {
+    let runtime = root.join("wasm-direct-npu").display().to_string();
+    let control = root.join("polylogy_control.poly").display().to_string();
+    let words = ["run", "--namespace", "polylogy", "--name", "control"];
+    let mut command = if let Some(node) = node {
+        let mut command = Command::new("ssh");
+        command
+            .arg(node)
+            .arg(format!("sudo -n {runtime} {} {control}", words.join(" ")));
+        command
+    } else {
+        let mut command = Command::new(&runtime);
+        command.args(words).arg(&control);
+        command
+    };
+    let mut child = command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit())
         .spawn()
-        .map_err(|source| refusal("polylogy", source))?;
+        .map_err(|source| fault("polylogy", source))?;
     if let Some(mut stdin) = child.stdin.take() {
         let _ = stdin.write_all(call.to_string().as_bytes());
     }
     let output = child
         .wait_with_output()
-        .map_err(|source| refusal("polylogy", source))?;
+        .map_err(|source| fault("polylogy", source))?;
     let text = String::from_utf8_lossy(&output.stdout);
     let reply: Value = text
         .lines()
         .rev()
         .find_map(|line| serde_json::from_str(line).ok())
-        .ok_or_else(|| Refusal::new(format!("polylogy answered {text}")))?;
+        .ok_or_else(|| Fault::new(format!("polylogy answered {text}")))?;
     reply
         .get("ok")
         .cloned()
-        .ok_or_else(|| Refusal::new(format!("polylogy: {reply}")))
+        .ok_or_else(|| Fault::new(format!("polylogy: {reply}")))
 }
 
+/// The holder line this node role writes into the hardware lock: the runner
+/// name and the process that holds the cards.
+fn holder() -> String {
+    format!("{OWNER} {}", std::process::id())
+}
+
+/// Takes the node's hardware lock. A lock whose holder line names a runner
+/// process that has ended passes to this run; every other holder keeps it
+/// until it lets go.
 fn lock() -> Outcome<()> {
+    let mine = holder();
     loop {
         if std::fs::create_dir(LOCK).is_ok() {
             return write_file(
                 &Path::new(LOCK).join("owner"),
-                &format!("{OWNER}\n"),
+                &format!("{mine}\n"),
             );
         }
         let owner = std::fs::read_to_string(Path::new(LOCK).join("owner"))
             .unwrap_or_default();
-        if owner.trim() == OWNER {
-            return Ok(());
+        let ended = owner
+            .trim()
+            .strip_prefix(OWNER)
+            .and_then(|pid| pid.trim().parse::<u32>().ok())
+            .is_some_and(|pid| !Path::new(&format!("/proc/{pid}")).exists());
+        if ended {
+            ::wasm_direct_core::tracing::info!(
+                owner = owner.trim(),
+                "the hardware lock passes on from an ended runner",
+            );
+            let _ = std::fs::remove_dir_all(LOCK);
+            continue;
         }
-        println!("hardware lock held by {}", owner.trim());
-        std::thread::sleep(Duration::from_secs(10));
+        ::wasm_direct_core::tracing::info!(
+            owner = owner.trim(),
+            "the hardware lock has a holder",
+        );
+        std::thread::sleep(Duration::from_secs(POLL_SECONDS));
     }
 }
 
 fn unlock() {
     if std::fs::read_to_string(Path::new(LOCK).join("owner"))
-        .is_ok_and(|owner| owner.trim() == OWNER)
+        .is_ok_and(|owner| owner.trim() == holder())
     {
         let _ = std::fs::remove_dir_all(LOCK);
     }
@@ -512,46 +964,33 @@ fn node(arguments: &Experiment) -> Outcome<()> {
     let run_directory = arguments
         .run
         .clone()
-        .ok_or_else(|| Refusal::new("the node role names its --run"))?;
+        .ok_or_else(|| Fault::new("the node role names its --run"))?;
     let control = run_directory.join("control");
-    let all = functions()?;
+    let class = class(arguments)?;
+    let all = cards(arguments, &class)?;
     let available: Vec<usize> = if arguments.available.is_empty() {
         (0..all.len()).collect()
     } else {
         arguments.available.clone()
     };
-    if let Some(&number) = available.iter().find(|&&number| number >= all.len())
-    {
-        return Err(Refusal::new(format!(
-            "card {number}: the node carries {} RNGD cards",
-            all.len()
-        )));
-    }
-    let npus = arguments.npus.unwrap_or(available.len());
-    if npus == 0 || npus > available.len() {
-        return Err(Refusal::new(format!(
-            "--npus {npus} over {} available cards",
-            available.len()
-        )));
-    }
+    let mut plan = plan(arguments, &run_directory)?;
+    let npus = arguments
+        .npus
+        .or_else(|| {
+            plan["reference"]["chips"]
+                .as_u64()
+                .and_then(|chips| usize::try_from(chips).ok())
+        })
+        .unwrap_or(available.len());
     let exclude = (0..all.len())
         .filter(|number| !available.contains(number))
         .map(|number| all[number].clone())
         .collect::<Vec<_>>();
-    let mut plan = plan(arguments, &run_directory)?;
+    plan["class"] = class.clone();
+    plan["npus"] = json!(npus);
     lock()?;
     let outcome = (|| {
-        let class = serde_json::to_value(
-            polytime_machine_npu::runtime::claim::rngd_class(None),
-        )
-        .map_err(|source| refusal("RNGD class", source))?;
-        let name = class["name"].clone();
-        let report = polylogy(
-            arguments,
-            &json!({"op": "acquire", "class": class, "holder": OWNER,
-            "pid": std::process::id(), "demand": {"class": name, "request": npus, "limit": npus,
-            "mode": "vfio", "exclude": exclude}}),
-        )?;
+        let report = acquire(arguments, &class, npus, &exclude)?;
         let lease = report["lease"]["id"].clone();
         let booted = (|| {
             let mut devices = report["lease"]["devices"]
@@ -564,11 +1003,12 @@ fn node(arguments: &Experiment) -> Outcome<()> {
                 .filter_map(|device| device["bdf"].as_str().map(str::to_owned))
                 .collect::<Vec<_>>();
             plan["cards"] = json!(cards);
-            if arguments.goal == 3 {
-                plan["gateway"] = stage_root(arguments, &run_directory)?;
+            if arguments.goal.serves_requests() {
+                plan["gateway"] =
+                    stage_root(&run_directory, &arguments.staging()?)?;
             }
             write_json(&control.join("plan.json"), &plan)?;
-            boot(arguments, &run_directory, &cards)
+            boot(arguments, &run_directory, &lease)
         })();
         let _ = polylogy(arguments, &json!({"op": "release", "lease": lease}));
         booted
@@ -577,51 +1017,283 @@ fn node(arguments: &Experiment) -> Outcome<()> {
     outcome
 }
 
-/// The prompts, arms and server commands the guest role reads.
-fn plan(arguments: &Experiment, run_directory: &Path) -> Outcome<Value> {
-    let config = read_json(&arguments.model.join("config.json"))?;
-    let artifact = read_json(&arguments.model.join("artifact.json"))
-        .unwrap_or(Value::Null);
-    let mut devices = Vec::<String>::new();
-    for pipeline in artifact["model"]["pipelines"]
-        .as_array()
-        .into_iter()
-        .flatten()
-    {
-        for value in pipeline["devices"]
-            .as_object()
-            .into_iter()
-            .flat_map(|map| map.values())
-        {
-            for device in value.as_str().unwrap_or_default().split(',') {
-                if !device.is_empty()
-                    && !devices.iter().any(|held| held == device)
-                {
-                    devices.push(device.to_owned());
-                }
+/// Leases `npus` cards of the class through polylogy in VFIO mode; the
+/// request carries `class`, which polylogy writes to its state ahead of the
+/// grant. Cards a lease of an ended holder still names come free when that
+/// lease lapses, so a busy answer retries every `POLL_SECONDS` for two lease
+/// lifetimes.
+fn acquire(
+    arguments: &Experiment,
+    class: &Value,
+    npus: usize,
+    exclude: &[String],
+) -> Outcome<Value> {
+    let deadline = Instant::now() + Duration::from_millis(2 * LEASE_TTL_MS);
+    loop {
+        let answer = polylogy(
+            arguments,
+            &json!({"op": "acquire", "holder": OWNER, "pid": std::process::id(),
+            "demand": {"class": arguments.class, "request": npus, "limit": npus,
+            "mode": "vfio", "exclude": exclude}, "class": class}),
+        );
+        match answer {
+            Err(busy)
+                if busy.to_string().contains("ResourceBusy")
+                    && Instant::now() < deadline =>
+            {
+                ::wasm_direct_core::tracing::info!(
+                    "the cards stand leased, the acquire follows: {busy}",
+                );
+                std::thread::sleep(Duration::from_secs(POLL_SECONDS));
+            }
+            other => return other,
+        }
+    }
+}
+
+/// One member of a zip archive, read through `unzip`.
+fn unzip(archive: &Path, member: &str) -> Outcome<Vec<u8>> {
+    let output = Command::new("unzip")
+        .arg("-p")
+        .arg(archive)
+        .arg(member)
+        .output()
+        .map_err(|source| fault("unzip", source))?;
+    if output.status.success() {
+        Ok(output.stdout)
+    } else {
+        Err(fault(
+            archive.display(),
+            String::from_utf8_lossy(&output.stderr),
+        ))
+    }
+}
+
+/// The manifest of an FXB.
+fn manifest(fxb: &Path) -> Outcome<Value> {
+    serde_json::from_slice(&unzip(fxb, "manifest.json")?)
+        .map_err(|source| fault(fxb.display(), source))
+}
+
+/// The chip count of an FXB: the first entry of `binary_shape` in the CBOR
+/// header of its first EDF member, a header behind an 8-byte little-endian
+/// length.
+fn edf_chips(fxb: &Path) -> Outcome<u64> {
+    let listing = Command::new("unzip")
+        .arg("-Z1")
+        .arg(fxb)
+        .output()
+        .map_err(|source| fault("unzip", source))?;
+    let mut members = String::from_utf8_lossy(&listing.stdout)
+        .lines()
+        .filter(|name| name.ends_with(".edf"))
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    members.sort();
+    let first = members.first().ok_or_else(|| {
+        Fault::new(format!("{}: an FXB carries EDF members", fxb.display()))
+    })?;
+    let edf = unzip(fxb, first)?;
+    let length = edf
+        .get(..8)
+        .and_then(|bytes| <[u8; 8]>::try_from(bytes).ok())
+        .map(u64::from_le_bytes)
+        .and_then(|length| usize::try_from(length).ok())
+        .unwrap_or_default();
+    let header = edf
+        .get(8..8usize.saturating_add(length))
+        .unwrap_or(&edf[..]);
+    let key = b"\x6cbinary_shape";
+    let at = header
+        .windows(key.len())
+        .position(|window| window == key)
+        .map(|at| at + key.len())
+        .ok_or_else(|| {
+            Fault::new(format!("{first}: the EDF header names binary_shape"))
+        })?;
+    // `at` holds the array head; its first element follows.
+    match header.get(at + 1..) {
+        Some([small @ 0..=0x17, ..]) => Ok(u64::from(*small)),
+        Some([0x18, byte, ..]) => Ok(u64::from(*byte)),
+        Some([0x19, high, low, ..]) => {
+            Ok(u64::from(u16::from_be_bytes([*high, *low])))
+        }
+        _ => Err(Fault::new(format!(
+            "{first}: binary_shape opens with an unsigned integer"
+        ))),
+    }
+}
+
+/// The serve release of an SDK environment: the `furiosa_llm-<release>`
+/// distribution its site-packages carries.
+fn sdk_release(sdk: &Path) -> Option<String> {
+    for python in std::fs::read_dir(sdk.join("lib")).ok()?.flatten() {
+        let Ok(entries) =
+            std::fs::read_dir(python.path().join("site-packages"))
+        else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if let Some(release) = name
+                .strip_prefix("furiosa_llm-")
+                .and_then(|rest| rest.strip_suffix(".dist-info"))
+            {
+                return Some(release.to_owned());
             }
         }
     }
-    let served = arguments
-        .model
+    None
+}
+
+/// The year and minor of a release: `2026.3` for `2026.3.0-rc.5`.
+fn series(release: &str) -> String {
+    release.split('.').take(2).collect::<Vec<_>>().join(".")
+}
+
+/// The model directory's newest FXB built for the serve series of the SDK,
+/// else its newest FXB.
+fn fxb_for(arguments: &Experiment) -> Outcome<PathBuf> {
+    let wanted = sdk_release(&arguments.sdk).map(|release| series(&release));
+    let model = arguments.model()?;
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(model)
+        .map_err(|source| fault(model.display(), source))?
+        .flatten()
+    {
+        let path = entry.path();
+        if path.extension().is_none_or(|extension| extension != "fxb") {
+            continue;
+        }
+        let manifest = manifest(&path)?;
+        let release = manifest["versions"]["furiosa_llm"]["version"]
+            .as_str()
+            .map(series);
+        let created = manifest["created_at"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        found.push((release.is_some() && release == wanted, created, path));
+    }
+    found
+        .into_iter()
+        .max()
+        .map(|(_, _, path)| path)
+        .ok_or_else(|| {
+            Fault::new(format!(
+                "{}: the model directory carries artifact.json or an FXB",
+                model.display()
+            ))
+        })
+}
+
+/// The official artifact of the model: its kind, path, devices, chip count
+/// and the words it adds to the serve command.
+fn reference(arguments: &Experiment) -> Outcome<Value> {
+    let artifact_path = arguments.model()?.join("artifact.json");
+    if arguments.fxb.is_none() && artifact_path.is_file() {
+        let artifact = read_json(&artifact_path)?;
+        let mut devices = Vec::<String>::new();
+        for pipeline in artifact["model"]["pipelines"]
+            .as_array()
+            .into_iter()
+            .flatten()
+        {
+            for value in pipeline["devices"]
+                .as_object()
+                .into_iter()
+                .flat_map(|map| map.values())
+            {
+                for device in value.as_str().unwrap_or_default().split(',') {
+                    if !device.is_empty()
+                        && !devices.iter().any(|held| held == device)
+                    {
+                        devices.push(device.to_owned());
+                    }
+                }
+            }
+        }
+        let mut chips = devices
+            .iter()
+            .filter_map(|device| device.split(':').nth(1))
+            .collect::<Vec<_>>();
+        chips.sort_unstable();
+        chips.dedup();
+        return Ok(
+            json!({"kind": "artifact", "path": artifact_path.display().to_string(),
+            "devices": devices.join(","), "chips": chips.len(), "serve": []}),
+        );
+    }
+    let fxb = match &arguments.fxb {
+        Some(fxb) => fxb.clone(),
+        None => fxb_for(arguments)?,
+    };
+    let manifest = manifest(&fxb)?;
+    let chips = edf_chips(&fxb)?;
+    let parallel = &manifest["parallel_config"];
+    let size = |key: &str| parallel[key].as_u64().unwrap_or(1).to_string();
+    Ok(
+        json!({"kind": "fxb", "path": fxb.display().to_string(), "chips": chips,
+        "devices": (0..chips).map(|chip| format!("npu:{chip}")).collect::<Vec<_>>().join(","),
+        "parallel": parallel, "versions": manifest["versions"],
+        "serve": ["--fxb", fxb.display().to_string(), "-tp", size("tensor_parallel_size"),
+            "-pp", size("pipeline_parallel_size")]}),
+    )
+}
+
+/// The ids a request's prompt draws from: the model's vocabulary, at most
+/// the first 32000.
+pub(crate) fn vocabulary(config: &Value) -> u64 {
+    config["vocab_size"]
+        .as_u64()
+        .or_else(|| config["text_config"]["vocab_size"].as_u64())
+        .unwrap_or(32000)
+        .min(32000)
+}
+
+/// The gateway's command line over the run root `run_directory`: its
+/// binary under `gateway/`, its fs root `fs/`, its cache, home and watcher
+/// directories under `scratch` and its listener on `host`.
+pub(crate) fn gateway_command(
+    run_directory: &Path,
+    scratch: &Path,
+    host: &str,
+) -> Vec<String> {
+    let at = |name: &str| run_directory.join(name).display().to_string();
+    let scratch = |name: &str| scratch.join(name).display().to_string();
+    vec![
+        at("gateway/wasm-direct"),
+        "--fs-cache-home".to_owned(),
+        scratch("cache"),
+        "--fs-home".to_owned(),
+        scratch("home"),
+        "gateway".to_owned(),
+        "--fs-root".to_owned(),
+        at("fs"),
+        "--deployments".to_owned(),
+        "deployments".to_owned(),
+        "--watcher-dir".to_owned(),
+        scratch("watch"),
+        "--addr".to_owned(),
+        format!("{host}:{PORT}"),
+        "--max-local-threads".to_owned(),
+        "1".to_owned(),
+    ]
+}
+
+/// The shapes, arms, blocks and server commands the guest role reads.
+fn plan(arguments: &Experiment, run_directory: &Path) -> Outcome<Value> {
+    if arguments.goal == Goal::Run {
+        return run_plan(arguments, run_directory);
+    }
+    let model = arguments.model()?;
+    let config = read_json(&model.join("config.json"))?;
+    let reference = reference(arguments)?;
+    let served = model
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let vocabulary = config["vocab_size"].as_u64().unwrap_or(32000).min(32000);
-    let prompts = (0..arguments.requests + 8)
-        .map(|ordinal| {
-            if !arguments.prompt.is_empty() {
-                return json!(arguments.prompt);
-            }
-            let span = vocabulary.saturating_sub(1000).max(1);
-            json!(
-                (0..arguments.prompt_length as u64)
-                    .map(|index| 1000
-                        + (index * 7919 + ordinal as u64 * 104_729) % span)
-                    .collect::<Vec<_>>()
-            )
-        })
-        .collect::<Vec<_>>();
+    let vocabulary = vocabulary(&config);
     let sdk = arguments.sdk.display().to_string();
     // The vendor serve is an external Python program whose interface is its
     // environment; the gateway takes its directories as arguments.
@@ -631,63 +1303,51 @@ fn plan(arguments: &Experiment, run_directory: &Path) -> Outcome<Value> {
         "HF_HOME=/tmp/hf",
         "HF_HUB_OFFLINE=1",
         "TRANSFORMERS_OFFLINE=1",
-        "PYTHONDONTWRITEBYTECODE=1"
+        "PYTHONDONTWRITEBYTECODE=1",
+        format!(
+            "TIKTOKEN_RS_CACHE_DIR={}",
+            arguments.vocabulary_cache.display()
+        )
     ]);
-    let official = |extra: &[String]| -> Value {
-        let mut serve = vec![
-            format!("{sdk}/bin/furiosa-llm"),
-            "serve".to_owned(),
-            arguments.model.display().to_string(),
-            "--served-model-name".to_owned(),
-            served.clone(),
-            "--host".to_owned(),
-            "0.0.0.0".to_owned(),
-            "--port".to_owned(),
-            PORT.to_string(),
-            "--devices".to_owned(),
-            devices.join(","),
-            "-dp".to_owned(),
-            "1".to_owned(),
-            "--no-enable-jit-compilation".to_owned(),
-        ];
-        serve.extend_from_slice(extra);
-        json!(serve)
-    };
-    let parallel = &artifact["model"]["parallel_config"];
+    let mut official = json!([
+        format!("{sdk}/bin/furiosa-llm"),
+        "serve".to_owned(),
+        model.display().to_string(),
+        "--served-model-name".to_owned(),
+        served.clone(),
+        "--host".to_owned(),
+        "0.0.0.0".to_owned(),
+        "--port".to_owned(),
+        PORT.to_string(),
+        "--devices".to_owned(),
+        reference["devices"].clone(),
+        "-dp".to_owned(),
+        "1".to_owned(),
+        "--no-enable-jit-compilation".to_owned(),
+    ]);
+    if let Some(words) = official.as_array_mut() {
+        words
+            .extend(reference["serve"].as_array().cloned().unwrap_or_default());
+    }
     let at = |name: &str| run_directory.join(name).display().to_string();
     let ours = match arguments.goal {
-        1 => {
-            json!({"name": "own-driver", "module": at("own.ko"), "environment": vendor, "command": official(&[])})
+        Goal::Driver => {
+            json!({"name": "own-driver", "module": at(&format!("own/{MODULE}.ko")),
+                "parameters": arguments.own_parameters, "environment": vendor, "command": official.clone()})
         }
-        2 => {
-            let fxb = arguments.fxb.as_ref().ok_or_else(|| {
-                Refusal::new("goal 2 serves the FXB --fxb names")
-            })?;
-            json!({"name": "own-fxb", "module": at("official.ko"), "environment": vendor, "command": official(&[
-                "--fxb".to_owned(), fxb.display().to_string(),
-                "-tp".to_owned(), parallel["tensor_parallel_size"].as_u64().unwrap_or(1).to_string(),
-                "-pp".to_owned(), parallel["pipeline_parallel_size"].as_u64().unwrap_or(1).to_string()])})
-        }
-        _ => {
-            let mut command = json!([
-                at("gateway/wasm-direct"),
-                "--fs-cache-home",
-                "/tmp/cache",
-                "--fs-home",
-                "/tmp/home",
-                "gateway",
-                "--fs-root",
-                at("fs"),
-                "--deployments",
-                "deployments",
-                "--watcher-dir",
-                "/tmp/watch",
-                "--addr",
-                format!("0.0.0.0:{PORT}"),
-                "--max-local-threads",
-                "1"
-            ]);
+        Goal::Compiler | Goal::Gateway | Goal::Run => {
+            let mut command = json!(gateway_command(
+                run_directory,
+                Path::new("/tmp"),
+                "0.0.0.0"
+            ));
             if let Some(words) = command.as_array_mut() {
+                // Goal 2 reads every stage's own time: the resident timing
+                // per stage, and the PE profile slots the stage compiles
+                // carry.
+                if arguments.goal == Goal::Compiler {
+                    words.push(json!("--polytime-resident-timing"));
+                }
                 words.extend(
                     arguments
                         .gateway_arguments
@@ -695,16 +1355,120 @@ fn plan(arguments: &Experiment, run_directory: &Path) -> Outcome<Value> {
                         .map(|argument| json!(argument)),
                 );
             }
-            json!({"name": "gateway", "module": null, "command": command})
+            let name = if arguments.goal == Goal::Compiler {
+                "polytime"
+            } else {
+                "gateway"
+            };
+            json!({"name": name, "kind": "gateway", "module": null, "command": command})
         }
     };
-    // The arm under study runs first; the official arm follows on the cards
-    // that arm handed back.
+    // Goal 2 runs the official arm on the own module as well, whose PE
+    // request trace times every official EDF task.
+    let traced = arguments.goal == Goal::Compiler;
+    let official_module = if traced {
+        at(&format!("own/{MODULE}.ko"))
+    } else {
+        at(&format!("official/{MODULE}.ko"))
+    };
+    let official_parameters = if traced {
+        json!(["pe_trace=1"])
+    } else {
+        json!([])
+    };
+    let name = ours["name"].as_str().unwrap_or_default().to_owned();
+    // ABBA: the arm under study opens, the official arm follows on the
+    // cards that arm handed back, and the order turns every two blocks.
+    // The warm-up blocks run both arms in turn, the arm under study first:
+    // its own module takes back the PE groups an earlier VM left owned,
+    // where the vendor module answers -16 (EBUSY). A held run serves the
+    // arm under study in its one block.
+    let (blocks, warmup_blocks) = if arguments.hold.is_some() {
+        (vec![name.clone()], 0)
+    } else {
+        let blocks = (0..arguments.warmup_blocks)
+            .map(|index| {
+                if index % 2 == 0 {
+                    name.clone()
+                } else {
+                    "official".to_owned()
+                }
+            })
+            .chain((0..arguments.blocks.max(1)).map(|index| match index % 4 {
+                0 | 3 => name.clone(),
+                _ => "official".to_owned(),
+            }))
+            .collect::<Vec<_>>();
+        (blocks, arguments.warmup_blocks)
+    };
+    let mut arms = serde_json::Map::new();
+    arms.insert(name.clone(), ours);
+    arms.insert(
+        "official".to_owned(),
+        json!({"name": "official", "module": official_module, "parameters": official_parameters,
+            "environment": vendor, "command": official}),
+    );
     Ok(
-        json!({"served": served, "goal": arguments.goal, "prompts": prompts, "requests": arguments.requests,
-        "request_seconds": arguments.request_seconds,
-        "max_tokens": arguments.max_tokens, "load_seconds": arguments.load_seconds,
-        "arms": [ours, {"name": "official", "module": at("official.ko"), "environment": vendor, "command": official(&[])}]}),
+        json!({"served": served, "goal": arguments.goal.number(), "reference": reference,
+        "vocabulary": vocabulary, "prompt": arguments.prompt, "endpoint": arguments.endpoint.name(),
+        "prompt_lengths": arguments.prompt_length, "max_tokens": arguments.max_tokens,
+        "concurrency": arguments.concurrency, "requests": arguments.requests,
+        "warmup": arguments.warmup, "request_seconds": arguments.request_seconds,
+        "load_seconds": arguments.load_seconds, "ours": name, "blocks": blocks,
+        "warmup_blocks": warmup_blocks, "arms": arms, "trace": traced,
+        "probe": arguments.block_probe, "hold": arguments.hold,
+        "vm_seconds": arguments.vm_seconds}),
+    )
+}
+
+/// The plan of goal 4: the run command over the guest image, the directory
+/// of the run files and the cases.
+fn run_plan(arguments: &Experiment, run_directory: &Path) -> Outcome<Value> {
+    let work = arguments
+        .work
+        .as_deref()
+        .ok_or_else(|| Fault::new("goal 4 runs the work --work names"))?;
+    let (namespace, name) = work.split_once('/').ok_or_else(|| {
+        Fault::new(format!("{work}: a work reads NAMESPACE/NAME"))
+    })?;
+    let at = |name: &str| run_directory.join(name).display().to_string();
+    let mut command = vec![
+        at("gateway/wasm-direct"),
+        "--fs-cache-home".to_owned(),
+        "/tmp/cache".to_owned(),
+        "--fs-home".to_owned(),
+        "/tmp/home".to_owned(),
+        "run".to_owned(),
+        "--namespace".to_owned(),
+        namespace.to_owned(),
+        "--name".to_owned(),
+        name.to_owned(),
+    ];
+    command.extend(arguments.gateway_arguments.iter().cloned());
+    command.push(at("guest.poly"));
+    Ok(
+        json!({"goal": arguments.goal.number(), "work": work, "command": command,
+        "files": at("files"), "inputs": arguments.input, "warmup": arguments.warmup,
+        "requests": arguments.requests, "load_seconds": arguments.load_seconds,
+        "vm_seconds": arguments.vm_seconds}),
+    )
+}
+
+/// The prompt of one request: `--prompt` when the plan carries one, else a
+/// window of `length` ids of its own for each ordinal.
+fn prompt_ids(plan: &Value, length: u64, ordinal: u64) -> Value {
+    if plan["prompt"].as_array().is_some_and(|ids| !ids.is_empty()) {
+        return plan["prompt"].clone();
+    }
+    let span = plan["vocabulary"]
+        .as_u64()
+        .unwrap_or(32000)
+        .saturating_sub(1000)
+        .max(1);
+    json!(
+        (0..length)
+            .map(|index| 1000 + (index * 7919 + ordinal * 104_729) % span)
+            .collect::<Vec<_>>()
     )
 }
 
@@ -765,18 +1529,40 @@ fn clear_fs(run_directory: &Path, root: &Path, name: &str) {
     }
 }
 
+/// What a gateway run root stages: the wasm-direct-fs root it links, the
+/// model it serves (a directory under `models_root`, which the fs root's
+/// `models/` mirrors) and the tokens one sequence holds.
+pub(crate) struct Staging<'a> {
+    pub(crate) fs_root: &'a Path,
+    pub(crate) model: &'a Path,
+    pub(crate) models_root: &'a Path,
+    pub(crate) capacity: u64,
+}
+
+/// The tokens one sequence of `prompt_lengths` and `max_tokens` holds, in
+/// whole blocks of 64.
+pub(crate) fn capacity(prompt_lengths: &[u64], max_tokens: &[u64]) -> u64 {
+    (prompt_lengths.iter().max().copied().unwrap_or(0)
+        + max_tokens.iter().max().copied().unwrap_or(0))
+    .div_ceil(64)
+        * 64
+}
+
 /// The gateway's run root: the fs root's objects linked and its rows
-/// copied without deployment records or recorded requests, the guest
+/// copied, its deployment records and recorded requests cleared, the guest
 /// imported under `guests/`, one deployment record named as the served
 /// model.
-fn stage_root(arguments: &Experiment, run_directory: &Path) -> Outcome<Value> {
+pub(crate) fn stage_root(
+    run_directory: &Path,
+    staging: &Staging<'_>,
+) -> Outcome<Value> {
     let root = run_directory.join("fs");
     make_directory(&root)?;
     run(
         Path::new("cp"),
         &[
             "-al".to_owned(),
-            arguments.fs_root.join("objects").display().to_string(),
+            staging.fs_root.join("objects").display().to_string(),
             root.join("objects").display().to_string(),
         ],
         None,
@@ -786,7 +1572,7 @@ fn stage_root(arguments: &Experiment, run_directory: &Path) -> Outcome<Value> {
         Path::new("cp"),
         &[
             "-a".to_owned(),
-            arguments.fs_root.join("table").display().to_string(),
+            staging.fs_root.join("table").display().to_string(),
             root.join("table").display().to_string(),
         ],
         None,
@@ -796,16 +1582,17 @@ fn stage_root(arguments: &Experiment, run_directory: &Path) -> Outcome<Value> {
     for directory in ["deployments", "requests"] {
         clear_fs(run_directory, &root, directory);
     }
-    let relative = arguments
-        .model
-        .strip_prefix(&arguments.models_root)
-        .map_err(|_| {
-            Refusal::new(format!(
-                "{} lies outside {}",
-                arguments.model.display(),
-                arguments.models_root.display()
-            ))
-        })?;
+    let relative =
+        staging
+            .model
+            .strip_prefix(staging.models_root)
+            .map_err(|_| {
+                Fault::new(format!(
+                    "{} lies outside {}",
+                    staging.model.display(),
+                    staging.models_root.display()
+                ))
+            })?;
     let base = format!("models/{}", relative.display());
     let mut files = serde_json::Map::new();
     files.insert("values".to_owned(), json!(format!("{base}/values")));
@@ -837,16 +1624,14 @@ fn stage_root(arguments: &Experiment, run_directory: &Path) -> Outcome<Value> {
         "import",
         json!({"source": run_directory.join("guest.poly").display().to_string(), "name": module}),
     );
-    let capacity = (arguments.prompt_length as u64 + arguments.max_tokens)
-        .div_ceil(64)
-        * 64;
-    let served = arguments
+    let capacity = staging.capacity;
+    let served = staging
         .model
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_default();
     let record = json!({"module": module, "files": files, "capacity": capacity, "replay": 8,
-        "placement": {"mode": "auto"}, "reference": arguments.model.display().to_string()});
+        "placement": {"mode": "auto"}, "reference": staging.model.display().to_string()});
     let put = fs_call(
         run_directory,
         &root,
@@ -856,11 +1641,42 @@ fn stage_root(arguments: &Experiment, run_directory: &Path) -> Outcome<Value> {
     Ok(json!({"import": imported, "deployment": record, "put": put}))
 }
 
-/// Boots the VM over the leased cards; the guest role runs inside it.
+/// The bytes of every file under `path`, its subdirectories included.
+fn tree_bytes(path: &Path) -> u64 {
+    match std::fs::metadata(path) {
+        Ok(meta) if meta.is_dir() => std::fs::read_dir(path)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|entry| tree_bytes(&entry.path()))
+            .sum(),
+        Ok(meta) => meta.len(),
+        Err(_) => 0,
+    }
+}
+
+/// The VM memory in GiB a run asks for: `--vm-memory`, else the bytes the
+/// run holds resident (the model directory with its artifact and parameter
+/// directories, and the guest image a gateway serves) over the base the
+/// serve itself takes.
+fn vm_memory(arguments: &Experiment, run_directory: &Path) -> u64 {
+    if let Some(memory) = arguments.vm_memory {
+        return memory;
+    }
+    let mut bytes = arguments.model.as_deref().map_or(0, tree_bytes);
+    if arguments.goal.serves_guest() {
+        bytes += tree_bytes(&run_directory.join("guest.poly"));
+    }
+    bytes += tree_bytes(&run_directory.join("files"));
+    bytes.div_ceil(1 << 30) + VM_BASE_GIB
+}
+
+/// Boots the VM of the lease through polylogy; the guest role runs inside
+/// it.
 fn boot(
     arguments: &Experiment,
     run_directory: &Path,
-    cards: &[String],
+    lease: &Value,
 ) -> Outcome<()> {
     let init_root = run_directory.join("init");
     for directory in [
@@ -894,8 +1710,11 @@ fn boot(
         )?;
     }
     let run_text = run_directory.display().to_string();
-    let model = shell_word(&arguments.model.display().to_string());
-    let fs_mount = if arguments.goal == 3 {
+    let model = arguments.model.as_ref().map_or_else(String::new, |model| {
+        format!(" --model {}", shell_word(&model.display().to_string()))
+    });
+    let polylogy_root = shell_word(&arguments.polylogy.display().to_string());
+    let fs_mount = if arguments.goal.serves_requests() {
         format!(
             "mount -t 9p -o trans=virtio,version=9p2000.L,cache=mmap,msize=262144 fsroot /hostroot{run_text}/fs\n"
         )
@@ -912,7 +1731,7 @@ fn boot(
         mkdir -p /tmp/home /tmp/cache /tmp/hf /tmp/watch /dev/shm\nmount -t tmpfs -o size=2G tmpfs /dev/shm\n\
         for dir in proc sys dev tmp run; do mount --bind /$dir /hostroot/$dir; done\n\
         mount --bind /control /hostroot{run_text}/control\nip link set lo up\n\
-        if chroot /hostroot {run_text}/runner experiment --role guest --run {run_text} --model {model}; then echo complete >/control/guest-complete; \
+        if chroot /hostroot {run_text}/runner experiment --role guest --run {run_text}{model} --polylogy {polylogy_root}; then echo complete >/control/guest-complete; \
         else echo failed >/control/guest-failed; fi\npoweroff -f\n"
     );
     write_file(&init_root.join("init"), &init)?;
@@ -920,9 +1739,9 @@ fn boot(
     let archive = run_directory.join("initramfs.cpio");
     let packed = crate::vm::pack(&init_root)?;
     std::fs::write(&archive, packed)
-        .map_err(|source| refusal(archive.display(), source))?;
+        .map_err(|source| fault(archive.display(), source))?;
     let kernel = std::fs::read_dir(&arguments.kernel_inputs)
-        .map_err(|source| refusal(arguments.kernel_inputs.display(), source))?
+        .map_err(|source| fault(arguments.kernel_inputs.display(), source))?
         .flatten()
         .map(|entry| entry.path())
         .find(|path| {
@@ -931,19 +1750,12 @@ fn boot(
             })
         })
         .ok_or_else(|| {
-            Refusal::new(format!(
-                "{}: no vmlinuz-*",
+            Fault::new(format!(
+                "{}: the kernel inputs carry a vmlinuz-* image",
                 arguments.kernel_inputs.display()
             ))
         })?;
     let control = run_directory.join("control");
-    let mut qemu = strings(&[
-        "qemu-system-x86_64",
-        "-machine",
-        "q35,accel=kvm,kernel-irqchip=split",
-        "-cpu",
-        "host",
-    ]);
     // The node runs other VMs as well: the VM takes at most four fifths of
     // the memory available as it boots.
     let available = std::fs::read_to_string("/proc/meminfo")
@@ -955,87 +1767,83 @@ fn boot(
                 .and_then(|kib| kib.parse::<u64>().ok())
         })
         .map_or(u64::MAX, |kib| kib / (1 << 20) * 4 / 5);
-    let memory = arguments.vm_memory.min(available);
-    println!(
-        "vm memory {memory} GiB ({} GiB asked, {available} GiB at most)",
-        arguments.vm_memory
+    let asked = vm_memory(arguments, run_directory);
+    let memory = asked.min(available);
+    ::wasm_direct_core::tracing::info!(
+        memory,
+        asked,
+        available,
+        "the VM memory in GiB",
     );
-    qemu.extend([
-        "-m".to_owned(),
-        format!("{memory}G"),
-        "-smp".to_owned(),
-        arguments.vm_cpus.to_string(),
-    ]);
-    qemu.extend(strings(&["-nographic", "-no-reboot", "-kernel"]));
-    qemu.push(kernel.display().to_string());
-    qemu.extend(["-initrd".to_owned(), archive.display().to_string(), "-append".to_owned(),
-        "console=ttyS0 panic=-1 rdinit=/init".to_owned(), "-virtfs".to_owned(),
-        "local,path=/,mount_tag=hostroot,security_model=none,readonly=on,multidevs=remap,id=hostroot".to_owned(),
-        "-virtfs".to_owned(), format!("local,path={},mount_tag=control,security_model=none,id=control", control.display())]);
-    if arguments.goal == 3 {
-        qemu.extend([
-            "-virtfs".to_owned(),
-            format!(
-                "local,path={},mount_tag=fsroot,security_model=none,id=fsroot",
-                run_directory.join("fs").display()
-            ),
-        ]);
+    let mut extra = strings(&["-no-reboot", "-virtfs"]);
+    extra.push(
+        "local,path=/,mount_tag=hostroot,security_model=none,readonly=on,multidevs=remap,id=hostroot"
+            .to_owned(),
+    );
+    extra.push("-virtfs".to_owned());
+    extra.push(format!(
+        "local,path={},mount_tag=control,security_model=none,id=control",
+        control.display()
+    ));
+    if arguments.goal.serves_requests() {
+        extra.push("-virtfs".to_owned());
+        extra.push(format!(
+            "local,path={},mount_tag=fsroot,security_model=none,id=fsroot",
+            run_directory.join("fs").display()
+        ));
     }
-    qemu.extend(strings(&[
-        "-netdev",
-        "user,id=net0",
-        "-device",
-        "virtio-net-pci,netdev=net0",
-    ]));
-    for (index, card) in cards.iter().enumerate() {
-        qemu.extend(["-device".to_owned(), format!("pcie-root-port,id=card-port-{index},chassis={},slot={},port={},pref64-reserve=128G",
-            index + 1, index + 1, index + 1), "-device".to_owned(), format!("vfio-pci,host={card},bus=card-port-{index}")]);
-    }
-    // The VM runs on the processors of the cards' NUMA node.
-    let nodes = cards
-        .iter()
-        .filter_map(|card| {
-            std::fs::read_to_string(format!(
-                "/sys/bus/pci/devices/{card}/numa_node"
-            ))
-            .ok()
-        })
-        .map(|text| text.trim().to_owned())
-        .collect::<std::collections::BTreeSet<_>>();
-    let mut program = PathBuf::from("qemu-system-x86_64");
-    let only = nodes
-        .iter()
-        .next()
-        .filter(|node| nodes.len() == 1 && !node.starts_with('-'));
-    if let Some(only) = only
-        && let Ok(list) = std::fs::read_to_string(format!(
-            "/sys/devices/system/node/node{only}/cpulist"
-        ))
-    {
-        program = PathBuf::from("taskset");
-        qemu.insert(0, list.trim().to_owned());
-        qemu.insert(0, "-c".to_owned());
+    // Goal 2 logs one kernel line per PE request: the ring holds a whole
+    // shape, and the console prints warnings alone, so the trace stays off
+    // the serial line.
+    let append = if arguments.goal == Goal::Compiler {
+        "console=ttyS0 panic=-1 rdinit=/init loglevel=4 log_buf_len=256M"
     } else {
-        qemu.remove(0);
+        "console=ttyS0 panic=-1 rdinit=/init"
+    };
+    // A held arm's server answers on the node's loopback port.
+    let netdev = match arguments.hold {
+        Some(port) => {
+            format!("user,id=net0,hostfwd=tcp:127.0.0.1:{port}-:{PORT}")
+        }
+        None => "user,id=net0".to_owned(),
+    };
+    let spec = json!({
+        "vcpus": arguments.vm_cpus,
+        "memoryMib": memory.saturating_mul(1024),
+        "kernel": kernel.display().to_string(),
+        "initrd": archive.display().to_string(),
+        "append": append,
+        "netdevs": [netdev],
+        "devices": ["virtio-net-pci,netdev=net0"],
+        "extra": extra,
+    });
+    let started = polylogy(
+        arguments,
+        &json!({"op": "vm", "lease": lease, "spec": spec}),
+    )?;
+    let pid = started["vm"]["pid"].as_u64().unwrap_or_default();
+    let serial = started["vm"]["files"]["serial"].as_str().map(PathBuf::from);
+    let deadline = Instant::now() + Duration::from_secs(arguments.vm_seconds);
+    while Path::new(&format!("/proc/{pid}")).exists()
+        && Instant::now() < deadline
+    {
+        std::thread::sleep(Duration::from_secs(POLL_SECONDS));
     }
-    qemu.insert(0, program.display().to_string());
-    qemu.insert(0, arguments.vm_seconds.to_string());
-    let program = PathBuf::from("timeout");
-    let log = std::fs::File::create(run_directory.join("vm.log"))
-        .map_err(|source| refusal("vm.log", source))?;
-    let error = log
-        .try_clone()
-        .map_err(|source| refusal("vm.log", source))?;
-    let status = Command::new(&program)
-        .args(&qemu)
-        .stdin(Stdio::null())
-        .stdout(log)
-        .stderr(error)
-        .status()
-        .map_err(|source| refusal(program.display(), source))?;
-    println!("vm ended: {status}");
+    let stopped =
+        polylogy(arguments, &json!({"op": "vm-stop", "lease": lease}));
+    // The serial log lands readable, so the local role takes it home.
+    if let Some(serial) = serial {
+        let log = run_directory.join("vm.log");
+        if std::fs::copy(&serial, &log).is_ok() {
+            let _ = crate::vm::set_readable(&log);
+        }
+    }
+    ::wasm_direct_core::tracing::info!(
+        stopped = stopped.is_ok(),
+        "the VM ended",
+    );
     if !control.join("guest-complete").exists() {
-        return Err(Refusal::new(format!(
+        return Err(Fault::new(format!(
             "the guest role ended unfinished; {}",
             run_directory.join("vm.log").display()
         )));
@@ -1045,125 +1853,47 @@ fn boot(
 
 // ------------------------------------------------------------------ guest
 
-/// Management SQE/CQE exchange through the module's ioctl `0xc0f84e02`.
-fn admin(
-    node: &std::fs::File,
-    command: u32,
-    payload: &[u32],
-) -> Option<(u32, Vec<u32>)> {
-    use std::os::fd::AsRawFd;
-    let mut words = [0u32; 62];
-    words[0] = command;
-    words[1] = payload.len() as u32;
-    words[2..2 + payload.len()].copy_from_slice(payload);
-    // SAFETY: a 248-byte argument the ioctl reads and writes in place.
-    let status = unsafe {
-        libc::ioctl(node.as_raw_fd(), 0xc0f8_4e02, words.as_mut_ptr())
-    };
-    if status < 0 {
-        return None;
-    }
-    let count = (words[32] as usize).min(29);
-    Some((words[31], words[33..33 + count].to_vec()))
+/// The server-sent events of one streamed completion as they arrive: token
+/// ids, log-probability bits and each token's arrival in milliseconds after
+/// the request started.
+struct Events {
+    started: Instant,
+    line: Vec<u8>,
+    ids: Vec<Value>,
+    bits: Vec<String>,
+    arrivals: Vec<f64>,
+    body: Vec<u8>,
+    done: bool,
 }
 
-/// PE groups an earlier VM left owned (owner word ≠ -1 in the management
-/// kernel's per-PE state) go back with management command 103.
-fn release_owners() -> Vec<String> {
-    const IMAGE: u64 = 0xffff_ffc0_1000_0000;
-    let mut lines = Vec::new();
-    let Ok(entries) = std::fs::read_dir("/dev/rngd") else {
-        return lines;
-    };
-    for entry in entries.flatten() {
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if !name.ends_with("mgmt") {
-            continue;
-        }
-        let Ok(node) = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(entry.path())
-        else {
-            continue;
-        };
-        let Some((_, data)) = admin(&node, 113, &[]) else {
-            continue;
-        };
-        let release = data
-            .iter()
-            .flat_map(|word| word.to_le_bytes())
-            .take_while(|&byte| byte != 0)
-            .map(char::from)
-            .collect::<String>();
-        let state = if release.starts_with("2026.2.2") {
-            0x83_8178
-        } else if release.starts_with("2026.3.0") {
-            0x83_70d0
-        } else {
-            lines.push(format!("{name}: release {release}"));
-            continue;
-        };
-        let owners = || {
-            (0..8u64)
-                .map(|pe| {
-                    let address = IMAGE + state + 0x30 * pe + 12;
-                    admin(&node, 100, &[address as u32, (address >> 32) as u32])
-                        .and_then(|(_, data)| data.first().copied())
-                })
-                .collect::<Vec<_>>()
-        };
-        let before = owners();
-        let owned = before
-            .iter()
-            .enumerate()
-            .filter(|(_, word)| word.is_some_and(|word| word != u32::MAX))
-            .fold(0u32, |mask, (pe, _)| mask | 1 << pe);
-        if owned != 0 {
-            let reply = admin(&node, 103, &[owned]);
-            lines.push(format!("{name}: release {release} owners {before:x?} deinit {owned:#x} {reply:?} -> {:x?}", owners()));
+impl Events {
+    /// Takes the bytes that arrived, one event per completed line.
+    fn feed(&mut self, bytes: &[u8]) {
+        let at = self.started.elapsed().as_secs_f64() * 1e3;
+        self.body.extend_from_slice(bytes);
+        for &byte in bytes {
+            if byte == b'\n' {
+                let line = core::mem::take(&mut self.line);
+                self.event(&line, at);
+            } else {
+                self.line.push(byte);
+            }
         }
     }
-    lines
-}
 
-fn rngd_functions() -> Vec<PathBuf> {
-    functions()
-        .unwrap_or_default()
-        .into_iter()
-        .map(|name| Path::new("/sys/bus/pci/devices").join(name))
-        .collect()
-}
-
-/// One streamed completion: token ids and the bits of each step's
-/// log-probability.
-fn ask(
-    served: &str,
-    prompt: &Value,
-    max_tokens: u64,
-    seconds: u64,
-) -> Outcome<Value> {
-    let body = json!({"model": served, "prompt": prompt, "max_tokens": max_tokens, "temperature": 0,
-        "ignore_eos": true, "stream": true, "return_token_ids": true, "logprobs": 1}).to_string();
-    let started = Instant::now();
-    let mut stream = TcpStream::connect(("127.0.0.1", PORT))
-        .map_err(|source| refusal("server", source))?;
-    stream
-        .set_read_timeout(Some(Duration::from_secs(seconds)))
-        .map_err(|source| refusal("server", source))?;
-    write!(stream, "POST /v1/completions HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\n\
-        Content-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).map_err(|source| refusal("request", source))?;
-    let (mut ids, mut bits) = (Vec::new(), Vec::new());
-    let (status, body) = response(stream)?;
-    for line in body.lines() {
+    /// One line of the stream: a `data:` event carries token ids and their
+    /// log-probabilities, `data: [DONE]` closes the stream.
+    fn event(&mut self, line: &[u8], at: f64) {
+        let line = String::from_utf8_lossy(line);
         let Some(payload) = line.strip_prefix("data:").map(str::trim) else {
-            continue;
+            return;
         };
         if payload == "[DONE]" {
-            break;
+            self.done = true;
+            return;
         }
         let Ok(chunk) = serde_json::from_str::<Value>(payload) else {
-            continue;
+            return;
         };
         for choice in chunk["choices"].as_array().into_iter().flatten() {
             let logprobs = choice["logprobs"]["token_logprobs"]
@@ -1176,34 +1906,67 @@ fn ask(
                 .flatten()
                 .enumerate()
             {
-                ids.push(id.clone());
+                self.ids.push(id.clone());
                 let value = logprobs
                     .get(index)
                     .and_then(Value::as_f64)
                     .unwrap_or(f64::NAN);
-                bits.push(format!("{:016x}", value.to_bits()));
+                self.bits.push(format!("{:016x}", value.to_bits()));
+                self.arrivals.push(at);
             }
         }
     }
-    let mut answer = json!({"status": status, "ids": ids, "logprob_bits": bits,
-        "milliseconds": started.elapsed().as_secs_f64() * 1e3});
-    if answer["ids"].as_array().is_none_or(Vec::is_empty) {
-        answer["body"] = json!(body.chars().take(2000).collect::<String>());
-    }
-    Ok(answer)
 }
 
-/// An HTTP/1.1 answer read to its end: the status line and the body, a
-/// chunked body joined from its chunks. A streamed answer ends at its
-/// `data: [DONE]` event, whether or not the server closes the connection.
-fn response(stream: TcpStream) -> Outcome<(String, String)> {
+/// The words of a text prompt, one per token id.
+fn words(ids: &[Value]) -> String {
+    ids.iter()
+        .map(|id| format!("w{id}"))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// One request of the plan's endpoint: the generated token ids, the bits of
+/// each answer value (a log-probability per generated token, or the
+/// embedding or score values), the units it answers (tokens, or one
+/// request) and the end-to-end, first-token and mean inter-token times in
+/// milliseconds.
+fn ask(plan: &Value, prompt: &Value, max_tokens: u64) -> Outcome<Value> {
+    let served = plan["served"].as_str().unwrap_or_default();
+    let seconds = plan["request_seconds"].as_u64().unwrap_or(900);
+    let endpoint = plan["endpoint"].as_str().unwrap_or("completions");
+    let ids = prompt.as_array().cloned().unwrap_or_default();
+    let (path, body) = match endpoint {
+        "embeddings" => {
+            ("/v1/embeddings", json!({"model": served, "input": prompt}))
+        }
+        "score" => (
+            "/v1/score",
+            json!({"model": served, "text_1": words(&ids[..ids.len().min(16)]),
+                "text_2": words(&ids)}),
+        ),
+        _ => (
+            "/v1/completions",
+            json!({"model": served, "prompt": prompt, "max_tokens": max_tokens, "temperature": 0,
+                "ignore_eos": true, "stream": true, "return_token_ids": true, "logprobs": 1}),
+        ),
+    };
+    let body = body.to_string();
+    let started = Instant::now();
+    let mut stream = TcpStream::connect(("127.0.0.1", PORT))
+        .map_err(|source| fault("server", source))?;
+    stream
+        .set_read_timeout(Some(Duration::from_secs(seconds)))
+        .map_err(|source| fault("server", source))?;
+    write!(stream, "POST {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\n\
+        Content-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).map_err(|source| fault("request", source))?;
     let mut reader = BufReader::new(stream);
     let mut line = String::new();
     let read_line = |reader: &mut BufReader<TcpStream>, line: &mut String| {
         line.clear();
         reader
             .read_line(line)
-            .map_err(|source| refusal("answer", source))
+            .map_err(|source| fault("answer", source))
     };
     read_line(&mut reader, &mut line)?;
     let status = line.trim().to_owned();
@@ -1221,11 +1984,17 @@ fn response(stream: TcpStream) -> Outcome<(String, String)> {
             length = value.trim().parse::<usize>().ok();
         }
     }
-    let done =
-        |body: &[u8]| body.windows(12).any(|window| window == b"data: [DONE]");
-    let mut body = Vec::new();
+    let mut events = Events {
+        started,
+        line: Vec::new(),
+        ids: Vec::new(),
+        bits: Vec::new(),
+        arrivals: Vec::new(),
+        body: Vec::new(),
+        done: false,
+    };
     if chunked {
-        loop {
+        while !events.done {
             if read_line(&mut reader, &mut line)? == 0 {
                 break;
             }
@@ -1240,32 +2009,66 @@ fn response(stream: TcpStream) -> Outcome<(String, String)> {
             let mut chunk = vec![0u8; size + 2];
             reader
                 .read_exact(&mut chunk)
-                .map_err(|source| refusal("answer chunk", source))?;
-            body.extend_from_slice(&chunk[..size]);
-            if done(&body) {
-                break;
-            }
+                .map_err(|source| fault("answer chunk", source))?;
+            events.feed(&chunk[..size]);
         }
     } else if let Some(length) = length {
-        body.resize(length, 0);
+        let mut whole = vec![0u8; length];
         reader
-            .read_exact(&mut body)
-            .map_err(|source| refusal("answer", source))?;
+            .read_exact(&mut whole)
+            .map_err(|source| fault("answer", source))?;
+        events.feed(&whole);
+        events.feed(b"\n");
     } else {
-        while read_line(&mut reader, &mut line)? > 0 {
-            body.extend_from_slice(line.as_bytes());
-            if done(&body) {
-                break;
-            }
+        while !events.done && read_line(&mut reader, &mut line)? > 0 {
+            events.feed(line.as_bytes());
         }
     }
-    Ok((status, String::from_utf8_lossy(&body).into_owned()))
+    let e2e = started.elapsed().as_secs_f64() * 1e3;
+    let itl = match (events.arrivals.first(), events.arrivals.last()) {
+        (Some(first), Some(last)) if events.arrivals.len() > 1 => {
+            Some((last - first) / real(events.arrivals.len() - 1))
+        }
+        _ => None,
+    };
+    let (bits, units) = if endpoint == "completions" {
+        (core::mem::take(&mut events.bits), events.ids.len())
+    } else {
+        let reply = serde_json::from_slice::<Value>(&events.body)
+            .unwrap_or(Value::Null);
+        let values = reply["data"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .flat_map(|row| {
+                row["embedding"]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_else(|| vec![row["score"].clone()])
+            })
+            .filter_map(|value| value.as_f64())
+            .map(|value| format!("{:016x}", value.to_bits()))
+            .collect::<Vec<_>>();
+        let units = usize::from(!values.is_empty());
+        (values, units)
+    };
+    let mut answer = json!({"status": status, "ids": events.ids, "bits": bits, "units": units,
+        "e2e": e2e, "ttft": events.arrivals.first(), "itl": itl});
+    if units == 0 {
+        answer["body"] = json!(
+            String::from_utf8_lossy(&events.body)
+                .chars()
+                .take(2000)
+                .collect::<String>()
+        );
+    }
+    Ok(answer)
 }
 
 fn ready_official(server: &mut Child, deadline: Instant) -> Outcome<()> {
     while Instant::now() < deadline {
         if let Ok(Some(status)) = server.try_wait() {
-            return Err(Refusal::new(format!("server exited: {status}")));
+            return Err(Fault::new(format!("server exited: {status}")));
         }
         if let Ok(mut stream) = TcpStream::connect(("127.0.0.1", PORT)) {
             let _ = write!(
@@ -1280,28 +2083,33 @@ fn ready_official(server: &mut Child, deadline: Instant) -> Outcome<()> {
         }
         std::thread::sleep(Duration::from_secs(1));
     }
-    Err(Refusal::new("server startup"))
+    Err(Fault::new("server startup"))
 }
 
 /// Warm-up requests until the gateway's deployment leaves its warm-up: its
 /// phase record serves or keeps the CPU bodies.
-fn ready_gateway(
+pub(crate) fn ready_gateway(
     server: &mut Child,
     log: &Path,
     plan: &Value,
     deadline: Instant,
 ) -> Outcome<Vec<Value>> {
     let mut sent = Vec::new();
+    // A tracing line carries its time, level and target ahead of the
+    // message: the phase word follows the message text wherever it sits.
     let phase = |text: &str| {
         text.lines().rev().find_map(|line| {
-            line.strip_prefix("Polytime phase")
-                .and_then(|rest| rest.split_whitespace().next())
+            let line = plain(line);
+            line.split_once("Polytime phase ")
+                .and_then(|(_, rest)| rest.split_whitespace().next())
                 .map(str::to_owned)
         })
     };
+    let (lengths, decodes) =
+        (list(plan, "prompt_lengths"), list(plan, "max_tokens"));
     while Instant::now() < deadline {
         if let Ok(Some(status)) = server.try_wait() {
-            return Err(Refusal::new(format!(
+            return Err(Fault::new(format!(
                 "gateway exited during its warm-up: {status}"
             )));
         }
@@ -1320,16 +2128,19 @@ fn ready_gateway(
             std::thread::sleep(Duration::from_secs(2));
             continue;
         }
-        let prompts = plan["prompts"].as_array().cloned().unwrap_or_default();
-        // The warm-up walks every prompt, the measured ones first: the
+        // The warm-up walks every shape with the measured prompts: the
         // observation sees the shapes the measured requests take.
-        let prompt = &prompts[sent.len() % prompts.len().max(1)];
-        match ask(
-            plan["served"].as_str().unwrap_or_default(),
-            prompt,
-            plan["max_tokens"].as_u64().unwrap_or(16),
-            plan["request_seconds"].as_u64().unwrap_or(900),
-        ) {
+        let index = sent.len();
+        let length = lengths
+            .get(index % lengths.len().max(1))
+            .copied()
+            .unwrap_or(128);
+        let decode = decodes
+            .get(index / lengths.len().max(1) % decodes.len().max(1))
+            .copied()
+            .unwrap_or(16);
+        let ordinal = u64::try_from(index).unwrap_or_default();
+        match ask(plan, &prompt_ids(plan, length, ordinal), decode) {
             Ok(answer) => sent.push(answer),
             Err(error) => {
                 sent.push(json!({"error": error.to_string()}));
@@ -1340,150 +2151,1032 @@ fn ready_gateway(
     Ok(sent)
 }
 
+/// One closed loop of `concurrency` workers over the ordinals of `range`:
+/// the answered rows in ordinal order and the wall time in seconds.
+fn closed_loop(
+    plan: &Value,
+    length: u64,
+    decode: u64,
+    concurrency: u64,
+    range: core::ops::Range<u64>,
+) -> Outcome<(Vec<Value>, f64)> {
+    let pending = Mutex::new(range);
+    let began = Instant::now();
+    let worker = || {
+        let mut out = Vec::new();
+        while let Some(index) =
+            pending.lock().ok().and_then(|mut range| range.next())
+        {
+            let mut answer =
+                ask(plan, &prompt_ids(plan, length, index), decode)?;
+            answer["prompt"] = json!(length);
+            answer["decode"] = json!(decode);
+            answer["concurrency"] = json!(concurrency);
+            answer["ordinal"] = json!(index);
+            out.push(answer);
+        }
+        Ok::<_, Fault>(out)
+    };
+    let mut answered = std::thread::scope(|scope| {
+        let workers = (0..concurrency.max(1))
+            .map(|_| scope.spawn(worker))
+            .collect::<Vec<_>>();
+        workers
+            .into_iter()
+            .map(|handle| {
+                handle.join().unwrap_or_else(|_| {
+                    Err(Fault::new("a request worker stopped"))
+                })
+            })
+            .collect::<Outcome<Vec<_>>>()
+    })?
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>();
+    let wall = began.elapsed().as_secs_f64();
+    answered.sort_by_key(|row| row["ordinal"].as_u64());
+    Ok((answered, wall))
+}
+
+/// What one block measured: the answered rows, the throughput of each
+/// concurrency above one, and each shape's module counters and, on a
+/// traced plan, its PE work.
+type Measured = (Vec<Value>, Vec<Value>, Vec<Value>);
+
+/// Every shape of the plan on the running server: per prompt length,
+/// decode length and concurrency the warm-up rounds (`warmup` requests per
+/// worker, their numbers left out), then the measured requests, closed
+/// loop. Answers the rows, the throughput of each concurrency above one and
+/// per shape the own module's transfer and PE counters over its measured
+/// requests and, on a traced plan, its PE requests and profile slots.
+fn measure(plan: &Value, name: &str) -> Outcome<Measured> {
+    let requests = plan["requests"].as_u64().unwrap_or(1).max(1);
+    let warmup = plan["warmup"].as_u64().unwrap_or(0);
+    let traced = plan["trace"].as_bool().unwrap_or(false);
+    let (mut rows, mut throughput, mut work) =
+        (Vec::new(), Vec::new(), Vec::new());
+    for length in list(plan, "prompt_lengths") {
+        let mut ordinal = 0;
+        for decode in list(plan, "max_tokens") {
+            for concurrency in list(plan, "concurrency") {
+                let warm = warmup * concurrency.max(1);
+                closed_loop(
+                    plan,
+                    length,
+                    decode,
+                    concurrency,
+                    ordinal..ordinal + warm,
+                )?;
+                ordinal += warm;
+                if traced {
+                    pe_record();
+                }
+                let before = module_counters();
+                let count = if concurrency > 1 {
+                    requests.max(2 * concurrency)
+                } else {
+                    requests
+                };
+                let (answered, wall) = closed_loop(
+                    plan,
+                    length,
+                    decode,
+                    concurrency,
+                    ordinal..ordinal + count,
+                )?;
+                ordinal += count;
+                let mut shape = if traced { pe_record() } else { json!({}) };
+                if let (Some(before), Some(after)) = (before, module_counters())
+                {
+                    shape["io"] = after
+                        .iter()
+                        .map(|(name, value)| {
+                            let held = before.get(name).copied().unwrap_or(0);
+                            (name.clone(), json!(value.saturating_sub(held)))
+                        })
+                        .collect::<serde_json::Map<_, _>>()
+                        .into();
+                }
+                shape["prompt"] = json!(length);
+                shape["decode"] = json!(decode);
+                shape["concurrency"] = json!(concurrency);
+                shape["requests"] = json!(answered.len());
+                work.push(shape);
+                let units = answered
+                    .iter()
+                    .filter_map(|row| row["units"].as_u64())
+                    .sum::<u64>();
+                let rate =
+                    f64::from(u32::try_from(units).unwrap_or(u32::MAX)) / wall;
+                let e2e = answered
+                    .iter()
+                    .filter_map(|row| row["e2e"].as_f64())
+                    .collect::<Vec<_>>();
+                ::wasm_direct_core::tracing::info!(
+                    arm = name,
+                    prompt = length,
+                    decode,
+                    concurrency,
+                    milliseconds = median(&e2e),
+                    per_second = rate,
+                    "the shape answered",
+                );
+                if concurrency > 1 {
+                    throughput.push(json!({"prompt": length, "decode": decode,
+                        "concurrency": concurrency, "per_second": rate}));
+                }
+                rows.extend(answered);
+            }
+        }
+    }
+    Ok((rows, throughput, work))
+}
+
+/// The own module's cumulative transfer and PE counters (`io_metrics`:
+/// counts, bytes and nanoseconds of host-to-device and device-to-host
+/// transfers and of PE requests); absent under the vendor module.
+fn module_counters() -> Option<std::collections::BTreeMap<String, u64>> {
+    let text = std::fs::read_to_string(format!(
+        "/sys/module/{MODULE}/parameters/io_metrics"
+    ))
+    .ok()?;
+    Some(
+        text.split_whitespace()
+            .filter_map(|pair| pair.split_once('='))
+            .filter_map(|(name, value)| {
+                value.parse().ok().map(|value| (name.to_owned(), value))
+            })
+            .collect(),
+    )
+}
+
+/// The PE work the module recorded since the last call, then cleared: per
+/// request opcode the count, summed and median nanoseconds of its PE
+/// requests (`pe_trace`), and every PE profile slot with its count and
+/// ticks (`pe_profile`).
+fn pe_record() -> Value {
+    // Reading `pe_profile` prints every slot to the kernel log and clears
+    // the slots.
+    let _ = std::fs::read_to_string(format!(
+        "/sys/module/{MODULE}/parameters/pe_profile"
+    ));
+    let log = Command::new("/usr/bin/dmesg")
+        .output()
+        .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
+        .unwrap_or_default();
+    let _ = Command::new("/usr/bin/dmesg").arg("-C").status();
+    let field = |line: &str, key: &str| {
+        line.split_whitespace()
+            .find_map(|word| word.strip_prefix(key))
+            .map(str::to_owned)
+    };
+    let mut requests = std::collections::BTreeMap::<String, Vec<f64>>::new();
+    let mut profile = Vec::new();
+    for line in log.lines() {
+        if line.contains("pe_trace ") {
+            if let (Some(op), Some(ns)) = (
+                field(line, "op="),
+                field(line, "ns=").and_then(|ns| ns.parse::<f64>().ok()),
+            ) {
+                requests.entry(op).or_default().push(ns);
+            }
+        } else if line.contains("pe_profile ") {
+            let number = |key: &str| {
+                field(line, key).and_then(|text| text.parse::<u64>().ok())
+            };
+            if let (Some(chip), Some(slot), Some(count), Some(ticks)) = (
+                number("chip="),
+                field(line, "slot="),
+                number("count="),
+                number("ticks="),
+            ) {
+                profile.push(json!({"chip": chip, "slot": slot, "count": count, "ticks": ticks}));
+            }
+        }
+    }
+    let trace = requests
+        .into_iter()
+        .map(|(op, times)| {
+            (
+                op,
+                json!({"count": times.len(), "sum_ns": times.iter().sum::<f64>(),
+                    "median_ns": median(&times)}),
+            )
+        })
+        .collect::<serde_json::Map<_, _>>();
+    json!({"trace": trace, "profile": profile})
+}
+
+/// A log line without its terminal color sequences.
+pub(crate) fn plain(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut chars = line.chars();
+    while let Some(char) = chars.next() {
+        if char == '\u{1b}' {
+            for next in chars.by_ref() {
+                if next.is_ascii_alphabetic() {
+                    break;
+                }
+            }
+        } else {
+            out.push(char);
+        }
+    }
+    out
+}
+
+/// The stage each PE profile slot belongs to, and each stage's latest
+/// resident call parts, as the gateway's log names them.
+fn stage_slots(log: &Path) -> Value {
+    let text = std::fs::read_to_string(log).unwrap_or_default();
+    let (mut slots, mut parts) =
+        (serde_json::Map::new(), serde_json::Map::new());
+    for line in text.lines().map(plain) {
+        if let Some((head, tail)) = line.split_once(": profile slot ") {
+            let mut words = tail.split_whitespace();
+            if let (Some(slot), Some("stage")) = (words.next(), words.next()) {
+                let name = head.rsplit(": ").next().unwrap_or(head).trim();
+                slots.insert(slot.to_owned(), json!(name));
+            }
+        } else if let Some((_, tail)) =
+            line.split_once("Polytime call parts stage=")
+            && let Some((stage, rest)) = tail.split_once(' ')
+        {
+            parts.insert(stage.to_owned(), json!(rest.trim()));
+        }
+    }
+    json!({"slots": slots, "parts": parts, "schedules": crate::plan::schedules(&text)})
+}
+
+/// Starts a block's probe command beside the running server.
+fn start_probe(
+    command: &str,
+    server: &Child,
+    control: &Path,
+    tag: &str,
+) -> Outcome<Child> {
+    let output = control.join(format!("{tag}-probe.txt"));
+    let file = std::fs::File::create(&output)
+        .map_err(|source| fault(output.display(), source))?;
+    let error = file
+        .try_clone()
+        .map_err(|source| fault(output.display(), source))?;
+    use std::os::unix::process::CommandExt;
+    Command::new("/bin/sh")
+        .arg("-c")
+        .arg(command)
+        .env("SERVER_PID", server.id().to_string())
+        .process_group(0)
+        .stdout(file)
+        .stderr(error)
+        .spawn()
+        .map_err(|source| fault("the block probe", source))
+}
+
+/// Interrupts a block's probe so it writes what it gathered, and ends it
+/// when it keeps running past `POLL_SECONDS`.
+fn stop_probe(mut probe: Child) {
+    // The probe leads a process group of its own, so the interrupt
+    // reaches the command its shell runs as well.
+    let _ = Command::new("/bin/kill")
+        .args(["-INT", "--", &format!("-{}", probe.id())])
+        .status();
+    let deadline = Instant::now() + Duration::from_secs(POLL_SECONDS);
+    while Instant::now() < deadline {
+        if let Ok(Some(_)) = probe.try_wait() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let _ = probe.kill();
+    let _ = probe.wait();
+}
+
+/// Holds a serving arm for clients outside the VM: `control/serving` names
+/// the port, and the hold lasts until `control/release` appears, the server
+/// exits or the VM's time nears its end. A held block measures nothing.
+fn hold(
+    server: &mut Child,
+    control: &Path,
+    port: u64,
+    plan: &Value,
+    started: Instant,
+) -> Outcome<Measured> {
+    let seconds = plan["vm_seconds"]
+        .as_u64()
+        .unwrap_or_default()
+        .saturating_sub(6 * POLL_SECONDS);
+    let deadline = started + Duration::from_secs(seconds);
+    write_file(
+        &control.join("serving"),
+        &format!("127.0.0.1:{port} -> {PORT}\n"),
+    )?;
+    ::wasm_direct_core::tracing::info!(port, "the arm holds, serving");
+    let release = control.join("release");
+    while !release.exists() && Instant::now() < deadline {
+        if let Ok(Some(status)) = server.try_wait() {
+            return Err(Fault::new(format!(
+                "the held server exited: {status}"
+            )));
+        }
+        std::thread::sleep(Duration::from_secs(POLL_SECONDS));
+    }
+    ::wasm_direct_core::tracing::info!(
+        released = release.exists(),
+        "the hold ends",
+    );
+    Ok((Vec::new(), Vec::new(), Vec::new()))
+}
+
+/// One block: the arm's module loaded on reset cards, its server started
+/// and answering, every shape measured, the server stopped and the module
+/// unloaded.
+fn block(
+    arguments: &Experiment,
+    plan: &Value,
+    control: &Path,
+    functions: &[String],
+    tag: &str,
+    name: &str,
+) -> Outcome<Value> {
+    let arm = &plan["arms"][name];
+    let mut record = json!({"tag": tag, "arm": name});
+    let resets = functions
+        .iter()
+        .map(|function| json!({"op": "reset", "function": function}))
+        .collect::<Vec<_>>();
+    record["resets"] = act(arguments, &resets)
+        .unwrap_or_else(|failed| json!({"error": failed.to_string()}));
+    if let Some(module) = arm["module"].as_str() {
+        let mut load = vec![json!({"op": "insmod", "path": module,
+            "params": arm["parameters"].as_array().cloned().unwrap_or_default()})];
+        load.extend(
+            functions
+                .iter()
+                .map(|function| json!({"op": "probe", "function": function})),
+        );
+        if let Err(failed) = act(arguments, &load) {
+            ::wasm_direct_core::tracing::error!(
+                arm = name,
+                "the module load failed: {failed}",
+            );
+            record["error"] = json!(failed.to_string());
+            record["unload"] =
+                act(arguments, &[json!({"op": "rmmod", "module": MODULE})])
+                    .unwrap_or_else(
+                        |failed| json!({"error": failed.to_string()}),
+                    );
+            return Ok(record);
+        }
+    }
+    let command = arm["command"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|word| word.as_str().map(str::to_owned))
+        .collect::<Vec<_>>();
+    let log = control.join(format!("{tag}-server.log"));
+    let file = std::fs::File::create(&log)
+        .map_err(|source| fault(log.display(), source))?;
+    let error = file
+        .try_clone()
+        .map_err(|source| fault(log.display(), source))?;
+    let environment = arm["environment"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .filter_map(|pair| pair.split_once('='))
+        .map(|(name, value)| (name.to_owned(), value.to_owned()))
+        .collect::<Vec<_>>();
+    let mut server = Command::new(&command[0])
+        .args(&command[1..])
+        .stdout(file)
+        .stderr(error)
+        .envs(environment)
+        .spawn()
+        .map_err(|source| fault(&command[0], source))?;
+    ::wasm_direct_core::tracing::info!(
+        block = tag,
+        command = command.join(" "),
+        "the block starts",
+    );
+    let started = Instant::now();
+    let deadline = started
+        + Duration::from_secs(plan["load_seconds"].as_u64().unwrap_or(2400));
+    let gateway = arm["kind"] == "gateway";
+    let traced = plan["trace"].as_bool().unwrap_or(false);
+    let outcome = (|| {
+        if gateway {
+            record["warmup"] =
+                json!(ready_gateway(&mut server, &log, plan, deadline)?);
+            // The gateway's lease loads the own module itself: its PE
+            // request trace turns on once the module stands.
+            if traced {
+                let _ = std::fs::write(
+                    format!("/sys/module/{MODULE}/parameters/pe_trace"),
+                    "1",
+                );
+            }
+        } else {
+            ready_official(&mut server, deadline)?;
+        }
+        record["ready_seconds"] = json!(started.elapsed().as_secs_f64());
+        ::wasm_direct_core::tracing::info!(block = tag, "the arm serves");
+        let probe = plan["probe"]
+            .as_str()
+            .map(|command| start_probe(command, &server, control, tag))
+            .transpose()?;
+        let measured = match plan["hold"].as_u64() {
+            Some(port) => hold(&mut server, control, port, plan, started),
+            None => measure(plan, name),
+        };
+        if let Some(probe) = probe {
+            stop_probe(probe);
+        }
+        measured
+    })();
+    let _ = server.kill();
+    let _ = server.wait();
+    if traced && gateway {
+        record["stages"] = stage_slots(&log);
+    }
+    let dmesg = Command::new("/usr/bin/dmesg")
+        .output()
+        .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
+        .unwrap_or_default();
+    write_file(&control.join(format!("{tag}-dmesg.txt")), &dmesg)?;
+    // The loaded module's parameters as the block leaves them, such as the
+    // transfer counters a module publishes there.
+    let mut parameters = serde_json::Map::new();
+    for entry in std::fs::read_dir(format!("/sys/module/{MODULE}/parameters"))
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        if let Ok(text) = std::fs::read_to_string(entry.path()) {
+            parameters.insert(
+                entry.file_name().to_string_lossy().into_owned(),
+                json!(text.trim()),
+            );
+        }
+    }
+    record["parameters"] = Value::Object(parameters);
+    let _ = Command::new("/usr/bin/dmesg").arg("-C").status();
+    // Every block hands the cards back with the module unloaded: the
+    // gateway's lease loads the own module itself.
+    record["unload"] =
+        act(arguments, &[json!({"op": "rmmod", "module": MODULE})])
+            .unwrap_or_else(|failed| json!({"error": failed.to_string()}));
+    match outcome {
+        Ok((rows, throughput, work)) => {
+            record["rows"] = json!(rows);
+            record["throughput"] = json!(throughput);
+            record["shapes"] = json!(work);
+        }
+        Err(error) => {
+            ::wasm_direct_core::tracing::error!(
+                block = tag,
+                "the block failed: {error}",
+            );
+            record["error"] = json!(error.to_string());
+        }
+    }
+    Ok(record)
+}
+
+/// Goal 4: every case's warm-up runs, then its measured runs, in order.
+fn runs(
+    arguments: &Experiment,
+    plan: &Value,
+    control: &Path,
+    functions: &[String],
+) -> Outcome<()> {
+    let warm = plan["warmup"].as_u64().unwrap_or(0);
+    let measured = plan["requests"].as_u64().unwrap_or(1);
+    let mut records = Vec::new();
+    for (case, input) in plan["inputs"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .enumerate()
+    {
+        for index in 0..warm + measured {
+            let tag = format!("{case}-{index}");
+            let mut record =
+                run_once(arguments, plan, control, functions, &tag, input)?;
+            record["case"] = json!(case);
+            record["excluded"] = json!(index < warm);
+            write_json(&control.join(format!("{tag}.json")), &record)?;
+            records.push(record);
+        }
+    }
+    write_json(
+        &control.join("results.json"),
+        &json!({"plan": plan, "runs": records}),
+    )
+}
+
+/// One run of the work over the cards: the cards reset, the command in a
+/// directory of its own that holds the run files, `input` on its standard
+/// input. Answers its exit status, wall time, standard output and the
+/// objects its store holds as it ends (a store names each object by its
+/// content, so equal names across runs stand for equal bytes).
+fn run_once(
+    arguments: &Experiment,
+    plan: &Value,
+    control: &Path,
+    functions: &[String],
+    tag: &str,
+    input: &str,
+) -> Outcome<Value> {
+    let resets = functions
+        .iter()
+        .map(|function| json!({"op": "reset", "function": function}))
+        .collect::<Vec<_>>();
+    let mut record = json!({"tag": tag, "input": input});
+    record["resets"] = act(arguments, &resets)
+        .unwrap_or_else(|failed| json!({"error": failed.to_string()}));
+    let directory = Path::new("/tmp/run").join(tag);
+    make_directory(&directory)?;
+    for entry in std::fs::read_dir(plan["files"].as_str().unwrap_or_default())
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        copy_file(&entry.path(), &directory.join(entry.file_name()))?;
+    }
+    let command = plan["command"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|word| word.as_str().map(str::to_owned))
+        .collect::<Vec<_>>();
+    let program = command
+        .first()
+        .ok_or_else(|| Fault::new("the run plan names its command"))?;
+    let output = control.join(format!("{tag}-stdout.txt"));
+    let log = control.join(format!("{tag}-run.log"));
+    let mut stdout = std::fs::File::create(&output)
+        .map_err(|source| fault(output.display(), source))?;
+    let stderr = std::fs::File::create(&log)
+        .map_err(|source| fault(log.display(), source))?;
+    let started = Instant::now();
+    // The work's standard output reaches the control share (9p) through a
+    // pipe this role copies: the guest's writes land on a pipe, the one
+    // file kind every eDMA write path serves.
+    let mut child = Command::new(program)
+        .args(&command[1..])
+        .current_dir(&directory)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(stderr)
+        .spawn()
+        .map_err(|source| fault(program, source))?;
+    let copying = child.stdout.take().map(|mut piped| {
+        std::thread::spawn(move || std::io::copy(&mut piped, &mut stdout))
+    });
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(input.as_bytes());
+    }
+    ::wasm_direct_core::tracing::info!(
+        run = tag,
+        command = command.join(" "),
+        "the run starts",
+    );
+    let deadline = started
+        + Duration::from_secs(plan["load_seconds"].as_u64().unwrap_or(2400));
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status.code(),
+            Ok(None) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(200));
+            }
+            _ => {
+                let _ = child.kill();
+                break child.wait().ok().and_then(|status| status.code());
+            }
+        }
+    };
+    let seconds = started.elapsed().as_secs_f64();
+    if let Some(copying) = copying {
+        let _ = copying.join();
+    }
+    record["seconds"] = json!(seconds);
+    record["status"] = json!(status);
+    record["stdout"] =
+        json!(std::fs::read_to_string(&output).unwrap_or_default());
+    let mut objects = std::fs::read_dir(directory.join("objects"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .flat_map(|shard| {
+            std::fs::read_dir(shard.path())
+                .into_iter()
+                .flatten()
+                .flatten()
+                .map(|object| object.file_name().to_string_lossy().into_owned())
+        })
+        .collect::<Vec<_>>();
+    objects.sort_unstable();
+    record["objects"] = json!(objects);
+    let _ = std::fs::remove_dir_all(&directory);
+    record["unload"] =
+        act(arguments, &[json!({"op": "rmmod", "module": MODULE})])
+            .unwrap_or_else(|failed| json!({"error": failed.to_string()}));
+    ::wasm_direct_core::tracing::info!(
+        run = tag,
+        status = ?status,
+        seconds,
+        "the run ended",
+    );
+    Ok(record)
+}
+
 fn guest(arguments: &Experiment) -> Outcome<()> {
     let run_directory = arguments
         .run
         .clone()
-        .ok_or_else(|| Refusal::new("the guest role names its --run"))?;
+        .ok_or_else(|| Fault::new("the guest role names its --run"))?;
     let control = run_directory.join("control");
     let plan = read_json(&control.join("plan.json"))?;
-    let mut answers = BTreeMap::<String, Value>::new();
-    for arm in plan["arms"].as_array().cloned().unwrap_or_default() {
-        let name = arm["name"].as_str().unwrap_or_default().to_owned();
-        let mut record = json!({});
-        for function in rngd_functions() {
-            let _ = std::fs::write(function.join("reset"), "1");
-        }
-        if let Some(module) = arm["module"].as_str() {
-            if let Err(refused) = run(
-                Path::new("/usr/sbin/insmod"),
-                &[module.to_owned()],
-                None,
-                &[],
-            ) {
-                eprintln!("npu-runner: {name}: {refused}");
-                record["error"] = json!(refused.to_string());
-                answers.insert(name, record);
-                continue;
-            }
-            record["owners"] = json!(release_owners());
-        }
-        let command = arm["command"]
-            .as_array()
-            .cloned()
-            .unwrap_or_default()
-            .iter()
-            .filter_map(|word| word.as_str().map(str::to_owned))
-            .collect::<Vec<_>>();
-        let log = control.join(format!("{name}-server.log"));
-        let file = std::fs::File::create(&log)
-            .map_err(|source| refusal(log.display(), source))?;
-        let error = file
-            .try_clone()
-            .map_err(|source| refusal(log.display(), source))?;
-        let environment = arm["environment"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-            .filter_map(|pair| pair.split_once('='))
-            .map(|(name, value)| (name.to_owned(), value.to_owned()))
-            .collect::<Vec<_>>();
-        let mut server = Command::new(&command[0])
-            .args(&command[1..])
-            .stdout(file)
-            .stderr(error)
-            .envs(environment)
-            .spawn()
-            .map_err(|source| refusal(&command[0], source))?;
-        eprintln!("npu-runner: {name} starts: {}", command.join(" "));
-        let deadline = Instant::now()
-            + Duration::from_secs(
-                plan["load_seconds"].as_u64().unwrap_or(2400),
-            );
-        let outcome = (|| {
-            if name == "gateway" {
-                record["warmup"] =
-                    json!(ready_gateway(&mut server, &log, &plan, deadline)?);
-            } else {
-                ready_official(&mut server, deadline)?;
-            }
-            eprintln!("npu-runner: {name} serves");
-            let prompts =
-                plan["prompts"].as_array().cloned().unwrap_or_default();
-            let mut rows = Vec::new();
-            for (ordinal, prompt) in prompts
-                .iter()
-                .take(plan["requests"].as_u64().unwrap_or(1) as usize)
-                .enumerate()
-            {
-                let answer = ask(
-                    plan["served"].as_str().unwrap_or_default(),
-                    prompt,
-                    plan["max_tokens"].as_u64().unwrap_or(16),
-                    plan["request_seconds"].as_u64().unwrap_or(900),
-                )?;
-                eprintln!(
-                    "npu-runner: {name} request {ordinal} answered {} tokens in {:.0} ms",
-                    answer["ids"].as_array().map_or(0, Vec::len),
-                    answer["milliseconds"].as_f64().unwrap_or(0.0)
-                );
-                rows.push(answer);
-            }
-            Ok::<_, Refusal>(rows)
-        })();
-        let _ = server.kill();
-        let _ = server.wait();
-        let dmesg = Command::new("/usr/bin/dmesg")
-            .output()
-            .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
-            .unwrap_or_default();
-        write_file(&control.join(format!("{name}-dmesg.txt")), &dmesg)?;
-        let _ = Command::new("/usr/bin/dmesg").arg("-C").status();
-        // Every arm hands the cards back without a module: the gateway's
-        // lease loads the own module itself.
-        if Path::new("/sys/module/furiosa_rngd").exists() {
-            let _ =
-                Command::new("/usr/sbin/rmmod").arg("furiosa_rngd").status();
-        }
-        match outcome {
-            Ok(rows) => record["answers"] = json!(rows),
-            Err(error) => {
-                eprintln!("npu-runner: {name}: {error}");
-                record["error"] = json!(error.to_string())
-            }
-        }
-        answers.insert(name, record);
+    let functions = cards(arguments, &plan["class"])?;
+    if plan["goal"].as_u64() == Some(u64::from(Goal::Run.number())) {
+        return runs(arguments, &plan, &control, &functions);
     }
-    let ours = plan["arms"][0]["name"]
-        .as_str()
-        .unwrap_or_default()
-        .to_owned();
-    let side = |name: &str| answers.get(name).cloned().unwrap_or(Value::Null);
-    let comparison = compare(&side("official"), &side(&ours));
+    let warm = plan["warmup_blocks"]
+        .as_u64()
+        .and_then(|count| usize::try_from(count).ok())
+        .unwrap_or(0);
+    let mut blocks = Vec::new();
+    for (index, name) in plan["blocks"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .enumerate()
+    {
+        let tag = format!("{index}-{name}");
+        let mut record =
+            block(arguments, &plan, &control, &functions, &tag, name)?;
+        record["excluded"] = json!(index < warm);
+        write_json(&control.join(format!("{tag}.json")), &record)?;
+        blocks.push(record);
+    }
+    let comparison = compare(&plan, &blocks[warm.min(blocks.len())..]);
+    // A pooling answer keeps the bits of its first values in the results;
+    // the comparison read every value.
+    if plan["endpoint"] != "completions" {
+        for row in blocks
+            .iter_mut()
+            .filter_map(|block| block["rows"].as_array_mut())
+            .flatten()
+        {
+            if let Some(bits) = row["bits"].as_array_mut() {
+                let values = bits.len();
+                bits.truncate(32);
+                row["values"] = json!(values);
+            }
+        }
+    }
+    ::wasm_direct_core::tracing::info!(
+        parity = %comparison["parity"],
+        "the comparison stands",
+    );
     write_json(
         &control.join("results.json"),
-        &json!({"plan": plan, "arms": answers, "comparison": comparison}),
+        &json!({"plan": plan, "blocks": blocks, "comparison": comparison}),
     )
 }
 
-/// Request by request: whether the arm's ids and log-probability bits equal
-/// the official ones, and the first step where they part.
-fn compare(official: &Value, ours: &Value) -> Value {
-    let rows =
-        |side: &Value| side["answers"].as_array().cloned().unwrap_or_default();
-    let (official, ours) = (rows(official), rows(ours));
-    let requests = official.iter().zip(&ours).map(|(left, right)| {
-        let list = |side: &Value, key: &str| side[key].as_array().cloned().unwrap_or_default();
-        let (left_ids, right_ids) = (list(left, "ids"), list(right, "ids"));
-        let (left_bits, right_bits) = (list(left, "logprob_bits"), list(right, "logprob_bits"));
-        let steps = left_ids.len().min(right_ids.len());
-        let parted = (0..steps).find(|&step| left_ids[step] != right_ids[step] || left_bits.get(step) != right_bits.get(step));
-        json!({"steps": steps, "identical": parted.is_none() && left_ids.len() == right_ids.len(),
-            "first_parted_step": parted,
-            "equal_ids": (0..steps).filter(|&step| left_ids[step] == right_ids[step]).count(),
-            "equal_logprob_bits": (0..steps).filter(|&step| left_bits.get(step) == right_bits.get(step)).count()})
-    }).collect::<Vec<_>>();
-    json!({"identical": !requests.is_empty() && requests.iter().all(|row| row["identical"] == json!(true)),
-        "requests": requests})
+// ------------------------------------------------------------- statistics
+
+fn mean(values: &[f64]) -> f64 {
+    values.iter().sum::<f64>() / real(values.len().max(1))
+}
+
+fn median(values: &[f64]) -> f64 {
+    let mut sorted = values.to_vec();
+    sorted.sort_by(f64::total_cmp);
+    sorted.get(sorted.len() / 2).copied().unwrap_or(f64::NAN)
+}
+
+/// The variance of the mean of serial values: the sample variance over the
+/// count, at least the Bartlett estimate over `LAGS` lags.
+fn mean_variance(values: &[f64]) -> f64 {
+    let count = values.len();
+    let center = mean(values);
+    let centered = values
+        .iter()
+        .map(|value| value - center)
+        .collect::<Vec<_>>();
+    let squares = centered.iter().map(|value| value * value).sum::<f64>();
+    let mut estimate = squares / real(count);
+    for lag in 1..=LAGS.min(count.saturating_sub(1)) {
+        let covariance = (lag..count)
+            .map(|index| centered[index] * centered[index - lag])
+            .sum::<f64>()
+            / real(count);
+        estimate += 2.0 * (1.0 - real(lag) / real(LAGS + 1)) * covariance;
+    }
+    (squares / real(count.saturating_sub(1).max(1))).max(estimate) / real(count)
+}
+
+/// The two-sided 95% quantile of Student's t with `df` degrees of freedom:
+/// the Cornish-Fisher expansion around the normal quantile.
+fn critical_t(df: f64) -> f64 {
+    let z = NORMAL_95;
+    let (z3, z5, z7, z9) = (z.powi(3), z.powi(5), z.powi(7), z.powi(9));
+    z + (z3 + z) / 4.0 / df
+        + (5.0 * z5 + 16.0 * z3 + 3.0 * z) / 96.0 / df.powi(2)
+        + (3.0 * z7 + 19.0 * z5 + 17.0 * z3 - 15.0 * z) / 384.0 / df.powi(3)
+        + (79.0 * z9 + 776.0 * z7 + 1482.0 * z5 - 1920.0 * z3 - 945.0 * z)
+            / 92160.0
+            / df.powi(4)
+}
+
+/// The variance of the mean of independent values: the sample variance
+/// over the count.
+fn plain_variance(values: &[f64]) -> f64 {
+    let count = values.len();
+    let center = mean(values);
+    values
+        .iter()
+        .map(|value| (value - center).powi(2))
+        .sum::<f64>()
+        / real(count.saturating_sub(1).max(1))
+        / real(count.max(1))
+}
+
+/// The geometric mean of positive values.
+fn geometric(values: &[f64]) -> f64 {
+    mean(&values.iter().map(|value| value.ln()).collect::<Vec<_>>()).exp()
+}
+
+/// The arm's geometric mean over the baseline's with its 95% interval
+/// (Welch t on the logarithms). A time reads better below one, a rate
+/// (`rate`) above one. `serial` values come in sequence from one server,
+/// so each mean's variance takes at least its Bartlett estimate; other
+/// values stand independent.
+fn ratio(ours: &[f64], base: &[f64], rate: bool, serial: bool) -> Value {
+    if ours.len() < 2 || base.len() < 2 {
+        return Value::Null;
+    }
+    let logs = |values: &[f64]| {
+        values.iter().map(|value| value.ln()).collect::<Vec<_>>()
+    };
+    let (x, y) = (logs(ours), logs(base));
+    let variance = if serial {
+        mean_variance
+    } else {
+        plain_variance
+    };
+    let (vx, vy) = (variance(&x), variance(&y));
+    let center = mean(&x) - mean(&y);
+    let (low, high, df) = if vx + vy > 0.0 {
+        let df = (vx + vy).powi(2)
+            / (vx * vx / real(x.len() - 1) + vy * vy / real(y.len() - 1));
+        let radius = critical_t(df) * (vx + vy).sqrt();
+        ((center - radius).exp(), (center + radius).exp(), Some(df))
+    } else {
+        (center.exp(), center.exp(), None)
+    };
+    let verdict = match (rate, low > 1.0, high < 1.0) {
+        (true, true, _) | (false, _, true) => "better",
+        (true, _, _) if high >= 1.0 => "equal",
+        (false, _, _) if low <= 1.0 => "equal",
+        _ => "worse",
+    };
+    json!({"ratio": center.exp(), "ci95": [low, high], "df": df,
+        "n": [x.len(), y.len()], "verdict": verdict})
+}
+
+/// The PE work of one shape: per arm each block's PE nanoseconds per
+/// request and their ratio (block geometric means, ours over official), the
+/// PE requests per opcode, and each of our stages' calls and mean PE time
+/// from the profile slot its compile names.
+fn pe_cell(blocks: &[Value], current: (u64, u64, u64), ours: &str) -> Value {
+    let entries = |arm: &str| {
+        blocks
+            .iter()
+            .filter(|block| block["arm"] == arm)
+            .flat_map(|block| {
+                block["shapes"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|entry| {
+                        (
+                            entry["prompt"].as_u64().unwrap_or_default(),
+                            entry["decode"].as_u64().unwrap_or_default(),
+                            entry["concurrency"].as_u64().unwrap_or_default(),
+                        ) == current
+                    })
+                    .map(|entry| (block, entry.clone()))
+                    .collect::<Vec<_>>()
+            })
+            .collect::<Vec<_>>()
+    };
+    let per_request = |arm: &str| {
+        entries(arm)
+            .iter()
+            .filter_map(|(_, entry)| {
+                let requests = entry["requests"].as_u64()?;
+                let sum = entry["trace"]
+                    .as_object()?
+                    .values()
+                    .filter_map(|op| op["sum_ns"].as_f64())
+                    .sum::<f64>();
+                (requests > 0 && sum > 0.0).then(|| sum / real_u64(requests))
+            })
+            .collect::<Vec<_>>()
+    };
+    let tasks = |arm: &str| {
+        let mut summed =
+            std::collections::BTreeMap::<String, (f64, f64, Vec<f64>)>::new();
+        for (_, entry) in entries(arm) {
+            for (op, times) in entry["trace"].as_object().into_iter().flatten()
+            {
+                let held = summed.entry(op.clone()).or_default();
+                held.0 += times["count"].as_f64().unwrap_or_default();
+                held.1 += times["sum_ns"].as_f64().unwrap_or_default();
+                held.2.extend(times["median_ns"].as_f64());
+            }
+        }
+        summed
+            .into_iter()
+            .map(|(op, (count, sum, medians))| {
+                (
+                    op,
+                    json!({"count": count, "mean_ns": sum / count.max(1.0),
+                    "median_ns": median(&medians)}),
+                )
+            })
+            .collect::<serde_json::Map<_, _>>()
+    };
+    let mut stages = std::collections::BTreeMap::<String, (u64, u64)>::new();
+    for (block, entry) in entries(ours) {
+        for slot in entry["profile"].as_array().into_iter().flatten() {
+            let named = slot["slot"]
+                .as_str()
+                .and_then(|slot| block["stages"]["slots"][slot].as_str())
+                .unwrap_or("unnamed")
+                .to_owned();
+            let held = stages.entry(named).or_default();
+            held.0 += slot["count"].as_u64().unwrap_or_default();
+            held.1 += slot["ticks"].as_u64().unwrap_or_default();
+        }
+    }
+    let stages = stages
+        .into_iter()
+        .map(|(name, (count, ticks))| {
+            (name, json!({"calls": count,
+                "mean_ns": real_u64(ticks.saturating_mul(TICK_NS)) / real_u64(count.max(1))}))
+        })
+        .collect::<serde_json::Map<_, _>>();
+    json!({"per_request_ns": ratio(&per_request(ours), &per_request("official"), false, false),
+        "median_per_request_ns": {ours: median(&per_request(ours)), "official": median(&per_request("official"))},
+        "official_tasks": tasks("official"), "our_tasks": tasks(ours), "stages": stages})
+}
+
+/// A 64-bit count as a real number, from its two 32-bit halves.
+fn real_u64(count: u64) -> f64 {
+    let half = |value: u64| f64::from(u32::try_from(value).unwrap_or(u32::MAX));
+    half(count >> 32) * 4_294_967_296.0 + half(count & 0xffff_ffff)
+}
+
+/// Per shape and concurrency: the arm's times and throughput over the
+/// official ones, and the answers the arm shares with the first official
+/// block.
+fn compare(plan: &Value, blocks: &[Value]) -> Value {
+    let ours = plan["ours"].as_str().unwrap_or_default();
+    let rows = |arm: &str| {
+        blocks
+            .iter()
+            .filter(|block| block["arm"] == arm)
+            .flat_map(|block| {
+                block["rows"].as_array().cloned().unwrap_or_default()
+            })
+            .collect::<Vec<_>>()
+    };
+    let (official_rows, our_rows) = (rows("official"), rows(ours));
+    let shape = |row: &Value| {
+        (
+            row["prompt"].as_u64().unwrap_or_default(),
+            row["decode"].as_u64().unwrap_or_default(),
+            row["concurrency"].as_u64().unwrap_or_default(),
+        )
+    };
+    let mut shapes = our_rows
+        .iter()
+        .chain(&official_rows)
+        .map(shape)
+        .collect::<Vec<_>>();
+    shapes.sort_unstable();
+    shapes.dedup();
+    let first = blocks
+        .iter()
+        .find(|block| block["arm"] == "official")
+        .and_then(|block| block["rows"].as_array().cloned())
+        .unwrap_or_default();
+    let mut parity = !shapes.is_empty();
+    let mut cells = Vec::new();
+    for current in shapes {
+        let pick = |list: &[Value]| {
+            list.iter()
+                .filter(|row| shape(row) == current)
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        let (mine, theirs) = (pick(&our_rows), pick(&official_rows));
+        let metric = |list: &[Value], key: &str| {
+            list.iter()
+                .filter_map(|row| row[key].as_f64())
+                .filter(|value| *value > 0.0)
+                .collect::<Vec<_>>()
+        };
+        let mut cell = json!({"prompt": current.0, "decode": current.1, "concurrency": current.2});
+        // Every block restarts the serve, so a block's own level is one
+        // sample: the verdict reads the blocks' geometric means, and the
+        // requests' own interval stands beside it.
+        let levels = |arm: &str, key: &str| {
+            blocks
+                .iter()
+                .filter(|block| block["arm"] == arm)
+                .map(|block| {
+                    metric(
+                        &pick(
+                            block["rows"]
+                                .as_array()
+                                .map_or(&[][..], Vec::as_slice),
+                        ),
+                        key,
+                    )
+                })
+                .filter(|values| !values.is_empty())
+                .map(|values| geometric(&values))
+                .collect::<Vec<_>>()
+        };
+        for key in ["e2e", "ttft", "itl"] {
+            cell[key] = ratio(
+                &levels(ours, key),
+                &levels("official", key),
+                false,
+                false,
+            );
+            cell["requests"][key] =
+                ratio(&metric(&mine, key), &metric(&theirs, key), false, true);
+            cell["median"][key] = json!({ours: median(&metric(&mine, key)),
+                "official": median(&metric(&theirs, key))});
+        }
+        let (mut ids, mut bits) = (0, 0);
+        for row in &mine {
+            let Some(reference) = first.iter().find(|other| {
+                shape(other) == current && other["ordinal"] == row["ordinal"]
+            }) else {
+                continue;
+            };
+            ids += usize::from(row["ids"] == reference["ids"]);
+            bits += usize::from(row["bits"] == reference["bits"]);
+        }
+        cell["ids_equal"] = json!([ids, mine.len()]);
+        cell["bits_equal"] = json!([bits, mine.len()]);
+        let key = if current.2 > 1 {
+            let rates = |arm: &str| {
+                blocks
+                    .iter()
+                    .filter(|block| block["arm"] == arm)
+                    .flat_map(|block| {
+                        block["throughput"]
+                            .as_array()
+                            .cloned()
+                            .unwrap_or_default()
+                    })
+                    .filter(|entry| {
+                        (
+                            entry["prompt"].as_u64().unwrap_or_default(),
+                            entry["decode"].as_u64().unwrap_or_default(),
+                            entry["concurrency"].as_u64().unwrap_or_default(),
+                        ) == current
+                    })
+                    .filter_map(|entry| entry["per_second"].as_f64())
+                    .collect::<Vec<_>>()
+            };
+            cell["throughput"] =
+                ratio(&rates(ours), &rates("official"), true, false);
+            "throughput"
+        } else {
+            "e2e"
+        };
+        parity &=
+            matches!(cell[key]["verdict"].as_str(), Some("equal" | "better"));
+        if plan["trace"].as_bool().unwrap_or(false) {
+            cell["pe"] = pe_cell(blocks, current, ours);
+        }
+        cells.push(cell);
+    }
+    json!({"ours": ours, "baseline": "official", "cells": cells, "parity": parity,
+        "method": "verdict: ratio of the arms' block geometric means, Welch t on their logarithms, 95%; requests: Welch t on request logarithms, Bartlett lag-5 variance floor"})
 }

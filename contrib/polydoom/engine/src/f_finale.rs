@@ -39,13 +39,13 @@ use crate::v_video::draw_patch_flipped;
 use crate::v_video::mark_rect;
 use crate::w_wad::lump_bytes_name;
 
-#[derive(Clone, Copy, Eq, PartialEq)]
+#[derive(Copy, Clone, PartialEq, Eq)]
 pub enum FinaleStage {
     Text,
     ArtScreen,
     Cast,
 }
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 pub struct TextScreen {
     pub mission: GameMission,
     pub episode: i32,
@@ -53,7 +53,7 @@ pub struct TextScreen {
     pub background: &'static str,
     pub text: &'static str,
 }
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 pub struct CastInfo {
     pub name: Option<&'static str>,
     pub kind: MobjType,

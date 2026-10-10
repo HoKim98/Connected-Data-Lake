@@ -3,7 +3,7 @@
 use alloc::{borrow::ToOwned, format, string::String, vec::Vec};
 use polyasm_format::{
     ir::Request,
-    record::{NO_SCOPE_SITE, NO_RESULT_TYPE},
+    record::{NO_RESULT_TYPE, NO_SCOPE_SITE},
 };
 
 use super::io::{Reader, Writer};
@@ -300,7 +300,7 @@ fn decode_function(
     })
 }
 
-/// Reads one scope site, where the reserved spelling stands for none.
+/// Reads one scope site, where the reserved spelling stands for an absent site.
 fn site(spelled: u32) -> Option<u32> {
     (spelled != NO_SCOPE_SITE).then_some(spelled)
 }

@@ -24,25 +24,25 @@ use crate::compiler::{
     device::NativeDeviceTask,
     isa::{Condition, RngdAssembler, Width},
 };
-pub use crate::consts::compiler::lower::rngd::fresh::DEVICE_ALIGNMENT;
+pub(crate) use crate::consts::compiler::lower::rngd::fresh::DEVICE_ALIGNMENT;
 use crate::consts::compiler::lower::rngd::fresh::{HEADER, SLACK, ZERO_BYTES};
 
 /// The allocator bodies of one stage and the linear memory they take.
-pub struct Allocations {
-    pub bodies: Vec<LeafBody>,
+pub(crate) struct Allocations {
+    pub(crate) bodies: Vec<LeafBody>,
     /// Linear-memory offset of the header words.
-    pub header: u64,
+    pub(crate) header: u64,
     /// Linear-memory offset of the arena.
-    pub arena: u64,
+    pub(crate) arena: u64,
     /// First linear-memory byte past the arena, 256-byte aligned.
-    pub end: u64,
+    pub(crate) end: u64,
 }
 
 /// The allocator bodies of `stage` for every allocator entry point the
 /// records of `closure` call, the header and arena from `offset` on; `None`
 /// for a closure that calls none.
-pub fn lower(
-    image: &polytime::RuntimeImage,
+pub(crate) fn lower(
+    image: &polytime_core::ir::Image,
     closure: &[u32],
     stage: &Value,
     invocation_offset: u64,
@@ -51,10 +51,10 @@ pub fn lower(
     let entries = crate::compiler::source::allocator_callees(image, closure)?
         .into_iter()
         .filter_map(|record| {
-            image
-                .record_name(record)
-                .and_then(calls::allocator)
-                .map(|kind| (record, kind))
+            calls::allocator(::polyasm_format::ir::Program::record_name(
+                image, record,
+            ))
+            .map(|kind| (record, kind))
         })
         .collect::<Vec<_>>();
     if entries.is_empty() {
@@ -81,7 +81,7 @@ pub fn lower(
         .unwrap_or(0);
     let header = offset.next_multiple_of(256);
     let arena = header + HEADER;
-    // Every allocation may round its start up to the device alignment.
+    // Every allocation rounds its start up to the device alignment.
     let zero =
         (arena + arena_bytes + SLACK + DEVICE_ALIGNMENT * table.len() as u64)
             .next_multiple_of(256);

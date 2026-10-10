@@ -1,14 +1,14 @@
 //! Select array-by-scalar arithmetic from record dataflow.
 
-use polytime::RuntimeImage;
+use polytime_core::ir::Image;
 
 use super::{Kernel, ScalarArrayCallable, float_offset, kernels};
 use crate::compiler::native_binary::ScalarArguments;
 
 /// Select `out[i] = a[i] op s` records whose scalar arrives in a floating
 /// argument register.
-pub fn find_scalar_array_functions(
-    image: &RuntimeImage,
+pub(crate) fn find_scalar_array_functions(
+    image: &Image,
 ) -> Vec<ScalarArrayCallable> {
     kernels(image)
         .into_iter()

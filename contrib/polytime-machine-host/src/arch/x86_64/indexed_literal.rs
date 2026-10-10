@@ -1,8 +1,8 @@
-//! A just-written linked address can be the displacement of an indexed load.
+//! A just-written linked address serves as the displacement of an indexed load.
 
 use super::*;
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Copy, Clone, Debug)]
 pub(crate) struct DataLiteral {
     memory: Memory,
     address: u64,
@@ -27,7 +27,7 @@ impl Assembler<'_> {
         Ok(())
     }
 
-    /// A load may consume only the immediately preceding address. A label
+    /// A load consumes only the immediately preceding address. A label
     /// clears the record even though it writes no bytes; step and byte checks
     /// reject other intervening work. Taking the record also prevents reuse
     /// by a later access after an unsupported or mismatched first reader.

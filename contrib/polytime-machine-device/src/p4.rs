@@ -59,7 +59,7 @@ pub struct CompileP4<'a> {
 ///
 /// `source` and `output` are appended to the configured argv prefix.  The
 /// caller's prefix therefore owns vendor target, board, and optimization
-/// switches while this runner validates both filesystem boundaries.
+/// switches while this runner checks both filesystem boundaries.
 pub struct CompileP4Custom<'a> {
     pub command: &'a ExternalCommand,
     pub source: &'a Path,
@@ -167,7 +167,7 @@ impl P4Tools {
     }
 }
 
-/// Runs an explicitly configured vendor compiler and validates its output.
+/// Runs an explicitly configured vendor compiler and checks its output.
 pub fn compile_custom(request: CompileP4Custom<'_>) -> Result<P4BuildOutput> {
     input(request.source)?;
     destination(request.output)?;

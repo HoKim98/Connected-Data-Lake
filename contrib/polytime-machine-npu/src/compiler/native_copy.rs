@@ -16,11 +16,11 @@
 use crate::compiler::isa::{
     Condition, Label, RngdAssembler, TucCommand, TucOperand, Width,
 };
-pub use crate::consts::compiler::native_copy::{
+pub(crate) use crate::consts::compiler::native_copy::{
     ALIAS_START, STACK_BYTES, THRESHOLD,
 };
 use crate::consts::compiler::native_copy::{
-    DESCRIPTOR_AREA, FRAME, HBM_BASE, LOCAL_WINDOW, SAVED, WIDE_ROWS,
+    DESCRIPTOR_AREA, FRAME, LOCAL_WINDOW, SAVED, WIDE_ROWS,
 };
 
 /// Saved general registers: X0..X8 and X12..X30 at 8-byte slots.
@@ -38,7 +38,7 @@ enum Maintenance {
 /// The routine's text for `polytime_machine_host::raw::Aarch64BulkCopy`.
 /// Entry: X9 destination, X10 source, X11 byte count. Exit: the three
 /// registers advanced past the moved bytes; every other register preserved.
-pub fn emit() -> Result<Vec<u8>, String> {
+pub(crate) fn emit() -> Result<Vec<u8>, String> {
     let mut a = RngdAssembler::new();
     let done = a.label();
     a.reserve_stack(FRAME)?;
@@ -248,7 +248,7 @@ fn transfer(
 /// rows, an expired wait); X9 and X10 hold scratch values; every other
 /// register is preserved. A destination in the PE-local window takes the
 /// cache maintenance of [`emit`].
-pub fn emit_indexed_rows() -> Result<Vec<u8>, String> {
+pub(crate) fn emit_indexed_rows() -> Result<Vec<u8>, String> {
     let mut a = RngdAssembler::new();
     let (failed, restore, deltas, written) =
         (a.label(), a.label(), a.label(), a.label());

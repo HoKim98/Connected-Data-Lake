@@ -1,8 +1,11 @@
+//! Linux machine: is the target `linux`, under the Machine impl of
+//! [`LinuxMachine`] and the Environment impl of [`LinuxEnvironment`].
+//!
 //! Linux ownership of an emitted eBPF program.
 //!
 //! `polytime-machine-ebpf` ends at instruction words.  This crate begins at
-//! those words and owns every Linux resource made from them: verifier logs,
-//! program descriptors, test-run buffers, and XDP links.  Keeping that
+//! those words and owns every Linux resource made from them: kernel checker
+//! logs, program descriptors, program-run buffers, and XDP links.  Keeping that
 //! boundary outside the emitter lets the same words run under the independent
 //! userspace machine without teaching either machine about Linux.
 //!
@@ -16,14 +19,24 @@
 //! `LD_IMM64` pairs; their offsets are relative to `LinkedData::bytes`.
 //! [`Program::encode`] stores linked images as one ELF64 `EM_BPF` object
 //! containing `.text`, `.data`, and `R_BPF_64_64` relocations. Encoding and
-//! decoding never need Linux resources or embed a descriptor in an artifact.
+//! decoding run free of Linux resources and keep every descriptor out of an
+//! artifact.
 //!
 //! With the `std` feature on Linux, `LinuxProgram::load` allocates and
 //! initializes a distinct array-map value for each load. Only its temporary
 //! load buffer receives `BPF_PSEUDO_MAP_VALUE` and the owned descriptor.
 //! Loaded programs retain their data independently of the original artifact.
 //! `read_data`, `update_data`, and `reset_data` observe, replace, and restore
-//! that same allocation; a test-run repeat retains writes between invocations.
+//! that same allocation; a program-run repeat retains writes between
+//! invocations.
+//!
+//! `LinuxEnvironment` is that loading half of the eBPF machine under
+//! `polytime_core::environment::Environment`: the kernel steps the program,
+//! the linked data allocation is the guest's linear memory, and `r0` lands in
+//! register zero. `LinuxMachine` holds it beside the eBPF emitter and is the
+//! whole eBPF machine under `polytime_core::machine::Machine`: the emitter
+//! writes, the kernel runs, and `polytime_core::machine::Composition`
+//! delegates each half to its owner.
 
 #![cfg_attr(all(feature = "std", target_os = "linux"), feature(macro_attr))]
 #![no_std]
@@ -36,15 +49,15 @@ mod consts;
 mod object;
 mod program;
 #[cfg(all(feature = "std", target_os = "linux"))]
-pub mod sys;
+mod sys;
 
+pub use self::consts::CAPABILITIES;
 pub use self::program::{
     LinkedData, LinkedProgram, MapValueRelocation, Program,
 };
 #[cfg(all(feature = "std", target_os = "linux"))]
 pub use self::sys::linux::{
-    AttachXdp, DataUpdate, Interface, LinuxProgram, Load, ProgramType, TestRun,
-    TestRunOutput, XdpLink, XdpMode,
+    AttachXdp, DataUpdate, Interface, LinuxEnvironment, LinuxMachine,
+    LinuxProgram, Load, Opening, ProgramRun, ProgramRunOutput, ProgramType,
+    XdpLink, XdpMode,
 };
-pub use ::polytime_machine_ebpf::{INSTRUCTION_BYTES, Insn};
-pub use ::wasm_direct_core::result::Result;

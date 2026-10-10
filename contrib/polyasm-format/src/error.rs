@@ -27,6 +27,7 @@ pub enum ErrorKind {
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Error {
     kind: ErrorKind,
+    magic: Option<[u8; 4]>,
     offset: Option<u32>,
 }
 
@@ -36,6 +37,7 @@ impl Error {
     pub const fn at_offset(kind: ErrorKind, offset: u32) -> Self {
         Self {
             kind,
+            magic: None,
             offset: Some(offset),
         }
     }
@@ -43,13 +45,38 @@ impl Error {
     /// Creates a section-level error.
     #[inline]
     pub const fn module(kind: ErrorKind) -> Self {
-        Self { kind, offset: None }
+        Self {
+            kind,
+            magic: None,
+            offset: None,
+        }
+    }
+
+    /// Returns this error with the opening bytes a reader found recorded on
+    /// it.
+    ///
+    /// A section that opens with another format's magic names that format,
+    /// so the reader states which one it met and the producer rebuilds the
+    /// image for the format this reader reads.
+    #[inline]
+    pub const fn with_magic(self, magic: [u8; 4]) -> Self {
+        Self {
+            magic: Some(magic),
+            ..self
+        }
     }
 
     /// Returns the failure category.
     #[inline]
     pub const fn kind(&self) -> ErrorKind {
         self.kind
+    }
+
+    /// Returns the opening bytes a reader found where it read another
+    /// format's magic, when it recorded them.
+    #[inline]
+    pub const fn magic(&self) -> Option<[u8; 4]> {
+        self.magic
     }
 
     /// Returns the failing byte offset, when known.
@@ -68,6 +95,20 @@ impl fmt::Display for Error {
         if let Some(offset) = self.offset {
             write!(f, " at byte {offset}")?;
         }
-        Ok(())
+        match self.magic {
+            None => Ok(()),
+            Some(crate::consts::PXE2_MAGIC) => write!(
+                f,
+                ": the section holds a PXE2 executable, the revision ahead of \
+                 PXE3; this reader reads PXE3, whose header states the image's \
+                 pointer width, so rebuild the image with the current PolyASM \
+                 toolchain"
+            ),
+            Some(magic) => write!(
+                f,
+                ": the section opens with \"{}\" and this reader reads PXE3",
+                magic.escape_ascii()
+            ),
+        }
     }
 }

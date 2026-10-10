@@ -32,15 +32,15 @@ use crate::{
 
 /// One AArch64 general-purpose register.
 #[derive(
-    Clone,
     Copy,
+    Clone,
     Debug,
+    PartialEq,
     Eq,
+    PartialOrd,
+    Ord,
     Hash,
     IntoPrimitive,
-    Ord,
-    PartialEq,
-    PartialOrd,
     TryFromPrimitive,
 )]
 #[repr(u8)]
@@ -80,15 +80,15 @@ pub(crate) enum Register {
 
 /// One AArch64 SIMD and floating-point register.
 #[derive(
-    Clone,
     Copy,
+    Clone,
     Debug,
+    PartialEq,
     Eq,
+    PartialOrd,
+    Ord,
     Hash,
     IntoPrimitive,
-    Ord,
-    PartialEq,
-    PartialOrd,
     TryFromPrimitive,
 )]
 #[repr(u8)]
@@ -152,7 +152,7 @@ impl Register {
 }
 
 /// One AArch64 scalar condition code.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 #[repr(u8)]
 pub(crate) enum Condition {
     Equal = 0,
@@ -188,14 +188,14 @@ impl Condition {
 }
 
 /// The integer width selected by an AArch64 instruction.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Width {
     Word,
     Doubleword,
 }
 
 /// One named guest-register load.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct GuestLoad {
     pub(crate) destination: Register,
     pub(crate) source: GuestRegister,
@@ -203,7 +203,7 @@ pub(crate) struct GuestLoad {
 }
 
 /// One named guest-register store.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct GuestStore {
     pub(crate) destination: GuestRegister,
     pub(crate) source: Register,
@@ -211,7 +211,7 @@ pub(crate) struct GuestStore {
 }
 
 /// One named immediate placement.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Immediate {
     pub(crate) destination: Register,
     pub(crate) value: u64,
@@ -228,7 +228,7 @@ pub(crate) struct Assembler<'bytes> {
 }
 
 /// Address of the bytes one store word writes.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 enum Stored {
     /// Base register plus a byte offset.
     Offset(u32, i64),
@@ -555,7 +555,7 @@ impl Assembler<'_> {
     }
 
     /// Materializes `value` in exactly four words (`movz` and three `movk`),
-    /// the form a later pass may write another value over in place.
+    /// the form a later pass writes another value over in place.
     #[inline]
     pub(crate) fn immediate_fixed(&mut self, placed: Immediate) -> Result<()> {
         let Immediate { destination, value } = placed;
@@ -618,10 +618,10 @@ impl Assembler<'_> {
     #[inline]
     pub(crate) fn pending_zero(
         &mut self,
-        tested: Register,
+        subject: Register,
     ) -> Result<Transfer> {
         let patch = self.written;
-        self.word(0x3400_0000 | tested.bits())?;
+        self.word(0x3400_0000 | subject.bits())?;
         Ok(Transfer {
             patch,
             after: self.written,
@@ -665,7 +665,10 @@ impl Assembler<'_> {
             error!(Unsupported, "an AArch64 branch distance overflowed")
         })?;
         if displacement & 3 != 0 {
-            bail!(InvalidData, "an AArch64 branch landing is not word aligned")
+            bail!(
+                InvalidData,
+                "an AArch64 branch landing sits off a word boundary"
+            )
         }
         let words = displacement / 4;
         let (mask, bits, shift) = if original & 0x7c00_0000 == 0x1400_0000 {

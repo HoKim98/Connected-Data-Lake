@@ -19,7 +19,6 @@ use std::{
     io,
     path::{Path, PathBuf},
     thread,
-    time::Duration,
 };
 
 use polylogy_control::{Config, Fault, Outcome};
@@ -28,7 +27,7 @@ use polylogy_graph::{
 };
 
 use crate::arch::furiosa::{Architecture, PCI_VENDOR_ID, rngd};
-pub use crate::consts::runtime::claim::CLASS_NAME;
+pub(crate) use crate::consts::runtime::claim::CLASS_NAME;
 use crate::consts::runtime::claim::{
     MODULE_AUTHOR, MODULE_FILE, MODULE_PARAMETERS, READY_WAIT,
     RECORD_ATTRIBUTES,
@@ -88,7 +87,7 @@ fn legacy_lock() -> String {
 
 /// The RNGD accelerator class polylogy schedules by, with the own module
 /// file when one is given.
-pub fn rngd_class(module_file: Option<&Path>) -> AcceleratorClass {
+pub(crate) fn rngd_class(module_file: Option<&Path>) -> AcceleratorClass {
     let (generation, width) = Architecture::Rngd.pcie_link();
     let speed = generation_rate(generation);
     AcceleratorClass {
@@ -170,7 +169,7 @@ where
 
 /// The lowest free hardware clusters that satisfy the request, as a session
 /// PE mask.
-pub fn select_mask(held: u32, pes: u32, clusters: usize) -> Option<u8> {
+pub(crate) fn select_mask(held: u32, pes: u32, clusters: usize) -> Option<u8> {
     let width = rngd::CLUSTER_PES;
     let cluster_mask = (1u32 << width) - 1;
     let free = (0..pes / width)
@@ -192,7 +191,7 @@ fn kernel_release() -> io::Result<String> {
 
 /// The own build output: beside the executable, then the running kernel's
 /// module tree.
-pub fn locate_module() -> io::Result<PathBuf> {
+pub(crate) fn locate_module() -> io::Result<PathBuf> {
     let release = kernel_release()?;
     let vermagic = format!("vermagic={release} ");
     let accepts = |path: &Path| {

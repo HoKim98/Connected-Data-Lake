@@ -1,56 +1,55 @@
 //! PolyASM input and native RNGD device stages.
 
-pub mod compile;
-pub mod constants;
-pub mod descriptor;
-pub mod device;
-pub mod device_argmax;
-pub mod device_compare;
-pub mod device_pairwise;
-pub mod device_reduce;
-pub mod device_vector;
-pub mod isa;
-pub mod linear;
-pub mod lower;
-pub mod matrix_idiom;
-pub mod native_argmax;
-pub mod native_binary;
-pub mod native_codegen;
-pub mod native_compare;
-pub mod native_copy;
-pub mod native_core;
-pub mod native_gpt_rows;
-pub mod native_matmul;
-pub mod native_matrix;
-pub mod native_moe;
-pub mod native_mxfp4;
-pub mod native_pairwise;
-pub mod native_probe;
-pub mod native_reduce;
-pub mod native_rows;
-pub mod native_scalar;
-pub mod native_scan;
-pub mod native_scan_vector;
-pub mod native_sink_attention;
-pub mod native_softmax;
-pub mod native_stream;
-pub mod native_task;
-pub mod native_vector;
-pub mod source;
-pub mod stage;
-pub mod store;
-pub mod target;
-pub mod task;
-pub mod telemetry;
-pub mod trace;
+pub(crate) mod compile;
+pub(crate) mod constants;
+pub(crate) mod descriptor;
+pub(crate) mod device;
+pub(crate) mod device_argmax;
+pub(crate) mod device_compare;
+pub(crate) mod device_pairwise;
+pub(crate) mod device_reduce;
+pub(crate) mod device_vector;
+pub(crate) mod isa;
+pub(crate) mod linear;
+pub(crate) mod lower;
+pub(crate) mod matrix_idiom;
+pub(crate) mod native_argmax;
+pub(crate) mod native_binary;
+pub(crate) mod native_codegen;
+pub(crate) mod native_compare;
+pub(crate) mod native_copy;
+pub(crate) mod native_core;
+pub(crate) mod native_matmul;
+pub(crate) mod native_matrix;
+pub(crate) mod native_mxfp4;
+pub(crate) mod native_pairwise;
+pub(crate) mod native_reduce;
+pub(crate) mod native_rows;
+pub(crate) mod native_scalar;
+#[cfg(all(feature = "linux", target_os = "linux"))]
+pub(crate) mod native_scan;
+#[cfg(all(feature = "linux", target_os = "linux"))]
+pub(crate) mod native_scan_vector;
+pub(crate) mod native_softmax;
+pub(crate) mod native_stream;
+pub(crate) mod native_task;
+pub(crate) mod native_vector;
+pub(crate) mod source;
+pub(crate) mod stage;
+pub(crate) mod store;
+pub(crate) mod target;
+pub(crate) mod telemetry;
+pub(crate) mod trace;
 
-use polytime::RuntimeImage;
+use polytime_core::ir::Image;
 
 /// Link and decode one PolyASM image using Polytime's own portable loader.
-pub fn decode_image(bytes: &[u8]) -> Result<RuntimeImage, String> {
+pub(crate) fn decode_image(bytes: &[u8]) -> Result<Image, String> {
     let container = polytime_core::portable::container::decode(bytes)
         .map_err(|error| format!("PolyASM container: {error:?}"))?;
-    polytime::Runtime::<(), (), (), ()>::default()
-        .image(bytes, Some(container.header.memory_bytes))
-        .map_err(|error| format!("PolyASM linked image: {error:?}"))
+    Image::try_linked(polytime_core::ir::LinkedBytes {
+        bytes: bytes.to_vec(),
+        heap_end: Some(container.header.memory_bytes),
+    })
+    .map_err(|error| format!("PolyASM linked image: {error:?}"))
 }

@@ -25,7 +25,7 @@
 
 mod consts;
 
-use std::{io::Write, path::PathBuf, process::ExitCode, time::Instant};
+use std::{path::PathBuf, process::ExitCode, time::Instant};
 
 use clap::{Parser, ValueEnum};
 use polydoom_engine::GameState;
@@ -37,7 +37,10 @@ use polydoom_pure::{
     platform::GuestPlatform,
     protocol::FRAME_BYTES,
 };
-use wasm_direct_core::tracing::error;
+use wasm_direct_core::{
+    RuntimeBuilder,
+    tracing::{error, info},
+};
 
 use self::consts::{DEFAULT_OUT, DEFAULT_WAD, W1_ARGS, W2_ARGS};
 
@@ -64,6 +67,11 @@ struct Arguments {
     /// The repetition index in the console log name
     #[arg(long, value_name = "N", default_value_t = 0)]
     rep: u32,
+
+    /// Log level and export of every event the run records, its result
+    /// line among them
+    #[command(flatten)]
+    runtime: RuntimeBuilder,
 }
 
 /// The workloads of one run.
@@ -113,7 +121,9 @@ fn main() -> ExitCode {
         out,
         tics,
         rep,
+        runtime,
     } = Arguments::parse();
+    ::wasm_direct_core::edma::EDMABuilder::observe(runtime.edma.openark);
     let (text, timedemo) = match workload {
         Workload::W1 => (W1_ARGS, false),
         Workload::W2 => (W2_ARGS, true),
@@ -212,9 +222,7 @@ fn main() -> ExitCode {
         .find(|line| line.starts_with("timed "))
         .map(str::to_string)
         .unwrap_or_default();
-    let mut stdout = std::io::stdout().lock();
-    let _ = writeln!(
-        stdout,
+    info!(
         "{key} rep={rep} wad_read_ms={wad_read_ms:.3} boot_ms={boot_ms:.3} \
          loop_ms={loop_ms:.3} steps={steps} first_gametic={first_gametic} \
          gametic={gametic} tics={tics_run} ms_per_tic={:.4} \

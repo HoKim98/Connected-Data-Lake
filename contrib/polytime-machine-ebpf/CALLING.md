@@ -11,8 +11,8 @@ bytes, and end at or above offset -448; the bottom 64 bytes stay with the skb
 packet instructions. The machine reports the combined frame peak. Resolved
 local calls stay within eight native invocations and Linux's combined 512-byte
 stack bound, with each frame rounded to 32 bytes. A recursive call ends the
-record with an error. The Linux verifier checks the linked program before it
-runs.
+record with an error. The Linux kernel checks the linked program at load,
+before it runs.
 
 The callee receives arguments in X0 through X3. Plain `Call` uses arguments
 already in place. `Ret` copies X0 to native R0; each call copies native R0 back

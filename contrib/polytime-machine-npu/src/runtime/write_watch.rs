@@ -79,14 +79,14 @@ struct State {
     observed: BTreeMap<(u64, u64), u64>,
 }
 
-pub struct WriteWatch {
+pub(crate) struct WriteWatch {
     uffd: OwnedFd,
     pagemap: File,
     state: Mutex<State>,
 }
 
 impl WriteWatch {
-    pub fn open() -> io::Result<Self> {
+    pub(crate) fn open() -> io::Result<Self> {
         let descriptor = unsafe {
             libc::syscall(
                 libc::SYS_userfaultfd,
@@ -118,17 +118,10 @@ impl WriteWatch {
         })
     }
 
-    /// Answers whether any byte of the host range changed since this exact
-    /// range was last observed, and observes it now. A range observed for the
-    /// first time answers true. Every failure answers true.
-    pub(crate) fn take_written(&self, address: u64, length: u64) -> bool {
-        self.take_written_many(&[(address, length)])[0]
-    }
-
     /// [`Self::take_written`] for every range of one call. Each registered
     /// interval under the ranges is scanned once, so adjacent tensors of one
     /// allocation cost one page walk.
-    pub fn take_written_many(&self, ranges: &[(u64, u64)]) -> Vec<bool> {
+    pub(crate) fn take_written_many(&self, ranges: &[(u64, u64)]) -> Vec<bool> {
         let Ok(mut state) = self.state.lock() else {
             return vec![true; ranges.len()];
         };
@@ -149,7 +142,7 @@ impl WriteWatch {
             }
         }
         // Requested page spans, joined where they touch: one walk per run of
-        // adjacent tensors, and never over registered pages outside them.
+        // adjacent tensors, within the registered pages of those tensors.
         let mut spans = pages
             .iter()
             .zip(&failed)
@@ -220,7 +213,7 @@ impl WriteWatch {
     /// their size, and every page stays write-protected from here on.
     /// Unpopulated pages carry the protection too, so a first write to them
     /// reports.
-    pub fn watch_range(&self, start: u64, end: u64) -> io::Result<()> {
+    pub(crate) fn watch_range(&self, start: u64, end: u64) -> io::Result<()> {
         let Ok(mut state) = self.state.lock() else {
             return Err(io::Error::other("write watch lock"));
         };
@@ -261,7 +254,11 @@ impl WriteWatch {
     /// Register the page range `start..end` as it stands, with no page
     /// protected: a write reaches a page silently until
     /// [`Self::protect_range`] protects it.
-    pub fn register_range(&self, start: u64, end: u64) -> io::Result<()> {
+    pub(crate) fn register_range(
+        &self,
+        start: u64,
+        end: u64,
+    ) -> io::Result<()> {
         let Ok(mut state) = self.state.lock() else {
             return Err(io::Error::other("write watch lock"));
         };
@@ -286,7 +283,7 @@ impl WriteWatch {
 
     /// Protect the pages of `start..end` inside a registered range: the next
     /// write to each reports.
-    pub fn protect_range(&self, start: u64, end: u64) -> io::Result<()> {
+    pub(crate) fn protect_range(&self, start: u64, end: u64) -> io::Result<()> {
         let _held = self
             .state
             .lock()
@@ -312,7 +309,7 @@ impl WriteWatch {
     /// Page runs of the watched range `start..end` that any write (the
     /// guest's, the host's, the kernel's) reached since the previous take
     /// over them, in address order; each run is protected again.
-    pub fn take_written_runs(
+    pub(crate) fn take_written_runs(
         &self,
         start: u64,
         end: u64,
@@ -362,7 +359,7 @@ impl WriteWatch {
     /// Page runs of the watched range `start..end` that writes reached since
     /// the previous take over them; the pages keep their state, so the next
     /// [`Self::take_written_runs`] still answers them.
-    pub fn written_runs(
+    pub(crate) fn written_runs(
         &self,
         start: u64,
         end: u64,

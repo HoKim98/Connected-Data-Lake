@@ -70,7 +70,7 @@ impl Default for SSoundState {
 /// shares the `{thinker, x, y, z}` prefix of Mobj by construction) --
 /// callers rely on that layout pun to pass a sector's position as if it
 /// were a thing. This enum replaces the pun with an explicit tag.
-#[derive(Clone, Copy, Eq, PartialEq)]
+#[derive(Copy, Clone, PartialEq, Eq)]
 pub enum SoundOrigin {
     None,
     Mobj(MobjId),
@@ -94,7 +94,7 @@ impl SoundOrigin {
         }
     }
 }
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 pub struct Channel {
     pub sfxinfo: Option<SfxId>,
     pub origin: SoundOrigin,
@@ -116,9 +116,9 @@ pub fn s_init(state: &mut GameState, sfx_volume_0: i32, music_volume_0: i32) {
         state.audio.s_sound.snd_channels.idx()
     ];
     state.audio.s_sound.mus_paused = false;
-    for i in 1..NUMSFX {
-        state.audio.sounds.s_sfx[i].usefulness = -1;
-        state.audio.sounds.s_sfx[i].lumpnum = None;
+    for sfx in state.audio.sounds.s_sfx.iter_mut().take(NUMSFX).skip(1) {
+        sfx.usefulness = -1;
+        sfx.lumpnum = None;
     }
     at_exit(
         &mut state.io.i_system,

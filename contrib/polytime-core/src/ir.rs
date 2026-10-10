@@ -136,7 +136,7 @@ impl Image {
     ///
     /// `heap_end` is the extent the heap boundary records are placed against,
     /// and it is asked for rather than assumed for the same reason
-    /// `Runtime::image` asks for it: the two names are placed by a linker and
+    /// `Runtime::polyasm` asks for it: the two names are placed by a linker and
     /// the caller alone knows what they are placed against. `None` is a stop
     /// rather than a permissive default: an image carrying either boundary
     /// record is turned away, which is every image a frontend of this tree
@@ -396,6 +396,18 @@ impl Program for Image {
     #[inline]
     fn counter(&self, site: Site) -> Option<u32> {
         self.program.counter(site)
+    }
+
+    /// Answers the address the linker placed into one address row.
+    ///
+    /// Forwarded, because this type holds the program decoded from the
+    /// linked image and that program marked every row the linker resolved.
+    /// Answering `None` here instead would say the image resolved none of
+    /// its data and function addresses, and a walk entering through this
+    /// door (the stepping lane's shape) would stop at the first one.
+    #[inline]
+    fn linked_address(&self, site: Site) -> Option<u32> {
+        self.program.linked_address(site)
     }
 
     /// Stops a step replacement.

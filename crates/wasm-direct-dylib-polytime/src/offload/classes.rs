@@ -18,6 +18,10 @@ use alloc::{format, string::String, sync::Arc, vec, vec::Vec};
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;
 
+use wasm_direct_core::primitive::{
+    Primitive, ShortPrimitive, SignedPrimitive, U64Primitive, UnsignedPrimitive,
+};
+
 use polytime_machine_npu::compiler::trace::{
     Entry, ObservedBucket, Path as WordPath, PortKind, Protocol, StagePlan,
     TraceMode, Tracer, bucket_key, capacity_classes, same_path,
@@ -65,12 +69,10 @@ impl GuestMemory {
     }
 
     pub fn bytes(&mut self, offset: u64, length: usize) -> &mut [u8] {
-        assert!(offset as usize + length <= self.length);
+        let offset = offset.to_usize_or_max();
+        assert!(offset.saturating_add(length) <= self.length);
         unsafe {
-            core::slice::from_raw_parts_mut(
-                self.base.add(offset as usize),
-                length,
-            )
+            core::slice::from_raw_parts_mut(self.base.add(offset), length)
         }
     }
 }
@@ -128,7 +130,7 @@ pub(super) fn snapshot(
                         .buckets
                         .iter()
                         .filter(|(key, _)| {
-                            key.first() == Some(&(variant as u64))
+                            key.first() == Some(&variant.to_u64())
                         })
                         .map(|(key, bucket)| Observation {
                             key: key.clone(),
@@ -150,8 +152,8 @@ pub(super) fn snapshot(
 fn shares(variant: &CalleeSnapshot, other: &CalleeSnapshot, word: u32) -> bool {
     other.callee == variant.callee
         && other.shape.values.contains(word)
-        && other.shape.paths.get(word as usize)
-            == variant.shape.paths.get(word as usize)
+        && other.shape.paths.get(word.to_usize())
+            == variant.shape.paths.get(word.to_usize())
 }
 
 /// Value words of one variant whose value differs across the buckets of
@@ -167,7 +169,7 @@ fn varying(callee: &CalleeSnapshot, all: &[CalleeSnapshot]) -> Vec<u32> {
                 .filter(|other| shares(callee, other, word))
                 .flat_map(|other| other.observations.iter())
                 .filter_map(|observation| {
-                    observation.bucket.words.get(word as usize)
+                    observation.bucket.words.get(word.to_usize())
                 })
                 .collect::<BTreeSet<_>>()
                 .len()
@@ -195,7 +197,7 @@ fn runtime_words(callee: &CalleeSnapshot, all: &[CalleeSnapshot]) -> Vec<u32> {
                     .observations
                     .iter()
                     .filter_map(|observation| {
-                        observation.bucket.words.get(word as usize)
+                        observation.bucket.words.get(word.to_usize())
                     })
                     .collect::<BTreeSet<_>>()
                     .len()
@@ -227,7 +229,7 @@ fn runtime_words(callee: &CalleeSnapshot, all: &[CalleeSnapshot]) -> Vec<u32> {
         .filter(|(_, previous)| previous.sequence < observation.sequence)
         .max_by_key(|(_, previous)| previous.sequence);
     let Some(value) = word.and_then(|(word, previous)| {
-        previous.bucket.words.get(word as usize).copied()
+        previous.bucket.words.get(word.to_usize()).copied()
     }) else {
         return Vec::new();
     };
@@ -236,7 +238,7 @@ fn runtime_words(callee: &CalleeSnapshot, all: &[CalleeSnapshot]) -> Vec<u32> {
         .values
         .iter()
         .filter(|&index| {
-            observation.bucket.words.get(index as usize) == Some(&value)
+            observation.bucket.words.get(index.to_usize()) == Some(&value)
         })
         .collect()
 }
@@ -321,7 +323,7 @@ impl Replica {
     ) -> (Vec<u64>, Vec<(u64, Vec<u8>)>) {
         let mut roots = self.roots();
         let mut preset = Vec::new();
-        if let Some(&path) = self.paths.get(word as usize) {
+        if let Some(&path) = self.paths.get(word.to_usize()) {
             let located = polytime_machine_npu::compiler::trace::locations(
                 core::slice::from_ref(&path),
                 &self.words,
@@ -329,12 +331,12 @@ impl Replica {
             );
             match (path, located.first().copied().flatten()) {
                 (WordPath::Register(_), _) => {
-                    if let Some(root) = roots.get_mut(word as usize) {
+                    if let Some(root) = roots.get_mut(word.to_usize()) {
                         *root = value
                     }
                 }
                 (WordPath::Slot(_), Some((at, bytes))) => {
-                    if let Some(root) = roots.get_mut(word as usize) {
+                    if let Some(root) = roots.get_mut(word.to_usize()) {
                         *root = value;
                     }
                     preset.push((
@@ -375,14 +377,14 @@ pub(super) fn replica(
     for (port, &size) in ports.iter().zip(sizes) {
         regions.push(cursor);
         let start = super::port_address(original, port);
-        spans.push((start, start + size.max(port.bytes) as i64, cursor));
+        spans.push((start, start + size.max(port.bytes).to_signed(), cursor));
         cursor =
             (cursor + size.max(port.bytes).max(1) + GAP).next_multiple_of(PAGE);
     }
     let mut words = original.clone();
     for (port, &region) in ports.iter().zip(&regions) {
         for &(word, offset) in &port.words {
-            words[word as usize] = region + offset;
+            words[word.to_usize()] = region + offset;
         }
     }
     // Every structure the call reads fields of: inside a port it moves with
@@ -404,7 +406,7 @@ pub(super) fn replica(
     }
     let mut moved = BTreeMap::<u64, u64>::new();
     for (&parent, &(low, high)) in &extents {
-        let value = original[parent as usize];
+        let value = original[parent.to_usize()];
         if ports
             .iter()
             .any(|port| port.words.iter().any(|&(word, _)| word == parent))
@@ -413,25 +415,26 @@ pub(super) fn replica(
         }
         if let Some(&(start, _, region)) = spans
             .iter()
-            .find(|&&(start, end, _)| (start..end).contains(&(value as i64)))
+            .find(|&&(start, end, _)| (start..end).contains(&value.to_signed()))
         {
-            words[parent as usize] =
-                (region as i64 + (value as i64 - start)) as u64;
+            words[parent.to_usize()] = (region.to_signed()
+                + (value.to_signed() - start))
+                .to_unsigned();
             continue;
         }
-        if value.saturating_add(high.max(0) as u64) <= data_end {
+        if value.saturating_add(high.max(0).to_unsigned()) <= data_end {
             continue;
         }
         let base = *moved.entry(value).or_insert_with(|| {
             let region = cursor;
-            cursor = (cursor + (high - low.min(0)).max(1) as u64 + GAP)
+            cursor = (cursor + (high - low.min(0)).max(1).to_unsigned() + GAP)
                 .next_multiple_of(PAGE);
-            (region as i64 - low.min(0)) as u64
+            (region.to_signed() - low.min(0)).to_unsigned()
         });
-        words[parent as usize] = base;
+        words[parent.to_usize()] = base;
     }
     if let Some((word, value)) = runtime {
-        words[word as usize] = value;
+        words[word.to_usize()] = value;
     }
     let roots = plan
         .paths
@@ -441,7 +444,7 @@ pub(super) fn replica(
     let (words_at, stack) = match plan.protocol {
         Protocol::Words => {
             let at = cursor;
-            cursor = (cursor + roots as u64 * 8 + GAP).next_multiple_of(PAGE);
+            cursor = (cursor + roots.to_u64() * 8 + GAP).next_multiple_of(PAGE);
             (at, 0)
         }
         Protocol::Registers => {
@@ -458,10 +461,10 @@ pub(super) fn replica(
     let mut memory = GuestMemory::new(
         usize::try_from(cursor).map_err(|_| "replica width")?,
     )?;
-    let guest = observation.guest as *const u8;
-    let image =
-        unsafe { core::slice::from_raw_parts(guest, data_end as usize) };
-    memory.bytes(0, data_end as usize).copy_from_slice(image);
+    let guest = core::ptr::with_exposed_provenance::<u8>(observation.guest);
+    let data = usize::try_from(data_end).map_err(|_| "image data width")?;
+    let image = unsafe { core::slice::from_raw_parts(guest, data) };
+    memory.bytes(0, data).copy_from_slice(image);
     for (index, (port, &region)) in plan.inputs.iter().zip(&regions).enumerate()
     {
         let bytes =
@@ -475,12 +478,11 @@ pub(super) fn replica(
                 .and_then(Option::as_ref),
         ) {
             (PortKind::Constant, _) => {
-                let address = super::port_address(original, port);
+                let address =
+                    usize::try_from(super::port_address(original, port))
+                        .map_err(|_| "constant port address")?;
                 let source = unsafe {
-                    core::slice::from_raw_parts(
-                        guest.add(address as usize),
-                        bytes,
-                    )
+                    core::slice::from_raw_parts(guest.add(address), bytes)
                 };
                 memory.bytes(region, bytes).copy_from_slice(source);
             }
@@ -554,7 +556,7 @@ fn synthetic(
     value: u64,
 ) -> Result<ObservedBucket, String> {
     let mut words = replica.words.clone();
-    words[word as usize] = value;
+    words[word.to_usize()] = value;
     let (roots, preset) = replica.at_value(word, value);
     // Leaves write their results, so branches on them follow the CPU body.
     let (trace, _) = unsafe {
@@ -562,7 +564,7 @@ fn synthetic(
             callee,
             &replica.entry(&roots),
             replica.memory.base,
-            replica.memory.length as u64,
+            replica.memory.length.to_u64(),
             TraceMode { reference: true },
             &[],
             &preset,
@@ -579,12 +581,12 @@ fn synthetic(
         .files
         .iter()
         .map(|(&word, file)| {
-            let shift = words[word as usize] as i64
-                - observation.bucket.words[word as usize] as i64;
+            let shift = words[word.to_usize()].to_signed()
+                - observation.bucket.words[word.to_usize()].to_signed();
             let mut file = file.clone();
             file.guest = (
-                (file.guest.0 as i64 + shift) as u64,
-                (file.guest.1 as i64 + shift) as u64,
+                (file.guest.0.to_signed() + shift).to_unsigned(),
+                (file.guest.1.to_signed() + shift).to_unsigned(),
             );
             (word, file)
         })
@@ -597,7 +599,7 @@ fn synthetic(
 }
 
 fn at_bucket(bucket: &ObservedBucket, word: u32) -> u64 {
-    bucket.words.get(word as usize).copied().unwrap_or(0)
+    bucket.words.get(word.to_usize()).copied().unwrap_or(0)
 }
 
 /// Values of the runtime word the fitting traces visit below the widest
@@ -648,7 +650,7 @@ pub(super) fn derive(
     snapshot: &[CalleeSnapshot],
 ) -> Result<Derived, String> {
     let tracer = execution.tracer()?;
-    let data_end = execution.image.data().len() as u64;
+    let data_end = execution.image.data().len().to_u64();
     let mut derived = Derived {
         stages: Vec::new(),
         plans: Vec::new(),
@@ -658,6 +660,9 @@ pub(super) fn derive(
     // Every plan with its variant and the words of the call its ports follow.
     let mut planned = Vec::<(usize, StagePlan, Vec<u64>)>::new();
     let mut exact = Vec::new();
+    // Captured calls of another shape beside a callee's classes: each keeps
+    // an exact bucket of its own in the same variant.
+    let mut reshaped = Vec::new();
     for callee in snapshot {
         if callee.observations.is_empty() {
             continue;
@@ -671,13 +676,45 @@ pub(super) fn derive(
                 word,
                 &callee.observations,
             )
-            .map(|(plans, words)| (word, plans, words));
+            .map(|fitted| (word, fitted));
             if classes.is_ok() {
                 break;
             }
         }
         match classes {
-            Ok((word, plans, words)) => {
+            Ok((
+                word,
+                Fitted {
+                    plans,
+                    words,
+                    apart,
+                },
+            )) => {
+                if !apart.is_empty() {
+                    ::wasm_direct_core::tracing::info!(
+                        "Polytime callee {} keeps {} exact buckets of another \
+                         shape beside its classes at values {:?} of word \
+                         {word}",
+                        callee.callee,
+                        apart.len(),
+                        apart
+                            .iter()
+                            .map(|&index| at_bucket(
+                                &callee.observations[index].bucket,
+                                word
+                            ))
+                            .collect::<Vec<_>>()
+                    );
+                    reshaped.push(CalleeSnapshot {
+                        callee: callee.callee,
+                        variant: callee.variant,
+                        shape: callee.shape.clone(),
+                        observations: apart
+                            .iter()
+                            .map(|&index| callee.observations[index].clone())
+                            .collect(),
+                    });
+                }
                 ::wasm_direct_core::tracing::info!(
                     "Polytime callee {} reads word {word} at run time: {} \
                      classes {:?}",
@@ -726,7 +763,7 @@ pub(super) fn derive(
     // device extent across the exact buckets: the cache a prefill call writes
     // is the cache a decode call extends.
     let mut first = Vec::new();
-    for &callee in &exact {
+    for callee in exact.iter().copied().chain(&reshaped) {
         let observed = callee
             .observations
             .iter()
@@ -742,18 +779,24 @@ pub(super) fn derive(
     let held = StagePlan::mutable_extents(
         first.iter().map(|(plan, words)| (plan, words.as_slice())),
     );
-    for callee in exact {
+    for (callee, listed) in exact
+        .into_iter()
+        .map(|callee| (callee, false))
+        .chain(reshaped.iter().map(|callee| (callee, true)))
+    {
         let observed = callee
             .observations
             .iter()
             .map(|observation| observation.bucket.clone())
             .collect::<Vec<_>>();
         let plans = StagePlan::derive_held(callee.callee, &observed, &held)?;
-        derived
-            .shapes
-            .entry(callee.callee)
-            .or_default()
-            .push((callee.variant, callee.shape.clone()));
+        if !listed {
+            derived
+                .shapes
+                .entry(callee.callee)
+                .or_default()
+                .push((callee.variant, callee.shape.clone()));
+        }
         planned.extend(
             plans
                 .into_iter()
@@ -768,19 +811,58 @@ pub(super) fn derive(
     Ok(derived)
 }
 
-/// Class plans of one callee and the words of its widest captured call.
+/// Captured calls whose buffers span other extents than the call traced
+/// from the widest capture at their own value of `word`: another shape of
+/// the callee at that value, such as a prefill beside its decode steps.
+fn reshaped(
+    real: &[ObservedBucket],
+    synthetic: &[ObservedBucket],
+    word: u32,
+) -> BTreeSet<usize> {
+    let extents = |bucket: &ObservedBucket| {
+        bucket
+            .trace
+            .buffers
+            .iter()
+            .map(|(&address, buffer)| (address, buffer.hi - buffer.lo))
+            .collect::<Vec<_>>()
+    };
+    real.iter()
+        .enumerate()
+        .filter(|(_, bucket)| {
+            let value = at_bucket(bucket, word);
+            synthetic
+                .iter()
+                .filter(|traced| at_bucket(traced, word) == value)
+                .any(|traced| extents(traced) != extents(bucket))
+        })
+        .map(|(index, _)| index)
+        .collect()
+}
+
+/// The classes of one callee.
+struct Fitted {
+    plans: Vec<StagePlan>,
+    /// The words of the widest captured call.
+    words: Vec<u64>,
+    /// The observations of another shape that keep exact buckets beside the
+    /// classes ([`reshaped`]).
+    apart: Vec<usize>,
+}
+
+/// The classes of one callee over runtime word `word`.
 fn classes_of(
     tracer: &Tracer,
     data_end: u64,
     callee: u32,
     word: u32,
     observations: &[Observation],
-) -> Result<(Vec<StagePlan>, Vec<u64>), String> {
+) -> Result<Fitted, String> {
     let at = |observation: &Observation| {
         observation
             .bucket
             .words
-            .get(word as usize)
+            .get(word.to_usize())
             .copied()
             .unwrap_or(0)
     };
@@ -896,9 +978,28 @@ fn classes_of(
         .copied()
         .filter(|value| !traced_values.contains(value))
         .collect::<BTreeSet<_>>();
-    let plans = StagePlan::derive_classes(
+    let (plans, apart) = match StagePlan::derive_classes(
         callee, word, &buckets, &synthetic, &untraced, &classes,
-    )?;
+    ) {
+        Ok(plans) => (plans, Vec::new()),
+        Err(reason) => {
+            let apart = reshaped(&buckets, &synthetic, word);
+            let kept = buckets
+                .iter()
+                .enumerate()
+                .filter(|(index, _)| !apart.contains(index))
+                .map(|(_, bucket)| bucket.clone())
+                .collect::<Vec<_>>();
+            if apart.is_empty() || kept.is_empty() {
+                return Err(reason);
+            }
+            let plans = StagePlan::derive_classes(
+                callee, word, &kept, &synthetic, &untraced, &classes,
+            )
+            .map_err(|_| reason)?;
+            (plans, apart.into_iter().collect())
+        }
+    };
     ::wasm_direct_core::tracing::info!(
         "Polytime callee {callee} word {word}: laws from {} calls and {} of {} \
          traced values below {widest} in {:.1} s",
@@ -931,13 +1032,17 @@ fn classes_of(
             );
         }
     }
-    Ok((plans, base.bucket.words.clone()))
+    Ok(Fitted {
+        plans,
+        words: base.bucket.words.clone(),
+        apart,
+    })
 }
 
 /// Table key of one plan of variant `variant`: the variant, its bucket key,
 /// and for a class plan the class's high value after the immediates.
 pub(super) fn entry_key(variant: usize, plan: &StagePlan) -> Vec<u64> {
-    let mut key = vec![variant as u64];
+    let mut key = vec![variant.to_u64()];
     key.extend_from_slice(&plan.key);
     if let Some(runtime) = &plan.runtime {
         key.push(runtime.high);
@@ -981,9 +1086,23 @@ impl Deployed {
                 }
                 continue;
             };
-            let Some(&value) = words.get(word as usize) else {
+            let Some(&value) = words.get(word.to_usize()) else {
                 continue;
             };
+            // A call of another shape beside the classes keeps its exact
+            // bucket.
+            let key = super::variant_key(*variant, &words, &shape.values);
+            if let Some((stage, plan)) = plans
+                .get(&(callee, key.clone()))
+                .filter(|(_, plan)| plan.runtime.is_none())
+            {
+                return Ok(Some(Selected {
+                    stage: *stage,
+                    plan: plan.clone(),
+                    words,
+                    key,
+                }));
+            }
             let prefix = super::variant_key(
                 *variant,
                 &words,
@@ -993,11 +1112,11 @@ impl Deployed {
             start.push(value);
             let found = plans
                 .range((callee, start)..)
-                .next()
-                .filter(|((owner, key), (_, plan))| {
-                    *owner == callee
-                        && key.starts_with(&prefix)
-                        && key.len() == prefix.len() + 1
+                .take_while(|((owner, key), _)| {
+                    *owner == callee && key.starts_with(&prefix)
+                })
+                .find(|((_, key), (_, plan))| {
+                    key.len() == prefix.len() + 1
                         && plan.runtime.as_ref().is_some_and(|runtime| {
                             runtime.low <= value && value <= runtime.high
                         })
@@ -1020,5 +1139,5 @@ impl Deployed {
 
 /// Identity of a stage's runtime port in the resident runtime.
 pub(super) fn runtime_identity(stage: usize) -> u64 {
-    RUNTIME_PORT | stage as u64
+    RUNTIME_PORT | stage.to_u64()
 }

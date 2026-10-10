@@ -203,9 +203,11 @@ pub(super) fn deploy(
             homes.entry(identity).or_insert(group);
         }
     }
+    let mut ranges = BTreeMap::new();
     for &(identity, bytes, _) in constants {
         if let Some(&group) = homes.get(&identity) {
             shares[group] += bytes;
+            ranges.insert(identity, (identity.saturating_add(bytes), group));
         }
     }
     ::wasm_direct_core::tracing::info!(
@@ -213,5 +215,5 @@ pub(super) fn deploy(
          groups: {shares:?} bytes",
         constants.len()
     );
-    Ok(Box::new(Groups::new(opened, homes)))
+    Ok(Box::new(Groups::new(opened, ranges)))
 }

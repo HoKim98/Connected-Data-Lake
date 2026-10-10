@@ -1,13 +1,16 @@
 //! Steps every retention copy measurement shares: the recorded
-//! `wasm-direct bench` process and the summary statistics.
+//! `wasm-direct bench` process, the wasm-direct-fs root its guest writes
+//! into and the summary statistics.
 
 use std::{
     fmt::Write as _,
     fs,
     io::Write as _,
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{Command, Stdio},
 };
+
+use wasm_direct_fs::store::{self, Store};
 
 /// Error of one command.
 pub type E = Box<dyn std::error::Error>;
@@ -41,13 +44,18 @@ impl Target {
         Ok(fs::create_dir(&self.output)?)
     }
 
+    /// Answers the wasm-direct-fs root the output root holds.
+    pub fn store(&self) -> Result<&'static Store, E> {
+        root(&self.output)
+    }
+
     /// Runs the `entry` measurement of the guest once under the executable's
-    /// `bench` command with `settings`, in the new result directory
-    /// `output/name`.
+    /// `bench` command with `settings`, into the result directory `name` of
+    /// the wasm-direct-fs root the output root holds.
     ///
-    /// The guest reads the result directory and `settings` from its standard
-    /// input, one `name=value` line each. The process's standard output,
-    /// standard error and exit status land in the output root as
+    /// The guest reads the root, the result directory and `settings` from its
+    /// standard input, one `name=value` line each. The process's standard
+    /// output, standard error and exit status land in the output root as
     /// `<name>.stdout`, `<name>.stderr` and `<name>.exit`, and a process that
     /// fails to start leaves `<name>.failure`.
     pub fn record(
@@ -57,7 +65,7 @@ impl Target {
         settings: impl IntoIterator<Item = (&'static str, String)>,
     ) -> Result<(), E> {
         let root = &self.output;
-        let mut request = format!("output={}\n", root.join(name).display());
+        let mut request = format!("root={}\noutput={name}\n", root.display());
         for (setting, value) in settings {
             writeln!(request, "{setting}={value}")?;
         }
@@ -96,6 +104,31 @@ impl Target {
         ::wasm_direct_core::tracing::info!("recorded {name}");
         Ok(())
     }
+}
+
+/// Answers the wasm-direct-fs root of the host directory `path`; one process
+/// keeps the first root it attaches.
+pub fn root(path: &Path) -> Result<&'static Store, E> {
+    let path = path.to_str().ok_or("the output root names a UTF-8 path")?;
+    Ok(store::attach(path))
+}
+
+/// Answers the `result.csv` text of every result directory of the
+/// wasm-direct-fs root of the host directory `path`.
+pub fn results(path: &Path) -> Result<Vec<String>, E> {
+    let root = root(path)?;
+    let mut results = Vec::new();
+    for (name, directory) in root.entries("")? {
+        if !directory {
+            continue;
+        }
+        match root.read(&format!("{name}/result.csv")) {
+            Ok(bytes) => results.push(String::from_utf8(bytes)?),
+            Err(error) if ::wasm_direct_fs::missing(&error) => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok(results)
 }
 
 /// Converts a nanosecond count into milliseconds.

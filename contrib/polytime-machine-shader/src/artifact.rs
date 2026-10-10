@@ -32,7 +32,7 @@ pub enum FragmentColor {
 /// `address` receives `offset` in the private linear memory. The function
 /// writes red, green, blue and alpha at byte offsets 0, 4, 8 and 12 from it.
 /// The floating argument registers are explicit because LLVM and Cranelift
-/// can assign them differently when a hidden structure pointer is present.
+/// assign them differently when a hidden structure pointer is present.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct RgbaReturn {
     pub address: Register,
@@ -45,7 +45,7 @@ pub struct RgbaReturn {
 ///
 /// Addresses are byte offsets, the extent is exact, and initial bytes occupy
 /// the prefix. The remaining bytes start at zero. Memory is private to an
-/// invocation; it is not a network packet or a shared GPU storage allocation.
+/// invocation, apart from network packets and shared GPU storage allocations.
 #[derive(Copy, Clone, Debug)]
 pub struct LinearMemory<'a> {
     pub bytes: u32,
@@ -61,6 +61,18 @@ pub enum ExecutionStatus {
     MemoryOutOfBounds = 1,
     /// Restore had no reaching spill in this record invocation.
     UndefinedPrivateSlot = 2,
+}
+
+impl From<ExecutionStatus> for u32 {
+    /// Answers the status word an invocation's `status` field carries.
+    #[inline]
+    fn from(status: ExecutionStatus) -> Self {
+        match status {
+            ExecutionStatus::Returned => 0,
+            ExecutionStatus::MemoryOutOfBounds => 1,
+            ExecutionStatus::UndefinedPrivateSlot => 2,
+        }
+    }
 }
 
 /// AOT WGSL accepted unchanged by native and browser wgpu.
@@ -79,7 +91,7 @@ pub struct ComputeShader {
 /// `polyasm_vertex` needs no vertex buffers. `polyasm_fragment` initializes
 /// integer R0/R1 from pixel x/y and floating R0/R1 from normalized x/y.
 /// [`FragmentColor`] selects a scalar luminance return or a RGBA structure;
-/// temporary registers never become color channels in the scalar ABI. The
+/// the scalar ABI reads its color from the return register alone. The
 /// engine supplies the render target's format; no surface or operating
 /// system is embedded in the artifact.
 #[derive(Clone, Debug)]

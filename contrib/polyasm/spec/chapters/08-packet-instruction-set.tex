@@ -1,0 +1,833 @@
+\chapter{Packet Instruction Set}\label{ch:packet-instruction-set}
+\def\pinoteone{\textsuperscript{1}}%
+\def\pinotetwo{\textsuperscript{2}}%
+\def\pinotethree{\textsuperscript{3}}%
+
+A packet instruction reads a runtime-lent packet context.
+Figure~\ref{fig:pi-opcodes} lists the packet instructions that PolyASM defines for the 64-bit target.
+The following sections provide the definition of each instruction group.
+Section~\ref{sec:ar-instruction-support} names the required instructions of each target.
+
+The packet instruction set belongs to the 64-bit PolyASM target of Section~\ref{sec:ar-type-64}.
+Every packet instruction keeps the full pointer width of the running Machine.
+A context address, a data start, and a data end thus hold every bit of a native address.
+A guest of the 32-bit target spells zero packet instructions.
+
+The Machine alone defines the layout of packet storage and the layout of the packet context.
+Section~\ref{sec:pi-context} defines the parts of a packet context that every Machine provides.
+A guest reads packet storage through the packet instructions alone.
+
+A guest issues packet instructions during an invocation that holds a lent packet context.
+The runtime lends that context to the entry record of the guest for a single invocation.
+Section~\ref{sec:pi-context-lending} defines the lending of a context.
+
+Section~\ref{sec:ds-common-instruction} defines the Common Instruction Format of every instruction.
+The operand layouts of the packet instructions follow in Section~\ref{sec:ds-operands}.
+This section defines the instruction specific fields of each packet instruction.
+Those fields cover the operand bytes of each instruction.
+Each instruction group also defines the Answer Register of the group.
+
+The Combined Tag column holds the tag of each row in decimal form.
+The two Tag by Field columns hold the Tag Space and the Row Number, the 2 fields of that tag.
+Figure~\ref{fig:ds-tag} defines those fields.
+
+{\setlength{\LTleft}{-13.92bp}%
+\begin{spectable}{Opcodes for Packet Instructions}{|C{40bp}|C{42bp}|C{30bp}|C{46bp}|C{76bp}|C{138.78bp}|C{46bp}|}{\multicolumn{2}{|c|}{\cellcolor{specshade}\textbf{Tag by Field}} & \cellcolor{specshade} & \cellcolor{specshade} & \cellcolor{specshade} & \cellcolor{specshade} & \cellcolor{specshade}\tabularnewline\cline{1-2}
+\spechd{15:12} & \spechd{11:00} & \cellcolor{specshade} & \cellcolor{specshade} & \cellcolor{specshade} & \cellcolor{specshade} & \cellcolor{specshade}\tabularnewline%
+\spechd{Tag Space} & \spechd{Row Number} & \multirow{-3}{=}{\centering\cellcolor{specshade}\textbf{O/M\pinoteone}} & \multirow{-3}{=}{\centering\cellcolor{specshade}\textbf{Combined Tag\pinotetwo}} & \multirow{-3}{=}{\centering\cellcolor{specshade}\textbf{Operand Schema\pinotethree}} & \multirow{-3}{=}{\centering\cellcolor{specshade}\textbf{Instruction}} & \multirow{-3}{=}{\centering\cellcolor{specshade}\textbf{Reference}}}\label{fig:pi-opcodes}
+
+0001b & 1280 & M & 5376 & Packet Absolute & Packet Data Load, Byte, Absolute. &\ref{sec:pi-data-load}\tabularnewline\cline{1-7}
+
+0001b & 1281 & M & 5377 & Packet Absolute & Packet Data Load, Word, Absolute. &\ref{sec:pi-data-load}\tabularnewline\cline{1-7}
+
+0001b & 1282 & M & 5378 & Packet Absolute & Packet Data Load, Double Word, Absolute. &\ref{sec:pi-data-load}\tabularnewline\cline{1-7}
+
+0001b & 1283 & M & 5379 & Packet Computed & Packet Data Load, Byte, Computed. &\ref{sec:pi-data-load}\tabularnewline\cline{1-7}
+
+0001b & 1284 & M & 5380 & Packet Computed & Packet Data Load, Word, Computed. &\ref{sec:pi-data-load}\tabularnewline\cline{1-7}
+
+0001b & 1285 & M & 5381 & Packet Computed & Packet Data Load, Double Word, Computed. &\ref{sec:pi-data-load}\tabularnewline\cline{1-7}
+
+0001b & 1286 & M & 5382 & Packet Absolute & Packet Link Load, Byte, Absolute. &\ref{sec:pi-mac-load}\tabularnewline\cline{1-7}
+
+0001b & 1287 & M & 5383 & Packet Absolute & Packet Link Load, Word, Absolute. &\ref{sec:pi-mac-load}\tabularnewline\cline{1-7}
+
+0001b & 1288 & M & 5384 & Packet Absolute & Packet Link Load, Double Word, Absolute. &\ref{sec:pi-mac-load}\tabularnewline\cline{1-7}
+
+0001b & 1289 & M & 5385 & Packet Computed & Packet Link Load, Byte, Computed. &\ref{sec:pi-mac-load}\tabularnewline\cline{1-7}
+
+0001b & 1290 & M & 5386 & Packet Computed & Packet Link Load, Word, Computed. &\ref{sec:pi-mac-load}\tabularnewline\cline{1-7}
+
+0001b & 1291 & M & 5387 & Packet Computed & Packet Link Load, Double Word, Computed. &\ref{sec:pi-mac-load}\tabularnewline\cline{1-7}
+
+0001b & 1292 & M & 5388 & Packet Absolute & Packet Network Load, Byte, Absolute. &\ref{sec:pi-network-load}\tabularnewline\cline{1-7}
+
+0001b & 1293 & M & 5389 & Packet Absolute & Packet Network Load, Word, Absolute. &\ref{sec:pi-network-load}\tabularnewline\cline{1-7}
+
+0001b & 1294 & M & 5390 & Packet Absolute & Packet Network Load, Double Word, Absolute. &\ref{sec:pi-network-load}\tabularnewline\cline{1-7}
+
+0001b & 1295 & M & 5391 & Packet Computed & Packet Network Load, Byte, Computed. &\ref{sec:pi-network-load}\tabularnewline\cline{1-7}
+
+0001b & 1296 & M & 5392 & Packet Computed & Packet Network Load, Word, Computed. &\ref{sec:pi-network-load}\tabularnewline\cline{1-7}
+
+0001b & 1297 & M & 5393 & Packet Computed & Packet Network Load, Double Word, Computed. &\ref{sec:pi-network-load}\tabularnewline\cline{1-7}
+
+0001b & 1298 & M & 5394 & Packet Boundary & Packet Data Start. &\ref{sec:pi-data-start}\tabularnewline\cline{1-7}
+
+0001b & 1299 & M & 5395 & Packet Boundary & Packet Data End. &\ref{sec:pi-data-end}\tabularnewline\cline{1-7}
+
+0001b & 1300 & M & 5396 & Packet Range & Packet Data Range. &\ref{sec:pi-data-range}\tabularnewline\cline{1-7}
+\specnotes{7}{%
+\item O/M definition: O = Optional, M = Required for the 64-bit target.
+\item The opcode registry assigns each tag of this figure to a packet instruction.
+Tags outside this figure belong to the remaining instruction sets or stay reserved.
+\item Section~\ref{sec:ds-operands} defines the operand bytes of each layout.}
+\end{spectable}}
+
+\section{Packet Data Load instructions}\label{sec:pi-data-load}
+
+The packet data load instructions read a value of 8, 16, or 32 bits from packet storage.
+Each row adds a displacement to the data origin of the packet context.
+The data origin names the first byte of the data window, as Section~\ref{sec:pi-context-window} defines.
+An absolute row takes a constant displacement from the operand bytes of the instruction.
+Each computed row reads the displacement from an integer register.
+Figure~\ref{fig:pi-data-load-rows} lists the packet data load instructions.
+
+\begin{spectable}{Packet Data Load Instructions}{|C{50bp}|L{254.88bp}|C{40bp}|C{80bp}|}{\spechd{Combined Tag} & \spechd{Instruction} & \spechd{Bytes} & \spechd{Displacement}}\label{fig:pi-data-load-rows}
+
+5376 & Packet Data Load, Byte, Absolute. & 1 & Constant\tabularnewline\cline{1-4}
+
+5377 & Packet Data Load, Word, Absolute. & 2 & Constant\tabularnewline\cline{1-4}
+
+5378 & Packet Data Load, Double Word, Absolute. & 4 & Constant\tabularnewline\cline{1-4}
+
+5379 & Packet Data Load, Byte, Computed. & 1 & Register\tabularnewline\cline{1-4}
+
+5380 & Packet Data Load, Word, Computed. & 2 & Register\tabularnewline\cline{1-4}
+
+5381 & Packet Data Load, Double Word, Computed. & 4 & Register\tabularnewline\cline{1-4}
+
+\end{spectable}
+
+Each absolute row uses the operands of Figure~\ref{fig:pi-data-load-absolute}.
+Each computed row uses the operands of Figure~\ref{fig:pi-data-load-computed}.
+Bits 07:05 of each register byte stay reserved, as Figure~\ref{fig:ds-ro} defines.
+
+\begin{specbytes}{Packet Data Load – Packet Absolute Operands}\label{fig:pi-data-load-absolute}
+00 & \textbf{Answer Register:} an integer register.
+This register receives the loaded value.
+\tabularnewline\cline{1-2}
+01 & \textbf{Context Register:} an integer register.
+This register holds the context address of the packet context.
+\tabularnewline\cline{1-2}
+05:02 & \textbf{Displacement:} a Signed Word.
+The displacement counts bytes from the data origin.
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+\begin{specbytes}{Packet Data Load – Packet Computed Operands}\label{fig:pi-data-load-computed}
+00 & \textbf{Answer Register:} an integer register.
+This register receives the loaded value.
+\tabularnewline\cline{1-2}
+01 & \textbf{Context Register:} an integer register.
+This register holds the context address of the packet context.
+\tabularnewline\cline{1-2}
+02 & \textbf{Offset Register:} an integer register.
+This register holds a signed displacement of 64 bits from the data origin.
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+\subsection{Displacement requirements}\label{sec:pi-data-load-displacement}
+
+An absolute row adds the signed displacement of 32 bits to the data origin.
+A computed row adds the signed value of 64 bits in the Offset Register to the data origin.
+The sum names the first byte of the load in logical packet storage.
+Each row computes that sum with zero wrapping, at the full address width of the Machine.
+A displacement below zero reaches the bytes ahead of the data origin, such as the headroom.
+
+The row reads 1, 2, or 4 bytes from the first byte of the load upward.
+A load of 2 bytes reads the bytes in network order, as does a load of 4 bytes.
+Thus, the first byte of the load lands in the high byte of the value.
+The displacement and the tag of the instruction keep the least significant byte first.
+A packet data load reads across the fragments of the packet.
+Such a load reaches every byte of logical packet storage, including the bytes beyond the data window.
+
+The Machine ends the invocation with the result zero upon each of these conditions:
+
+\begin{arbullets}
+\item The sum falls below the first byte of logical packet storage.
+\item The sum leaves the address width of the Machine.
+\item The load reaches a byte beyond the last byte of logical packet storage.
+\end{arbullets}
+
+Section~\ref{sec:pi-context-end} defines that end of the invocation.
+Each packet data load keeps the place of the load in program order.
+
+\subsection{Instruction Completion}\label{sec:pi-data-load-completion}
+
+Upon completion of a packet data load, the Machine writes the loaded value to the Answer Register.
+The Machine writes zeros to every higher bit of that register.
+The Context Register keeps every bit, as does the Offset Register of a computed row.
+Figure~\ref{fig:pi-data-load-end} lists the conditions that end the invocation at a packet data load.
+
+\begin{spectable}{Packet Data Load – Zero End Conditions}{|L{100bp}|D{346.48bp}|}{\spechd{Condition} & \spechd{Description}}\label{fig:pi-data-load-end}
+Underflow & The sum falls below packet storage.
+That sum adds the displacement to the data origin.
+\tabularnewline\cline{1-2}
+Overflow & The sum leaves the address width of the Machine.
+\tabularnewline\cline{1-2}
+Range Beyond Storage & The last byte of the load falls beyond the last byte of logical packet storage.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+At each of these conditions, the invocation ends with the result zero, and the row writes zero registers.
+A Machine with zero spellings for the row stops the guest with the Spelling Gap code.
+Figure~\ref{fig:ar-stop-reasons} defines that code.
+Figure~\ref{fig:pi-data-load-answer} shows the Answer Register after a load of 16 bits.
+
+\begin{specbits}{Packet Data Load – Answer Register of 16 Bits}\label{fig:pi-data-load-answer}
+63:16 & \textbf{Fill:} the row writes zeros here.
+\tabularnewline\cline{1-2}
+15:08 & \textbf{First Byte:} the byte at the first position of the load.
+\tabularnewline\cline{1-2}
+07:00 & \textbf{Second Byte:} the byte at the next position of the load.
+\tabularnewline\cline{1-2}
+\end{specbits}
+
+A load of 8 bits moves the boundary of the fill to bit 8 of the register.
+A load of 32 bits moves that boundary to bit 32, and bits 31:24 hold the first byte of the load.
+A guest reads the loaded value with every instruction of the integer file.
+
+\section{Packet Link Load instructions}\label{sec:pi-mac-load}
+
+The packet link load instructions read a value of 8, 16, or 32 bits from the link-layer header.
+That header carries the media access control addresses of the packet.
+Each row adds a displacement to the link-layer origin of the packet context.
+The link-layer origin names the first byte of the link-layer header in packet storage.
+An absolute row takes a constant displacement from the operand bytes of the instruction.
+Each computed row reads the displacement from an integer register.
+Figure~\ref{fig:pi-mac-load-rows} lists the packet link load instructions.
+
+\begin{spectable}{Packet Link Load Instructions}{|C{50bp}|L{254.88bp}|C{40bp}|C{80bp}|}{\spechd{Combined Tag} & \spechd{Instruction} & \spechd{Bytes} & \spechd{Displacement}}\label{fig:pi-mac-load-rows}
+
+5382 & Packet Link Load, Byte, Absolute. & 1 & Constant\tabularnewline\cline{1-4}
+
+5383 & Packet Link Load, Word, Absolute. & 2 & Constant\tabularnewline\cline{1-4}
+
+5384 & Packet Link Load, Double Word, Absolute. & 4 & Constant\tabularnewline\cline{1-4}
+
+5385 & Packet Link Load, Byte, Computed. & 1 & Register\tabularnewline\cline{1-4}
+
+5386 & Packet Link Load, Word, Computed. & 2 & Register\tabularnewline\cline{1-4}
+
+5387 & Packet Link Load, Double Word, Computed. & 4 & Register\tabularnewline\cline{1-4}
+
+\end{spectable}
+
+Each absolute row uses the operands of Figure~\ref{fig:pi-mac-load-absolute}.
+Each computed row uses the operands of Figure~\ref{fig:pi-mac-load-computed}.
+Bits 07:05 of each register byte stay reserved, as Figure~\ref{fig:ds-ro} defines.
+
+\begin{specbytes}{Packet Link Load – Packet Absolute Operands}\label{fig:pi-mac-load-absolute}
+00 & \textbf{Answer Register:} an integer register.
+This register receives the loaded value.
+\tabularnewline\cline{1-2}
+01 & \textbf{Context Register:} an integer register.
+This register holds the context address of the packet context.
+\tabularnewline\cline{1-2}
+05:02 & \textbf{Displacement:} a Signed Word.
+The displacement counts bytes from the link-layer origin.
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+\begin{specbytes}{Packet Link Load – Packet Computed Operands}\label{fig:pi-mac-load-computed}
+00 & \textbf{Answer Register:} an integer register.
+This register receives the loaded value.
+\tabularnewline\cline{1-2}
+01 & \textbf{Context Register:} an integer register.
+This register holds the context address of the packet context.
+\tabularnewline\cline{1-2}
+02 & \textbf{Offset Register:} an integer register.
+This register holds a signed displacement of 64 bits from the link-layer origin.
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+\subsection{Link-Layer Origin requirements}\label{sec:pi-mac-load-origin}
+
+A packet context holds a link-layer origin for a packet that carries a link-layer header.
+That origin stands within logical packet storage, as Section~\ref{sec:pi-context-lending} defines.
+For a packet with zero link-layer headers, the packet context holds zero link-layer origins.
+On such a context, every packet link load ends the invocation with the result zero.
+
+An absolute row adds the signed displacement of 32 bits to the link-layer origin.
+A computed row adds the signed value of 64 bits in the Offset Register to the link-layer origin.
+The sum names the first byte of the load in logical packet storage.
+Each row computes that sum with zero wrapping, at the full address width of the Machine.
+A load of 2 bytes reads the bytes in network order, as does a load of 4 bytes.
+The row reads across the fragments of the packet, as a packet data load does.
+
+For example, bytes 12 and 13 of an Ethernet header name the protocol of the frame.
+An absolute load of 16 bits with a displacement of 12 reads those 2 bytes.
+A data window that opens at the link-layer header puts the data origin at the link-layer origin.
+
+The Machine ends the invocation with the result zero upon each of these conditions:
+
+\begin{arbullets}
+\item The packet context holds zero link-layer origins.
+\item The sum falls below the first byte of logical packet storage.
+\item The sum leaves the address width of the Machine.
+\item The load reaches a byte beyond the last byte of logical packet storage.
+\end{arbullets}
+
+\subsection{Instruction Completion}\label{sec:pi-mac-load-completion}
+
+Upon completion of a packet link load, the Machine writes the loaded value to the Answer Register.
+The Machine writes zeros to every higher bit of that register.
+The Context Register keeps every bit, as does the Offset Register of a computed row.
+Figure~\ref{fig:pi-mac-load-end} lists the conditions that end the invocation at a packet link load.
+
+\begin{spectable}{Packet Link Load – Zero End Conditions}{|L{100bp}|D{346.48bp}|}{\spechd{Condition} & \spechd{Description}}\label{fig:pi-mac-load-end}
+Underflow & The sum falls below packet storage.
+That sum adds the displacement to the link-layer origin.
+\tabularnewline\cline{1-2}
+Overflow & The sum leaves the address width of the Machine.
+\tabularnewline\cline{1-2}
+Range Beyond Storage & The last byte of the load falls beyond the last byte of logical packet storage.
+\tabularnewline\cline{1-2}
+Zero Origins & The packet context holds zero link-layer origins.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+At each of these conditions, the invocation ends with the result zero, and the row writes zero registers.
+A Machine with zero spellings for the row stops the guest with the Spelling Gap code.
+Figure~\ref{fig:pi-mac-load-answer} shows the Answer Register after a load of 32 bits.
+
+\begin{specbits}{Packet Link Load – Answer Register of 32 Bits}\label{fig:pi-mac-load-answer}
+63:32 & \textbf{Fill:} the row writes zeros here.
+\tabularnewline\cline{1-2}
+31:24 & \textbf{First Byte:} the byte at the first position of the load.
+\tabularnewline\cline{1-2}
+23:16 & \textbf{Second Byte:} the byte at the second position of the load.
+\tabularnewline\cline{1-2}
+15:08 & \textbf{Third Byte:} the byte at the third position of the load.
+\tabularnewline\cline{1-2}
+07:00 & \textbf{Fourth Byte:} the byte at the last position of the load.
+\tabularnewline\cline{1-2}
+\end{specbits}
+
+A load of 16 bits moves the boundary of the fill to bit 16 of the register.
+A load of 8 bits moves that boundary to bit 8, and bits 07:00 hold the single byte of the load.
+
+\section{Packet Network Load instructions}\label{sec:pi-network-load}
+
+The packet network load instructions read a value of 8, 16, or 32 bits from the network-layer header.
+Each row adds a displacement to the network origin of the packet context.
+The network origin names the first byte of the network-layer header in packet storage.
+An absolute row takes a constant displacement from the operand bytes of the instruction.
+Each computed row reads the displacement from an integer register.
+Figure~\ref{fig:pi-network-load-rows} lists the packet network load instructions.
+
+\begin{spectable}{Packet Network Load Instructions}{|C{50bp}|L{254.88bp}|C{40bp}|C{80bp}|}{\spechd{Combined Tag} & \spechd{Instruction} & \spechd{Bytes} & \spechd{Displacement}}\label{fig:pi-network-load-rows}
+
+5388 & Packet Network Load, Byte, Absolute. & 1 & Constant\tabularnewline\cline{1-4}
+
+5389 & Packet Network Load, Word, Absolute. & 2 & Constant\tabularnewline\cline{1-4}
+
+5390 & Packet Network Load, Double Word, Absolute. & 4 & Constant\tabularnewline\cline{1-4}
+
+5391 & Packet Network Load, Byte, Computed. & 1 & Register\tabularnewline\cline{1-4}
+
+5392 & Packet Network Load, Word, Computed. & 2 & Register\tabularnewline\cline{1-4}
+
+5393 & Packet Network Load, Double Word, Computed. & 4 & Register\tabularnewline\cline{1-4}
+
+\end{spectable}
+
+Each absolute row uses the operands of Figure~\ref{fig:pi-network-load-absolute}.
+Each computed row uses the operands of Figure~\ref{fig:pi-network-load-computed}.
+Bits 07:05 of each register byte stay reserved, as Figure~\ref{fig:ds-ro} defines.
+
+\begin{specbytes}{Packet Network Load – Packet Absolute Operands}\label{fig:pi-network-load-absolute}
+00 & \textbf{Answer Register:} an integer register.
+This register receives the loaded value.
+\tabularnewline\cline{1-2}
+01 & \textbf{Context Register:} an integer register.
+This register holds the context address of the packet context.
+\tabularnewline\cline{1-2}
+05:02 & \textbf{Displacement:} a Signed Word.
+The displacement counts bytes from the network origin.
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+\begin{specbytes}{Packet Network Load – Packet Computed Operands}\label{fig:pi-network-load-computed}
+00 & \textbf{Answer Register:} an integer register.
+This register receives the loaded value.
+\tabularnewline\cline{1-2}
+01 & \textbf{Context Register:} an integer register.
+This register holds the context address of the packet context.
+\tabularnewline\cline{1-2}
+02 & \textbf{Offset Register:} an integer register.
+This register holds a signed displacement of 64 bits from the network origin.
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+\subsection{Network Origin requirements}\label{sec:pi-network-load-origin}
+
+Every packet context holds a network origin.
+That origin stands within logical packet storage, as Section~\ref{sec:pi-context-lending} defines.
+The network origin names the first byte after the link-layer header of the packet.
+For a packet with zero link-layer headers, the network origin names the first byte of the packet.
+
+An absolute row adds the signed displacement of 32 bits to the network origin.
+A computed row adds the signed value of 64 bits in the Offset Register to the network origin.
+The sum names the first byte of the load in logical packet storage.
+Each row computes that sum with zero wrapping, at the full address width of the Machine.
+A load of 2 bytes reads the bytes in network order, as does a load of 4 bytes.
+The row reads across the fragments of the packet, as a packet data load does.
+
+For example, byte 9 of an Internet Protocol header with 32-bit addresses holds the protocol number.
+An absolute load of a byte with a displacement of 9 reads that number.
+The source address of the same header takes a load of 32 bits with a displacement of 12.
+
+The Machine ends the invocation with the result zero upon each of these conditions:
+
+\begin{arbullets}
+\item The sum falls below the first byte of logical packet storage.
+\item The sum leaves the address width of the Machine.
+\item The load reaches a byte beyond the last byte of logical packet storage.
+\end{arbullets}
+
+\subsection{Instruction Completion}\label{sec:pi-network-load-completion}
+
+Upon completion of a packet network load, the Machine writes the loaded value to the Answer Register.
+The Machine writes zeros to every higher bit of that register.
+The Context Register keeps every bit, as does the Offset Register of a computed row.
+Figure~\ref{fig:pi-network-load-end} lists the conditions that end the invocation at a packet network load.
+
+\begin{spectable}{Packet Network Load – Zero End Conditions}{|L{100bp}|D{346.48bp}|}{\spechd{Condition} & \spechd{Description}}\label{fig:pi-network-load-end}
+Underflow & The sum falls below packet storage.
+That sum adds the displacement to the network origin.
+\tabularnewline\cline{1-2}
+Overflow & The sum leaves the address width of the Machine.
+\tabularnewline\cline{1-2}
+Range Beyond Storage & The last byte of the load falls beyond the last byte of logical packet storage.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+At each of these conditions, the invocation ends with the result zero, and the row writes zero registers.
+A Machine with zero spellings for the row stops the guest with the Spelling Gap code.
+Figure~\ref{fig:pi-network-load-answer} shows the Answer Register after a load of 8 bits.
+
+\begin{specbits}{Packet Network Load – Answer Register of 8 Bits}\label{fig:pi-network-load-answer}
+63:08 & \textbf{Fill:} the row writes zeros here.
+\tabularnewline\cline{1-2}
+07:00 & \textbf{Byte:} the single byte of the load.
+\tabularnewline\cline{1-2}
+\end{specbits}
+
+A load of 16 bits moves the boundary of the fill to bit 16 of the register.
+A load of 32 bits moves that boundary to bit 32, and bits 31:24 hold the first byte of the load.
+
+\section{Packet Data Start instruction}\label{sec:pi-data-start}
+
+The Packet Data Start instruction answers the address of the first byte of the data window.
+The answer keeps the full pointer width and the identity of the packet context.
+A guest reads the data window from that address upward.
+Figure~\ref{fig:pi-data-start-operands} defines the operands of the Packet Data Start instruction.
+The instruction uses the Packet Boundary layout of Figure~\ref{fig:ds-rl}.
+
+\begin{specbytes}{Packet Data Start – Packet Boundary Operands}\label{fig:pi-data-start-operands}
+00 & \textbf{Answer Register:} an integer register.
+This register receives the data start.
+\tabularnewline\cline{1-2}
+01 & \textbf{Context Register:} an integer register.
+This register holds the context address of the packet context.
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+\subsection{Boundary requirements}\label{sec:pi-data-start-boundary}
+
+The answer names the first byte of the data window of the context in the Context Register.
+That byte follows the headroom of the packet within the contiguous allocation of the window.
+The answer holds every bit of the address at the pointer width of the Machine.
+For a window of zero bytes, the answer holds the same address as the data end.
+The data start holds a positive address, including for a window of zero bytes.
+
+The answer carries the identity of the packet context, as Section~\ref{sec:pi-context-identity} defines.
+A move keeps that identity together with the address.
+A spill or a call keeps the identity as well.
+The Packet Data Range instruction reads the answer as the start of a prefix.
+A guest then reads that prefix through the same start address.
+A second data start that the guest reads after a range answer carries zero range from that answer.
+Thus, a guest keeps the first data start for every read that a range answer covers.
+The instruction reads zero bytes of packet storage and zero bytes of linear memory.
+
+\subsection{Instruction Completion}\label{sec:pi-data-start-completion}
+
+Upon completion of the Packet Data Start instruction, the Answer Register holds the data start.
+The Context Register keeps every bit.
+The invocation continues with the next instruction of the record.
+Figure~\ref{fig:pi-data-start-outcomes} defines the outcomes of the instruction.
+
+\begin{spectable}{Packet Data Start – Outcomes}{|L{100bp}|D{346.48bp}|}{\spechd{Context Register} & \spechd{Outcome}}\label{fig:pi-data-start-outcomes}
+Lent Context & The Answer Register receives the data start.
+The invocation continues.
+\tabularnewline\cline{1-2}
+Other Address & The Machine reports an environment error.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+A Machine with zero spellings for the instruction stops the guest with the Spelling Gap code.
+Figure~\ref{fig:pi-data-start-answer} defines the Answer Register.
+
+\begin{specbits}{Packet Data Start – Answer Register}\label{fig:pi-data-start-answer}
+63:00 & \textbf{Data Start:} the address of the first byte of the data window.
+The address carries the identity of the packet context.
+\tabularnewline\cline{1-2}
+\end{specbits}
+
+A guest hands the answer to the Packet Data Range instruction as the Start Register.
+Section~\ref{ch:error-reporting-and-recovery} defines the processing of an environment error.
+
+\section{Packet Data End instruction}\label{sec:pi-data-end}
+
+The Packet Data End instruction answers the address of the byte after the last byte of the data window.
+The answer keeps the full pointer width and the identity of the packet context.
+A guest reads the data window up to that address.
+Figure~\ref{fig:pi-data-end-operands} defines the operands of the Packet Data End instruction.
+The instruction uses the Packet Boundary layout of Figure~\ref{fig:ds-rl}.
+
+\begin{specbytes}{Packet Data End – Packet Boundary Operands}\label{fig:pi-data-end-operands}
+00 & \textbf{Answer Register:} an integer register.
+This register receives the data end.
+\tabularnewline\cline{1-2}
+01 & \textbf{Context Register:} an integer register.
+This register holds the context address of the packet context.
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+\subsection{Boundary requirements}\label{sec:pi-data-end-boundary}
+
+The answer names the byte after the last byte of the data window of the context.
+The data end thus marks the end of the contiguous allocation of the window.
+The answer holds every bit of the address at the pointer width of the Machine.
+The data end stands at the data start of the same context or beyond it.
+For a window of zero bytes, the data end holds the same address as the data start.
+
+The answer carries the identity of the packet context, as Section~\ref{sec:pi-context-identity} defines.
+A move keeps that identity together with the address.
+A spill or a call keeps the identity as well.
+The Packet Data Range instruction reads the answer as the end of the window.
+A fragment that follows the window in logical packet storage stands beyond the data end.
+The packet loads reach such a fragment, and a range answer reaches zero bytes of the fragment.
+The window length that a guest computes from the boundaries carries zero range for a read.
+The instruction reads zero bytes of packet storage and zero bytes of linear memory.
+
+\subsection{Instruction Completion}\label{sec:pi-data-end-completion}
+
+Upon completion of the Packet Data End instruction, the Answer Register holds the data end.
+The Context Register keeps every bit.
+The invocation continues with the next instruction of the record.
+Figure~\ref{fig:pi-data-end-outcomes} defines the outcomes of the instruction.
+
+\begin{spectable}{Packet Data End – Outcomes}{|L{100bp}|D{346.48bp}|}{\spechd{Context Register} & \spechd{Outcome}}\label{fig:pi-data-end-outcomes}
+Lent Context & The Answer Register receives the data end.
+The invocation continues.
+\tabularnewline\cline{1-2}
+Other Address & The Machine reports an environment error.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+A Machine with zero spellings for the instruction stops the guest with the Spelling Gap code.
+Figure~\ref{fig:pi-data-end-answer} defines the Answer Register.
+
+\begin{specbits}{Packet Data End – Answer Register}\label{fig:pi-data-end-answer}
+63:00 & \textbf{Data End:} the address of the byte after the last byte of the data window.
+The address carries the identity of the packet context.
+\tabularnewline\cline{1-2}
+\end{specbits}
+
+A guest hands the answer to the Packet Data Range instruction as the End Register.
+A data start with the data end of the same context forms the window of a range answer.
+
+\section{Packet Data Range instruction}\label{sec:pi-data-range}
+
+The Packet Data Range instruction answers 1 where a prefix of constant length fits the data window.
+The answer 0 covers every other prefix.
+The prefix starts at the data start, and the Length field of the instruction gives the length.
+An answer of 1 makes the bytes of the prefix readable through the data start.
+Figure~\ref{fig:pi-data-range-operands} defines the operands of the Packet Data Range instruction.
+The instruction uses the Packet Range layout of Figure~\ref{fig:ds-al}.
+
+\begin{specbytes}{Packet Data Range – Packet Range Operands}\label{fig:pi-data-range-operands}
+00 & \textbf{Answer Register:} an integer register.
+This register receives the range answer.
+\tabularnewline\cline{1-2}
+01 & \textbf{Start Register:} an integer register.
+This register holds the data start of the window.
+\tabularnewline\cline{1-2}
+02 & \textbf{End Register:} an integer register.
+This register holds the data end of the same window.
+\tabularnewline\cline{1-2}
+06:03 & \textbf{Length:} a Zero-Extended Word.
+The length counts the bytes of the prefix from the data start.
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+\subsection{Prefix requirements}\label{sec:pi-data-range-prefix}
+
+The instruction reads the Start Register, the End Register, and the Length field alone.
+The instruction answers 1 where each of these conditions holds:
+
+\begin{arbullets}
+\item The data start stands at the data end or before it.
+\item The data start plus the length fits the address width of the Machine.
+\item That sum stands at the data end or before it.
+\end{arbullets}
+
+The answer 0 covers every other combination of the three values.
+A length of zero in a window of zero bytes receives the answer 1 as well.
+The length reads as a natural number up to 4294967295 bytes.
+The instruction reads zero header origins and zero fragments.
+The range of an answer of 1 ends within the data window, and every fragment stays beyond the range.
+Both answers continue the invocation.
+The conditional rows of the guest then select the action for each answer.
+
+An answer of 1 makes the bytes from the data start up to the sum readable through the data start.
+An answer of 0 grants zero readable bytes.
+The Machine keeps the answer together with the range through moves and spills.
+A call keeps the answer together with the range as well.
+A second data start that the guest reads after the instruction carries zero range from the answer.
+A comparison of the data end minus the data start carries zero range as well.
+On the path of an answer of 0, the Machine reads zero bytes of the prefix.
+Ahead of the answer, the Machine reads zero bytes of the prefix as well.
+The instruction keeps the place of the instruction in program order, even where zero rows read the answer.
+Figure~\ref{fig:pi-data-range-prefix} shows the readable prefix of a data window.
+
+\begin{specdrawing}{Packet Data Range – Readable Prefix\label{fig:pi-data-range-prefix}}
+\begin{tikzpicture}[spec]
+
+\useasboundingbox (0, 0) rectangle (468, 85.61);
+
+\filldraw[draw=white, line width=0.99bp, rounded corners=3.4bp, fill=specnavy] (33.06, 18.65) rectangle (230.29, 62.99);
+
+\filldraw[draw=white, line width=0.99bp, rounded corners=3.4bp, fill=specmidblue] (231.40, 18.65) rectangle (440.79, 62.99);
+
+\node[anchor=base, text=white, font=\specnarrowfont\fontsize{11.95bp}{14.3bp}\selectfont] (r1) at (131.68, 44.73) {Readable Prefix};
+
+\node[anchor=base, text=white, font=\specnarrowfont\fontsize{11.95bp}{14.3bp}\selectfont] (r2) at (336.10, 44.73) {Rest of the Data Window};
+
+\node[anchor=base west, inner sep=0pt, font=\specnarrowfont\fontsize{11.21bp}{13.5bp}\selectfont] (r3) at (21.90, 14.87) {Data Start};
+
+\node[anchor=base west, inner sep=0pt, font=\specnarrowfont\fontsize{11.21bp}{13.5bp}\selectfont] (r4) at (234.48, 13.89) {Data Start + Length};
+
+\node[anchor=base east, inner sep=0pt, font=\specnarrowfont\fontsize{11.21bp}{13.5bp}\selectfont] (r5) at (440.79, 14.16) {Data End};
+
+\node[anchor=base, font=\specnarrowfont\fontsize{11.21bp}{13.5bp}\selectfont] (r6) at (238.04, 89.12) {Data Window of a Single Context};
+
+\draw[line width=0.74bp] (33.29, 71.86) -- (33.29, 81.20);
+
+\draw[line width=0.74bp] (443.02, 71.63) -- (443.02, 80.96);
+
+\draw[line width=0.74bp] (33.06, 76.29) -- (443.02, 76.29);
+
+\end{tikzpicture}
+\end{specdrawing}
+
+\subsection{Instruction Completion}\label{sec:pi-data-range-completion}
+
+Upon completion of the Packet Data Range instruction, the Answer Register holds the range answer.
+The Machine writes zeros to bits 63:01 of that register.
+The instruction reads both boundaries before the instruction writes the answer.
+The Start Register keeps every bit, as does the End Register.
+Figure~\ref{fig:pi-data-range-values} defines the values of the answer.
+
+\begin{specvalues}{Packet Data Range – Answer Values}\label{fig:pi-data-range-values}
+0 & \textbf{Prefix Beyond Window:} the prefix reaches beyond the data end.
+The same value answers a sum beyond the address width and a reversed pair of boundaries.
+\tabularnewline\cline{1-2}
+1 & \textbf{Prefix Within Window:} every byte of the prefix stands within the data window.
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+The Start Register holds the data start of a lent context.
+The End Register holds the data end of the same context.
+If either register holds an address of another source, then the Machine reports an environment error.
+A Machine with zero spellings for the instruction stops the guest with the Spelling Gap code.
+Figure~\ref{fig:pi-data-range-answer} defines the Answer Register.
+
+\begin{specbits}{Packet Data Range – Answer Register}\label{fig:pi-data-range-answer}
+63:01 & \textbf{Fill:} the instruction writes zeros here.
+\tabularnewline\cline{1-2}
+00 & \textbf{Range Answer:} the answer of the instruction.
+This bit holds `1' for a prefix within the data window and `0' for every other prefix.
+\tabularnewline\cline{1-2}
+\end{specbits}
+
+A guest reads the answer with a conditional row of the base instruction set.
+The answer of 1 carries the range to each record receiving the data start as an argument.
+
+\section{Packet Context}\label{sec:pi-context}
+
+The Packet Context capability provides a mechanism to read packets that a runtime lends.
+The kernel or the device that places a packet in a context defines that placement.
+On the packet path of a kernel, the kernel lends each packet to the guest through a context.
+The Machine alone defines the layout of a packet context.
+A guest holds a borrowed reference to the context alone.
+The guest holds zero constructors for a context, and zero conversions from an integer reach a context.
+
+A packet context holds the following parts:
+
+\begin{arletters}
+\item An identity, a name of the context distinct from every address.
+\item A context address, the value that the Context Register of each packet instruction holds.
+\item A contiguous allocation holding the headroom and the data window.
+\item A data origin and a network origin, with a link-layer origin for a packet with a link-layer header.
+\item The fragments, separate allocations that continue logical packet storage beyond the data window.
+\end{arletters}
+
+Every origin counts bytes from the first byte of logical packet storage.
+Packet storage forms an address space beside linear memory, as Section~\ref{sec:ar-packet-memory} defines.
+A Machine supporting the Packet Context capability runs every instruction of Figure~\ref{fig:pi-opcodes}.
+Figure~\ref{fig:pi-context-outcomes} lists the outcome of each instruction group at a range beyond storage.
+
+\begin{spectable}{Packet Instruction Outcomes}{|L{150bp}|D{235.68bp}|C{50bp}|}{\spechd{Group} & \spechd{Outcome} & \spechd{Reference}}\label{fig:pi-context-outcomes}
+Packet Data Load & The invocation ends.
+The program answers the result zero. &\ref{sec:pi-data-load}\tabularnewline\cline{1-3}
+Packet Link Load & The invocation ends.
+The program answers the result zero. &\ref{sec:pi-mac-load}\tabularnewline\cline{1-3}
+Packet Network Load & The invocation ends.
+The program answers the result zero. &\ref{sec:pi-network-load}\tabularnewline\cline{1-3}
+Packet Data Start & The instruction reads zero bytes, and the invocation continues. &\ref{sec:pi-data-start}\tabularnewline\cline{1-3}
+Packet Data End & The instruction reads zero bytes, and the invocation continues. &\ref{sec:pi-data-end}\tabularnewline\cline{1-3}
+Packet Data Range & The instruction answers 0, and the invocation continues. &\ref{sec:pi-data-range}\tabularnewline\cline{1-3}
+\end{spectable}
+
+\subsection{Context Lending}\label{sec:pi-context-lending}
+
+The runtime lends a packet context to the entry record of the guest for a single invocation.
+The context stays on the thread of that invocation.
+Before the runtime lends a context, the Machine establishes each of these properties:
+
+\begin{arletters}
+\item The context lives, and the identity of the context stays stable for the invocation.
+\item The Machine initializes every byte of packet storage.
+\item The data window occupies a single allocation, and the data start holds a positive address.
+\item The data end stands at the data start or beyond it, for a window of zero bytes as well.
+\item The byte count of the data window fits a signed integer of 64 bits.
+\item Both boundary instructions keep the identity of the allocation and the full pointer width.
+\end{arletters}
+
+The runtime admits a context whose data origin and network origin stand within logical packet storage.
+The link-layer origin of an admitted context stands within logical packet storage as well.
+The fragments of an admitted context stay disjoint, and each fragment holds a separate allocation.
+
+The context, the data window, and the bytes of the window keep their values for each shared borrow.
+An operation that writes packet storage or moves an origin takes exclusive access to the context.
+That operation starts after every borrowed prefix of the context ends.
+The rule covers the kernel and every device beyond the guest as well.
+
+\subsection{Context Identity}\label{sec:pi-context-identity}
+
+A boundary carries the identity of the context that the boundary comes from.
+Both boundary instructions answer such boundaries.
+The identity survives each move and each arithmetic step within the same allocation.
+A comparison with the matching data end keeps the identity as well.
+A packet access through a boundary reaches the bytes of the context of that boundary alone.
+
+The context address and every storage address keep all 64 bits in the integer register file.
+A native Machine also keeps the native identity of each pointer.
+A boundary stays a full-width pointer for the whole life of the boundary.
+A boundary thus keeps every address bit beyond a 32-bit offset into linear memory.
+An address of equal value from another source carries zero identity.
+
+The Machine reports an environment error upon each of these conditions:
+
+\begin{arbullets}
+\item The Context Register holds a different address from the lent context.
+\item A boundary operand of the Packet Data Range instruction carries zero identity.
+\item The two boundary operands carry the identities of two different contexts.
+\end{arbullets}
+
+Such a condition marks a defect of the packet environment, distinct from a range beyond packet storage.
+
+\subsection{Data Window}\label{sec:pi-context-window}
+
+The data window spans from the data start up to the data end.
+That window covers the contiguous readable bytes of the packet.
+The data start names the first byte of the window, and the data end names the byte after the last byte.
+The headroom of the packet precedes the data start within the same allocation.
+The data end coincides with the end of that allocation.
+The data origin of the packet data loads names the data start.
+
+A fragment holds a separate allocation that continues logical packet storage.
+The logical offsets of a fragment extend beyond the contiguous allocation for the length of the fragment.
+The fragments stay outside the data window, even where their logical offsets follow the window.
+A packet load reads across the fragments.
+A boundary addresses the data window alone, and a range answer ends within the data window.
+Figure~\ref{fig:pi-context-storage} shows the layout of logical packet storage.
+
+\begin{specdrawing}{Logical Packet Storage\label{fig:pi-context-storage}}
+\begin{tikzpicture}[spec]
+
+\useasboundingbox (0, 0) rectangle (468, 85.61);
+
+\filldraw[draw=white, line width=0.99bp, rounded corners=3.4bp, fill=specmidblue] (33.06, 18.65) rectangle (120.00, 62.99);
+
+\filldraw[draw=white, line width=0.99bp, rounded corners=3.4bp, fill=specnavy] (121.11, 18.65) rectangle (330.00, 62.99);
+
+\filldraw[draw=white, line width=0.99bp, rounded corners=3.4bp, fill=specmidblue] (331.11, 18.65) rectangle (440.79, 62.99);
+
+\node[anchor=base, text=white, font=\specnarrowfont\fontsize{11.95bp}{14.3bp}\selectfont] (s1) at (76.53, 44.73) {Headroom};
+
+\node[anchor=base, text=white, font=\specnarrowfont\fontsize{11.95bp}{14.3bp}\selectfont] (s2) at (225.56, 44.73) {Data Window};
+
+\node[anchor=base, text=white, font=\specnarrowfont\fontsize{11.95bp}{14.3bp}\selectfont] (s3) at (385.95, 44.73) {Fragments};
+
+\node[anchor=base west, inner sep=0pt, font=\specnarrowfont\fontsize{11.21bp}{13.5bp}\selectfont] (s4) at (21.90, 14.87) {Byte 0};
+
+\node[anchor=base west, inner sep=0pt, font=\specnarrowfont\fontsize{11.21bp}{13.5bp}\selectfont] (s5) at (124.19, 13.89) {Data Start};
+
+\node[anchor=base west, inner sep=0pt, font=\specnarrowfont\fontsize{11.21bp}{13.5bp}\selectfont] (s6) at (334.19, 13.89) {Data End};
+
+\node[anchor=base west, inner sep=0pt, font=\specnarrowfont\fontsize{11.21bp}{13.5bp}\selectfont] (s7) at (427.59, 14.16) {(\textit{N}-1)};
+
+\node[anchor=base, font=\specnarrowfont\fontsize{11.21bp}{13.5bp}\selectfont] (s8) at (238.04, 89.12) {Logical Packet Storage of Size \textit{N} Bytes};
+
+\draw[line width=0.74bp] (33.29, 71.86) -- (33.29, 81.20);
+
+\draw[line width=0.74bp] (443.02, 71.63) -- (443.02, 80.96);
+
+\draw[line width=0.74bp] (33.06, 76.29) -- (443.02, 76.29);
+
+\end{tikzpicture}
+\end{specdrawing}
+
+The headroom and the data window share the contiguous allocation of the context.
+Each fragment holds a separate allocation.
+
+\subsection{Invocation End with the Result Zero}\label{sec:pi-context-end}
+
+A packet load at a range beyond packet storage ends the whole invocation with the result zero.
+The end holds for a load in a nested function as well.
+The Machine runs zero unwinding steps and zero drop steps on the way to that end.
+The caller of the program receives the result zero.
+Every guest caller within the program receives zero returns.
+Each borrowed prefix of the context ends together with the invocation.
+A guest on the packet path of a kernel hands the result zero to the kernel.
+
+The Machine ends the invocation with the result zero upon each of these conditions:
+
+\begin{arbullets}
+\item A packet link load reads a context with zero link-layer origins.
+\item The sum of an origin and a displacement falls below logical packet storage.
+\item That sum leaves the address width of the Machine.
+\item The load reaches a byte beyond the last byte of logical packet storage.
+\end{arbullets}
+
+A packet load keeps the place of the load in program order, even where zero instructions read the answer.
+The purity of the load toward linear memory thus leaves the load in place.
+A Machine keeps every PolyASM value where a native packet instruction overwrites physical registers.
+The Packet Data Range instruction continues the invocation upon the answer 0, as Figure~\ref{fig:pi-context-outcomes} shows.
+The guest then selects the result of the program by the conditional rows after that answer.
+Section~\ref{sec:ar-guest-exit} lists every event that ends a guest program.

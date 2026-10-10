@@ -23,7 +23,7 @@ use crate::kernels::element::{get32, size};
 
 /// The B operand of one product: element `(depth, column)` stands at
 /// `base + (depth · depth_stride + column · column_stride) · size`.
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 pub(crate) struct Side {
     pub base: *const u8,
     pub code: u64,
@@ -38,7 +38,7 @@ unsafe impl Sync for Side {}
 
 /// How a road walks B.
 #[cfg(target_arch = "x86_64")]
-#[derive(Clone, Copy, Eq, PartialEq)]
+#[derive(Copy, Clone, PartialEq, Eq)]
 enum Layout {
     /// Depth contiguous: sixteen columns transposed per tile.
     Columns,
@@ -104,7 +104,7 @@ pub(crate) unsafe fn product(
 ///
 /// # Safety
 ///
-/// As [`product`], with `panel` scratch the call may grow.
+/// As [`product`], with `panel` scratch the call grows on demand.
 pub(crate) unsafe fn packed(
     rows: &[*const f32],
     b: &Side,
@@ -181,16 +181,16 @@ mod roads {
     use crate::kernels::x86::{gather, lanes, load, transpose, widen_half};
 
     /// One depth step of every row: `sums[row] += column · a[row][step]`.
-    macro_rules! accumulate {
+    macro accumulate {
         ($sums:ident, $a:ident, $value:expr, $step:expr) => {{
             let value = $value;
-            for row in 0..R {
+            for row in 0..$sums.len() {
                 $sums[row] = _mm512_add_ps(
                     $sums[row],
                     _mm512_mul_ps(value, _mm512_set1_ps(*$a[row].add($step))),
                 );
             }
-        }};
+        }},
     }
 
     #[target_feature(enable = "avx512f,avx512bw,avx512vl,avx512dq,f16c")]
@@ -476,13 +476,13 @@ mod roads {
         let start = b.at(0, column);
         let step_bytes =
             b.depth_stride * crate::kernels::element::size(b.code) as isize;
-        macro_rules! walk {
+        macro walk {
             ($at:ident => $read:expr) => {
                 for step in 0..depth {
                     let $at = start.offset(step as isize * step_bytes);
                     accumulate!(sums, a, $read, step);
                 }
-            };
+            },
         }
         match b.code {
             code::F32 => walk!(at => _mm512_maskz_loadu_ps(mask, at.cast())),
@@ -724,7 +724,7 @@ mod roads {
                         panel.add(group * PANEL_DEPTH * 16).cast_const();
                     let rows = &rows[row..row + held];
                     let fresh = start == 0;
-                    macro_rules! go {
+                    macro go {
                         ($r:literal) => {
                             if pair {
                                 micro::<$r, 2>(
@@ -737,7 +737,7 @@ mod roads {
                                     fresh,
                                 )
                             }
-                        };
+                        },
                     }
                     match held {
                         1 => go!(1),

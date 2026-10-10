@@ -91,15 +91,15 @@ pub trait IoEngine: Sync + 'static {
     /// Target options
     type Options: IoEngineOptions;
 
-    /// The setup function is called once per process, and should set up any
-    /// structures that this io engine requires to keep track of io.
+    /// The setup function runs once per process and sets up the structures
+    /// this io engine keeps its io records in.
     /// Optional.
     fn new(td: &mut thread_data) -> Result<Self, Self::Error>
     where
         Self: Sized;
 
-    /// The init function is called once per thread/process, and should set up
-    /// any structures that this io engine requires to keep track of io.
+    /// The init function runs once per thread or process and sets up the
+    /// structures this io engine keeps its io records in.
     /// Optional.
     fn init(&self, td: &mut thread_data) -> Result<Self::Instance, Self::Error>
     where
@@ -143,7 +143,7 @@ pub trait IoEngineInstance: 'static {
         io_u: &mut io_u,
     ) -> fio_q_status::Type;
 
-    /// The [`IoEngine::get_events`] hook is used to reap completion events from
+    /// The [`IoEngine::get_events`] hook reaps completion events from
     /// an async io engine. It returns the number of completed events since
     /// the last call, and the [`IoEngine::event`] hook retrieves each of them
     /// by its event number. Required.
@@ -162,8 +162,8 @@ pub trait IoEngineInstance: 'static {
     /// [0-2]. Required.
     fn event(&mut self, td: &mut thread_data, event: i32) -> *mut io_u;
 
-    /// Hook for opening the given file. Unless the engine has special
-    /// needs, it usually just provides [`generic_open_file`] as the handler.
+    /// Hook for opening the given file. [`generic_open_file`] serves as the
+    /// handler; an engine with special needs provides its own.
     #[inline]
     fn open_file(
         &mut self,
@@ -193,8 +193,8 @@ pub trait IoEngineInstance: 'static {
         from_os_error(unsafe { file_invalidate_cache(td, f) })
     }
 
-    /// Hook for allocating a I/O memory space. Returns `true` if the allocation
-    /// has been succeeded.
+    /// Hook for allocating an I/O memory space. Returns `true` for a
+    /// successful allocation.
     #[inline]
     fn iomem_alloc(
         &mut self,
@@ -258,7 +258,7 @@ pub trait IoEngineInstance: 'static {
 
     /// Hook called for getting the maximum number of open zones for a
     /// [`zbd_zoned_model::ZBD_HOST_MANAGED`] zoned block device.
-    /// A `max_open_zones` value set to zero means no limit.
+    /// A `max_open_zones` value of zero lifts the limit.
     fn get_max_open_zones(
         &mut self,
         td: &mut thread_data,
@@ -272,19 +272,20 @@ pub trait IoEngineInstance: 'static {
 pub trait IoEngineExt: IoEngine + Sized {
     /// A target [`ioengine_ops`] to be exported.
     const IOENGINE: ioengine_ops = {
-        struct AssertOptionSize<T>(PhantomData<T>);
+        struct OptionSize<T>(PhantomData<T>);
 
-        impl<T> AssertOptionSize<T> {
+        impl<T> OptionSize<T> {
             /// How wide the option block is, at the width `fio` reads it.
             ///
-            /// The narrowing answers rather than truncating, and the answer
-            /// is the assertion: an option block too wide for the field
-            /// `fio` carries its size in stops the build here, where a
-            /// truncation would instead have `fio` read one option block as
-            /// a shorter one and fill past its end.
+            /// The narrowing goes through `try_from`, so an option block
+            /// wider than the `i32` field `fio` carries its size in stops the
+            /// build here, and `fio` reads every option block at its full
+            /// width.
             const SIZE: i32 = match i32::try_from(size_of::<T>()) {
                 Ok(size) => size,
-                Err(_) => panic!("too large option struct size"),
+                Err(_) => panic!(
+                    "an option struct fits the `i32` size field `fio` reads"
+                ),
             };
         }
 
@@ -490,12 +491,11 @@ pub trait IoEngineExt: IoEngine + Sized {
             nr_zones: u32,
         ) -> i32 {
             into_os_error_with_val(unsafe {
-                const _: () = assert!(size_of::<u32>() <= size_of::<usize>());
-                #[allow(
-                    clippy::as_conversions,
-                    reason = "the assertion above holds every `u32` in `usize`"
-                )]
-                let zones = slice::from_raw_parts_mut(zones, nr_zones as usize);
+                // Every target `fio` runs on holds a `u32` count in `usize`.
+                let zones = match usize::try_from(nr_zones) {
+                    Ok(len) => slice::from_raw_parts_mut(zones, len),
+                    Err(_) => &mut [],
+                };
 
                 let this = LOCAL_ENGINE.cast::<T>().as_mut_unchecked();
                 let td = td.as_mut_unchecked();
@@ -544,7 +544,7 @@ pub trait IoEngineExt: IoEngine + Sized {
             flags: match i32::try_from(Self::FLAGS) {
                 Ok(flags) => flags,
                 Err(_) => panic!(
-                    "an engine names flags past the field `fio` reads them in"
+                    "engine flags fit the `i32` field `fio` reads them in"
                 ),
             },
             dlhandle: ptr::null_mut(),
@@ -577,7 +577,7 @@ pub trait IoEngineExt: IoEngine + Sized {
             get_max_active_zones: None,
             finish_zone: None,
             fdp_fetch_ruhs: None,
-            option_struct_size: AssertOptionSize::<Self::Options>::SIZE,
+            option_struct_size: OptionSize::<Self::Options>::SIZE,
             options: <Self::Options as IoEngineOptions>::OPTIONS
                 .as_ptr()
                 .cast_mut(),

@@ -11,14 +11,21 @@ struct Args {
     /// Loopback address the server listens on.
     #[arg(long, env = "EXAMPLE_BASE_LISTEN", default_value = "127.0.0.1:8099")]
     listen: SocketAddr,
+
+    /// Log level and export of every event the server records.
+    #[cfg(feature = "tracing")]
+    #[command(flatten)]
+    runtime: ::wasm_direct_core::RuntimeBuilder,
 }
 
 /// Reports the server URL and answers every request.
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    // Print every event to the terminal
-    ::wasm_direct_example_web::init();
-
     let args = Args::parse();
+
+    // Print every event to the terminal
+    #[cfg(feature = "tracing")]
+    ::wasm_direct_core::edma::EDMABuilder::observe(args.runtime.edma.openark);
+
     if !args.listen.ip().is_loopback() {
         return Err("loopback address required".into());
     }

@@ -4,8 +4,7 @@
 //! This module is the whole of the userspace runtime's arithmetic and the
 //! whole of its decoding, and it is deliberately separate from the machine
 //! that drives it: nothing here reads a register file, a memory or a policy,
-//! so every answer is a function of the word alone and can be checked as
-//! one.
+//! so every answer is a function of the word alone and is checked as one.
 //!
 //! Nothing here is written from a specification restated in this crate. The
 //! encodings come from [`::polytime_machine_ebpf::consts`], because the words
@@ -40,18 +39,16 @@ use crate::consts::{
 
 /// What one byte-order conversion leaves the bytes it converts in.
 ///
-/// Three answers and not a flag saying "big". `be` and `le` name the order
+/// Three answers rather than a flag saying "big". `be` and `le` name the order
 /// the bytes are to be left in, so each of them is no conversion at all on a
 /// host that already reads a number that way, and `bswap` names the reversal
 /// itself, which is a reversal on every host.
 ///
-/// This runtime carried the flag and spelled `bswap` as the little-endian
-/// conversion, which on this host is the register unchanged. Twelve of
-/// upstream's cases answered the number they were handed, and nothing in this
-/// tree could see it: the emitter beside this runtime writes `be` for
-/// PolyASM's byte-swap rows, so the fixture that runs our own words asked the
-/// runtime about the conversion it spelled right and never about this one.
-/// The authoritative corpus is what said so, on the first run it ever had.
+/// A flag spells `bswap` as the little-endian conversion, which on a
+/// little-endian host is the register unchanged, and twelve of upstream's
+/// cases then answer the number they were handed. The emitter beside this
+/// runtime writes `be` for PolyASM's byte-swap rows, so the authoritative
+/// corpus is the reader that exercises `bswap`.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Order {
     /// The bytes are left in the order a big-endian reader takes them in.
@@ -62,9 +59,9 @@ pub enum Order {
 
     /// The bytes are reversed, whichever order this host holds them in.
     ///
-    /// The one of the three that is not a byte order at all: it names what is
-    /// done and not what the answer is to be read as, which is why the three
-    /// cannot be two.
+    /// The one of the three that names an action rather than a byte order: it
+    /// names what is done rather than what the answer is to be read as, which
+    /// is why the three stay three.
     Reversed,
 }
 
@@ -239,10 +236,9 @@ pub enum Shape {
         /// How many bytes the read-modify-write touches.
         ///
         /// Four or eight, and read off the word's own size field like every
-        /// other access. It is spelled out because the emitter wrote
-        /// `BPF_DW` into the size field of every atomic it emitted whatever
-        /// width the guest named, and nothing here could disagree with it
-        /// while nothing here ran one.
+        /// other access. It is spelled out because an emitter writing `BPF_DW`
+        /// into the size field of every atomic whatever width the guest named
+        /// shows up here alone, in the cell a run reads back.
         width: u32,
     },
 
@@ -255,12 +251,11 @@ pub enum Shape {
     /// A move that reads the low `bits` of its source and fills the register
     /// above them from their own top bit.
     ///
-    /// A shape of its own and not [`Shape::Operate`] carrying a flag, because
-    /// what it reads is not what the move beside it reads: a plain move takes
-    /// the whole operand and this one takes a stated part of it. The runtime
-    /// answered every one of upstream's six `movsx` cases with the source
-    /// unchanged while this was the plain move with a field nothing looked
-    /// at.
+    /// A shape of its own rather than [`Shape::Operate`] carrying a flag,
+    /// because it reads something other than what the move beside it reads: a
+    /// plain move takes the whole operand and this one takes a stated part of
+    /// it. Read as the plain move, every one of upstream's six `movsx` cases
+    /// answers the source unchanged.
     Extend {
         /// How many of the source's low bits the answer is read out of.
         bits: u32,
@@ -273,16 +268,17 @@ pub enum Shape {
     Load {
         /// Whether the bytes read fill the register by their own top bit.
         ///
-        /// The addressing mode's, and not the size field's. eBPF spells one
-        /// load two ways: `BPF_MEM` widens by zero and `BPF_MEMSX` widens by
-        /// the value's own sign, and the two form the same address out of the
-        /// same operands, so nothing but this tells them apart.
+        /// The addressing mode's, rather than the size field's. eBPF spells
+        /// one load two ways: `BPF_MEM` widens by zero and `BPF_MEMSX`
+        /// widens by the value's own sign, and the two form the same
+        /// address out of the same operands, so nothing but this tells
+        /// them apart.
         ///
-        /// It is carried here because a width alone cannot say it. A variant
-        /// holding a width and nothing else reads all three `ldsx` words
-        /// wrong: a runtime reading only the width widens every narrow load by
-        /// zero and answers the wrong number for half of a program the
-        /// instruction set allows.
+        /// It is carried here because a width alone leaves it unsaid. A
+        /// variant holding a width and nothing else reads all three
+        /// `ldsx` words wrong: a runtime reading only the width widens
+        /// every narrow load by zero and answers the wrong number for
+        /// half of a program the instruction set allows.
         signed: bool,
 
         /// How many bytes the access moves.
@@ -320,9 +316,9 @@ pub enum Shape {
     ///
     /// The one memory class the emitter beside this runtime writes no word
     /// of, because PolyASM's stores name a register. It is read here anyway:
-    /// a program handed to this runtime does not have to have come from that
-    /// emitter, and a store of a constant is an instruction the set holds, so
-    /// running it keeps every program other eBPF runtimes run.
+    /// a program handed to this runtime comes from any emitter, and a store of
+    /// a constant is an instruction the set holds, so running it keeps
+    /// every program other eBPF runtimes run.
     StoreImmediate {
         /// How many bytes the access moves.
         width: u32,
@@ -960,14 +956,14 @@ pub fn shape(insn: Insn) -> Result<Shape> {
     Ok(answer)
 }
 
-/// Holds every field a shape does not read to the instruction set's value.
+/// Holds every field a shape leaves unread to the instruction set's value.
 ///
 /// Opcode decoding alone is insufficient. An eBPF word always carries both
 /// register nibbles, an offset and an immediate, but each opcode defines only
 /// a subset of them; the rest must be zero. Running a word while ignoring a
-/// nonzero undefined field accepts programs the Linux verifier and upstream
-/// uBPF both reject, which makes this check part of decoding rather than a
-/// kernel-only policy.
+/// nonzero undefined field accepts programs the Linux kernel checker and
+/// upstream uBPF both reject, which makes this check part of decoding rather
+/// than a kernel-only policy.
 fn defined(insn: Insn, named: Shape) -> Result<()> {
     let destination = insn.destination();
     let source = insn.source();
@@ -1425,7 +1421,7 @@ fn defined(insn: Insn, named: Shape) -> Result<()> {
         bail!(
             InvalidData,
             "{:#04x} carries a value in an instruction field its operation \
-             does not define",
+             leaves undefined",
             insn.opcode
         )
     }
@@ -1446,9 +1442,9 @@ fn defined(insn: Insn, named: Shape) -> Result<()> {
 ///
 /// The field is in every word, and a move that extends nothing carries no
 /// count in it. That is the set's own spelling, so the absence is the field's
-/// and not a zero this runtime chose to read as one.
+/// rather than a zero this runtime chose to read as one.
 ///
-/// A count that is not one of the three widths below the register being
+/// A count other than the three widths below the register being
 /// written is neither move, and it ends with an error rather than running as
 /// the plain one: the kernel rejects such a word, and answering the source
 /// unchanged for it would be this runtime running a program no other eBPF runs.
@@ -1489,9 +1485,8 @@ fn moved(insn: Insn, register: bool, wide: bool) -> Result<Shape> {
 /// The three counts are the three [`widened`] reaches and are named the same
 /// way, because they are the same question asked of a register rather than of
 /// memory. A count that fills the register leaves nothing above it for a top
-/// bit to repeat into, so a thirty-two-bit move extending thirty-two bits is
-/// not an instruction the set holds and neither is a whole-register one
-/// extending sixty-four.
+/// bit to repeat into, so the set leaves out both a thirty-two-bit move
+/// extending thirty-two bits and a whole-register one extending sixty-four.
 const fn extends(bits: u32, holds: u32) -> bool {
     matches!(bits, u8::BITS | HALF_WORD_BITS | WORD_BITS) && bits < holds
 }
@@ -1518,7 +1513,7 @@ pub fn extended(value: u64, bits: u32, wide: bool) -> Result<u64> {
 /// Answers what one arithmetic step leaves in its destination.
 ///
 /// A thirty-two-bit step answers into the whole register with its upper half
-/// cleared, which is the eBPF rule and not a narrowing: it is why the
+/// cleared, which is the eBPF rule rather than a narrowing: it is why the
 /// thirty-two-bit class is the right spelling for a PolyASM thirty-two-bit
 /// family rather than merely a cheaper one.
 ///
@@ -1615,7 +1610,7 @@ pub fn swapped(value: u64, bits: u32, order: Order) -> Result<u64> {
         (DOUBLE_WORD_BITS, Order::Reversed) => value.swap_bytes(),
         (bits, _) => bail!(
             InvalidData,
-            "eBPF converts sixteen, thirty-two or sixty-four bits, not {bits}"
+            "eBPF converts sixteen, thirty-two or sixty-four bits, and {bits} is none of them"
         ),
     };
     Ok(answer)
@@ -1623,7 +1618,7 @@ pub fn swapped(value: u64, bits: u32, order: Order) -> Result<u64> {
 
 /// What one atomic word's immediate asks of memory.
 ///
-/// The operation an atomic performs is not in its opcode byte; eBPF puts it
+/// The operation an atomic performs lives outside its opcode byte; eBPF puts it
 /// in the immediate, beside a bit saying whether the value the cell held is
 /// answered. Two of the six carry that bit inside their own number, so they are
 /// named here rather than composed.
@@ -1652,7 +1647,7 @@ pub enum Atomic {
 /// Answers what one atomic word's immediate names, or an error.
 ///
 /// eBPF spells six and no more. A number naming none of them is a word this
-/// runtime is handed and cannot run, which for a program this tree emitted
+/// runtime is handed and leaves unrun, which for a program this tree emitted
 /// means the emitter and the runtime have drifted, so it ends with an error
 /// rather than running as whichever operation the nibble collides with.
 pub fn atomic(immediate: i32) -> Result<Atomic> {
@@ -1677,8 +1672,8 @@ pub fn atomic(immediate: i32) -> Result<Atomic> {
 ///
 /// The bytes a load moved are the low `width` of a register and the bits above
 /// them are the value's own top bit repeated, which is the whole of what
-/// `BPF_MEMSX` adds to `BPF_MEM`. A load that is not the signed one never
-/// reaches here, so this widens rather than choosing whether to.
+/// `BPF_MEMSX` adds to `BPF_MEM`. The signed load alone reaches here, so this
+/// widens rather than choosing whether to.
 ///
 /// The width is turned into a bit count through [`u8::BITS`] rather than
 /// through a number written here, and the three counts it reaches are the
@@ -1716,7 +1711,7 @@ pub fn width(size: u8) -> Result<u32> {
 /// Answers one value at the width a step reads it at.
 ///
 /// The same narrowing [`operate`] applies to its operands, said where a
-/// caller that compares two values rather than combining them can reach it: a
+/// caller that compares two values rather than combining them reaches it: a
 /// thirty-two-bit compare-and-swap compares the low half and leaves the
 /// register's upper half out of the question entirely.
 #[inline]

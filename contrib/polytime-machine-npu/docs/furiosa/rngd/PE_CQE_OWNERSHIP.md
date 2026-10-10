@@ -14,6 +14,6 @@ PE는 host coherent CQ에 `tail:u32`(byte 0), `head:u32`(byte 4), 8B record 255�
 
 Capacity 초과는 `-90`, user copy 오류는 `-14`, pending 만료는 `-110`을 결과로 쓴다. `command+24`의 PDU word는 task callback에 `Pending` pointer를 전달한다. 원형 C의 대응 객체는 `npu_pe_ncdev.c::npu_pe_ncdev_uring_cmd`의 request context와 `pe_ipc.c::pe_ipc_handler`의 CQ 소비다. Linux 7의 `io_uring/tw.c`는 task-work callback을 제출 태스크 문맥에서 실행한다.
 
-`poll_pe_tasks`의 gate 접근 조건은 CQ tail/head 차이, index 범위, peer DMA 소유, pending 만료 여부다. CQ 작업은 `__cond_resched`, SQ 대기는 `furiosa_pe_idle_wait`, 빈 소유 상태는 `usleep_range_state`로 양보한다. `pe.rs::stop`은 `kthread_stop` join, pending peer DMA 회수, 관리 명령 103 또는 `native_boot::stop`, coherent CQ 반환을 하나의 소유 경계로 연결한다. [PE callback ABI](PE_CALLBACK_ABI.md)는 opcode framing을 정의한다.
+`poll_pe_tasks`의 gate 접근 조건은 CQ tail/head 차이, index 범위, peer DMA 소유, pending 만료 여부다. CQ 작업은 `__cond_resched`로 양보하고, 준비된 SQ의 빈 CQ는 공식 `pe_ipc_handler`처럼 1–5 µs `usleep_range_state` 간격으로 읽으며, SQ 준비 전 빈 상태는 20–50 µs `usleep_range_state`로 양보한다. `pe.rs::stop`은 `kthread_stop` join, pending peer DMA 회수, 관리 명령 103 또는 `native_boot::stop`, coherent CQ 반환을 하나의 소유 경계로 연결한다. [PE callback ABI](PE_CALLBACK_ABI.md)는 opcode framing을 정의한다.
 
 소스 좌표: `examples/furiosa-npu-driver-rngd/guest/src/kmod/{node,pe,peer_pdma,peer,transfer}.rs`, 원형 NPU host `/usr/src/furiosa-driver-rngd-2026.3.1/src/{npu_pe_ncdev,pe_ipc}.c`, Linux 7 `io_uring/tw.c`.

@@ -28,7 +28,7 @@ use polyasm_format::{
     ir::Request,
 };
 
-pub use self::callable::{CallableKind, FunctionContract};
+pub use self::callable::{CallableKind, FunctionSignature};
 pub use crate::consts::object::MAGIC;
 
 /// What one symbolic relocation of an interchange record names.
@@ -103,7 +103,7 @@ impl RelocationTarget {
     /// constant it carries, and `None` for a target of another kind.
     ///
     /// The constant is an absolute load's displacement or a range's length;
-    /// an indexed load and a window boundary carry none.
+    /// an indexed load and a window boundary carry zero constants.
     #[must_use]
     pub const fn packet(&self) -> Option<(Opcode, Option<u32>)> {
         Some(match *self {
@@ -194,7 +194,7 @@ pub struct Function {
     pub call_conv: CallingConvention,
     /// What the record was in the source.
     pub callable_kind: CallableKind,
-    /// The Pulley bytes of the body, and nothing for a declaration.
+    /// The Pulley bytes of the body, and an empty value for a declaration.
     pub code: Option<Vec<u8>>,
     /// Whether the compiler instantiated this body for one item.
     pub compiler_instance: bool,
@@ -215,7 +215,7 @@ pub struct Function {
 pub struct Data {
     /// The alignment the object asks for.
     pub alignment: u32,
-    /// The initial bytes, and nothing for a declaration.
+    /// The initial bytes, and an empty value for a declaration.
     pub bytes: Option<Vec<u8>>,
     /// The object's link visibility.
     pub linkage: Linkage,

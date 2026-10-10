@@ -1,3 +1,4 @@
+use crate::console::doom_print;
 pub use crate::consts::wi_stuff::{
     DM_KILLERSX, DM_KILLERSY, DM_MATRIXX, DM_MATRIXY, DM_SPACINGX, DM_TOTALSX,
     DM_VICTIMSX, DM_VICTIMSY, NG_SPACINGX, NG_STATSY, NUMMAPS,
@@ -484,7 +485,7 @@ impl WiStuffState {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 pub struct WbPlayerStruct {
     pub intercept: bool,
     pub skills: i32,
@@ -494,7 +495,7 @@ pub struct WbPlayerStruct {
     pub frags: [i32; MAXPLAYERS],
     pub score: i32,
 }
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 pub struct WbStartStruct {
     pub epsd: i32,
     pub didsecret: bool,
@@ -508,13 +509,13 @@ pub struct WbStartStruct {
     pub pnum: usize,
     pub plyr: [WbPlayerStruct; MAXPLAYERS],
 }
-#[derive(Clone, Copy, Eq, PartialEq)]
+#[derive(Copy, Clone, PartialEq, Eq)]
 pub enum StateEnum {
     NoState,
     StatCount,
     ShowNextLoc,
 }
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 pub struct Anim {
     pub kind: AnimEnum,
     pub period: i32,
@@ -528,12 +529,12 @@ pub struct Anim {
     pub ctr: i32,
     pub state: i32,
 }
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 pub struct Point {
     pub x: i32,
     pub y: i32,
 }
-#[derive(Clone, Copy, Eq, PartialEq)]
+#[derive(Copy, Clone, PartialEq, Eq)]
 pub enum AnimEnum {
     Always,
     Random,
@@ -1202,7 +1203,7 @@ pub fn init_netgame_stats(state: &mut GameState) {
     init_animated_back(state);
 }
 /// One of the three percentages the netgame intermission counts up.
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 enum NetStat {
     Kills,
     Items,

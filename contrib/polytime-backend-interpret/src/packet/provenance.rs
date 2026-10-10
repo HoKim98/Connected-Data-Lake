@@ -423,7 +423,7 @@ impl State {
             }
             Opcode::Xmadd64 => {
                 // Rust array indexing forms base + index * element size.
-                // Only the addend may carry the original packet pointer.
+                // The addend alone carries the original packet pointer.
                 if let (Some(register), None, None, Some(mut pointer)) = (
                     step.regs[0],
                     held(step.regs[1]).pointer,
@@ -553,7 +553,7 @@ impl State {
         if base != pointer.address {
             bail!(
                 InvalidInput,
-                "a memory address cannot truncate packet provenance"
+                "a memory address keeps its packet provenance at full width"
             )
         }
         let Some(limit) = self.prefixes.get(pointer.origin).copied().flatten()

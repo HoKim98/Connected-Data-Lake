@@ -2,7 +2,7 @@
 
 use core::fmt;
 
-/// A PolyASM validation or decoding failure category.
+/// A PolyASM checking or decoding failure category.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum ErrorKind {
     /// Two functions share one name.
@@ -25,7 +25,7 @@ pub enum ErrorKind {
     /// The module declares an empty linear memory.
     InvalidMemory,
     /// A compiler property stays unsettled for the code it names.
-    InvalidProof,
+    InvalidProperty,
     /// An operand names a register the function leaves undeclared.
     InvalidRegister,
     /// A section holds bytes its kind leaves undefined.
@@ -81,7 +81,7 @@ impl Error {
         }
     }
 
-    /// Creates an instruction-level verification error.
+    /// Creates an instruction-level checking error.
     #[inline]
     pub const fn instruction(site: Site) -> Self {
         let Site {
@@ -139,7 +139,7 @@ impl fmt::Display for Error {
     /// Prints the kind, then whichever coordinates are known.
     ///
     /// Each coordinate is optional and printed only when present, because a
-    /// module level failure has no instruction to name and printing a
+    /// module level failure has zero instructions to name and printing a
     /// placeholder would read as instruction zero. The order is widening
     /// (function, instruction, byte), so a reader narrows down the location as
     /// the line goes on.
@@ -163,9 +163,9 @@ impl From<::polyasm_format::Error> for Error {
     ///
     /// The mapping is many-to-one in places (a bad header and a bad section
     /// both become `InvalidSection`), because a caller of this crate acts on
-    /// the kind and cannot do anything different about the two. The conversion
-    /// exists so that `?` works across the boundary without every call site
-    /// restating it.
+    /// the kind and treats the two the same way. The conversion
+    /// exists so that `?` works across the boundary while each call site
+    /// states it zero times.
     fn from(error: ::polyasm_format::Error) -> Self {
         use polyasm_format::ErrorKind as WireErrorKind;
 

@@ -38,15 +38,16 @@
 //! The producer is the *sole allocator*; the consumer only `get_raw` + drops.
 //!
 //! 1. producer `alloc()` → chunk refcount becomes 1;
-//! 2. producer `leak(index)` → refcount stays 1 (no drop), index published;
+//! 2. producer `leak(index)` → refcount stays 1 (the reference stays live),
+//!    index published;
 //! 3. consumer `get_raw(index)` observes the canonical reference, temporarily
 //!    clones it (refcount 2), re-reads the epoch and allocation sequence, then
 //!    drops the raw guard to adopt exactly one reference (back to 1);
 //! 4. the runtime clones the adopted buf for the downstream sink as it needs;
-//!    the source-side copy then drops without creating a zero-reference window;
+//!    the source-side copy then drops while the count stays above zero;
 //! 5. the downstream element (`noop`) drops the final copy → refcount 0 → chunk
 //!    freed;
-//! 6. a later producer `alloc()` reclaims that now-free chunk.
+//! 6. a later producer `alloc()` reclaims that free chunk.
 //!
 //! The SPSC ring gives flow control: the producer waits ([`yield_now`]) when
 //! the ring is full *or* every chunk is in use; the consumer waits when the
@@ -119,10 +120,10 @@ struct Slot {
 /// A single buffer-handoff descriptor: the slab chunk `index`, its `len`, and
 /// the producer-stamped publish `epoch` that gives the named slot a position-
 /// independent IDENTITY. The bare `(index,len)` form names only a *slot*, so a
-/// stale/replayed descriptor whose slot has been reclaimed and realloc'd reads
-/// the new bytes silently (`get_raw` checks refcount only). The `epoch`, paired
-/// with the in-region per-chunk [`epoch_table`], lets the consumer detect that
-/// silent cross-address-space ABA in place (0 boundary copies).
+/// stale/replayed descriptor whose slot the producer reclaims and reallocs
+/// reads the new bytes silently (`get_raw` checks refcount only). The `epoch`,
+/// paired with the in-region per-chunk [`epoch_table`], lets the consumer
+/// detect that silent cross-address-space ABA in place (0 boundary copies).
 #[repr(C, align(32))]
 struct Desc {
     index: AtomicU64,
@@ -351,10 +352,10 @@ unsafe fn epoch_table<'a>(
     }
 }
 
-/// FNV-1a (64-bit) over `bytes`, folded into `h`. Scalar (no libc/AVX), so it
-/// is safe over CXL device memory and matches end-to-end across processes. This
-/// is the *only* read of the payload on either side, and it reads the payload
-/// in place.
+/// FNV-1a (64-bit) over `bytes`, folded into `h`. Scalar byte loads, free of
+/// libc and AVX, so it is safe over CXL device memory and matches end-to-end
+/// across processes. This is the *only* read of the payload on either side, and
+/// it reads the payload in place.
 #[inline]
 fn fnv1a(h: u64, bytes: &[u8]) -> u64 {
     bytes
@@ -370,12 +371,17 @@ fn fnv1a(h: u64, bytes: &[u8]) -> u64 {
 /// payload and copies zero bytes across the boundary.
 #[inline]
 fn crc32c(h: u64, bytes: &[u8]) -> u64 {
-    #[cfg(target_arch = "x86_64")]
-    if ::std::is_x86_feature_detected!("sse4.2") {
-        // SAFETY: guarded by the runtime SSE4.2 feature check just above.
-        return unsafe { crc32c_hw(h, bytes) };
+    cfg_select! {
+        target_arch = "x86_64" => {
+            if ::std::is_x86_feature_detected!("sse4.2") {
+                // SAFETY: guarded by the runtime SSE4.2 feature check above.
+                unsafe { crc32c_hw(h, bytes) }
+            } else {
+                crc32c_sw(h, bytes)
+            }
+        }
+        _ => crc32c_sw(h, bytes),
     }
-    crc32c_sw(h, bytes)
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -1052,8 +1058,8 @@ fn check_run_nonce(h: &Header, expected: u64) -> Result<()> {
 
 /// Opens the allocation-to-epoch-stamp interval, which runs free of awaits and
 /// payload access up to [`finish_epoch_prepare`]; the odd value lets a
-/// consumer detect a slot whose refcount became live before its fresh epoch
-/// did.
+/// consumer detect a slot whose refcount turns live ahead of its fresh
+/// epoch.
 fn begin_epoch_prepare(h: &Header) -> Result<u64> {
     let previous = h.prepare_seq.v.fetch_add(1, Ordering::AcqRel);
     if previous & 1 != 0 {

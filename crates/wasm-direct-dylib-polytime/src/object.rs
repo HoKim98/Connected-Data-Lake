@@ -1,23 +1,23 @@
-//! What the emitted instructions become before a run can load them.
+//! What the emitted instructions become before a run loads them.
 //!
 //! `polytime-machine-host` answers bytes and a table saying which record each
-//! run of them is, and it leaves two things open that only an object can
-//! close. A body that enters a record which is not emitted when it is
-//! written carries a call with no distance in it; and a record the machine
-//! spelled no step of has no body at all, so the callers that reach it name
-//! something that does not exist. This module answers both the same way: every
-//! open call site becomes a relocation, and a record with no body is bound to
-//! the machine's native stop stub rather than left dangling.
+//! run of them is, and it leaves two things open that an object alone
+//! closes. A body that enters a record still unemitted when it is written
+//! carries a call with no distance in it; and a record the machine spelled
+//! no step of has no body at all, so the callers that reach it name an absent
+//! body. This module answers both the same way: every open call site becomes a
+//! relocation, and a record with no body is bound to the machine's native stop
+//! stub rather than left dangling.
 //!
 //! That is why nothing here calls the machine's own `link`. Binding a call to a
 //! byte distance inside one buffer is the answer for a caller that keeps the
 //! buffer; this caller hands the buffer to a linker, which wants the symbol
-//! rather than the distance, and which is also the only party that can bind a
-//! call whose callee is a stop, and no record.
+//! rather than the distance, and which alone binds a call whose callee is a
+//! stop and no record.
 //!
 //! The object is relocatable and the shared library is linked from it. What
-//! the image leaves undefined is exactly what only the process it is loaded
-//! into can answer: the base of this thread's guest memory, and one symbol per
+//! the image leaves undefined is exactly what the process it is loaded into
+//! alone answers: the base of this thread's guest memory, and one symbol per
 //! registered host operation. Everything else it names it defines, so the link
 //! needs no runtime, and the register file is exported because the loader is
 //! what places it in the calling thread.
@@ -37,26 +37,25 @@ use ::object::{
 use ::polyasm_format::work::{Role, Table, Work};
 use ::polytime_machine_host::{
     NativeEntryStub, NativeIndirectStub, NativeMachine,
-    NativeManifestLengthStub, NativeManifestPointerStub, NativeRefusalStub,
-    NativeStub, NativeStubRelocation, NativeStubTarget,
+    NativeManifestLengthStub, NativeManifestPointerStub, NativeStub,
+    NativeStubRelocation, NativeStubTarget, NativeTrapStub,
     native::{Entered, Pending},
     record::Transfer,
 };
 use ::std::{fs, path::Path, process::Command};
 use ::wasm_direct_core::{
     error::{bail, error},
-    primitive::Primitive,
+    primitive::{Primitive, ShortPrimitive, U64Primitive},
     result::Result,
 };
 
 use crate::consts::{
     EPIPE_RUN_HOST_SYMBOL, INDEX_SYMBOL, INDIRECT_SYMBOL,
-    LINEAR_MEMORY_BASE_SYMBOL, LINKER_ARGUMENTS, LINKER_ENVIRONMENT,
-    LINKER_PROGRAM, MANIFEST_ALIGNMENT, MANIFEST_LENGTH_KIND,
-    MANIFEST_POINTER_KIND, MANIFEST_SYMBOL_PREFIX, OBJECT_ARCHITECTURE,
-    OBJECT_ELF_FLAGS, OBJECT_EXTENSION, RECORD_SYMBOL_PREFIX,
-    REGISTER_FILE_SYMBOL, RELOCATION_ABSOLUTE, RELOCATION_ENTERED,
-    RELOCATION_EXTERNAL_ENTERED, RELOCATION_RELATIVE,
+    LINEAR_MEMORY_BASE_SYMBOL, LINKER_ARGUMENTS, MANIFEST_ALIGNMENT,
+    MANIFEST_LENGTH_KIND, MANIFEST_POINTER_KIND, MANIFEST_SYMBOL_PREFIX,
+    OBJECT_ARCHITECTURE, OBJECT_ELF_FLAGS, OBJECT_EXTENSION,
+    RECORD_SYMBOL_PREFIX, REGISTER_FILE_SYMBOL, RELOCATION_ABSOLUTE,
+    RELOCATION_ENTERED, RELOCATION_EXTERNAL_ENTERED, RELOCATION_RELATIVE,
     RELOCATION_TLS_GENERAL_DYNAMIC, RUNTIME_WORK_ABORT_SYMBOL,
     RUNTIME_WORK_READ_SYMBOL, RUNTIME_WORK_WAKE_CURRENT_SYMBOL,
     RUNTIME_WORK_WAKE_SYMBOL, STOPPED_SYMBOL, TLS_RESOLVER_SYMBOL,
@@ -74,7 +73,7 @@ use crate::consts::{
 pub(crate) struct Emitted {
     /// Call sites the linker is handed, where a byte distance would go.
     pub(crate) bound: usize,
-    /// Records a computed call can reach through the index.
+    /// Records a computed call reaches through the index.
     pub(crate) indexed: usize,
     /// Bytes the shared library occupies.
     pub(crate) library_bytes: usize,
@@ -96,16 +95,16 @@ pub(crate) struct Emitted {
 
 /// Returns one value that differs whenever two byte runs differ.
 ///
-/// A digest and never a proof: what it answers is whether two artifacts are
-/// the same bytes, which is the whole of what a comparison across two runs
-/// needs, and it asks for no dependency beyond the ones this crate carries.
+/// A fingerprint: it answers whether two artifacts are the same bytes, the
+/// whole of what a comparison across two runs needs, and it asks for no
+/// dependency beyond the ones this crate carries.
 fn fingerprint(bytes: &[u8]) -> u64 {
-    let mut digest = 0xcbf2_9ce4_8422_2325_u64;
+    let mut folded = 0xcbf2_9ce4_8422_2325_u64;
     for byte in bytes {
-        digest ^= u64::from(*byte);
-        digest = digest.wrapping_mul(0x0000_0100_0000_01b3);
+        folded ^= u64::from(*byte);
+        folded = folded.wrapping_mul(0x0000_0100_0000_01b3);
     }
-    digest
+    folded
 }
 
 /// Creates one ELF writer carrying this native target's complete header.
@@ -122,7 +121,7 @@ fn target_object<'data>() -> Object<'data> {
 
 /// Where one emitted record's body sits in the bytes the machine wrote.
 ///
-/// This crate's own answer and not the machine's. The emitter is lent bytes
+/// This crate's own answer, apart from the machine's. The emitter is lent bytes
 /// and writes into them; where one record began and how far it ran are what
 /// the caller watched the emitter's own byte count do across that record, and
 /// nothing else in the image needs a second statement of it.
@@ -153,7 +152,7 @@ pub(crate) struct Image<'image, 'machine> {
     pub(crate) pending: &'image [Pending],
     /// The width every guest address of this image is spelled at.
     ///
-    /// The linker's answer and never a guess made here, because the one stub
+    /// The linker's answer, read here as stated, because the one stub
     /// that copies a guest-written record reads it at exactly this stride.
     pub(crate) pointer_width: ::polyasm_format::syscall::PointerWidth,
     /// Where each emitted record's body sits in [`Self::code`].
@@ -165,8 +164,8 @@ pub(crate) struct Image<'image, 'machine> {
 /// Writes one compiled image out as a shared object, its call sites bound
 /// to `offloads`.
 ///
-/// The order is the one the object writer requires: a relocation may only name
-/// a symbol that stands defined, so every body, every stub and the register
+/// The order is the one the object writer requires: a relocation names a
+/// symbol that stands defined, so every body, every stub and the register
 /// file are laid down before the first call site is bound.
 #[::wasm_direct_core::tracing::instrument(
     name = "polytime_write_object",
@@ -260,7 +259,7 @@ pub(crate) fn write_with_offloads(
         bodies.push((placed.record, symbol));
     }
 
-    let stop_stub = image.machine.emit_refusal_stub(NativeRefusalStub {})?;
+    let stop_stub = image.machine.emit_trap_stub(NativeTrapStub {})?;
     let (stop, _) = self::place(TextPlacement {
         alignment: text_alignment,
         code: &stop_stub.code,
@@ -318,7 +317,7 @@ pub(crate) fn write_with_offloads(
         let Some(offset) = slot
             .checked_mul(stub_abi.index_entry_bytes)
             .and_then(|held| held.checked_add(stub_abi.index_address_offset))
-            .and_then(|held| u64::try_from_usize(held))
+            .and_then(u64::try_from_usize)
             .and_then(|held| at.checked_add(held))
         else {
             bail!(InvalidData, "an index longer than this host addresses")
@@ -409,12 +408,12 @@ pub(crate) fn write_with_offloads(
         section: SymbolSection::Undefined,
         flags: SymbolFlags::None,
     });
-    // One undefined symbol per registered host operation, declared whether or
-    // not this image enters it. Declaring only what is entered would make the
-    // set of names a library imports a property of the guest it holds, so two
-    // libraries of the same tree would disagree about what a
-    // host has to publish; declaring all of them makes it one contract, and a
-    // process that serves the table opens every library or none of it.
+    // One undefined symbol per registered host operation, declared for every
+    // image alike. Declaring only what is entered would make the set of names
+    // a library imports a property of the guest it holds, so two libraries of
+    // the same tree would disagree about what a host has to publish;
+    // declaring all of them makes it one agreement, and a process that serves
+    // the table opens every library or none of it.
     let mut operations: Vec<(::polyasm_format::syscall::Id, SymbolId)> =
         Vec::with_capacity(::polyasm_format::syscall::DESCRIPTORS.len());
     for descriptor in ::polyasm_format::syscall::DESCRIPTORS {
@@ -486,9 +485,9 @@ pub(crate) fn write_with_offloads(
         flags: SymbolFlags::None,
     });
 
-    // One undefined symbol per elementary row, declared whether or not this
-    // image enters it, for the reason the host operations above are: the
-    // set a library imports is the tree's contract and not its guest's.
+    // One undefined symbol per elementary row, declared for every image alike,
+    // for the reason the host operations above are: the set a library imports
+    // is the tree's agreement, apart from its guest's.
     let elementary: Vec<(::polyasm_format::executable::Opcode, SymbolId)> =
         ::polytime_core::elementary::ROWS
             .iter()
@@ -534,21 +533,22 @@ pub(crate) fn write_with_offloads(
 
     let mut accelerator_symbols = Vec::with_capacity(offloads.len());
     for (ordinal, binding) in offloads.iter().enumerate() {
-        #[cfg(target_arch = "x86_64")]
-        let stub = image.machine.emit_offload_stub(
-            ::polytime_machine_host::native::NativeOffloadStub {
-                entry: binding.entry,
-                context: binding.context,
-                record: binding.callee_record,
-            },
-        )?;
-        #[cfg(not(target_arch = "x86_64"))]
-        let stub: NativeStub = {
-            bail!(
-                Unsupported,
-                "resident accelerator calls require an x86_64 host"
-            )
-        };
+        let stub: NativeStub =
+            cfg_select! {
+                target_arch = "x86_64" => image.machine.emit_offload_stub(
+                    ::polytime_machine_host::native::NativeOffloadStub {
+                        entry: binding.entry,
+                        context: binding.context,
+                        record: binding.callee_record,
+                    },
+                )?,
+                _ => {
+                    bail!(
+                        Unsupported,
+                        "resident accelerator calls require an x86_64 host"
+                    )
+                }
+            };
         let value =
             object.append_section_data(text, &stub.code, text_alignment);
         // A declined call continues in the callee body.
@@ -568,7 +568,7 @@ pub(crate) fn write_with_offloads(
         let symbol = object.add_symbol(Symbol {
             name: format!("polytime_resident_call_{ordinal}").into_bytes(),
             value,
-            size: stub.code.len() as u64,
+            size: stub.code.len().to_u64(),
             kind: SymbolKind::Text,
             scope: SymbolScope::Compilation,
             weak: false,
@@ -647,8 +647,8 @@ pub(crate) fn write_with_offloads(
                 else {
                     bail!(
                         NotFound,
-                        "a body enters host operation {}, which the closed \
-                         table does not register",
+                        "a body enters host operation {}, which lies outside \
+                         the closed table",
                         named.to_byte(),
                     )
                 };
@@ -665,7 +665,7 @@ pub(crate) fn write_with_offloads(
                     bail!(
                         NotFound,
                         "a body enters elementary row {row:?}, which the \
-                         registry does not answer through a host entry",
+                         registry answers outside every host entry",
                     )
                 };
                 Bound {
@@ -681,7 +681,7 @@ pub(crate) fn write_with_offloads(
                     bail!(
                         NotFound,
                         "a body enters operator row {row:?}, which the \
-                         registry does not answer through a host entry",
+                         registry answers outside every host entry",
                     )
                 };
                 Bound {
@@ -712,8 +712,8 @@ pub(crate) fn write_with_offloads(
             },
             Entered::Record(record) => {
                 let caller = image.placed.iter().find(|placed| {
-                    let begin = placed.code as usize;
-                    let end = begin + placed.code_len as usize;
+                    let begin = placed.code.to_usize();
+                    let end = begin + placed.code_len.to_usize();
                     (begin..end).contains(&site.transfer.patch)
                 });
                 let accelerated = caller
@@ -791,9 +791,9 @@ pub(crate) fn write_with_offloads(
     }
     for (ordinal, (work, namespace, name)) in works.iter().enumerate() {
         // A work says what it is in bytes its own image carries, and a host
-        // that cannot read them cannot tell one work of a library from
-        // another. The bytes are laid down first because the two readers
-        // below address them.
+        // tells one work of a library from another by reading them. The bytes
+        // are laid down first because the two readers below address
+        // them.
         let carried = work.published_manifest();
         let held = object.add_symbol(Symbol {
             name: format!("{MANIFEST_SYMBOL_PREFIX}{ordinal}").into_bytes(),
@@ -808,7 +808,7 @@ pub(crate) fn write_with_offloads(
         let read_only = object.section_id(StandardSection::ReadOnlyData);
         object.add_symbol_data(held, read_only, &carried, MANIFEST_ALIGNMENT);
         let Some(length) = u32::try_from_usize(carried.len()) else {
-            bail!(InvalidData, "a manifest longer than a length can count")
+            bail!(InvalidData, "a manifest longer than a 32-bit length counts")
         };
         for (kind, reader) in [
             (
@@ -852,9 +852,9 @@ pub(crate) fn write_with_offloads(
             let record = work.function(role);
             // The same sentinel the allocator is stopped for, asked of the
             // one work and the one role it stands against: a role the table
-            // names no record for is a role this library cannot publish an
-            // entry point for, and publishing one anyway hands a caller a
-            // symbol that resolves and enters nothing.
+            // names no record for is a role this library publishes no entry
+            // point for, and publishing one anyway hands a caller a symbol
+            // that resolves and enters nothing.
             if record == ::polyasm_format::work::NO_FUNCTION {
                 bail!(
                     InvalidData,
@@ -964,20 +964,20 @@ pub(crate) fn write_with_offloads(
     })
 }
 
-/// Answers the native compiler driver, including Cargo's cross-run override.
+/// Answers the native compiler driver (`--polytime-linker`, which Cargo's
+/// cross-run override names as well).
 fn linker_program() -> ::std::ffi::OsString {
-    ::std::env::var_os(LINKER_ENVIRONMENT)
-        .unwrap_or_else(|| LINKER_PROGRAM.into())
+    crate::settings::settings().linker.clone().into_os_string()
 }
 
 /// Answers the namespace and the name one published work is entered under.
 ///
-/// The image is the authority on this and nothing else is. A work carries a
-/// numeric identity that is a hash of the two and cannot be read back, so the
+/// The image is the one authority on this. A work carries a numeric identity
+/// folded from the two, one-way, so the
 /// pair is read off the record its lifecycle enters as [`Role::Start`]: the
 /// compiler names that record after the work, and the linker keeps the name
 /// beside its bytes. Deriving them from the file's own name instead would
-/// publish a library whose symbols name a work the image does not have, and
+/// publish a library whose symbols name a work absent from the image, and
 /// reading them out of the manifest would read whatever the guest declared
 /// there, which for a served work is a route pattern.
 fn named<'a>(
@@ -1007,26 +1007,22 @@ struct TextPlacement<'object, 'data, 'source> {
 
 /// Answers how many bytes stand in front of the emitted guest text.
 ///
-/// **A probe and not a policy.** Removing steps shortens the emitted text, so
+/// **A probe, apart from every policy.** Removing steps shortens the emitted
+/// text, so
 /// every body behind the first shortened one lands at a different address, and
 /// a name that slowed down when its own work shrank is asking whether the time
-/// went to the address rather than to the work. Nothing else in this tree can
-/// separate those two: the bodies share one section and their order is the
+/// went to the address rather than to the work. This alone in the tree
+/// separates those two: the bodies share one section and their order is the
 /// record order.
 ///
 /// Bytes in front of the blob move every body by one distance and leave the
 /// distances between them alone, so a name that comes back at the address it
-/// held is answering placement, and a name that does not is answering
-/// something else. Absent is the ordinary answer and it appends nothing at
-/// all, so an emission that does not ask for this is the emission that stood
-/// before it existed.
+/// held is answering placement, and a name that moves is answering something
+/// else. Absent is the ordinary answer and it appends nothing at all, so an
+/// emission that leaves this unasked is the emission that stood before it
+/// existed.
 fn leading_text_pad() -> Vec<u8> {
-    let asked = ::std::env::var("WASM_DIRECT_GUEST_TEXT_PAD").ok();
-    let bytes = asked.and_then(|asked| asked.parse::<usize>().ok());
-    match bytes {
-        Some(bytes) => ::alloc::vec![0_u8; bytes],
-        None => Vec::new(),
-    }
+    ::alloc::vec![0_u8; crate::settings::settings().text_pad]
 }
 
 fn place(placing: TextPlacement<'_, '_, '_>) -> (SymbolId, u64) {
@@ -1056,7 +1052,7 @@ fn place(placing: TextPlacement<'_, '_, '_>) -> (SymbolId, u64) {
 ///
 /// The three travel together because they are decided together and by one
 /// reading of what the field reaches. A field that *enters* a symbol is a
-/// call and is bound through a stub the linker may route it by; a field that
+/// call and is bound through a stub the linker routes it by; a field that
 /// *forms* an address is a distance and is bound to the symbol itself; and a
 /// row that names a byte inside its target carries that byte in the addend
 /// rather than in a second relocation. Three values loose at the call would
@@ -1330,7 +1326,10 @@ fn bind_pending_address(
         .map_err(|_| error!(InvalidData, "an AArch64 address is too wide"))?;
     let instruction = self::instruction(code, offset)?;
     if instruction & 0x9f00_0000 != 0x1000_0000 {
-        bail!(InvalidData, "an AArch64 address relocation is not an ADR")
+        bail!(
+            InvalidData,
+            "an AArch64 address relocation sits on a word other than ADR"
+        )
     }
     self::bind(object, section, at, symbol, RELOCATION_RELATIVE, addend)
 }
@@ -1357,6 +1356,11 @@ fn bind_pending_address(
 }
 
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each argument is one part of the binding the relocation \
+              writes, and the call sites name every part in place"
+)]
 fn bind_pending_entry(
     object: &mut Object<'_>,
     section: SectionId,
@@ -1373,7 +1377,10 @@ fn bind_pending_entry(
             .map_err(|_| error!(InvalidData, "an AArch64 entry is too wide"))?;
         let instruction = self::instruction(code, offset)?;
         if instruction & 0xfc00_0000 != 0x9400_0000 {
-            bail!(InvalidData, "an AArch64 entry relocation is not a BL")
+            bail!(
+                InvalidData,
+                "an AArch64 entry relocation sits on a word other than BL"
+            )
         }
     }
     #[cfg(target_arch = "x86_64")]
@@ -1409,6 +1416,11 @@ fn bind_pending_entry(
 }
 
 #[cfg(target_arch = "x86_64")]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each argument is one part of the binding the relocation \
+              writes, and the call sites name every part in place"
+)]
 fn bind_stub_address(
     object: &mut Object<'_>,
     section: SectionId,
@@ -1527,6 +1539,11 @@ fn bind_stub_address(
 }
 
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each argument is one part of the binding the relocation \
+              writes, and the call sites name every part in place"
+)]
 fn bind_stub_entry(
     object: &mut Object<'_>,
     section: SectionId,
@@ -1541,7 +1558,10 @@ fn bind_stub_entry(
     {
         let instruction = self::instruction(&stub.code, offset)?;
         if instruction & 0xfc00_0000 != 0x9400_0000 {
-            bail!(InvalidData, "an AArch64 stub entry is not a BL")
+            bail!(
+                InvalidData,
+                "an AArch64 stub entry sits on a word other than BL"
+            )
         }
     }
     #[cfg(target_arch = "x86_64")]
@@ -1604,7 +1624,10 @@ fn require_riscv_address(code: &[u8], offset: u64) -> Result<()> {
         || low & 0x707f != 0x13
         || (high >> 7) & 0x1f != (low >> 15) & 0x1f
     {
-        bail!(InvalidData, "an RV64 address is not an AUIPC/ADDI pair")
+        bail!(
+            InvalidData,
+            "an RV64 address sits on words other than an AUIPC/ADDI pair"
+        )
     }
     Ok(())
 }
@@ -1614,7 +1637,10 @@ fn require_riscv_entry(code: &[u8], offset: u64, external: bool) -> Result<()> {
     let first = self::instruction(code, offset)?;
     if !external {
         if first & 0x7f != 0x6f {
-            bail!(InvalidData, "an RV64 local entry is not a JAL")
+            bail!(
+                InvalidData,
+                "an RV64 local entry sits on a word other than JAL"
+            )
         }
         return Ok(());
     }

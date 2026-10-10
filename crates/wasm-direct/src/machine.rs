@@ -102,7 +102,7 @@ impl Target {
             Self::Ptx | Self::Cuda => Capabilities::GPU.pointer_width,
             Self::Dpu => Capabilities::DPU.pointer_width,
             Self::Shader => {
-                polytime_machine_shader::NativeMachine::default()
+                polytime_machine_shader::ShaderMachine::default()
                     .capabilities()
                     .pointer_width
             }
@@ -221,6 +221,11 @@ pub(super) struct Selection {
     linux: bpf::Linux,
     #[command(flatten)]
     packet: packet::Options,
+    #[command(flatten)]
+    checks: program::Checks,
+    #[cfg(feature = "machine-sources")]
+    #[command(flatten)]
+    sources: program::Sources,
     /// Exact FPGA board target from the PolyASM board ABI.
     #[arg(long, requires = "machine")]
     machine_board: Option<String>,
@@ -263,13 +268,10 @@ impl Selection {
     /// Answers the selected machine once every option agrees with it.
     fn target(&self, files: &[PathBuf]) -> Result<Target> {
         let selected = cfg_select! {
-            feature = "polyverse" => {
-                self.machine
-                    .or(self.gui.selected().then_some(Target::Shader))
-            },
-            _ => {
-                self.machine
-            },
+            feature = "polyverse" => self
+                .machine
+                .or(self.gui.selected().then_some(Target::Shader)),
+            _ => self.machine,
         };
         let Some(target) = selected else {
             bail!(InvalidInput, "no machine was selected")
@@ -400,6 +402,9 @@ impl Selection {
             entry: self.machine_record,
             memory: self.machine_memory.as_deref(),
             width: target.width(),
+            checks: &self.checks,
+            #[cfg(feature = "machine-sources")]
+            sources: &self.sources,
         })
     }
 
@@ -444,12 +449,11 @@ impl Selection {
                 }
                 (None, None) => named,
             };
-            self.packet
-                .check_artifact_output(packet::ArtifactOutput {
-                    output: &output,
-                    sources: files,
-                    memory: self.machine_memory.as_deref(),
-                })?;
+            self.packet.check_artifact_output(packet::ArtifactOutput {
+                output: &output,
+                sources: files,
+                memory: self.machine_memory.as_deref(),
+            })?;
             if target == Target::P4 {
                 self.device.build_p4(source, &output)?;
                 continue;
@@ -478,13 +482,11 @@ impl Selection {
                             target,
                         })?
                     }
-                },
-                _ => {
-                    self.artifact(Artifact {
-                        program: &program,
-                        target,
-                    })?
-                },
+                }
+                _ => self.artifact(Artifact {
+                    program: &program,
+                    target,
+                })?,
             };
             if target == Target::Cuda {
                 self.device.build_cuda(&artifact, &output)?;
@@ -514,12 +516,19 @@ impl Selection {
             &mut polytime_machine_verilog::VerilogMachine<'_, 32>,
         ) -> Result<T>,
     ) -> Result<T> {
+        let Some(image) = &program.image else {
+            bail!(
+                Unsupported,
+                "a Verilog design reads the record table of a linked container"
+            )
+        };
+        let table = polytime_machine_verilog::RecordTable::of(image)?;
         let mut object = vec![0; OBJECT_BYTES];
         let mut memory = program.memory.clone();
         let mut machine = polytime_machine_verilog::VerilogMachine::<32>::new(
-            ::polytime_machine_verilog::machine::Creating {
-                code: &program.code,
-                bodies: &program.records,
+            ::polytime_machine_verilog::Creating {
+                code: &table.code,
+                bodies: &table.bodies,
                 linear: &mut memory,
                 object: &mut object,
                 options: self.verilog_options(),
@@ -544,10 +553,12 @@ impl Selection {
                 let mut options =
                     polytime_machine_gpu::GpuMachineOptions::default();
                 let frame_bytes = program.frame_bytes()?;
-                let stack_top =
-                    (program.memory.len() as u64) & !(GPU_STACK_ALIGNMENT - 1);
-                if stack_top.saturating_sub(program.linked_data_bytes as u64)
-                    < u64::from(frame_bytes)
+                let memory_bytes = u64::try_from(program.memory.len())
+                    .map_err(|_| Error::from_kind(ErrorKind::OutOfMemory))?;
+                let data_bytes = u64::try_from(program.linked_data_bytes)
+                    .map_err(|_| Error::from_kind(ErrorKind::OutOfMemory))?;
+                let stack_top = memory_bytes & !(GPU_STACK_ALIGNMENT - 1);
+                if stack_top.saturating_sub(data_bytes) < u64::from(frame_bytes)
                 {
                     bail!(
                         InvalidInput,
@@ -573,11 +584,11 @@ impl Selection {
                 Ok(machine.emitted().to_vec())
             }
             Target::Dpu => {
-                let allocated = polytime_backend_jit::allocation::allocate(
-                    polytime_backend_jit::allocation::Allocating {
-                        program: program.bodies(),
-                        target: polytime_backend_jit::allocation::Target::Dpu,
-                        entry: program.entry,
+                let allocated = program.allocated(
+                    polytime::backend_jit::allocation::RegisterMap {
+                        kernel: polytime_machine_dpu::KERNEL_CALLS,
+                        parameters: polytime_machine_dpu::ARGUMENT_REGISTERS,
+                        registers: polytime_machine_dpu::ALLOCATED_REGISTERS,
                     },
                 )?;
                 let mut object = vec![0; OBJECT_BYTES];
@@ -741,7 +752,9 @@ impl Selection {
                 })?;
                 ::wasm_direct_core::tracing::info!(
                     cycles = machine.cycles(),
-                    retired = machine.retired(),
+                    retired = polytime_machine_verilog::VerilogMachine::retired(
+                        machine
+                    ),
                     board = machine.board().target(),
                     "Verilog record completed"
                 );

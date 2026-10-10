@@ -1,8 +1,8 @@
 //! Windowed presentation through winit and a wgpu surface (AutoVsync).
 
-use std::{io::Write, sync::Arc, time::Instant};
+use std::{sync::Arc, time::Instant};
 
-use wasm_direct_core::tracing::{info, warn};
+use wasm_direct_core::tracing::info;
 
 use winit::{
     application::ApplicationHandler,
@@ -46,7 +46,7 @@ impl From<String> for Failure {
 }
 
 /// Runs the guest and presents every new frame in a winit window, writing
-/// the scheduled shots and the summary line on stdout.
+/// the scheduled shots and recording the summary line.
 pub fn run(play: &Play) -> Result<(), Failure> {
     let injector = Injector::parse(&play.inject)?;
     let shots = Shots::new(play.shot_dir.clone(), play.shot_every)?;
@@ -73,8 +73,8 @@ pub fn run(play: &Play) -> Result<(), Failure> {
     }
     app.session.exited();
     let summary = app.stats.summary(&app.session, &app.shots, "window");
-    writeln!(std::io::stdout().lock(), "{summary}")
-        .map_err(|error| Failure::Other(format!("stdout: {error}")))
+    info!("{summary}");
+    Ok(())
 }
 
 /// The window's event handler.
@@ -271,11 +271,9 @@ impl App<'_> {
         event_loop.exit();
     }
 
-    /// Appends one key event to the guest's input ring.
+    /// Queues one key event for the guest's next step.
     fn send(&mut self, key: u8, pressed: bool) {
-        if let Err(error) = self.session.input.push(key, pressed) {
-            warn!("polydoom-viewer: input write: {error}");
-        }
+        self.session.input.push(key, pressed);
     }
 
     /// Layout-aware mapping first (the key's symbol on the user's layout,

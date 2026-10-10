@@ -1,0 +1,1133 @@
+\chapter{Theory of Operation}\label{ch:theory-of-operation}
+The PolyASM interface addresses the needs of single-thread programs on heterogeneous devices across nodes.
+The interface provides a single complex instruction set with a single bytecode for every Machine.
+It includes support for heterogeneous operation by placing each record of a program on a Machine of any node.
+The interface also carries specialized instructions for common operations, error reporting, and offload.
+The interface has the following key attributes:
+
+\begin{itemize}
+\item A single bytecode for all Machines.
+\item Plain Rust guests.
+\item Instructions with portable bodies.
+\item Services over eDMA rings.
+\end{itemize}
+
+This specification defines a set of attributes and compiler hints for the functions of a guest.
+The export attribute publishes a function, and the offload attribute extends the export attribute.
+The compiler and the runtime environment accept exports through these attributes alone.
+A compiler hint states the properties and the placement of a body and selects zero instructions.
+A guest places a compiler hint on a function or on a closure.
+The following list gives examples of the capabilities of attributes and compiler hints:
+
+\begin{itemize}
+\item Export of a function.
+\item Offload of a function.
+\item Placement of a body.
+\item Properties of a body.
+\end{itemize}
+
+PolyASM defines two models for a program: the guest model plus the offload model.
+Every image names a target, and the target fixes the layout of that image.
+A PolyASM target forms an abstract layer that holds zero device properties.
+Figure~\ref{fig:to-targets} shows a taxonomy of PolyASM targets, along with example Machines.
+A PolyASM target fixes the pointer width at 32 bits, fixes the width at 64 bits, or leaves the width to the Machine.
+The Machine-width target leaves the pointer width to the Machine that runs the image.
+An image of that target ports in full to both fixed widths.
+
+In the guest model, a guest runs as a single image on a single Machine.
+The guest reaches every service of the node through eDMA ring pairs.
+In the offload model, the runtime environment places the records of that image on other Machines.
+Those Machines span heterogeneous devices across nodes.
+The 32-bit target and the 64-bit target differ in pointer width alone.
+An image of the Machine-width target carries a complete image for each pointer width.
+A program instantiates on all three targets when the memory of the Machine holds that program.
+This specification names those two targets of fixed width the fixed targets.
+
+An image consists of sections, and Section~\ref{ch:data-structures} defines those sections.
+An image carries the bytecode of the guest.
+The image also carries the tables for the runtime environment.
+Machines present the instructions of an image to callers through records.
+An image keeps the same bytecode on every Machine of a guest.
+Each Machine of a guest runs the records that the Placement assigns to that Machine.
+
+\begin{specdrawing}{Taxonomy of PolyASM Targets\label{fig:to-targets}}
+\begin{tikzpicture}[spec]
+
+\useasboundingbox (0, 0) rectangle (468, 179.47);
+
+\node[anchor=base, font=\bfseries\fontsize{10.44bp}{12.5bp}\selectfont] (t1) at (220.41, 11.84) {PolyASM Targets};
+
+\draw[spectree] (220.41, 21.44) -- (220.41, 55.29);
+
+\draw[spectree] (206.91, 22.59) -- (62.54, 57.41);
+
+\draw[spectree] (233.90, 22.59) -- (383.05, 52.91);
+
+\node[anchor=base, font=\bfseries\fontsize{10.44bp}{12.5bp}\selectfont] (t2) at (59.31, 70.06) {polyasm};
+
+\node[anchor=base, font=\bfseries\fontsize{10.44bp}{12.5bp}\selectfont] (t3) at (220.41, 67.96) {polyasm32};
+
+\node[anchor=base, font=\bfseries\fontsize{10.44bp}{12.5bp}\selectfont] (t4) at (384.17, 67.96) {polyasm64};
+
+\node[anchor=base, font=\fontsize{9.1bp}{11bp}\selectfont] (t5) at (59.31, 81.36) {Pointer Width};
+
+\node[anchor=base, font=\fontsize{9.08bp}{11bp}\selectfont] (t6) at (220.41, 79.26) {Pointers of 32 Bits};
+
+\node[anchor=base, font=\fontsize{9.08bp}{11bp}\selectfont] (t7) at (384.17, 79.26) {Pointers of 64 Bits};
+
+\node[anchor=base, font=\fontsize{9.08bp}{11bp}\selectfont] (t8) at (59.31, 92.23) {from the Machine};
+
+\node[anchor=base, font=\fontsize{9.1bp}{11bp}\selectfont] (t9) at (220.41, 90.11) {Linear Memory up to 4 GiB};
+
+\node[anchor=base, font=\fontsize{9.1bp}{11bp}\selectfont] (t10) at (384.17, 90.11) {Linear Memory};
+
+\node[anchor=base, font=\fontsize{9.08bp}{11bp}\selectfont] (t11) at (384.17, 100.98) {beyond 4 GiB};
+
+\node[anchor=base, font=\bfseries\itshape\fontsize{10.44bp}{12.5bp}\selectfont] (t12) at (59.31, 149.40) {Example Machines};
+
+\node[anchor=base, font=\bfseries\itshape\fontsize{10.44bp}{12.5bp}\selectfont] (t13) at (220.41, 149.40) {Example Machines};
+
+\node[anchor=base, font=\bfseries\itshape\fontsize{10.44bp}{12.5bp}\selectfont] (t14) at (384.17, 149.40) {Example Machines};
+
+\node[anchor=base, text=specsteel, font=\fontsize{9.1bp}{11bp}\selectfont] (t15) at (59.31, 162.06) {Every Machine};
+
+\node[anchor=base, text=specsteel, font=\fontsize{9.08bp}{11bp}\selectfont] (t16) at (220.41, 160.70) {Wasm, Shader};
+
+\node[anchor=base, text=specsteel, font=\fontsize{9.08bp}{11bp}\selectfont] (t17) at (384.17, 160.70) {eBPF, Linux};
+
+\node[anchor=base, text=specsteel, font=\fontsize{9.08bp}{11bp}\selectfont] (t18) at (220.41, 172.93) {Verilog};
+
+\node[anchor=base, text=specsteel, font=\fontsize{10.44bp}{12.5bp}\selectfont] (t19) at (384.17, 172.93) {(Packet Path, Kernel)};
+
+\draw[spectree] (59.31, 98.17) -- (59.31, 136.55);
+
+\draw[spectree] (220.41, 98.17) -- (220.41, 136.55);
+
+\draw[spectree] (384.17, 104.97) -- (384.17, 136.55);
+
+\end{tikzpicture}
+\end{specdrawing}
+
+The Machine itself reports the capabilities and settings of that Machine.
+The Polytime Base Specification defines the capabilities of each Machine.
+
+A record holds a body of instructions for a caller to enter from outside the body.
+Each record has an associated ordinal, and a caller enters the record by that ordinal.
+The body consists of instructions, each an opcode with the operands of that opcode.
+
+The instructions of a body name the instruction sets of the record.
+A Machine holds any count of records.
+The compiler creates the records of an image when the compiler builds the guest.
+The work table of an image reports the functions that the image publishes.
+
+The PolyASM service interface rests on a paired submission ring and completion ring mechanism.
+A guest places requests into a submission ring.
+The runtime environment places completions into the associated completion ring.
+
+PolyASM defines three kinds of instruction sets.
+Figure~\ref{fig:to-sets} shows these kinds of instruction sets.
+
+\begin{specdrawing}{Types of PolyASM Instruction Sets\label{fig:to-sets}}
+\begin{tikzpicture}[spec]
+
+\useasboundingbox (0, 0) rectangle (468, 121.22);
+
+\filldraw[specset, fill=specdeepnavy] (19.31, 1.69) rectangle (449.38, 37.35);
+
+\filldraw[specset, fill=specmidblue] (118.51, 38.47) rectangle (349.49, 74.13);
+
+\filldraw[specset, fill=specmidblue] (350.18, 38.47) rectangle (449.38, 74.13);
+
+\filldraw[specset, fill=specmidblue] (19.31, 38.47) rectangle (118.51, 74.13);
+
+\filldraw[specset, fill=specpaleblue] (118.51, 74.13) rectangle (174.51, 127.63);
+
+\filldraw[specset, fill=specpaleblue] (176.51, 74.13) rectangle (232.51, 127.63);
+
+\filldraw[specset, fill=specpaleblue] (234.51, 74.13) rectangle (290.51, 127.63);
+
+\filldraw[specset, fill=specpaleblue] (292.51, 74.13) rectangle (349.49, 127.63);
+
+\node[anchor=base, text=white, font=\fontsize{11.5bp}{13.8bp}\selectfont] (s1) at (234.35, 22.92) {PolyASM Instruction Sets};
+
+\node[anchor=base, text=white, font=\fontsize{11.5bp}{13.8bp}\selectfont] (s2) at (68.91, 52.71) {Base};
+
+\node[anchor=base, text=white, font=\fontsize{11.5bp}{13.8bp}\selectfont] (s3) at (234.00, 52.71) {Intrinsic};
+
+\node[anchor=base, text=white, font=\fontsize{11.5bp}{13.8bp}\selectfont] (s4) at (399.78, 52.71) {System};
+
+\node[anchor=base, text=white, font=\fontsize{11.5bp}{13.8bp}\selectfont] (s5) at (68.91, 67.03) {Instruction Set};
+
+\node[anchor=base, text=white, font=\fontsize{11.5bp}{13.8bp}\selectfont] (s6) at (234.00, 67.03) {Instruction Sets};
+
+\node[anchor=base, text=white, font=\fontsize{11.5bp}{13.8bp}\selectfont] (s7) at (399.78, 67.03) {Instruction Set};
+
+\node[anchor=base, font=\fontsize{8.64bp}{10.4bp}\selectfont] (s8) at (146.51, 93.01) {Vector};
+
+\node[anchor=base, font=\fontsize{8.64bp}{10.4bp}\selectfont] (s9) at (204.51, 93.01) {Packet};
+
+\node[anchor=base, font=\fontsize{8.64bp}{10.4bp}\selectfont] (s10) at (262.51, 93.01) {Elementary};
+
+\node[anchor=base, font=\fontsize{8.64bp}{10.4bp}\selectfont] (s11) at (321.00, 93.01) {Operator};
+
+\node[anchor=base, font=\fontsize{8.64bp}{10.4bp}\selectfont] (s12) at (146.51, 103.76) {Instruction};
+
+\node[anchor=base, font=\fontsize{8.64bp}{10.4bp}\selectfont] (s13) at (204.51, 103.76) {Instruction};
+
+\node[anchor=base, font=\fontsize{8.64bp}{10.4bp}\selectfont] (s14) at (262.51, 103.76) {Instruction};
+
+\node[anchor=base, font=\fontsize{8.64bp}{10.4bp}\selectfont] (s15) at (321.00, 103.76) {Instruction};
+
+\node[anchor=base, font=\fontsize{8.64bp}{10.4bp}\selectfont] (s16) at (146.51, 114.51) {Set};
+
+\node[anchor=base, font=\fontsize{8.64bp}{10.4bp}\selectfont] (s17) at (204.51, 114.51) {Set};
+
+\node[anchor=base, font=\fontsize{8.64bp}{10.4bp}\selectfont] (s18) at (262.51, 114.51) {Set};
+
+\node[anchor=base, font=\fontsize{8.64bp}{10.4bp}\selectfont] (s19) at (321.00, 114.51) {Set};
+
+\end{tikzpicture}
+\end{specdrawing}
+
+The base instruction set serves integer, floating-point, memory, and control flow operations.
+Examples include arithmetic and memory access.
+The same set also holds branches and calls.
+Every Machine runs every instruction of the base instruction set.
+
+An intrinsic instruction set serves specialized operations.
+Each intrinsic instruction carries a portable body, and every Machine runs that body.
+A Machine with a device emission of an intrinsic instruction runs that emission.
+Figure~\ref{fig:to-sets} names four intrinsic instruction sets: vector, packet, elementary, and operator.
+Section~\ref{ch:vector-instruction-set} defines the vector instruction set.
+The packet instruction set follows in Section~\ref{ch:packet-instruction-set}.
+Section~\ref{ch:elementary-instruction-set} defines the elementary instruction set.
+The operator instruction set follows in Section~\ref{ch:operator-instruction-set}.
+
+The third instruction set reaches the services of the node.
+Those instructions place requests for files and sockets on an eDMA ring.
+Clocks and memory reach the guest through the same rings.
+The runtime environment serves each such request for the guest.
+Section~\ref{ch:system-instruction-set} defines that instruction set.
+
+This specification also defines four operation sets for the compiler.
+These sets cover intrinsic functions, exports, compiler hints, and compiler lanes.
+Section~\ref{ch:intrinsic-operation-set} defines the intrinsic operation set.
+The export operation set follows in Section~\ref{ch:exposure-operation-set}.
+Section~\ref{ch:compiler-hint-operation-set} defines the operation set of compiler hints.
+The operation set of compiler lanes follows in Section~\ref{ch:compiler-lane-operation-set}.
+
+\section{Guest Model}\label{sec:to-guest}
+In the guest model, the eDMA rings sit in the linear memory of the guest.
+Each ring pair holds a submission ring plus a completion ring.
+The runtime environment creates rings, up to the ring count of the Machine.
+The count of rings follows the services of the guest.
+For example, a guest with file and socket requests holds a ring pair per service.
+Figure~\ref{fig:to-rings} shows the eDMA ring mechanism.
+That figure shows a 1:1 mapping of submission rings to completion rings.
+The control ring pair keeps the same 1:1 mapping in every guest.
+
+\begin{specdrawing}{Ring Pair Example, 1:1 Mapping\label{fig:to-rings}}
+\begin{tikzpicture}[spec]
+
+\useasboundingbox (0, 0) rectangle (468, 176.61);
+
+\filldraw[fill=specpanel, draw=black, line width=0.54bp] (0.81, 0.97) rectangle (467.15, 116.09);
+
+\node[anchor=base, text=white, font=\bfseries\itshape\fontsize{12.92bp}{15.5bp}\selectfont] (r1) at (233.98, 16.34) {Guest};
+
+\fill[specpanelA] (8.61, 25.33) rectangle (117.26, 113.15);
+
+\fill[specpanelB] (122.64, 25.33) rectangle (231.29, 113.15);
+
+\fill[specpanelC] (236.67, 25.33) rectangle (344.78, 113.15);
+
+\fill[specpanelD] (350.16, 25.33) rectangle (458.81, 113.15);
+
+\node[specpanel, anchor=base, text=black] (r2) at (62.94, 36.22) {Ring Control};
+
+\node[specpanel, anchor=base] (r3) at (176.97, 36.22) {Service 0};
+
+\node[specpanel, anchor=base] (r4) at (290.73, 36.22) {Service 1};
+
+\node[specpanel, anchor=base] (r5) at (404.49, 36.22) {Service \textit{N}-1};
+
+\filldraw[fill=white, draw=black, line width=1.07bp] (36.58, 77.28) rectangle (45.72, 101.91);
+
+\filldraw[fill=white, draw=black, line width=1.07bp] (83.91, 77.28) rectangle (92.52, 101.91);
+
+\filldraw[fill=white, draw=black, line width=1.07bp] (151.15, 77.28) rectangle (159.75, 101.91);
+
+\filldraw[fill=white, draw=black, line width=1.07bp] (196.87, 77.28) rectangle (206.01, 101.91);
+
+\filldraw[fill=white, draw=black, line width=1.07bp] (264.64, 77.28) rectangle (273.24, 101.91);
+
+\filldraw[fill=white, draw=black, line width=1.07bp] (310.36, 77.28) rectangle (318.96, 101.91);
+
+\filldraw[fill=white, draw=black, line width=1.07bp] (377.59, 77.28) rectangle (386.74, 101.91);
+
+\filldraw[fill=white, draw=black, line width=1.07bp] (424.39, 77.28) rectangle (433.53, 101.91);
+
+\draw[line width=1.07bp] (36.58, 91.73) -- (45.72, 91.73);
+
+\draw[line width=1.07bp] (151.15, 91.73) -- (159.75, 91.73);
+
+\draw[line width=1.07bp] (264.64, 91.73) -- (273.24, 91.73);
+
+\draw[line width=1.07bp] (377.59, 91.73) -- (386.74, 91.73);
+
+\draw[line width=1.07bp] (36.58, 94.95) -- (45.72, 94.95);
+
+\draw[line width=1.07bp] (151.15, 94.95) -- (159.75, 94.95);
+
+\draw[line width=1.07bp] (264.64, 94.95) -- (273.24, 94.95);
+
+\draw[line width=1.07bp] (377.59, 94.95) -- (386.74, 94.95);
+
+\draw[line width=1.07bp] (36.58, 98.69) -- (45.72, 98.69);
+
+\draw[line width=1.07bp] (151.15, 98.69) -- (159.75, 98.69);
+
+\draw[line width=1.07bp] (264.64, 98.69) -- (273.24, 98.69);
+
+\draw[line width=1.07bp] (377.59, 98.69) -- (386.74, 98.69);
+
+\draw[line width=1.07bp] (83.91, 81.02) -- (92.52, 81.02);
+
+\draw[line width=1.07bp] (196.87, 81.02) -- (206.01, 81.02);
+
+\draw[line width=1.07bp] (310.36, 81.02) -- (318.96, 81.02);
+
+\draw[line width=1.07bp] (424.39, 81.02) -- (433.53, 81.02);
+
+\draw[line width=1.07bp] (83.91, 84.24) -- (92.52, 84.24);
+
+\draw[line width=1.07bp] (196.87, 84.24) -- (206.01, 84.24);
+
+\draw[line width=1.07bp] (310.36, 84.24) -- (318.96, 84.24);
+
+\draw[line width=1.07bp] (424.39, 84.24) -- (433.53, 84.24);
+
+\draw[line width=1.07bp] (83.91, 87.99) -- (92.52, 87.99);
+
+\draw[line width=1.07bp] (196.87, 87.99) -- (206.01, 87.99);
+
+\draw[line width=1.07bp] (310.36, 87.99) -- (318.96, 87.99);
+
+\draw[line width=1.07bp] (424.39, 87.99) -- (433.53, 87.99);
+
+\node[anchor=base, font=\spectahomafont\fontsize{8.07bp}{9.7bp}\selectfont] (r6) at (41.15, 55.41) {Control};
+
+\node[anchor=base, font=\spectahomafont\fontsize{8.07bp}{9.7bp}\selectfont] (r7) at (88.22, 55.41) {Control};
+
+\node[anchor=base, text=white, font=\spectahomafont\fontsize{8.07bp}{9.7bp}\selectfont] (r8) at (155.45, 55.41) {eDMA};
+
+\node[anchor=base, text=white, font=\spectahomafont\fontsize{8.07bp}{9.7bp}\selectfont] (r9) at (201.44, 55.41) {eDMA};
+
+\node[anchor=base, text=white, font=\spectahomafont\fontsize{8.07bp}{9.7bp}\selectfont] (r10) at (268.94, 55.41) {eDMA};
+
+\node[anchor=base, text=white, font=\spectahomafont\fontsize{8.07bp}{9.7bp}\selectfont] (r11) at (314.66, 55.41) {eDMA};
+
+\node[anchor=base, text=white, font=\spectahomafont\fontsize{8.07bp}{9.7bp}\selectfont] (r12) at (382.17, 55.41) {eDMA};
+
+\node[anchor=base, text=white, font=\spectahomafont\fontsize{8.07bp}{9.7bp}\selectfont] (r13) at (428.96, 55.41) {eDMA};
+
+\node[anchor=base, font=\spectahomafont\fontsize{8.07bp}{9.7bp}\selectfont] (r14) at (41.15, 64.55) {Submission};
+
+\node[anchor=base, font=\spectahomafont\fontsize{8.07bp}{9.7bp}\selectfont] (r15) at (88.22, 64.55) {Completion};
+
+\node[anchor=base, text=white, font=\spectahomafont\fontsize{8.07bp}{9.7bp}\selectfont] (r16) at (155.45, 64.55) {Submission};
+
+\node[anchor=base, text=white, font=\spectahomafont\fontsize{8.07bp}{9.7bp}\selectfont] (r17) at (201.44, 64.55) {Completion};
+
+\node[anchor=base, text=white, font=\spectahomafont\fontsize{8.07bp}{9.7bp}\selectfont] (r18) at (268.94, 64.55) {Submission};
+
+\node[anchor=base, text=white, font=\spectahomafont\fontsize{8.07bp}{9.7bp}\selectfont] (r19) at (314.66, 64.55) {Completion};
+
+\node[anchor=base, text=white, font=\spectahomafont\fontsize{8.07bp}{9.7bp}\selectfont] (r20) at (382.17, 64.55) {Submission};
+
+\node[anchor=base, text=white, font=\spectahomafont\fontsize{8.07bp}{9.7bp}\selectfont] (r21) at (428.96, 64.55) {Completion};
+
+\node[anchor=base, font=\spectahomafont\fontsize{8.07bp}{9.7bp}\selectfont] (r22) at (41.15, 74.21) {Ring};
+
+\node[anchor=base, font=\spectahomafont\fontsize{8.07bp}{9.7bp}\selectfont] (r23) at (88.22, 74.21) {Ring};
+
+\node[anchor=base, text=white, font=\spectahomafont\fontsize{8.07bp}{9.7bp}\selectfont] (r24) at (155.45, 74.21) {Ring 1};
+
+\node[anchor=base, text=white, font=\spectahomafont\fontsize{8.07bp}{9.7bp}\selectfont] (r25) at (201.44, 74.21) {Ring 1};
+
+\node[anchor=base, text=white, font=\spectahomafont\fontsize{8.07bp}{9.7bp}\selectfont] (r26) at (268.94, 74.21) {Ring 2};
+
+\node[anchor=base, text=white, font=\spectahomafont\fontsize{8.07bp}{9.7bp}\selectfont] (r27) at (314.66, 74.21) {Ring 2};
+
+\node[anchor=base, text=white, font=\spectahomafont\fontsize{8.07bp}{9.7bp}\selectfont] (r28) at (382.17, 74.21) {Ring \textit{N}};
+
+\node[anchor=base, text=white, font=\spectahomafont\fontsize{8.07bp}{9.7bp}\selectfont] (r29) at (428.96, 74.21) {Ring \textit{N}};
+
+\filldraw[fill=specbar, draw=black, line width=0.54bp] (0.81, 140.73) rectangle (467.15, 176.60);
+
+\node[anchor=base, font=\bfseries\itshape\fontsize{12.92bp}{15.5bp}\selectfont] (r30) at (233.98, 170.75) {Runtime Environment};
+
+\draw[specsignal] (41.69, 104.85) -- (41.69, 140.73);
+
+\draw[specsignal] (155.18, 104.85) -- (155.18, 140.73);
+
+\draw[specsignal] (269.21, 104.85) -- (269.21, 140.73);
+
+\draw[specsignal] (383.24, 104.85) -- (383.24, 140.73);
+
+\draw[specsignal] (87.41, 140.73) -- (87.41, 104.85);
+
+\draw[specsignal] (201.44, 140.73) -- (201.44, 104.85);
+
+\draw[specsignal] (315.47, 140.73) -- (315.47, 104.85);
+
+\draw[specsignal] (428.96, 140.73) -- (428.96, 104.85);
+
+\end{tikzpicture}
+\end{specdrawing}
+
+A submission ring forms a circular buffer with a fixed slot size.
+The guest places requests into the submission ring for the runtime environment to serve.
+The guest advances the tail of the submission ring for each batch of requests.
+The runtime environment fetches ring entries in order and serves those requests in any order.
+
+Each submission ring entry holds a single request.
+A request names an operation.
+The request also names the buffers in linear memory for that operation.
+A completion ring forms a circular buffer with a fixed slot size for the status of served requests.
+The identifier from the guest names each request in the completion of that request.
+The guest advances the head of the completion ring once the guest reads completion entries.
+
+A guest holds plain Rust source, agnostic of every device.
+The guest names zero devices, zero device programs, and zero placements.
+The guest also names zero device commands and zero packet filter programs.
+The compiler builds the guest into a single PolyASM image for a single target.
+That image keeps a single form for every set of devices, including a set of zero accelerators.
+A guest runs as a single thread of control across every Machine of the program.
+A guest links zero C library code and reaches every service through eDMA rings.
+
+An interpreter compiled to PolyASM bytecode runs as a guest.
+Each source file that the interpreter reads runs as written.
+Guests reach specialized instructions through the math interface of the core library.
+Every guest depends on the core library and uses the interfaces of that library.
+
+\section{Offload Model}\label{sec:to-offload}
+The offload model has the following differences from the guest model:
+
+\begin{itemize}
+\item Records run on two Machines or more.
+\item A Placement chooses each Machine.
+\item The guest code stays as written.
+\end{itemize}
+
+In the offload model, offload belongs to the runtime environment and requires zero changes to the guest.
+The runtime environment runs the guest, and the Placement selects the Machine for each record.
+A Frontend carries PolyASM IR to the target, and the Backend defines the form of that target.
+The Machine acts as that target.
+The Polytime Base Specification defines the Frontend, the Backend, the Machine, and the Placement.
+
+\subsection{Machines and Targets}\label{sec:to-machines-targets}
+PolyASM offload follows the layering in Figure~\ref{fig:to-layering}.
+This specification defines core aspects of the architecture for every Machine.
+The Polytime Base Specification describes the specialization of each Machine.
+That specification also describes how the services of this interface map onto each Machine.
+The device driver and device physical layers in Figure~\ref{fig:to-layering} belong to the Machine.
+
+\begin{specdrawing}{PolyASM Offload Layering\label{fig:to-layering}}
+\begin{tikzpicture}[spec]
+
+\useasboundingbox (0, 0) rectangle (468, 381.43);
+
+\filldraw[specstack, fill=speclayerA] (166.87, 15.10) rectangle (412.74, 69.74);
+
+\draw[draw=speclayerrule, line width=0.57bp] (68.70, 15.10) -- (150.66, 15.10);
+
+\fill (279.54, 303.76) circle[radius=1.8bp];
+
+\filldraw[specstack, fill=speclayerB] (166.87, 69.74) rectangle (412.74, 124.37);
+
+\draw[draw=speclayerrule, line width=0.57bp] (68.70, 69.74) -- (150.66, 69.74);
+
+\fill (288.66, 303.76) circle[radius=1.8bp];
+
+\filldraw[specstack, fill=speclayerC] (166.87, 124.37) rectangle (412.74, 179.01);
+
+\draw[draw=speclayerrule, line width=0.57bp] (68.70, 179.01) -- (150.66, 179.01);
+
+\fill (297.78, 303.76) circle[radius=1.8bp];
+
+\filldraw[specstack, fill=speclayerD] (166.87, 179.01) rectangle (412.74, 233.65);
+
+\filldraw[specstack, fill=speclayerE] (165.73, 234.48) rectangle (411.60, 289.12);
+
+\draw[draw=speclayerrule, line width=0.57bp] (68.70, 233.65) -- (150.66, 233.65);
+
+\draw[draw=speclayerrule, line width=0.57bp] (69.15, 371.74) -- (151.10, 371.74);
+
+\filldraw[specstack, fill=speclayerF] (165.73, 315.97) rectangle (411.60, 370.60);
+
+\node[anchor=base, text=white, font=\fontsize{10.83bp}{13bp}\selectfont] (l1) at (289.81, 32.64) {PolyASM Architecture, Guest Source};
+
+\node[anchor=base, text=white, font=\fontsize{10.83bp}{13bp}\selectfont] (l2) at (289.81, 45.40) {Base, Intrinsic \& System Instruction Sets};
+
+\node[anchor=base, text=white, font=\fontsize{10.83bp}{13bp}\selectfont] (l3) at (289.81, 58.17) {Attributes and Compiler Hints};
+
+\node[anchor=base, text=white, font=\fontsize{10.83bp}{13bp}\selectfont] (l4) at (289.81, 93.74) {PolyASM Bytecode};
+
+\node[anchor=base, text=white, font=\fontsize{10.83bp}{13bp}\selectfont] (l5) at (289.81, 106.51) {Image Sections and Work Table};
+
+\node[anchor=base, text=white, font=\fontsize{10.83bp}{13bp}\selectfont] (l6) at (289.81, 154.85) {PolyASM IR};
+
+\node[anchor=base, text=specdark, font=\fontsize{10.83bp}{13bp}\selectfont] (l7) at (289.81, 209.56) {Backend Form of the Target};
+
+\node[anchor=base, text=specdark, font=\fontsize{10.83bp}{13bp}\selectfont] (l8) at (288.67, 258.71) {Machine Target};
+
+\node[anchor=base, text=specdark, font=\fontsize{10.83bp}{13bp}\selectfont] (l9) at (288.67, 271.48) {(Code in the Form of the Backend)};
+
+\node[anchor=base, text=specdark, font=\fontsize{10.83bp}{13bp}\selectfont] (l10) at (288.67, 340.32) {Device Physical};
+
+\node[anchor=base, text=specdark, font=\fontsize{10.83bp}{13bp}\selectfont] (l11) at (288.67, 353.09) {(Processors and Neural Processors)};
+
+\node[anchor=base, font=\fontsize{10.83bp}{13bp}\selectfont] (l12) at (109.68, 32.64) {PolyASM Offload};
+
+\node[anchor=base, font=\fontsize{10.83bp}{13bp}\selectfont] (l13) at (109.68, 45.40) {(Offload};
+
+\node[anchor=base, font=\fontsize{10.83bp}{13bp}\selectfont] (l14) at (109.68, 58.17) {Model)};
+
+\node[anchor=base, font=\fontsize{10.83bp}{13bp}\selectfont] (l15) at (109.68, 121.10) {Frontend};
+
+\node[anchor=base, font=\fontsize{10.83bp}{13bp}\selectfont] (l16) at (109.68, 133.87) {(Polytime)};
+
+\node[anchor=base, font=\fontsize{10.83bp}{13bp}\selectfont] (l17) at (109.68, 209.56) {Backend};
+
+\node[anchor=base, font=\fontsize{10.83bp}{13bp}\selectfont] (l18) at (109.68, 305.67) {Machine};
+
+\end{tikzpicture}
+\end{specdrawing}
+
+A Frontend reads the PolyASM bytecode of an image into PolyASM IR\@.
+The same Frontend carries PolyASM IR all the way to the target.
+The Backend defines the form of that target.
+Backend forms include ahead-of-time code and code compiled at entry.
+The Backend forms also include interpretation and Pulley bytecode.
+The Machine acts as the target and runs that code on a device.
+
+\subsection{Machines for Offload}\label{sec:to-machines}
+A runtime environment presents a collection of Machines to run the records of an image.
+The availability of each node associates the Machines with the runtime environment.
+A Machine acts as a target interface from a runtime environment to a device.
+A Machine holds a collection of device engines that together act as a single target.
+When a device carries two engines or more, those engines make up a single Machine.
+
+A runtime environment holds a single Machine or more.
+The availability gives each Machine an index.
+Once placed, each record belongs to a single Machine.
+Two records of an image reach different Machines through the same runtime environment.
+The Machines span processors, graphics processors, neural processors, data processors, and storage drives.
+Each device takes offloaded work in physical form, in virtual form, or in a container.
+Section~\ref{sec:to-multi} describes the other aspects of multi-Machine offload.
+
+\subsection{Placement Service}\label{sec:to-placement}
+PolyASM offload defines a placement mechanism to determine the Machine for each record.
+The Placement provides the runtime environment with the following capabilities:
+
+\begin{itemize}
+\item Choice of a Machine per record.
+\item Search order from the hint.
+\item Demands from a walk of each body.
+\item Cost of each boundary.
+\end{itemize}
+
+A Placement selects Machines alone and answers a Machine for every record.
+The Placement emits zero instructions and rewrites zero bodies.
+The runtime environment hands over availability and settings alone.
+Polylogy reports the availability of each device from the topology graph.
+The graph gives the device counts, the positions, the processing elements, and the links.
+Placement serves any device count and any topology with zero changes.
+The availability holds zero fixed device addresses and zero fixed slot lists.
+Every device on a node serves the work.
+
+The method for a runtime environment to reach the topology graph stays implementation specific.
+
+\subsection{Records and Data Transfer}\label{sec:to-records}
+A record forms the PolyASM unit of placement in the offload model.
+A record forms either the entry record or a called record.
+The entry record holds the body where a program starts.
+A called record holds a body for another record to enter.
+Data refers to the arguments and the answers of a call.
+A record stays separate from every device unit, such as a device kernel.
+A record maps onto a single device unit or more.
+
+Records travel from the image to each Machine as function records.
+The fixed header of a function record holds 36 bytes.
+The name, the parameter types, and the instructions of the function follow that header.
+The counts in the header give the size of each part after the header.
+Each instruction of a function record holds 16 bytes.
+Figure~\ref{fig:to-record} shows the format of a function record.
+
+\begin{specdrawing}{Record Format\label{fig:to-record}}
+\begin{tikzpicture}[spec]
+
+\useasboundingbox (0, 0) rectangle (468, 85.61);
+
+\filldraw[draw=white, line width=0.99bp, rounded corners=3.4bp, fill=specmidblue] (33.06, 18.65) rectangle (162.29, 62.99);
+
+\filldraw[draw=white, line width=0.99bp, rounded corners=3.4bp, fill=specnavy] (163.40, 18.65) rectangle (440.79, 62.99);
+
+\node[anchor=base, text=white, font=\specnarrowfont\fontsize{11.95bp}{14.3bp}\selectfont] (f1) at (97.68, 44.73) {Function Header};
+
+\node[anchor=base, text=white, font=\specnarrowfont\fontsize{11.95bp}{14.3bp}\selectfont] (f2) at (302.10, 44.73) {Name, Parameter Types and Instructions};
+
+\node[anchor=base west, inner sep=0pt, font=\specnarrowfont\fontsize{11.21bp}{13.5bp}\selectfont] (f3) at (21.90, 14.87) {Byte 0};
+
+\node[anchor=base west, inner sep=0pt, font=\specnarrowfont\fontsize{11.21bp}{13.5bp}\selectfont] (f4) at (148.63, 13.89) {35};
+
+\node[anchor=base west, inner sep=0pt, font=\specnarrowfont\fontsize{11.21bp}{13.5bp}\selectfont] (f5) at (166.48, 13.89) {36};
+
+\node[anchor=base west, inner sep=0pt, font=\specnarrowfont\fontsize{11.21bp}{13.5bp}\selectfont] (f6) at (427.59, 14.16) {(\textit{N}-1)};
+
+\node[anchor=base, font=\specnarrowfont\fontsize{11.21bp}{13.5bp}\selectfont] (f7) at (238.04, 89.12) {Function Record of Size \textit{N} Bytes};
+
+\draw[line width=0.74bp] (33.29, 71.86) -- (33.29, 81.20);
+
+\draw[line width=0.74bp] (443.02, 71.63) -- (443.02, 80.96);
+
+\draw[line width=0.74bp] (33.06, 76.29) -- (443.02, 76.29);
+
+\end{tikzpicture}
+\end{specdrawing}
+
+A compiler hint gives the offload request of a record.
+The compiler writes the hint as offload request metadata on each call of that function.
+The same function takes a placement per call from that metadata.
+A change of the device kind in the hint moves the work to that device kind.
+The guest code stays the same for every device kind.
+
+The runtime environment carries the arguments of each call across Machines.
+The answers return to the caller through the same runtime environment.
+The linear memory for a called record travels to the Machine of that record.
+Each Machine defines the data transfer mechanism of that Machine, such as direct memory access.
+
+\subsection{Admission}\label{sec:to-admission}
+PolyASM supports compile-time admission and runtime admission.
+A guest requests compile-time admission, runtime admission, or both.
+At compile time, the compiler reads the properties of each marked body for the requested Machine kind.
+The compiler finishes the build for each body with the requested properties.
+
+At runtime, the runtime environment walks each marked call before the offload of that call.
+The walk reads the body of the called record for portability to the requested Machine.
+A call reaches the requested Machine once the walk establishes portability to that Machine.
+A call that the walk stops keeps the Machine of the caller.
+An offload request carries zero trust, and the walk decides the Machine.
+
+The image producer writes the offload request, and any holder of the image rewrites the request.
+The Placement reads the request to order the search over the Machines.
+The Placement decides on the demands that the walk establishes.
+A forged attribute moves a Machine ahead in the search and leaves the answer to the walk.
+The capabilities of a Machine name the admission roles for that Machine.
+The runtime environment hands a record to a Machine once the bound roles cover that Machine.
+Section~\ref{ch:compiler-hint-operation-set} defines the compiler hints of admission.
+
+\section{PolyASM Program Model}\label{sec:to-program}
+This section describes the entities of a PolyASM program and the relations of those entities.
+
+\subsection{Program Entities}\label{sec:to-entities}
+The PolyASM program model includes the following entities:
+
+\begin{itemize}
+\item Images.
+\item Sections.
+\item Modules.
+\item Functions.
+\item Records.
+\end{itemize}
+
+The entities hold the following relations:
+
+\begin{itemize}
+\item An image holds sections.
+\item A section holds modules.
+\item A module holds functions.
+\item A function holds a single record.
+\end{itemize}
+
+Each record consists of instructions, and each instruction holds an opcode and operands.
+For clarity, the figures in this section show entities down to the record.
+Figure~\ref{fig:to-basic} shows the hierarchical relationships of these entities within a basic image.
+That image has the following parts:
+
+\begin{itemize}
+\item A single section.
+\item A single module.
+\item A single function.
+\item A single record.
+\end{itemize}
+
+\begin{specdrawing}{Basic PolyASM Program Hierarchy\label{fig:to-basic}}
+\begin{tikzpicture}[spec]
+
+\useasboundingbox (0, 0) rectangle (468, 247.20);
+
+\filldraw[specnest, fill=specouter] (143.10, 0.62) rectangle (328.35, 246.58);
+
+\filldraw[specnest, fill=specdomain] (161.56, 14.40) rectangle (309.76, 223.59);
+
+\filldraw[specnest, fill=specgroup] (180.15, 34.05) rectangle (291.30, 200.60);
+
+\filldraw[specnest, fill=specset] (190.68, 44.15) rectangle (280.77, 182.21);
+
+\filldraw[specnest, fill=white] (198.74, 62.25) rectangle (272.71, 163.82);
+
+\node[anchor=base, font=\speccalibrifont\fontsize{9.25bp}{11.1bp}\selectfont] (b1) at (235.72, 115.61) {Record 0};
+
+\node[anchor=base, font=\speccalibrifont\fontsize{9.25bp}{11.1bp}\selectfont] (b2) at (235.72, 175.59) {Function};
+
+\node[anchor=base, font=\speccalibrifont\fontsize{9.23bp}{11.1bp}\selectfont] (b3) at (235.72, 194.01) {Module};
+
+\node[anchor=base, font=\speccalibrifont\fontsize{9.23bp}{11.1bp}\selectfont] (b4) at (235.72, 217.02) {Section};
+
+\node[anchor=base, font=\speccalibrifont\fontsize{12.31bp}{14.8bp}\selectfont] (b5) at (235.72, 239.12) {Image};
+
+\end{tikzpicture}
+\end{specdrawing}
+
+Figure~\ref{fig:to-four} shows the hierarchical relationships in a basic image with four functions.
+That image has the following parts:
+
+\begin{itemize}
+\item A single section.
+\item A single module.
+\item Four functions.
+\item A record per function.
+\end{itemize}
+
+\begin{specdrawing}{PolyASM Program Hierarchy with Four Functions\label{fig:to-four}}
+\begin{tikzpicture}[spec]
+
+\useasboundingbox (0, 0) rectangle (468, 247.20);
+
+\filldraw[specnest, fill=specouter] (27.00, 0.62) rectangle (441.00, 246.58);
+
+\filldraw[specnest, fill=specdomain] (45.00, 14.40) rectangle (423.00, 223.59);
+
+\filldraw[specnest, fill=specgroup] (63.00, 34.05) rectangle (405.00, 200.60);
+
+\filldraw[specnest, fill=specset] (75.00, 44.15) rectangle (150.00, 182.21);
+
+\filldraw[specnest, fill=specset] (156.00, 44.15) rectangle (231.00, 182.21);
+
+\filldraw[specnest, fill=specset] (237.00, 44.15) rectangle (312.00, 182.21);
+
+\filldraw[specnest, fill=specset] (318.00, 44.15) rectangle (393.00, 182.21);
+
+\filldraw[specnest, fill=white] (83.00, 62.25) rectangle (142.00, 163.82);
+
+\filldraw[specnest, fill=white] (164.00, 62.25) rectangle (223.00, 163.82);
+
+\filldraw[specnest, fill=white] (245.00, 62.25) rectangle (304.00, 163.82);
+
+\filldraw[specnest, fill=white] (326.00, 62.25) rectangle (385.00, 163.82);
+
+\node[anchor=base, font=\speccalibrifont\fontsize{9.25bp}{11.1bp}\selectfont] (q1) at (112.50, 115.61) {Record 0};
+
+\node[anchor=base, font=\speccalibrifont\fontsize{9.25bp}{11.1bp}\selectfont] (q2) at (193.50, 115.61) {Record 1};
+
+\node[anchor=base, font=\speccalibrifont\fontsize{9.25bp}{11.1bp}\selectfont] (q3) at (274.50, 115.61) {Record 2};
+
+\node[anchor=base, font=\speccalibrifont\fontsize{9.25bp}{11.1bp}\selectfont] (q4) at (355.50, 115.61) {Record 3};
+
+\node[anchor=base, font=\speccalibrifont\fontsize{9.25bp}{11.1bp}\selectfont] (q5) at (112.50, 175.59) {Function 0};
+
+\node[anchor=base, font=\speccalibrifont\fontsize{9.25bp}{11.1bp}\selectfont] (q6) at (193.50, 175.59) {Function 1};
+
+\node[anchor=base, font=\speccalibrifont\fontsize{9.25bp}{11.1bp}\selectfont] (q7) at (274.50, 175.59) {Function 2};
+
+\node[anchor=base, font=\speccalibrifont\fontsize{9.25bp}{11.1bp}\selectfont] (q8) at (355.50, 175.59) {Function 3};
+
+\node[anchor=base, font=\speccalibrifont\fontsize{9.23bp}{11.1bp}\selectfont] (q9) at (234.00, 194.01) {Module};
+
+\node[anchor=base, font=\speccalibrifont\fontsize{9.23bp}{11.1bp}\selectfont] (q10) at (234.00, 217.02) {Section};
+
+\node[anchor=base, font=\speccalibrifont\fontsize{12.31bp}{14.8bp}\selectfont] (q11) at (234.00, 239.12) {Image};
+
+\end{tikzpicture}
+\end{specdrawing}
+
+The compiler creates every entity of an image when the compiler builds the guest.
+The runtime environment reads the entities of an image at load.
+
+\subsection{Instruction Sets}\label{sec:to-sets}
+Instructions operate on the registers and the linear memory of a record.
+For example, vector instructions compute on the packed values of the vector register file.
+Operator instructions apply common operations to the operands of a descriptor.
+Each instruction belongs to a single instruction set.
+The opcode of an instruction fixes that association for the lifetime of the image.
+
+A Machine runs the instructions of every instruction set.
+A Machine with a device emission of an instruction runs that emission.
+Every other Machine runs the portable body of that instruction.
+For example, an instruction for matrix products runs on the matrix engines of a neural processor.
+The same instruction runs on a processor through a linear algebra body for that processor.
+
+Polytime registers a frequent operation with device acceleration as a PolyASM instruction.
+A registered operation names itself, and Polytime reaches that operation with zero pattern search.
+Guests reach specialized instructions through the math interface of the core library.
+Converted model code calls that math interface, and the interface lowers to PolyASM instructions.
+
+\subsection{Program Examples}\label{sec:to-examples}
+Figure~\ref{fig:to-single} illustrates a basic guest with a single instance of each program entity.
+
+\begin{specdrawing}{Single-Record Guest\label{fig:to-single}}
+\begin{tikzpicture}[spec]
+
+\useasboundingbox (0, 0) rectangle (468, 288.05);
+
+\filldraw[specnest, fill=specouter] (143.10, 0.62) rectangle (328.35, 294.88);
+
+\filldraw[specnest, fill=specdomain] (161.56, 37.40) rectangle (309.76, 271.89);
+
+\draw[specnest] (235.70, 28.21) -- (235.70, 54.87);
+
+\filldraw[specnest, fill=specrose] (180.15, 46.60) rectangle (291.30, 74.18);
+
+\filldraw[specnest, fill=specset] (216.93, 0.62) rectangle (254.52, 28.21);
+
+\node[anchor=base, font=\speccalibrifont\fontsize{10.46bp}{12.6bp}\selectfont] (g1) at (235.72, 17.50) {Export};
+
+\filldraw[specnest, fill=specgroup] (180.15, 96.25) rectangle (291.30, 248.90);
+
+\filldraw[specnest, fill=specset] (190.68, 103.15) rectangle (280.77, 230.51);
+
+\filldraw[specnest, fill=white] (198.74, 121.25) rectangle (272.71, 212.12);
+
+\draw[specnest] (235.73, 74.18) -- (235.73, 121.26);
+
+\node[anchor=base, font=\speccalibrifont\fontsize{10.46bp}{12.6bp}\selectfont] (g2) at (235.72, 63.53) {Machine 0};
+
+\node[anchor=base, font=\speccalibrifont\fontsize{9.25bp}{11.1bp}\selectfont] (g3) at (235.72, 169.61) {Record 0};
+
+\node[anchor=base, font=\speccalibrifont\fontsize{9.25bp}{11.1bp}\selectfont] (g4) at (235.72, 223.89) {Module};
+
+\node[anchor=base, font=\speccalibrifont\fontsize{9.23bp}{11.1bp}\selectfont] (g5) at (235.72, 242.31) {Image};
+
+\node[anchor=base, font=\speccalibrifont\fontsize{9.23bp}{11.1bp}\selectfont] (g6) at (235.72, 265.32) {Runtime Environment};
+
+\node[anchor=base, font=\speccalibrifont\fontsize{12.31bp}{14.8bp}\selectfont] (g7) at (235.72, 287.42) {Node};
+
+\end{tikzpicture}
+\end{specdrawing}
+
+\begin{itemize}
+\item The node holds a single image.
+\item The image holds a single module.
+\item The module holds Record 0.
+\item Machine 0 runs Record 0.
+\end{itemize}
+
+Figure~\ref{fig:to-two} shows a guest with two records.
+
+\begin{specdrawing}{Two-Record Guest\label{fig:to-two}}
+\begin{tikzpicture}[spec]
+
+\useasboundingbox (0, 0) rectangle (468, 288.05);
+
+\filldraw[specnest, fill=specouter] (102.60, 0.62) rectangle (368.85, 294.88);
+
+\filldraw[specnest, fill=specdomain] (121.06, 37.40) rectangle (350.26, 271.89);
+
+\draw[specnest] (235.70, 28.21) -- (235.70, 54.87);
+
+\filldraw[specnest, fill=specrose] (180.15, 46.60) rectangle (291.30, 74.18);
+
+\filldraw[specnest, fill=specset] (216.93, 0.62) rectangle (254.52, 28.21);
+
+\node[anchor=base, font=\speccalibrifont\fontsize{10.46bp}{12.6bp}\selectfont] (h1) at (235.72, 17.50) {Export};
+
+\filldraw[specnest, fill=specgroup] (139.65, 96.25) rectangle (331.80, 248.90);
+
+\filldraw[specnest, fill=specset] (150.18, 103.15) rectangle (321.27, 230.51);
+
+\filldraw[specnest, fill=white] (158.24, 121.25) rectangle (232.21, 212.12);
+
+\filldraw[specnest, fill=white] (239.24, 121.25) rectangle (313.21, 212.12);
+
+\draw[specnest] (195.23, 96.25) -- (195.23, 121.26);
+
+\draw[specnest] (235.73, 74.18) -- (235.73, 96.25);
+
+\draw[specnest] (276.23, 96.25) -- (276.23, 121.26);
+
+\draw[specnest] (195.23, 96.25) -- (276.23, 96.25);
+
+\node[anchor=base, font=\speccalibrifont\fontsize{10.46bp}{12.6bp}\selectfont] (h2) at (235.72, 63.53) {Machine 0};
+
+\node[anchor=base, font=\speccalibrifont\fontsize{9.25bp}{11.1bp}\selectfont] (h3) at (195.23, 169.61) {Record 0};
+
+\node[anchor=base, font=\speccalibrifont\fontsize{9.25bp}{11.1bp}\selectfont] (h4) at (276.23, 169.61) {Record 1};
+
+\node[anchor=base, font=\speccalibrifont\fontsize{9.25bp}{11.1bp}\selectfont] (h5) at (235.72, 223.89) {Module};
+
+\node[anchor=base, font=\speccalibrifont\fontsize{9.23bp}{11.1bp}\selectfont] (h6) at (235.72, 242.31) {Image};
+
+\node[anchor=base, font=\speccalibrifont\fontsize{9.23bp}{11.1bp}\selectfont] (h7) at (235.72, 265.32) {Runtime Environment};
+
+\node[anchor=base, font=\speccalibrifont\fontsize{12.31bp}{14.8bp}\selectfont] (h8) at (235.72, 287.42) {Node};
+
+\end{tikzpicture}
+\end{specdrawing}
+
+A guest holds two modules or more, two records or more, and two Machines or more.
+Section~\ref{sec:to-multi} describes guests with two Machines or more.
+
+\section{Extended Capabilities Theory}\label{sec:to-extended}
+This section describes the capabilities of a guest with records on two Machines or more.
+
+\subsection{Multi-Machine Offload}\label{sec:to-multi}
+This section provides an overview of multi-Machine offload and record sharing.
+Multi-Machine offload places the records of a single program on two or more Machines.
+Record sharing names two or more Machines that enter a common shared record.
+Both require a runtime environment with two or more Machines.
+A guest with multi-Machine offload also shows heterogeneous Machine behavior.
+Section~\ref{sec:to-hetero} describes that behavior.
+The single thread of the program orders every call to a shared record.
+
+Figure~\ref{fig:to-one-machine} shows a guest with a single Machine and a single export.
+A guest with a single Machine gives that Machine the first index of the availability.
+A Machine supports two records or more.
+That Machine holds two bodies, labeled Body X and Body Y, for two records.
+Each record has an ordinal, labeled Record 1 and Record 2, for the Machine to enter that record.
+The ordinal stays distinct from the record itself.
+A caller and a Machine name a record in a call by that ordinal.
+In this example, Record 1 enters the first body, and Record 2 enters the second body.
+Both bodies belong to that single Machine, and this configuration holds every record on that Machine.
+
+\begin{specdrawing}{Machine with Two Records\label{fig:to-one-machine}}
+\begin{tikzpicture}[spec]
+
+\useasboundingbox (0, 0) rectangle (468, 152.00);
+
+\filldraw[draw=white, line width=1bp, fill=specnavy, rounded corners=1bp] (188.79, 49.70) rectangle (278.47, 94.54);
+
+\draw[draw=specport, line width=2.15bp, {Triangle[length=7.17bp, width=7.17bp]}-{Triangle[length=7.17bp, width=7.17bp]}] (233.63, 13.83) -- (233.63, 49.70);
+
+\draw[line width=0.75bp, dash pattern=on 5.26bp off 3.75bp, rounded corners=3bp] (182.70, 36.25) rectangle (285.30, 151.26);
+
+\filldraw[draw=white, line width=1bp, fill=specnavy, rounded corners=1bp] (188.79, 94.54) rectangle (233.63, 110.24);
+
+\filldraw[draw=white, line width=1bp, fill=specnavy, rounded corners=1bp] (233.63, 94.54) rectangle (278.47, 110.24);
+
+\node[anchor=base, text=white, font=\specnarrowfont\bfseries\fontsize{8.99bp}{10.8bp}\selectfont] (m1) at (233.63, 69.70) {Machine 0};
+
+\node[anchor=base, text=white, font=\specnarrowfont\fontsize{8.99bp}{10.8bp}\selectfont] (m2) at (233.63, 80.51) {Linux Machine};
+
+\filldraw[draw=white, line width=1bp, fill=specteal, rounded corners=1bp] (188.79, 110.24) rectangle (233.63, 141.63);
+
+\node[anchor=base, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] (m3) at (233.63, 9.55) {Export};
+
+\filldraw[draw=white, line width=1bp, fill=specorange, rounded corners=1bp] (233.63, 110.24) rectangle (278.47, 141.63);
+
+\node[anchor=base, text=white, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] (m4) at (211.21, 105.18) {Record 1};
+
+\node[anchor=base, text=white, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] (m5) at (256.05, 105.18) {Record 2};
+
+\node[anchor=base, text=white, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] (m6) at (211.21, 124.03) {Body};
+
+\node[anchor=base, text=white, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] (m7) at (256.05, 124.03) {Body};
+
+\node[anchor=base, text=white, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] (m8) at (211.21, 133.60) {X};
+
+\node[anchor=base, text=white, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] (m9) at (256.05, 133.60) {Y};
+
+\end{tikzpicture}
+\end{specdrawing}
+
+Figure~\ref{fig:to-two-machines} shows a guest with a single export and two Machines.
+Machine 0 acts as the Linux Machine, and Machine 1 acts as the Shader Machine.
+Each Machine holds a private body and reaches the shared body of the guest.
+The ordinal of a record stays the same on every Machine with access to the shared body.
+In this example, both Machines use Record 2 to reach the shared body.
+
+\begin{specdrawing}{Guest with Two Machines and One Export\label{fig:to-two-machines}}
+\begin{tikzpicture}[spec]
+
+\useasboundingbox (0, 0) rectangle (468, 210.67);
+
+\draw[line width=0.75bp, dash pattern=on 5.26bp off 3.75bp, rounded corners=3bp] (130.49, 36.25) rectangle (336.76, 211.13);
+
+\draw[draw=specport, line width=2.15bp, {Triangle[length=7.17bp, width=7.17bp]}-{Triangle[length=7.17bp, width=7.17bp]}] (233.63, 13.83) -- (233.63, 49.70);
+
+\node[anchor=base, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] (w1) at (233.63, 9.55) {Export};
+
+\draw[speclink] (204.48, 116.96) -- (204.48, 161.81);
+
+\draw[speclink] (305.37, 116.96) -- (305.37, 161.81);
+
+\draw[speclink] (193.27, 161.81) -- (318.82, 161.81);
+
+\draw[speclink] (256.05, 161.81) -- (256.05, 175.26);
+
+\filldraw[draw=white, line width=1bp, fill=specnavy, rounded corners=2bp] (137.22, 58.67) -- (137.22, 49.70) -- (327.79, 49.70) -- (327.79, 58.67) [sharp corners] -- cycle;
+
+\filldraw[draw=white, line width=1bp, fill=specnavy, rounded corners=1bp] (238.11, 58.67) rectangle (327.79, 103.51);
+
+\filldraw[draw=white, line width=1bp, fill=specnavy, rounded corners=1bp] (182.06, 103.51) rectangle (226.90, 119.21);
+
+\filldraw[draw=white, line width=1bp, fill=specnavy, rounded corners=1bp] (137.22, 58.67) rectangle (226.90, 103.51);
+
+\filldraw[draw=white, line width=1bp, fill=specnavy, rounded corners=1bp] (282.95, 103.51) rectangle (327.79, 119.21);
+
+\filldraw[draw=white, line width=1bp, fill=specnavy, rounded corners=1bp] (238.11, 103.51) rectangle (282.95, 119.21);
+
+\filldraw[draw=white, line width=1bp, fill=specnavy, rounded corners=1bp] (137.22, 103.51) rectangle (182.06, 119.21);
+
+\node[anchor=base, text=white, font=\specnarrowfont\bfseries\fontsize{8.99bp}{10.8bp}\selectfont] (w2) at (182.06, 78.67) {Machine 0};
+
+\node[anchor=base, text=white, font=\specnarrowfont\fontsize{8.99bp}{10.8bp}\selectfont] (w3) at (182.06, 89.48) {Linux Machine};
+
+\filldraw[draw=white, line width=1bp, fill=specsteel, rounded corners=1bp] (238.11, 119.21) rectangle (282.95, 150.60);
+
+\filldraw[draw=white, line width=1bp, fill=specteal, rounded corners=1bp] (137.22, 119.21) rectangle (182.06, 150.60);
+
+\filldraw[draw=white, line width=1bp, fill=specorange, rounded corners=1bp] (233.63, 170.77) rectangle (278.47, 202.16);
+
+\node[anchor=base, text=white, font=\specnarrowfont\bfseries\fontsize{8.99bp}{10.8bp}\selectfont] (w4) at (282.95, 78.67) {Machine 1};
+
+\node[anchor=base, text=white, font=\specnarrowfont\fontsize{8.99bp}{10.8bp}\selectfont] (w5) at (282.95, 89.48) {Shader Machine};
+
+\node[anchor=base, text=white, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] (w6) at (159.64, 114.15) {Record 1};
+
+\node[anchor=base, text=white, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] (w7) at (204.48, 114.15) {Record 2};
+
+\node[anchor=base, text=white, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] (w8) at (260.53, 114.15) {Record 3};
+
+\node[anchor=base, text=white, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] (w9) at (305.37, 114.15) {Record 2};
+
+\node[anchor=base, text=white, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] (w10) at (159.64, 133.00) {Body};
+
+\node[anchor=base, text=white, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] (w11) at (260.53, 133.00) {Body};
+
+\node[anchor=base, text=white, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] (w12) at (159.64, 142.57) {X};
+
+\node[anchor=base, text=white, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] (w13) at (260.53, 142.57) {Z};
+
+\node[anchor=base, text=white, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] (w14) at (256.05, 184.72) {Body};
+
+\node[anchor=base, text=white, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] (w15) at (256.05, 194.32) {Y};
+
+\end{tikzpicture}
+\end{specdrawing}
+
+Each Machine reports a set of capabilities to the runtime environment.
+Machines with access to a shared body read the same instructions for that body.
+The record ordinal belongs to the record itself and names the record on every Machine.
+
+Machines with access to a shared body run the records of that body in call order.
+A call from a record on a Machine into a record on another Machine crosses a boundary.
+The Placement weighs that boundary as part of the cost of the called record.
+
+Figure~\ref{fig:to-two-nodes} illustrates a guest with two nodes, each with an associated Machine.
+Each node in this example stands apart and runs the runtime environment of that node.
+A loss of a node affects the Machine of that node alone.
+The other Machine keeps the shared body, along with the records on that Machine.
+The functional behavior of this example matches Figure~\ref{fig:to-two-machines} in every other respect.
+
+\begin{specdrawing}{Guest with Two Machines on Two Nodes\label{fig:to-two-nodes}}
+\begin{tikzpicture}[spec]
+
+\useasboundingbox (0, 0) rectangle (468, 210.67);
+
+\draw[line width=0.75bp, dash pattern=on 5.26bp off 3.75bp, rounded corners=3bp] (130.49, 36.25) rectangle (336.76, 211.13);
+
+\draw[draw=specport, line width=2.15bp, {Triangle[length=7.17bp, width=7.17bp]}-{Triangle[length=7.17bp, width=7.17bp]}] (182.06, 13.83) -- (182.06, 58.67);
+
+\draw[draw=specport, line width=2.15bp, {Triangle[length=7.17bp, width=7.17bp]}-{Triangle[length=7.17bp, width=7.17bp]}] (282.95, 13.83) -- (282.95, 58.67);
+
+\node[anchor=base, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] (n1) at (182.06, 9.55) {Node \textit{x}};
+
+\node[anchor=base, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] (n2) at (282.95, 9.55) {Node \textit{y}};
+
+\draw[speclink] (204.48, 116.96) -- (204.48, 161.81);
+
+\draw[speclink] (305.37, 116.96) -- (305.37, 161.81);
+
+\draw[speclink] (193.27, 161.81) -- (318.82, 161.81);
+
+\draw[speclink] (256.05, 161.81) -- (256.05, 175.26);
+
+\filldraw[draw=white, line width=1bp, fill=specnavy, rounded corners=1bp] (137.22, 58.67) rectangle (226.90, 103.51);
+
+\filldraw[draw=white, line width=1bp, fill=specnavy, rounded corners=1bp] (238.11, 58.67) rectangle (327.79, 103.51);
+
+\filldraw[draw=white, line width=1bp, fill=specnavy, rounded corners=1bp] (182.06, 103.51) rectangle (226.90, 119.21);
+
+\filldraw[draw=white, line width=1bp, fill=specnavy, rounded corners=1bp] (137.22, 103.51) rectangle (182.06, 119.21);
+
+\filldraw[draw=white, line width=1bp, fill=specnavy, rounded corners=1bp] (282.95, 103.51) rectangle (327.79, 119.21);
+
+\filldraw[draw=white, line width=1bp, fill=specnavy, rounded corners=1bp] (238.11, 103.51) rectangle (282.95, 119.21);
+
+\node[anchor=base, text=white, font=\specnarrowfont\bfseries\fontsize{8.99bp}{10.8bp}\selectfont] (n3) at (182.06, 78.67) {Machine 0};
+
+\filldraw[draw=white, line width=1bp, fill=specteal, rounded corners=1bp] (137.22, 119.21) rectangle (182.06, 150.60);
+
+\node[anchor=base, text=white, font=\specnarrowfont\fontsize{8.99bp}{10.8bp}\selectfont] (n4) at (182.06, 89.48) {Linux Machine};
+
+\filldraw[draw=white, line width=1bp, fill=specsteel, rounded corners=1bp] (238.11, 119.21) rectangle (282.95, 150.60);
+
+\filldraw[draw=white, line width=1bp, fill=specorange, rounded corners=1bp] (233.63, 170.77) rectangle (278.47, 202.16);
+
+\node[anchor=base, text=white, font=\specnarrowfont\bfseries\fontsize{8.99bp}{10.8bp}\selectfont] (n5) at (282.95, 78.67) {Machine 1};
+
+\node[anchor=base, text=white, font=\specnarrowfont\fontsize{8.99bp}{10.8bp}\selectfont] (n6) at (282.95, 89.48) {Verilog Machine};
+
+\node[anchor=base, text=white, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] (n7) at (159.64, 114.15) {Record 1};
+
+\node[anchor=base, text=white, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] (n8) at (204.48, 114.15) {Record 2};
+
+\node[anchor=base, text=white, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] (n9) at (260.53, 114.15) {Record 3};
+
+\node[anchor=base, text=white, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] (n10) at (305.37, 114.15) {Record 2};
+
+\node[anchor=base, text=white, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] (n11) at (159.64, 133.00) {Body};
+
+\node[anchor=base, text=white, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] (n12) at (260.53, 133.00) {Body};
+
+\node[anchor=base, text=white, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] (n13) at (159.64, 142.57) {X};
+
+\node[anchor=base, text=white, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] (n14) at (260.53, 142.57) {Z};
+
+\node[anchor=base, text=white, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] (n15) at (256.05, 184.72) {Body};
+
+\node[anchor=base, text=white, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] (n16) at (256.05, 194.32) {Y};
+
+\end{tikzpicture}
+\end{specdrawing}
+
+The two nodes in Figure~\ref{fig:to-two-nodes} share a single topology graph or span two graphs.
+Offload spans nodes, and the guest names zero nodes.
+
+The examples in this section illustrate concepts and cover a subset of the configurations.
+For example, a guest reaches two or more nodes with two or more Machines on each node.
+
+\subsection{Heterogeneous Machine Behavior}\label{sec:to-hetero}
+A guest shows heterogeneous Machine behavior when the cost of a record varies by the following:
+
+\begin{itemize}
+\item The capabilities of each Machine.
+\item The Machine of the caller.
+\end{itemize}
+
+A guest with heterogeneous Machine behavior places records by cost.
+The Polytime Base Specification describes that placement.
+
+Each Machine reports the instruction classes and the engines of that Machine.
+A Machine with a device emission of an instruction runs that instruction at a lower cost.
+A record with such instructions takes a lower cost on that Machine.
+A call from another node adds the cost of the link to the cost of the called record.
+The Placement adds the cost of each boundary to the cost of the record on each candidate Machine.
+The Placement then selects the Machine with the lowest total cost for that record.
+
+The guest names zero costs, and every cost comes from the capabilities of the Machines.
+A guest on a single Machine shows uniform Machine behavior.
+The same guest on two Machines or more shows heterogeneous Machine behavior with zero changes to the guest.
+The cost of a registered instruction follows the emission of each Machine for that instruction.

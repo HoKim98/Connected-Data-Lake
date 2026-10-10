@@ -44,7 +44,7 @@ use crate::tables::ANG180;
 use crate::tables::Angle;
 use crate::tables::fine_cosine;
 use crate::tables::fine_sine;
-#[derive(Clone, Copy, Eq, PartialEq)]
+#[derive(Copy, Clone, PartialEq, Eq)]
 pub enum CardType {
     Bluecard,
     Yellowcard,
@@ -253,7 +253,7 @@ pub fn give_power(
     g_game.players[player].powers[power] = 1;
     true
 }
-/// The key (and the message for a key the player did not have yet) that a
+/// The key (and the message for a key new to the player) that a
 /// sprite stands for.
 const fn key_pickup(sprite: SpriteNum) -> Option<(CardType, &'static str)> {
     Some(match sprite {
@@ -346,8 +346,8 @@ fn set_message(state: &mut GameState, player: PlayerId, message: &str) {
 }
 
 /// The pickups that have their own effect (armour, bonuses, spheres, medikits,
-/// the backpack). Returns the sound to play, or `None` when the player could
-/// not use the item.
+/// the backpack). Returns the sound to play, or `None` when the item is of no
+/// use to the player.
 fn pick_up_unique_item(
     state: &mut GameState,
     sprite: SpriteNum,
@@ -462,7 +462,7 @@ fn pick_up_unique_item(
 }
 
 /// Applies a pickup to the player. `None` means the thing is left where it lies
-/// (the player could not use it, or is in a netgame where keys stay);
+/// (the player has no use for it, or is in a netgame where keys stay);
 /// `Some(sound)` means it was taken.
 fn pick_up(
     state: &mut GameState,

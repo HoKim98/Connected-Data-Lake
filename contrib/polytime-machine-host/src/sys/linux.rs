@@ -75,7 +75,7 @@ impl ExactSizeIterator for Arguments<'_> {}
 /// # Safety
 ///
 /// `initial_stack` must be the live stack pointer supplied by the Linux ELF
-/// process entry contract. Its first word must be `argc`, followed by exactly
+/// process entry ABI. Its first word must be `argc`, followed by exactly
 /// that many live pointers to NUL-terminated argument strings. The stack and
 /// strings must remain valid for the returned iterator's lifetime.
 pub unsafe fn arguments<'a>(
@@ -84,13 +84,13 @@ pub unsafe fn arguments<'a>(
     if initial_stack.is_null() {
         return Err(Error::from_kind(ErrorKind::InvalidInput));
     }
-    // SAFETY: Guaranteed by the function contract.
+    // SAFETY: Guaranteed by the function's safety terms.
     let count = unsafe { *initial_stack };
     if count > isize::MAX.to_unsigned() / size_of::<*const c_char>() {
         return Err(Error::from_kind(ErrorKind::ArgumentListTooLong));
     }
-    // SAFETY: Guaranteed by the function contract and checked for an address
-    // space length overflow above.
+    // SAFETY: Guaranteed by the function's safety terms and checked for an
+    // address space length overflow above.
     let pointers = unsafe {
         slice::from_raw_parts(
             initial_stack.add(1).cast::<*const c_char>(),
@@ -104,8 +104,8 @@ pub unsafe fn arguments<'a>(
 /// fixed origin.
 ///
 /// This is the only wall-clock source the runtime publishes. It exists so a
-/// measurement pass reports elapsed execution, and never a configured
-/// constant, and it never names a calendar date.
+/// measurement pass reports elapsed execution in place of a configured
+/// constant, and it names zero calendar dates.
 pub fn monotonic_ns() -> Result<u64> {
     let mut time = Timespec {
         seconds: 0,
@@ -221,8 +221,8 @@ pub fn write_stderr(bytes: &[u8]) -> Result<()> {
 
 /// Terminates every thread in the current Linux process.
 ///
-/// A successful `exit_group` never returns, so every answer this reads is the
-/// kernel keeping the process alive. Each such answer is recorded and the
+/// A successful `exit_group` ends the process, so every answer this reads is
+/// the kernel keeping the process alive. Each such answer is recorded and the
 /// call made again, so the function ends the process or keeps asking.
 pub fn exit(status: i32) -> ! {
     let argument = status.to_unsigned().to_usize_or_max();
@@ -241,11 +241,11 @@ pub fn exit(status: i32) -> ! {
 
 /// One path, and the two words `openat` reads it under.
 ///
-/// `flags` and `mode` are both `usize` and sat side by side in a positional
-/// list, so a call that handed them over in the other order opened the path
-/// with the permission bits as its flags and the flag word as its mode, and
-/// nothing in the language could notice. Named fields are what stop that: a
-/// call that swaps two lines of this is the same call.
+/// `flags` and `mode` are both `usize`, and side by side in a positional list
+/// a call that hands them over in the other order opens the path with the
+/// permission bits as its flags and the flag word as its mode, unseen by the
+/// language. Named fields are what stop that: a call that swaps two lines of
+/// this is the same call.
 struct Opening<'path> {
     /// The path to open, resolved against the current directory.
     path: &'path str,
@@ -256,10 +256,10 @@ struct Opening<'path> {
     /// The permission bits a file this open creates is given, and [`None`]
     /// when the flags create no file.
     ///
-    /// An [`Option`] and not a zero, because the kernel reads this word only
-    /// when `O_CREAT` is set: for every other open the field is genuinely
-    /// absent, and a zero written at the call site would say "permit nobody"
-    /// where the truth is "nobody asked".
+    /// An [`Option`] in place of a zero, because the kernel reads this word
+    /// only when `O_CREAT` is set: for every other open the field is
+    /// genuinely absent, and a zero written at the call site would say
+    /// "permit nobody" where the truth is "nobody asked".
     mode: Option<usize>,
 }
 

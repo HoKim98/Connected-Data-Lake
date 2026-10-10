@@ -22,74 +22,44 @@ use crate::analysis::steps::{Bodies, Body, Masking, Opening, Step};
 
 mod inlining;
 
-/// The integer file and entry convention of the selected native machine.
+/// The integer file and entry convention of the machine that receives the
+/// registers.
+///
+/// Each machine crate states its own map in its `consts.rs` (the registers it
+/// holds natively, how many carry a record's arguments, and whether its call
+/// boundary is a kernel program's), and the caller that lowers for that
+/// machine hands the map here.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub enum Target {
-    /// X0..X8 occupy native R1..R9; native R0 is scratch and return transport.
-    LinuxEbpf,
-    /// X0..X9 occupy native R0..R9; R10 remains the native frame pointer.
-    IndependentBpf,
-    /// X0..X18 occupy native x0..x18; x19 holds the window base, x20 and x21
-    /// are the directive scratch pair and x29 is the native frame pointer.
-    Dpu,
+pub struct RegisterMap {
+    /// The PolyASM registers the machine holds natively, in the order the
+    /// allocator colours values with them.
+    pub registers: &'static [Register],
+
+    /// How many of [`Self::registers`] carry a record's arguments at entry.
+    pub parameters: usize,
+
+    /// Whether a call crosses a kernel program's boundary: the kernel's
+    /// combined call stack is small, a callee sees only the registers that
+    /// carry its inputs, and a callee that answers in more than one register
+    /// is inlined at its call site.
+    pub kernel: bool,
 }
 
-impl Target {
+impl RegisterMap {
+    /// Answers the registers that carry a record's arguments at entry.
     #[inline]
-    const fn registers(self) -> &'static [Register] {
-        match self {
-            Self::LinuxEbpf => &[
-                Register::R0,
-                Register::R1,
-                Register::R2,
-                Register::R3,
-                Register::R4,
-                Register::R5,
-                Register::R6,
-                Register::R7,
-                Register::R8,
-            ],
-            Self::IndependentBpf => &[
-                Register::R0,
-                Register::R1,
-                Register::R2,
-                Register::R3,
-                Register::R4,
-                Register::R5,
-                Register::R6,
-                Register::R7,
-                Register::R8,
-                Register::R9,
-            ],
-            Self::Dpu => &[
-                Register::R0,
-                Register::R1,
-                Register::R2,
-                Register::R3,
-                Register::R4,
-                Register::R5,
-                Register::R6,
-                Register::R7,
-                Register::R8,
-                Register::R9,
-                Register::R10,
-                Register::R11,
-                Register::R12,
-                Register::R13,
-                Register::R14,
-                Register::R15,
-                Register::R16,
-                Register::R17,
-                Register::R18,
-            ],
-        }
+    fn parameters(&self) -> &'static [Register] {
+        self.registers
+            .get(..self.parameters)
+            .unwrap_or(self.registers)
     }
 }
 
 /// One complete program and the machine that will receive its registers.
 pub struct Allocating<'a, P: Program + ?Sized> {
     pub program: &'a P,
-    pub target: Target,
+    /// The machine's register map.
+    pub map: RegisterMap,
     /// The root of the call graph being lowered. Other records retain their
     /// IR.
     pub entry: u32,
@@ -102,7 +72,8 @@ pub struct Input {
     pub register: Register,
 }
 
-/// Placement evidence for one record, including the entry binding contract.
+/// What the allocator placed for one record, with the registers its entry
+/// binds.
 #[derive(Clone, Debug)]
 pub struct Record {
     pub record: u32,
@@ -115,7 +86,7 @@ pub struct Record {
     pub restores: u32,
 }
 
-/// The ordinary PolyASM program to emit, with its allocation evidence.
+/// The ordinary PolyASM program to emit, with what the allocator placed.
 #[derive(Clone, Debug)]
 pub struct Allocated {
     pub program: Bodies,
@@ -157,7 +128,7 @@ pub fn allocate<P: Program + ?Sized>(
 ) -> Result<Allocated> {
     let Allocating {
         program,
-        target,
+        map,
         entry,
     } = named;
     let source = Bodies::from_ir(program)?;
@@ -246,7 +217,7 @@ pub fn allocate<P: Program + ?Sized>(
             source: &source,
             body,
             flow,
-            target,
+            map,
         })?);
     }
     let mut output = Bodies::empty(Opening {
@@ -264,7 +235,7 @@ pub fn allocate<P: Program + ?Sized>(
                 flow: &flows[ordinal],
                 placement: plan,
                 callees: &placements,
-                target,
+                map,
                 inline_depth: 0,
             })?
         } else {
@@ -315,7 +286,7 @@ pub fn allocate<P: Program + ?Sized>(
         let first = output.step_count()?;
         let name = output.push_name(
             core::str::from_utf8(source.name(body)).map_err(|_| {
-                error!(InvalidData, "a record name is not UTF-8")
+                error!(InvalidData, "a record name holds bytes outside UTF-8")
             })?,
         )?;
         for (local, mut step) in rewritten.steps.into_iter().enumerate() {
@@ -418,7 +389,7 @@ fn flow(named: Flowing<'_>) -> Result<Flow> {
                 .iter()
                 .position(|body| body.record == callee)
                 .ok_or_else(|| {
-                    error!(InvalidData, "allocation cannot find a callee")
+                    error!(InvalidData, "allocation finds no callee")
                 })?;
             moved.writes = return_values(&source.bodies()[ordinal])?;
             let entered =
@@ -747,7 +718,7 @@ struct Placing<'a> {
     source: &'a Bodies,
     body: &'a Body,
     flow: &'a Flow,
-    target: Target,
+    map: RegisterMap,
 }
 
 fn place(named: Placing<'_>) -> Result<Placement> {
@@ -755,7 +726,7 @@ fn place(named: Placing<'_>) -> Result<Placement> {
         source,
         body,
         flow,
-        target,
+        map,
     } = named;
     let mut graph = [RegisterSet::EMPTY; Register::WIDTH];
     let mut used = RegisterSet::EMPTY;
@@ -794,7 +765,7 @@ fn place(named: Placing<'_>) -> Result<Placement> {
     }
     if pinned
         .iter()
-        .any(|register| !target.registers().contains(&register))
+        .any(|register| !map.registers.contains(&register))
     {
         bail!(
             Unsupported,
@@ -843,7 +814,7 @@ fn place(named: Placing<'_>) -> Result<Placement> {
     }
     let mut scratch_count = usize::from(frame_scratch);
     let (colors, spilled, scratch) = loop {
-        let registers = target.registers();
+        let registers = map.registers;
         let colors_end =
             registers.len().checked_sub(scratch_count).ok_or_else(|| {
                 error!(
@@ -930,13 +901,7 @@ fn place(named: Placing<'_>) -> Result<Placement> {
             Some(take_slot(&mut placement.occupied_slots)?);
     }
     let incoming = flow.arriving[0];
-    let parameters = match target {
-        Target::LinuxEbpf => &target.registers()[..5],
-        Target::IndependentBpf => target.registers(),
-        // A DPU record is entered by `bl` and its callers place at most the
-        // four arguments `Call4` names into x0..x3.
-        Target::Dpu => &target.registers()[..4],
-    };
+    let parameters = map.parameters();
     if incoming.count().to_usize() > parameters.len() {
         bail!(
             Unsupported,
@@ -991,7 +956,7 @@ struct Rewriting<'a> {
     flow: &'a Flow,
     placement: Placement,
     callees: &'a [Placement],
-    target: Target,
+    map: RegisterMap,
     inline_depth: u8,
 }
 struct Rewritten {
@@ -1009,7 +974,7 @@ fn rewrite(named: Rewriting<'_>) -> Result<Rewritten> {
         flow,
         mut placement,
         callees,
-        target,
+        map,
         inline_depth,
     } = named;
     let mut output = Rewritten {
@@ -1085,12 +1050,12 @@ fn rewrite(named: Rewriting<'_>) -> Result<Rewritten> {
         });
     }
     let steps = source.window(body);
-    // Pure register helpers can carry a frontend's reserved spill arena
-    // without ever naming it. Native caller snapshots have their own private
-    // slots, so that unobservable reservation need not consume Linux's small
-    // combined call stack. Keep every frame that exposes an address or has an
+    // Pure register helpers carry a frontend's reserved spill arena without
+    // ever naming it. Native caller snapshots have their own private slots,
+    // so that unobservable reservation stays off Linux's small combined call
+    // stack. Keep every frame that exposes an address or has an
     // operation outside this conservative register-only vocabulary.
-    let unobserved_frame = target == Target::LinuxEbpf
+    let unobserved_frame = map.kernel
         && steps.iter().all(|step| {
             !step.regs.contains(&Some(STACK_POINTER))
                 && matches!(
@@ -1157,7 +1122,7 @@ fn rewrite(named: Rewriting<'_>) -> Result<Rewritten> {
                 .ok_or_else(|| error!(InvalidData, "call has no allocation"))?;
             let callee = &callees[ordinal];
             let callee_body = &source.bodies()[ordinal];
-            let expanded = if target == Target::LinuxEbpf
+            let expanded = if map.kernel
                 && callee_body.answers.is_some_and(|answers| answers > 1)
             {
                 let callee_flow = self::flow(Flowing {
@@ -1171,7 +1136,7 @@ fn rewrite(named: Rewriting<'_>) -> Result<Rewritten> {
                     flow: &callee_flow,
                     placement: callee.clone(),
                     callees,
-                    target,
+                    map,
                     inline_depth: inline_depth + 1,
                 })?)
             } else {
@@ -1206,8 +1171,9 @@ fn rewrite(named: Rewriting<'_>) -> Result<Rewritten> {
                 }
             }
             // Snapshot every argument before the first destination is changed.
-            // Existing spills can themselves be the snapshot: they are private
-            // to this caller and the callee cannot replace their contents.
+            // Existing spills serve as the snapshot themselves: they are
+            // private to this caller and their contents stay out of the
+            // callee's reach.
             let mut arguments = Vec::new();
             for input in &callee.inputs {
                 let argument = usize::from(input.value.number());
@@ -1261,12 +1227,13 @@ fn rewrite(named: Rewriting<'_>) -> Result<Rewritten> {
                     mask: 0,
                 });
             }
-            if target == Target::LinuxEbpf {
-                // Only the callee's proven inputs cross this boundary. Every
-                // live caller value already has a private snapshot above;
-                // leave no unrelated caller frame pointer in a register the
-                // callee could otherwise observe or return.
-                for register in target.registers().iter().copied() {
+            if map.kernel {
+                // Only the callee's established inputs cross this boundary.
+                // Every live caller value already has a private
+                // snapshot above; leave no unrelated caller
+                // frame pointer in a register the callee would
+                // otherwise observe or return.
+                for register in map.registers.iter().copied() {
                     if callee
                         .inputs
                         .iter()
@@ -1493,7 +1460,7 @@ fn rewrite(named: Rewriting<'_>) -> Result<Rewritten> {
             } else {
                 step.regs[slot] =
                     Some(local[usize::from(value.number())].ok_or_else(
-                        || error!(InvalidData, "integer value was not placed"),
+                        || error!(InvalidData, "integer value stayed unplaced"),
                     )?);
             }
         }

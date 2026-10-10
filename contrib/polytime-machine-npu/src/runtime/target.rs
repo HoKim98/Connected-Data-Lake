@@ -18,7 +18,7 @@ use std::{
 use crate::target::{Attributes, Target};
 use polylogy_graph::Lease;
 
-pub use crate::consts::runtime::target::FIRMWARE_SLOTS;
+pub(crate) use crate::consts::runtime::target::FIRMWARE_SLOTS;
 use crate::{
     arch::furiosa::{Architecture, rngd},
     pci::Address,
@@ -54,7 +54,7 @@ pub(crate) fn management_dir(
 
 /// The management device directory of the function the own module serves as
 /// management index `chip`.
-pub fn chip_dir(sysfs: &Path, chip: u32) -> PathBuf {
+pub(crate) fn chip_dir(sysfs: &Path, chip: u32) -> PathBuf {
     sysfs
         .join("class")
         .join(Architecture::Rngd.management_class())
@@ -63,7 +63,10 @@ pub fn chip_dir(sysfs: &Path, chip: u32) -> PathBuf {
 
 /// The record attributes `names` under one management device, as text;
 /// the map holds the attributes the module publishes with a value.
-pub fn read_record(dir: &Path, names: &[String]) -> BTreeMap<String, String> {
+pub(crate) fn read_record(
+    dir: &Path,
+    names: &[String],
+) -> BTreeMap<String, String> {
     names
         .iter()
         .filter_map(|name| {
@@ -117,7 +120,7 @@ pub(crate) fn of_records(
 /// The target a held lease describes: each card's record as the grant
 /// snapshotted it, refreshed from the card's management device where the
 /// module publishes it now.
-pub fn of_lease(
+pub(crate) fn of_lease(
     lease: &Lease,
     sysfs: &Path,
     names: &[String],

@@ -1,0 +1,1882 @@
+\chapter{Data Structures}\label{ch:data-structures}
+
+This section describes data structures used by the PolyASM interface.
+
+Section~\ref{sec:ds-instruction} describes the instruction entry common to every row and the operator descriptor.
+The answer entry and the status of an operator follow in Section~\ref{sec:ds-answer}.
+Section~\ref{sec:ds-operands} describes the operand layouts of an instruction.
+The layout of an image follows in Section~\ref{sec:ds-image}.
+Section~\ref{sec:ds-executable} describes the layout of the executable section.
+The identifier layouts follow in Section~\ref{sec:ds-identifiers}, as informative examples.
+Section~\ref{sec:ds-lists} describes the list data structures of an image.
+The processing of the strings of an image follows in Section~\ref{sec:ds-strings}.
+
+Every integer field of an instruction and of an image holds the least significant byte first.
+Bit 0 names the least significant bit of a field.
+Each range of bytes or bits names the higher number first, as in bits 07:04 of a byte.
+Every number in this section prints in decimal form.
+
+The compiler writes these data structures when the compiler builds a guest.
+A Machine reads them when the Machine runs the records of the guest.
+The Frontend of Polytime reads the same data structures into PolyASM IR\@.
+Each data structure holds the same bytes on the 32-bit target, on the 64-bit target, and on the PolyASM target.
+An address field alone follows the pointer width of the image.
+
+\section{Instruction Entry}\label{sec:ds-instruction}
+
+This section describes the data structures that describe the instructions of a record.
+An instruction entry describes a single PolyASM instruction.
+The instruction entries of a record form the body of the record and follow each other with zero gaps.
+A Machine reads the instruction entries of a record in program counter order.
+
+PolyASM forms a complex instruction set computer.
+A common operation that a device runs on a dedicated engine holds a dedicated row of the opcode registry.
+A Machine finds that operation by the tag alone, with zero pattern search.
+Each such row carries a portable body.
+A Machine with an engine for the row emits the instruction for that engine.
+Every other Machine runs the portable body.
+An instruction names registers and immediate values through the operand schema of the row.
+The same schema names the addresses, the records, and the targets of the instruction.
+
+Section~\ref{sec:ds-common-instruction} defines the Common Instruction Format.
+The operator descriptor of the operator instructions follows in Section~\ref{sec:ds-descriptor}.
+Section~\ref{sec:ds-operands} defines the operand layouts named by the operand schema of each row.
+
+\subsection{Common Instruction Format}\label{sec:ds-common-instruction}
+
+Each instruction spans 2 bytes plus the operand bytes of the row.
+The Tag field holds a common definition for every instruction of every instruction set.
+The Operand Bytes field holds a common definition for every instruction as well.
+The Operand Bytes field spans zero bytes for each row with zero operands.
+Figure~\ref{fig:ds-tag} defines the Tag field.
+
+\begin{specbits}{Instruction Tag}\label{fig:ds-tag}
+15:12 & \textbf{Tag Space:} this field specifies the tag space.
+The value 1 names the rows of PolyASM\@.
+Each remaining value names a reserved space.
+\tabularnewline\cline{1-2}
+11:00 & \textbf{Row Number:} the row within the tag space.
+The Tag Space with the Row Number forms the tag of the row.
+Figure~\ref{fig:ds-tag-ranges} lists the tag ranges.
+\tabularnewline\cline{1-2}
+\end{specbits}
+
+Figure~\ref{fig:ds-cif} defines the Common Instruction Format.
+Every instruction set of this specification uses this format.
+Each instruction holds the least significant byte of the tag first.
+
+\begin{specbytes}{Common Instruction Format}[40bp]\label{fig:ds-cif}
+01:00 & \textbf{Tag:} this field specifies the row.
+The row belongs to the opcode registry.
+Figure~\ref{fig:ds-tag} defines the Tag field.
+\tabularnewline\cline{1-2}
+L+1:02 & \textbf{Operand Bytes:} this field holds L operand bytes.
+The count L equals the extent of the operand schema of the row.
+Section~\ref{sec:ds-operands} defines the operand layouts.
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+The Common Instruction Format Layout spans 2 bytes or more.
+Figure~\ref{fig:ds-cil} describes the layout of the first 16 bytes of an instruction entry.
+The contents of the operand bytes follow the operand schema of the row.
+The next instruction entry starts at the first byte after the operand bytes of the row.
+
+\def\dsdrawlayout{%
+\begin{tikzpicture}[spec, nodes={inner sep=0pt, anchor=base, font=\fontsize{9bp}{10.35bp}\selectfont}]
+  \useasboundingbox (0, 0) rectangle (468, 55.10);
+  \fill[specyellow] (15.86, 10.66) rectangle (51.14, 20.96);
+  \fill[specyellow] (15.86, 21.68) rectangle (51.14, 31.98);
+  \fill[specyellow] (15.86, 32.70) rectangle (51.14, 43.00);
+  \fill[specyellow] (15.86, 43.72) rectangle (51.14, 54.02);
+  \draw[line width=0.72bp] (15.50, 10.30) -- (452.47, 10.30);
+  \draw[line width=0.72bp] (15.50, 21.32) -- (452.47, 21.32);
+  \draw[line width=0.72bp] (15.50, 32.34) -- (452.47, 32.34);
+  \draw[line width=0.72bp] (15.50, 43.36) -- (452.47, 43.36);
+  \draw[line width=0.72bp] (15.50, 54.38) -- (452.47, 54.38);
+  \draw[line width=0.72bp] (15.50, 10.30) -- (15.50, 54.38);
+  \draw[line width=0.72bp] (51.50, 10.30) -- (51.50, 54.38);
+  \draw[line width=0.72bp] (452.47, 10.30) -- (452.47, 54.38);
+  \draw[line width=0.72bp] (137.92, -0.36) -- (137.92, 21.32);
+  \draw[line width=0.72bp] (209.91, -0.36) -- (209.91, 10.30);
+  \draw[line width=0.72bp] (226.83, -0.36) -- (226.83, 21.32);
+  \draw[line width=0.72bp] (313.25, -0.36) -- (313.25, 10.30);
+  \begin{scope}[nodes={font=\bfseries\fontsize{9bp}{10.35bp}\selectfont}]
+    \node at (94.71, 8.40) {31};
+    \node at (179.92, 8.40) {23};
+    \node at (270.04, 8.40) {15};
+    \node at (364.80, 8.40) {7};
+    \node at (400.84, 8.40) {0};
+  \end{scope}
+  \begin{scope}[nodes={font=\bfseries\itshape\fontsize{9bp}{10.35bp}\selectfont}]
+    \node at (33.50, 19.42) {DW0};
+    \node at (33.50, 30.44) {DW1};
+    \node at (33.50, 41.46) {DW2};
+    \node at (33.50, 52.48) {DW3};
+  \end{scope}
+  \node at (94.71, 19.42) {Operand Byte 1};
+  \node at (182.37, 19.42) {Operand Byte 0};
+  \node at (339.65, 19.42) {Tag};
+  \node at (251.99, 30.44) {Operand Bytes 5 to 2};
+  \node at (251.99, 41.46) {Operand Bytes 9 to 6};
+  \node at (251.99, 52.48) {Operand Bytes 13 to 10};
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Common Instruction Format Layout – All Instruction Sets\label{fig:ds-cil}}
+\dsdrawlayout%
+\end{specdrawing}
+
+Each operator instruction carries two fields beyond the fields of the Common Instruction Format.
+Those fields name the descriptor register and the record of the portable body.
+Figure~\ref{fig:ds-cif-op} defines the format of the operator instructions.
+Section~\ref{sec:ds-descriptor} defines the descriptor that the Descriptor Register addresses.
+
+\begin{specbytes}{Operator Instruction Format}[40bp]\label{fig:ds-cif-op}
+01:00 & \textbf{Tag:} an operator row.
+The tags from 5184 to 5205 name the operator rows.
+\tabularnewline\cline{1-2}
+02 & \textbf{Descriptor Register:} an integer register.
+The register holds the guest address of the descriptor at the pointer width of the image.
+\tabularnewline\cline{1-2}
+06:03 & \textbf{Portable Body Record:} a record ordinal.
+That record holds the portable body of the row.
+A Machine with zero engines for the row enters the record with the descriptor address.
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+The compiler emits each operator row together with the portable body of the row.
+The image thus carries the portable body of every operator row in the image.
+
+\subsection{Operator Descriptor}\label{sec:ds-descriptor}
+
+The common descriptor of operator instructions follows the format of Figure~\ref{fig:ds-od}.
+An operator instruction reads a single descriptor in linear memory.
+Each word of a descriptor holds a 64-bit value with the least significant byte first.
+Each word starts at a guest address aligned to 8 bytes.
+The descriptor bytes thus hold the same values on all three targets.
+The Descriptor Register and each Address field hold an address at the pointer width of the image.
+
+A descriptor holds a head word, 16 words for each operand record, and 1 word for each attribute.
+Each descriptor holds up to 8 operand records and up to 16 attribute words.
+The longest descriptor thus spans 145 words, or 1160 bytes.
+Operand record N starts 8 plus 128 times N bytes into the descriptor.
+The attribute words follow the last operand record.
+
+\begin{specbytes}{Operator Descriptor Format}[52bp]
+\multicolumn{2}{|c|}{\cellcolor{specshade}\textbf{Header}\label{fig:ds-od}}
+\tabularnewline\cline{1-2}
+07:00 & \textbf{Head Word:} the tag and the counts.
+Figure~\ref{fig:ds-head} defines the head word.
+\tabularnewline\cline{1-2}
+\multicolumn{2}{|c|}{\cellcolor{specshade}\textbf{Operand Record List}}
+\tabularnewline\cline{1-2}
+135:08 & \textbf{Operand Record 0:} the first operand record, if present.
+Figure~\ref{fig:ds-or} defines the operand record.
+\tabularnewline\cline{1-2}
+263:136 & \textbf{Operand Record 1:} the second operand record, if present.
+\tabularnewline\cline{1-2}
+\dots & \dots
+\tabularnewline\cline{1-2}
+\dots & \textbf{Last Operand Record:} the last operand record, if present.
+\tabularnewline\cline{1-2}
+\multicolumn{2}{|c|}{\cellcolor{specshade}\textbf{Attribute Word List}}
+\tabularnewline\cline{1-2}
+\dots & \textbf{Attribute Word 0:} the first attribute word, if present.
+\tabularnewline\cline{1-2}
+\dots & \dots
+\tabularnewline\cline{1-2}
+\dots & \textbf{Last Attribute Word:} the last attribute word, if present.
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+The head word of a descriptor names the row and the counts of the descriptor.
+Figure~\ref{fig:ds-head} defines the head word.
+
+\begin{specbits}{Head Word}\label{fig:ds-head}
+63:32 & Reserved
+\tabularnewline\cline{1-2}
+31:24 & \textbf{Attribute Count:} the count of attribute words.
+This field holds a count from 0 to 16 words.
+\tabularnewline\cline{1-2}
+23:16 & \textbf{Operand Count:} the count of operand records.
+This field holds a count from 0 to 8 records.
+\tabularnewline\cline{1-2}
+15:00 & \textbf{Row Tag:} the tag of the operator row.
+\tabularnewline\cline{1-2}
+\end{specbits}
+
+A Machine reports the Descriptor Layout Error status for a head word whose counts exceed these bounds.
+Figure~\ref{fig:ds-or} defines the operand record.
+
+\begin{specbytes}{Operand Record}[52bp]\label{fig:ds-or}
+07:00 & \textbf{Address:} the guest address of the first element.
+The first element holds the index 0 on every axis.
+\tabularnewline\cline{1-2}
+15:08 & \textbf{Encoding:} the element encoding of the operand.
+Figure~\ref{fig:ds-enc} defines the encoding word.
+\tabularnewline\cline{1-2}
+23:16 & \textbf{Rank:} the count of axes, from 0 to 6 axes.
+The value 0 names a single scalar at the Address.
+\tabularnewline\cline{1-2}
+71:24 & \textbf{Extents:} the 6 axis extents.
+The outermost axis comes first.
+Each axis beyond the Rank holds an extent of 1 element.
+\tabularnewline\cline{1-2}
+119:72 & \textbf{Strides:} the signed stride of each axis.
+Each stride counts elements of the encoding.
+A stride of 0 repeats a single element along the axis, and the operand broadcasts along that axis.
+\tabularnewline\cline{1-2}
+127:120 & \textbf{Role:} the use of the operand.
+Figure~\ref{fig:ds-role} defines the values.
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+The encoding word names the element encoding, the scale slot, and the zero slot of an operand.
+Figure~\ref{fig:ds-enc} defines the encoding word.
+
+\begin{specbits}{Encoding Word}\label{fig:ds-enc}
+63:32 & Reserved
+\tabularnewline\cline{1-2}
+31:24 & \textbf{Zero Slot:} the slot of the zero points.
+The zero slot names the operand record with the zero points of this operand.
+The field holds the slot plus 1, and the value 0 names a symmetric operand.
+\tabularnewline\cline{1-2}
+23:20 & Reserved
+\tabularnewline\cline{1-2}
+19:16 & \textbf{Rounding:} the rounding of a narrowing write.
+\begin{specsubvalues}
+0 & \textbf{Nearest Even:} the nearest value.
+Ties take the even value.
+\tabularnewline\cline{1-2}
+1 & \textbf{Toward Zero:} the nearest value toward zero.
+\tabularnewline\cline{1-2}
+2 to 15 & Reserved
+\tabularnewline\cline{1-2}
+\end{specsubvalues}
+\tabularnewline\cline{1-2}
+15:08 & \textbf{Scale Slot:} the slot of the scales.
+The scale slot names the operand record with the scales of this operand.
+The field holds the slot plus 1, and the value 0 names an operand with zero scale operands.
+\tabularnewline\cline{1-2}
+07:00 & \textbf{Code:} the element encoding.
+Figure~\ref{fig:ds-codes} lists the codes.
+\tabularnewline\cline{1-2}
+\end{specbits}
+
+The Code field names the element encoding of the operand.
+Figure~\ref{fig:ds-codes} lists the codes of the Code field, and the code 0 stays reserved.
+
+\begin{specvalues}{Element Encodings}[Description][52bp]\label{fig:ds-codes}
+1 & \textbf{Float of 32 Bits:} a binary float.
+\tabularnewline\cline{1-2}
+2 & \textbf{Float of 64 Bits:} a binary float.
+\tabularnewline\cline{1-2}
+3 & \textbf{Brain Float:} a float of 16 bits.
+The value spans the exponent range of the 32-bit float.
+\tabularnewline\cline{1-2}
+4 & \textbf{Half Float:} a binary float of 16 bits.
+\tabularnewline\cline{1-2}
+5 & \textbf{Float of 8 Bits:} a float with 4 exponent bits.
+The value holds 3 fraction bits.
+\tabularnewline\cline{1-2}
+6 & \textbf{Wide Float of 8 Bits:} a float with 5 exponent bits.
+The value holds 2 fraction bits.
+\tabularnewline\cline{1-2}
+7 & \textbf{Integer of 8 Bits:} a signed integer.
+\tabularnewline\cline{1-2}
+8 & \textbf{Count of 8 Bits:} an integer that widens with zero bits.
+\tabularnewline\cline{1-2}
+9 & \textbf{Integer of 16 Bits:} a signed integer.
+\tabularnewline\cline{1-2}
+10 & \textbf{Integer of 32 Bits:} a signed integer.
+\tabularnewline\cline{1-2}
+11 & \textbf{Integer of 64 Bits:} a signed integer.
+\tabularnewline\cline{1-2}
+12 & \textbf{Truth Value:} a truth value in a byte.
+\tabularnewline\cline{1-2}
+13 & \textbf{Float of 4 Bits:} a float with 2 exponent bits.
+The value holds 1 fraction bit, and two elements share a byte.
+\tabularnewline\cline{1-2}
+14 & \textbf{Scale Exponent:} a power of 2 in a byte.
+\tabularnewline\cline{1-2}
+15 & \textbf{Integer of 4 Bits:} a signed integer.
+Two elements share a byte.
+\tabularnewline\cline{1-2}
+16 & \textbf{Count of 4 Bits:} an integer that widens with zero bits.
+Two elements share a byte.
+\tabularnewline\cline{1-2}
+17 & \textbf{Block of 4-Bit Integers:} a block of 18 bytes.
+A scale of 16 bits opens the block, and 32 integers of 4 bits follow the scale.
+\tabularnewline\cline{1-2}
+18 & \textbf{Block of 8-Bit Integers:} a block of 34 bytes.
+A scale of 16 bits opens the block, and 32 integers of 8 bits follow the scale.
+\tabularnewline\cline{1-2}
+19 to 255 & Reserved
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+A narrowing write into a float encoding follows the Rounding field of the encoding word.
+Figure~\ref{fig:ds-role} defines the Role field of each operand record.
+
+\begin{specvalues}{Operand Role Values}[Description][52bp]\label{fig:ds-role}
+0 & \textbf{Idle Slot:} the row leaves the record idle.
+\tabularnewline\cline{1-2}
+1 & \textbf{Read:} the row reads the operand.
+\tabularnewline\cline{1-2}
+2 & \textbf{Write:} the row writes the operand.
+\tabularnewline\cline{1-2}
+3 & \textbf{Read and Write:} the row reads and writes the operand.
+\tabularnewline\cline{1-2}
+4 to 255 & Reserved
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+A block-scaled operand names the scale operand through the Scale Slot field.
+The block size along each axis equals the data extent divided by the scale extent, rounded up.
+That single rule covers a scale for each tensor, a scale for each channel, and square blocks of 8-bit floats.
+An operand with zero points names the zero operand through the Zero Slot field.
+The zero operand follows the same block rule.
+Each element of such an operand reads as the code minus the zero point, times the scale.
+
+The attribute words hold the parameters of each row.
+The operator instruction set in Section~\ref{ch:operator-instruction-set} defines the attribute words of each row.
+
+\section{Answer Entry}\label{sec:ds-answer}
+
+This section describes the data structures that describe the answer of a record and the status of an operator.
+An answer entry describes the values a record returns to the caller of the record.
+A record answers through the registers of the call, and the answer travels with zero writes to linear memory.
+The function header of a record declares the return list of the record.
+A Machine reads that return list to learn the registers of the answer.
+The return instruction itself names zero registers.
+
+An operator instruction answers a status word.
+The status word names the outcome of the operator, and the operands in linear memory hold the results.
+The portable body of an operator row answers the same status word as every engine of a Machine.
+
+Section~\ref{sec:ds-common-answer} defines the Common Answer.
+The status word of the operator instructions follows in Section~\ref{sec:ds-status-word}.
+Section~\ref{sec:ds-status} defines the values of the Status field.
+
+\subsection{Common Answer}\label{sec:ds-common-answer}
+
+The Common Answer occupies the registers of the call from register 0 upward.
+Figure~\ref{fig:ds-ca} describes the register with the first answer.
+The contents of each register beyond the first follow the return list of the record.
+If a record returns the unit value, then the answer occupies zero registers.
+
+\begin{specbits}{Common Answer – Register 0}\label{fig:ds-ca}
+63:00 & \textbf{Answer Word 0:} the first answer.
+A wider first answer places the low 8 bytes in this field.
+A narrower value occupies the low bits of the register.
+The Extension of the return parameter defines the remaining bits.
+\tabularnewline\cline{1-2}
+\end{specbits}
+
+An integer answer occupies the integer file.
+An address answer occupies the integer file as well.
+A floating-point answer occupies the floating-point file.
+Figure~\ref{fig:ds-af} defines the register file of each answer.
+
+\begin{spectable}{Answer Register Files}{|L{110bp}|D{326.48bp}|}{\spechd{Answer} & \spechd{Register File}}\label{fig:ds-af}
+Integer & Register 0 of the integer file holds the first such answer.
+\tabularnewline\cline{1-2}
+Floating Point & Register 0 of the floating-point file holds the first such answer.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+Each answer occupies the count of whole registers that cover the answer.
+A value of 1 to 8 bytes occupies a single register.
+A value of 9 to 16 bytes occupies two registers.
+The count of answer registers of a record equals the sum of these counts over the return list.
+At the end of a record, a Machine writes back the answer registers alone.
+
+A return list naming a structure in memory holds zero counted registers.
+The same count holds for a return list naming a machine context.
+For such a record, a Machine writes back every register in the Machine.
+The first integer argument register serves as the first answer register as well.
+
+\subsection{Operator Status Word}\label{sec:ds-status-word}
+
+The status word of operator instructions follows the format of Figure~\ref{fig:ds-osw}.
+An operator instruction writes the status word into register 0 of the integer file.
+The portable body of the row answers the same word as the result of the portable body.
+A guest reads the status word from register 0 directly after the operator instruction.
+
+\begin{specbits}{Operator Status Word}\label{fig:ds-osw}
+63:08 & Reserved
+\tabularnewline\cline{1-2}
+07:00 & \textbf{Status:} the status of the operator.
+Section~\ref{sec:ds-status} defines the Status field.
+\tabularnewline\cline{1-2}
+\end{specbits}
+
+The intrinsic function of each operator row answers the status word to the guest.
+The math interface of the core library reads the status word for the guest.
+A status word of 0 names an operator that completed.
+Each operand record with a writing role then holds the result of the operator.
+
+\subsection{Status Field Definition}\label{sec:ds-status}
+
+The Status field defines the status for the operator named in the operator status word, defined in Figure~\ref{fig:ds-sv}.
+A value of 0 for the Status field names a successful completion of the operator, with zero error conditions.
+If two or more conditions hold for an operator, then the Machine reports a single status of those conditions.
+
+\begin{specvalues}{Operator Status Values}[Description][52bp]\label{fig:ds-sv}
+0 & \textbf{Successful Completion:} the operator completed.
+\tabularnewline\cline{1-2}
+1 & \textbf{Descriptor Layout Error:} zero rows read the layout.
+\tabularnewline\cline{1-2}
+2 & \textbf{Operation Out of Reach:} the body holds zero results.
+The descriptor names an encoding or an operation beyond the reach of the answering body.
+\tabularnewline\cline{1-2}
+3 & \textbf{Extent Conflict:} the extents of two operands conflict.
+\tabularnewline\cline{1-2}
+4 & \textbf{Index Out of Range:} an index names an outside element.
+\tabularnewline\cline{1-2}
+5 & \textbf{Memory Bounds Exceeded:} a run leaves the lent memory.
+\tabularnewline\cline{1-2}
+6 to 255 & Reserved
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+A Memory Bounds Exceeded status leaves every byte of linear memory as the bytes stood.
+A Machine reports that status before the Machine reads an operand outside the lent memory.
+An operand of zero elements names zero bytes and reaches the operator as a whole operand.
+The portable body and every engine of a Machine write the same status for the same descriptor.
+
+
+\section{Operand Layouts}\label{sec:ds-operands}
+
+This section describes the data structures that describe the operands of an instruction.
+Each row names a single operand schema, and that schema fixes the operand layout of the row.
+The operand layout orders the operand fields of the instruction with zero gaps.
+Every operand field holds the least significant byte first.
+The opcode registry names the register file of each register slot of the row.
+The same registry names the width of each immediate operand and the access of the row to linear memory.
+A decoded instruction names up to 6 register slots.
+Figure~\ref{fig:ds-of} lists the operand fields of the operand layouts.
+
+\begin{spectable}{Operand Fields}{|L{120bp}|C{50bp}|D{265.68bp}|}{\spechd{Field} & \spechd{Bytes} & \spechd{Description}}\label{fig:ds-of}
+Register & 1 & The index of the register within the register file of the slot.
+\tabularnewline\cline{1-3}
+Signed Immediate & 1, 2, 4, 8 & A constant the instruction widens with the sign bit.
+\tabularnewline\cline{1-3}
+Zero-Extended Immediate & 1 or 4 & A constant the instruction widens with zero bits.
+\tabularnewline\cline{1-3}
+Wide Immediate & 16 & A constant of 128 bits.
+\tabularnewline\cline{1-3}
+Packed Register Word & 2 & Three register indices in a single word.
+\tabularnewline\cline{1-3}
+Packed Shift Word & 2 & Two register indices with a shift amount in a single word.
+\tabularnewline\cline{1-3}
+Guarded Address Word & 4 & Three register indices with a displacement in a single word.
+\tabularnewline\cline{1-3}
+Frame Save Word & 4 & The extent of a frame with the registers the frame preserves.
+\tabularnewline\cline{1-3}
+Target & 4 & The signed distance from a transfer to the instruction the transfer reaches.
+\tabularnewline\cline{1-3}
+Record & 4 & The ordinal of the record a direct call enters.
+\tabularnewline\cline{1-3}
+Address & 4 & The image address the link writes into the instruction.
+\tabularnewline\cline{1-3}
+Target Index & 4 & The index of a relocation target.
+\tabularnewline\cline{1-3}
+Target Offset & 4 & The byte offset within a relocation target.
+\tabularnewline\cline{1-3}
+Service Call Number & 1 & The registered service operation the instruction calls.
+\tabularnewline\cline{1-3}
+Arm Count & 4 & The count of arms of a jump table.
+\tabularnewline\cline{1-3}
+Arm & 4 for each arm & The Target of an arm of a jump table.
+\tabularnewline\cline{1-3}
+Spill Slot & 2 & The identity of a slot private to the invocation.
+\tabularnewline\cline{1-3}
+\end{spectable}
+
+Section~\ref{sec:ds-register-operands} defines the register operands.
+The immediate operands follow in Section~\ref{sec:ds-immediate-operands}.
+Section~\ref{sec:ds-address-operands} defines the address operands of the memory instructions.
+The record operands and the target operands follow in Section~\ref{sec:ds-record-operands}.
+Each section lists the operand layouts of the section with the fields of each layout in operand order.
+
+\subsection{Register Operands}\label{sec:ds-register-operands}
+
+Each register operand names an index within a register file.
+Register operands carry every register an instruction reads or writes.
+To enable decoding with zero register tables, register operands hold a fixed size of 1 byte.
+The row sets the register file of each register operand through the opcode registry.
+Figure~\ref{fig:ds-rol} shows the layout of a register operand.
+The operand holds a Register Index in the low 5 bits and reserved bits in the high 3 bits.
+
+\def\dsdrawregister{%
+\begin{tikzpicture}[spec, nodes={inner sep=0pt, font=\fontsize{9bp}{10.35bp}\selectfont}]
+  \useasboundingbox (0, 0) rectangle (468, 23.40);
+  \fill[specshade] (252.00, 11.70) rectangle (339.00, 22.80);
+  \draw[line width=0.48bp] (62.00, 0.60) rectangle (339.00, 22.80);
+  \draw[line width=0.48bp] (62.00, 11.70) -- (339.00, 11.70);
+  \draw[line width=0.48bp] (252.00, 0.60) -- (252.00, 22.80);
+  \node[anchor=base west] at (64.50, 9.00) {7};
+  \node[anchor=base east] at (249.50, 9.00) {5};
+  \node[anchor=base west] at (254.50, 9.00) {4};
+  \node[anchor=base east] at (336.50, 9.00) {0};
+  \node[anchor=base] at (157.00, 20.10) {Reserved};
+  \node[anchor=base] at (295.50, 20.10) {Register Index};
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Register Operand Layout\label{fig:ds-rol}}
+\dsdrawregister%
+\end{specdrawing}
+
+Figure~\ref{fig:ds-ro} defines the register operand.
+
+\begin{specbits}{Register Operand}\label{fig:ds-ro}
+07:05 & Reserved
+\tabularnewline\cline{1-2}
+04:00 & \textbf{Register Index:} the register within the file.
+The index ranges over the 32 registers of the file.
+\tabularnewline\cline{1-2}
+\end{specbits}
+
+Figure~\ref{fig:ds-rf} defines the three register files.
+Each register file names 32 registers, numbered from 0 upward.
+
+\begin{spectable}{Register Files}{|L{90bp}|C{60bp}|D{285.68bp}|}{\spechd{File} & \spechd{Width} & \spechd{Description}}\label{fig:ds-rf}
+Integer & 8 bytes & Whole integers and guest addresses.
+Every branch condition and every vector shift amount comes from this file as well.
+\tabularnewline\cline{1-3}
+Floating Point & 8 bytes & Floating-point values of 32 bits and of 64 bits.
+\tabularnewline\cline{1-3}
+Vector & 16 bytes & Packed values that split into lanes of equal width.
+\tabularnewline\cline{1-3}
+\end{spectable}
+
+Register 30 of the integer file holds the guest stack pointer.
+Each stack push and each stack release move the stack pointer by 8 bytes.
+The stack keeps that alignment.
+A call places integer arguments in registers 0 to 14 of the integer file.
+Register 15 of the integer file carries the target of each computed tail call.
+A call places float arguments in registers 0 to 15 of the floating-point file.
+Vector arguments take registers 0 to 15 of the vector file.
+
+A packed register word places three register operands in a single word of 2 bytes.
+Each register field of a packed word spans 5 bits, the width for 32 registers.
+Figure~\ref{fig:ds-prw} defines the Packed Register Word.
+
+\begin{specbits}{Packed Register Word}\label{fig:ds-prw}
+15 & Reserved
+\tabularnewline\cline{1-2}
+14:10 & \textbf{Third Register:} the register of the third slot.
+\tabularnewline\cline{1-2}
+09:05 & \textbf{Second Register:} the register of the second slot.
+\tabularnewline\cline{1-2}
+04:00 & \textbf{First Register:} the register of the first slot.
+\tabularnewline\cline{1-2}
+\end{specbits}
+
+The Packed Shift Word, defined in Figure~\ref{fig:ds-psw}, describes a shift by a constant.
+A shift names a distance of up to 63 bits, and the Shift Amount field spans 6 bits for that range.
+
+\begin{specbits}{Packed Shift Word}\label{fig:ds-psw}
+15:10 & \textbf{Shift Amount:} the shift distance in bits.
+\tabularnewline\cline{1-2}
+09:05 & \textbf{Source Register:} the source register.
+\tabularnewline\cline{1-2}
+04:00 & \textbf{Destination Register:} the destination register.
+\tabularnewline\cline{1-2}
+\end{specbits}
+
+The Frame Save Word, defined in Figure~\ref{fig:ds-fsw}, describes a frame change.
+This word travels in the frame save instruction and in the frame restore instruction.
+
+\begin{specbits}{Frame Save Word}\label{fig:ds-fsw}
+31:16 & \textbf{Preserved Registers:} a register mask.
+Bit N of this field names register 16 plus N of the integer file.
+Each bit holding `1' preserves the named register across the frame.
+Bit 14 names the stack pointer and holds `0'.
+\tabularnewline\cline{1-2}
+15:00 & \textbf{Frame Extent:} the count of frame bytes.
+The instruction reserves or releases these bytes.
+\tabularnewline\cline{1-2}
+\end{specbits}
+
+The preserved registers make up the upper half of the integer file.
+The lower half holds the argument registers together with the low working registers.
+A body writing a register of the upper half names that register in the Frame Save Word.
+Figure~\ref{fig:ds-rl} lists the operand layouts with register operands alone.
+
+\begin{spectable}{Register Operand Layouts}{|L{150bp}|C{40bp}|D{245.68bp}|}{\spechd{Layout} & \spechd{Bytes} & \spechd{Fields in Order}}\label{fig:ds-rl}
+Zero Operands & 0 & Zero fields.
+\tabularnewline\cline{1-3}
+Own Counter & 0 & Zero fields.
+The instruction reads the program counter at the location of the instruction.
+\tabularnewline\cline{1-3}
+Single Register & 1 & A register slot.
+\tabularnewline\cline{1-3}
+Register Transfer & 1 & A register slot with the address of a transfer.
+\tabularnewline\cline{1-3}
+Two Registers & 2 & Two register slots.
+\tabularnewline\cline{1-3}
+Three Registers & 3 & Three register slots.
+\tabularnewline\cline{1-3}
+Accumulate Registers & 4 & Four register slots.
+\tabularnewline\cline{1-3}
+Counted Copy & 3 & The destination, the source, and the length.
+\tabularnewline\cline{1-3}
+Select Registers & 4 & Four register slots.
+\tabularnewline\cline{1-3}
+Counted Fill & 3 & The destination, the value, and the length.
+\tabularnewline\cline{1-3}
+Wide Multiply & 4 & Four register slots.
+\tabularnewline\cline{1-3}
+Counted Comparison & 4 & Four register slots.
+\tabularnewline\cline{1-3}
+Six Registers & 6 & Six register slots.
+\tabularnewline\cline{1-3}
+Packed Registers & 2 & A Packed Register Word.
+\tabularnewline\cline{1-3}
+Frame Change & 4 & A Frame Save Word.
+\tabularnewline\cline{1-3}
+Pipe Run & 4 & Four register slots.
+\tabularnewline\cline{1-3}
+Work Read & 1 & A register slot.
+\tabularnewline\cline{1-3}
+Packet Computed & 3 & Three register slots.
+\tabularnewline\cline{1-3}
+Work Cancel & 1 & A register slot.
+\tabularnewline\cline{1-3}
+Packet Boundary & 2 & Two register slots.
+\tabularnewline\cline{1-3}
+Work Wake & 1 & A register slot.
+\tabularnewline\cline{1-3}
+Wake Running Work & 0 & Zero fields.
+\tabularnewline\cline{1-3}
+\end{spectable}
+
+The tables of this section name each register operand by the slot of the operand.
+A layout with a packed word names the registers of the word within the word.
+
+\subsection{Immediate Operands}\label{sec:ds-immediate-operands}
+
+An immediate operand holds a constant within the operand bytes of an instruction.
+Immediate operands carry every constant an instruction reads with zero memory accesses.
+To enable decoding with zero constant tables, each immediate operand holds the width the row names.
+The opcode registry names the width of each immediate operand and the widening of that operand.
+A signed immediate widens with the sign bit, and a zero-extended immediate widens with zero bits.
+Figure~\ref{fig:ds-if} defines the immediate forms.
+
+\begin{spectable}{Immediate Forms}{|L{150bp}|C{40bp}|D{245.68bp}|}{\spechd{Form} & \spechd{Bytes} & \spechd{Description}}\label{fig:ds-if}
+Signed Byte & 1 & A constant of 8 bits that widens with the sign bit.
+\tabularnewline\cline{1-3}
+Zero-Extended Byte & 1 & A constant of 8 bits that widens with zero bits.
+\tabularnewline\cline{1-3}
+Signed Half & 2 & A constant of 16 bits that widens with the sign bit.
+\tabularnewline\cline{1-3}
+Signed Word & 4 & A constant of 32 bits that widens with the sign bit.
+\tabularnewline\cline{1-3}
+Zero-Extended Word & 4 & A constant of 32 bits that widens with zero bits.
+\tabularnewline\cline{1-3}
+Signed Double & 8 & A constant of 64 bits.
+\tabularnewline\cline{1-3}
+Float Pattern & 8 & The bits of a 64-bit float, held as a Signed Double.
+\tabularnewline\cline{1-3}
+Wide Constant & 16 & A constant of 128 bits.
+\tabularnewline\cline{1-3}
+\end{spectable}
+
+A register of the integer file holds 64 bits on every target.
+An instruction writing a constant into an integer register writes all 64 bits.
+Figure~\ref{fig:ds-il} lists the operand layouts with an immediate operand.
+
+\begin{spectable}{Immediate Operand Layouts}{|L{150bp}|C{40bp}|D{245.68bp}|}{\spechd{Layout} & \spechd{Bytes} & \spechd{Fields in Order}}\label{fig:ds-il}
+Byte Constant & 2 & A register slot, then a Signed Byte.
+\tabularnewline\cline{1-3}
+Half Constant & 3 & A register slot, then a Signed Half.
+\tabularnewline\cline{1-3}
+Word Constant & 5 & A register slot, then a Signed Word.
+\tabularnewline\cline{1-3}
+Double Constant & 9 & A register slot, then a Signed Double.
+\tabularnewline\cline{1-3}
+Float Constant & 9 & A register slot, then a Float Pattern.
+\tabularnewline\cline{1-3}
+Pair with Byte & 3 & Two register slots, then an immediate byte.
+\tabularnewline\cline{1-3}
+Zero-Extended Constant & 5 & A register slot, then a Zero-Extended Word.
+\tabularnewline\cline{1-3}
+Pair with Signed Byte & 3 & Two register slots, then a Signed Byte.
+\tabularnewline\cline{1-3}
+Accumulate Word & 5 & A register slot, then a Zero-Extended Word.
+\tabularnewline\cline{1-3}
+Pair with Word & 6 & Two register slots, then an immediate word.
+\tabularnewline\cline{1-3}
+Wide Constant & 17 & A register slot, then a Wide Constant.
+\tabularnewline\cline{1-3}
+Triple with Byte & 4 & Three register slots, then a Zero-Extended Byte.
+\tabularnewline\cline{1-3}
+Plain Word & 4 & A Zero-Extended Word.
+\tabularnewline\cline{1-3}
+Triple with Wide Constant & 19 & Three register slots, then a Wide Constant.
+\tabularnewline\cline{1-3}
+Shift by Constant & 2 & A Packed Shift Word.
+\tabularnewline\cline{1-3}
+\end{spectable}
+
+The Accumulate Word layout names a single register as the operand and as the destination.
+The instruction reads the register, adds the constant, and writes the register in place.
+In the Pair with Byte layout and the Pair with Word layout, the row names the widening.
+
+\subsection{Address Operands}\label{sec:ds-address-operands}
+
+An address operand describes the guest address a memory instruction reads or writes.
+The opcode registry names the address family of each memory row and the width of the access.
+The same row names the width of the address, 32 bits or 64 bits, from the same operand bytes.
+A single image thus holds accesses of both address widths.
+PolyASM defines four address families, and Figure~\ref{fig:ds-afm} lists them.
+
+\begin{spectable}{Address Families}{|L{90bp}|D{346.48bp}|}{\spechd{Family} & \spechd{Address}}\label{fig:ds-afm}
+Offset & A base register plus a signed displacement of 4 bytes.
+\tabularnewline\cline{1-2}
+Zero & A base register plus a signed displacement of 4 bytes.
+The access faults on a base of zero.
+\tabularnewline\cline{1-2}
+Guarded & A Guarded Address Word.
+The access stays within a bound the word names.
+\tabularnewline\cline{1-2}
+Indexed & A base register plus a scaled index register, plus a signed displacement of 4 bytes.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+The Offset family carries zero range comparisons.
+The Zero family reports a fault for a base register holding zero.
+The Guarded family holds each access to the bound.
+A Machine thus emits each guarded access with zero separate range comparisons.
+The Indexed family carries the address arithmetic within the instruction.
+The scale names a shift, and a Machine places that shift into the addressing mode of the device.
+
+The Guarded Address Word, defined in Figure~\ref{fig:ds-gaw}, packs three registers with a displacement.
+
+\begin{specbits}{Guarded Address Word}\label{fig:ds-gaw}
+31 & Reserved
+\tabularnewline\cline{1-2}
+30:26 & \textbf{Base Register:} the memory base.
+\tabularnewline\cline{1-2}
+25:21 & \textbf{Bound Register:} the bound of the access.
+In the first guarded family, the register holds the byte limit of the access.
+In the second guarded family, the register holds the address of the limit.
+\tabularnewline\cline{1-2}
+20:16 & \textbf{Address Register:} the guest address.
+\tabularnewline\cline{1-2}
+15:00 & \textbf{Displacement:} the immediate half of the word.
+The opcode names the reading of the half.
+\tabularnewline\cline{1-2}
+\end{specbits}
+
+The register fields of a Guarded Address Word name registers of the integer file.
+The access names a fourth register, the value register, in the operand bytes of the instruction.
+Figure~\ref{fig:ds-ial} defines the operands of an indexed load.
+
+\begin{specbytes}{Indexed Load Operands}\label{fig:ds-ial}
+00 & \textbf{Value Register:} the loaded value.
+\tabularnewline\cline{1-2}
+01 & \textbf{Base Register:} the base address.
+\tabularnewline\cline{1-2}
+02 & \textbf{Index Register:} the index.
+\tabularnewline\cline{1-2}
+03 & \textbf{Scale:} the shift of the index.
+This field holds a Zero-Extended Byte.
+\tabularnewline\cline{1-2}
+07:04 & \textbf{Displacement:} the signed displacement.
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+Figure~\ref{fig:ds-al} lists the operand layouts with an address operand.
+A store layout places the value register last or places the address first.
+
+\begin{spectable}{Address Operand Layouts}{|L{150bp}|C{40bp}|D{245.68bp}|}{\spechd{Layout} & \spechd{Bytes} & \spechd{Fields in Order}}\label{fig:ds-al}
+Offset Load & 6 & The value, the base, then a Signed Word.
+\tabularnewline\cline{1-3}
+Offset Store & 6 & The base, a Signed Word, then the value.
+\tabularnewline\cline{1-3}
+Guarded Load & 5 & The value, then a Guarded Address Word.
+\tabularnewline\cline{1-3}
+Guarded Store & 5 & A Guarded Address Word, then the value.
+\tabularnewline\cline{1-3}
+Indexed Load & 8 & The fields of the Indexed Load Operands.
+\tabularnewline\cline{1-3}
+Indexed Store & 8 & The base, the index, the scale, the displacement, then the value.
+\tabularnewline\cline{1-3}
+Atomic Load & 6 & The value register, the address register, then a Signed Word.
+\tabularnewline\cline{1-3}
+Packet Absolute & 6 & The context register, the answer register, then a Signed Word.
+\tabularnewline\cline{1-3}
+Atomic Store & 6 & The address, a Signed Word, then the value.
+\tabularnewline\cline{1-3}
+Packet Range & 7 & Three register slots, then a Zero-Extended Word.
+\tabularnewline\cline{1-3}
+Atomic Read and Write & 7 & The result register, the address register, a Signed Word, then the operand register.
+\tabularnewline\cline{1-3}
+\end{spectable}
+
+An atomic address keeps the whole integer register and adds a signed displacement of 32 bits.
+A narrow guest pointer reaches an atomic instruction widened with zero bits.
+The packet layouts address packet storage, an address space beside linear memory.
+
+\subsection{Record and Target Operands}\label{sec:ds-record-operands}
+
+The definition for the Record operand and for the Target operand holds for every instruction set.
+A Record operand names a record of the image by the ordinal of the record.
+The ordinal of a record equals the position of the record in the function list.
+A direct call and an operator row name the record the instruction enters.
+A Target operand names an instruction within the same record.
+The Target holds the signed distance from the first byte of the transfer to the reached instruction.
+Every distance counts the bytes of the Common Instruction Format.
+
+A jump table carries an Arm Count, then an Arm for each arm.
+The Arm Count holds 1 or greater, and each arm adds 4 bytes to the instruction.
+A relocation operand names a target of the link by the Target Index and the Target Offset.
+The link writes the resolved address into the instruction.
+Figure~\ref{fig:ds-rtl} lists the operand layouts with a record operand or a target operand.
+
+\begin{spectable}{Record and Target Operand Layouts}{|L{150bp}|C{50bp}|D{235.68bp}|}{\spechd{Layout} & \spechd{Bytes} & \spechd{Fields in Order}}\label{fig:ds-rtl}
+Jump & 4 & A Target.
+\tabularnewline\cline{1-3}
+Direct Call & 4 & A Record.
+\tabularnewline\cline{1-3}
+Branch on Register & 5 & A register slot, then a Target.
+\tabularnewline\cline{1-3}
+Call with a Register & 5 & A register slot, then a Record.
+\tabularnewline\cline{1-3}
+Branch on Two Registers & 6 & Two register slots, then a Target.
+\tabularnewline\cline{1-3}
+Call with Two Registers & 6 & Two register slots, then a Record.
+\tabularnewline\cline{1-3}
+Byte Branch & 6 & A register slot, a Zero-Extended Byte, then a Target.
+\tabularnewline\cline{1-3}
+Call with Three Registers & 7 & Three register slots, then a Record.
+\tabularnewline\cline{1-3}
+Word Branch & 9 & A register slot, a Zero-Extended Word, then a Target.
+\tabularnewline\cline{1-3}
+Call with Four Registers & 8 & Four register slots, then a Record.
+\tabularnewline\cline{1-3}
+Stepped Branch & 13 & A register slot, a Signed Word, a Zero-Extended Word, then a Target.
+\tabularnewline\cline{1-3}
+Jump Table & 5 plus 4 for each arm & A register slot, an Arm Count, then the Arms.
+\tabularnewline\cline{1-3}
+Address Load & 5 & A register slot, then an Address.
+\tabularnewline\cline{1-3}
+Relocated Address & 9 & A register slot, a Target Index, then a Target Offset.
+\tabularnewline\cline{1-3}
+Service Call & 1 & A Service Call Number.
+\tabularnewline\cline{1-3}
+Integer Spill & 3 & A register slot, then a Spill Slot.
+\tabularnewline\cline{1-3}
+Integer Restore & 3 & A register slot, then a Spill Slot.
+\tabularnewline\cline{1-3}
+\end{spectable}
+
+A Spill Slot names storage private to a single invocation of a record.
+A spill copies all 64 bits of the register into the slot, and a restore copies the value back.
+Each Machine places spill slots outside linear memory.
+Section~\ref{sec:ds-service} defines the Service Call Number.
+
+\section{Image Layout}\label{sec:ds-image}
+
+This section describes the data structures that describe the layout of an image.
+An image holds a container header and a payload.
+The source records open the payload, followed by the function records.
+The section table closes the payload.
+Each section of the section table carries a section kind and a length.
+The executable section of the section table holds the PolyASM bytecode of the image.
+
+A source record holds a header of 8 bytes, the path of the source, and the source text.
+The header holds the language byte, a reserved byte, the length of the path, and the length of the text.
+A function record of the payload holds a header of 36 bytes and the name of the function.
+After the name come the parameter types, then the instructions of the function.
+Each instruction of a function record holds 16 bytes.
+The executable section holds the same functions in the Common Instruction Format.
+
+Section~\ref{sec:ds-container} defines the container header.
+The section table follows in Section~\ref{sec:ds-section-table}.
+Section~\ref{sec:ds-section-kinds} defines the section kinds.
+
+\subsection{Container Header}\label{sec:ds-container}
+
+The container header opens every image.
+Each container header spans 28 bytes.
+A reader reads the Signature before every length of the image.
+The image carries a single encoding and zero fields that number the encoding.
+Figure~\ref{fig:ds-ch} defines the container header.
+
+\begin{specbytes}{Container Header}\label{fig:ds-ch}
+03:00 & \textbf{Signature:} the bytes 80, 79, 76, and 89 in order.
+A reader stops on any other signature before the reader reads a length.
+\tabularnewline\cline{1-2}
+07:04 & \textbf{Payload Length:} the count of payload bytes after the header.
+The payload ends the image with zero trailing bytes.
+\tabularnewline\cline{1-2}
+15:08 & \textbf{Linear Memory Length:} the count of bytes of linear memory.
+Each guest of the image maps a linear memory of this length.
+\tabularnewline\cline{1-2}
+19:16 & \textbf{Entry Record:} the ordinal of the record where a run begins.
+The value 4294967295 names zero entry records.
+\tabularnewline\cline{1-2}
+23:20 & \textbf{Function Count:} the count of function records in the payload.
+\tabularnewline\cline{1-2}
+27:24 & \textbf{Source Count:} the count of source records in the payload.
+The value 0 marks a payload that holds the section table alone.
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+The Linear Memory Length holds a byte count.
+The link fixes the length, and every access of the guest stays below the length.
+Each guest runs on a separate thread and maps a separate linear memory.
+The header names a length and names zero addresses.
+The Machine that maps the memory bounds the Linear Memory Length at 281474976710656 bytes.
+Figure~\ref{fig:ds-imf} shows the format of an image.
+
+\def\dsdrawimage{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0, 0) rectangle (468, 85.61);
+  \filldraw[draw=white, line width=0.99bp, rounded corners=3.4bp, fill=specmidblue] (33.06, 18.65) rectangle (162.29, 62.99);
+  \filldraw[draw=white, line width=0.99bp, rounded corners=3.4bp, fill=specnavy] (163.40, 18.65) rectangle (440.79, 62.99);
+  \begin{scope}[nodes={inner sep=0pt, font=\specnarrowfont\fontsize{11.95bp}{14.3bp}\selectfont}]
+    \node[anchor=base, text=white] at (97.68, 44.73) {Container Header};
+    \node[anchor=base, text=white] at (302.10, 44.73) {Source Records, Function Records and Section Table};
+  \end{scope}
+  \begin{scope}[nodes={anchor=base west, inner sep=0pt, font=\specnarrowfont\fontsize{11.21bp}{13.5bp}\selectfont}]
+    \node at (21.90, 14.87) {Byte 0};
+    \node at (148.63, 13.89) {27};
+    \node at (166.48, 13.89) {28};
+    \node at (427.59, 14.16) {(\textit{N}-1)};
+    \node at (168.29, 89.12) {Image of Size N Bytes};
+  \end{scope}
+  \draw[line width=0.74bp] (33.29, 71.86) -- (33.29, 81.20);
+  \draw[line width=0.74bp] (443.02, 71.63) -- (443.02, 80.96);
+  \draw[line width=0.74bp] (33.06, 76.29) -- (443.02, 76.29);
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Image Format\label{fig:ds-imf}}
+\dsdrawimage%
+\end{specdrawing}
+
+\subsection{Section Table}\label{sec:ds-section-table}
+
+The Section Table, defined in Figure~\ref{fig:ds-st}, holds an ordered list of sections.
+The table opens with the count of sections.
+Each section holds a header of 6 bytes, followed by the contents of the section.
+Figure~\ref{fig:ds-se} defines the section entry.
+
+\begin{specbytes}{Section Table Format}[52bp]
+\multicolumn{2}{|c|}{\cellcolor{specshade}\textbf{Header}\label{fig:ds-st}}
+\tabularnewline\cline{1-2}
+03:00 & \textbf{Section Count:} the count of sections in the table.
+\tabularnewline\cline{1-2}
+\multicolumn{2}{|c|}{\cellcolor{specshade}\textbf{Section List}}
+\tabularnewline\cline{1-2}
+\dots & \textbf{First Section:} the first section in the table, if present.
+\tabularnewline\cline{1-2}
+\dots & \textbf{Second Section:} the second section in the table, if present.
+\tabularnewline\cline{1-2}
+\dots & \dots
+\tabularnewline\cline{1-2}
+\dots & \textbf{Last Section:} the last section in the table, if present.
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+\begin{specbytes}{Section Entry}[40bp]\label{fig:ds-se}
+01:00 & \textbf{Section Kind:} the content form of the section.
+Figure~\ref{fig:ds-sk} lists the values.
+\tabularnewline\cline{1-2}
+05:02 & \textbf{Section Length:} the count of content bytes.
+\tabularnewline\cline{1-2}
+L+5:06 & \textbf{Section Contents:} the contents of the section.
+The count L equals the Section Length.
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+A section carries zero fields that number the encoding of the section.
+An image carries a single executable section.
+An image carries 0 or 1 work table sections and 0 or 1 C code sections.
+A payload that opens with source records carries the section table after the function records.
+The table ends the payload, and a reader stops on trailing bytes.
+
+\subsection{Section Kinds}\label{sec:ds-section-kinds}
+
+The Section Kind field of each section entry names the content form of the section.
+Figure~\ref{fig:ds-sk} defines the section kinds.
+The numbering starts at 2, and the kinds 0 and 1 stay reserved.
+A reader stops on a Section Kind outside the defined values.
+
+\begin{specvalues}{Section Kind Values}[Description][52bp]\label{fig:ds-sk}
+0 to 1 & Reserved
+\tabularnewline\cline{1-2}
+2 & \textbf{Intel 64 Code:} native code.
+The code runs on the 64-bit Intel architecture.
+\tabularnewline\cline{1-2}
+3 & \textbf{Arm Code:} native code for the 64-bit Arm architecture.
+\tabularnewline\cline{1-2}
+4 & \textbf{Open Reduced Instruction Set Code:} native code for the open reduced instruction set.
+\tabularnewline\cline{1-2}
+5 & \textbf{Work Table:} the work table of the image.
+Section~\ref{sec:ds-work-table} defines the table.
+\tabularnewline\cline{1-2}
+6 & \textbf{Executable:} the executable section.
+Section~\ref{sec:ds-executable} defines the section.
+\tabularnewline\cline{1-2}
+7 & \textbf{Port:} an image of fixed width within an image of the PolyASM target.
+\tabularnewline\cline{1-2}
+8 & \textbf{C Code:} the C code of the image.
+\tabularnewline\cline{1-2}
+9 to 65535 & Reserved
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+An image of the PolyASM target carries zero function records and zero source records.
+The section table of that image holds port sections alone.
+Each port section opens with a byte that holds the pointer width in bits.
+The remaining bytes of the port section hold a complete container of that width.
+The port sections follow ascending width, and each width occurs once.
+The Linear Memory Length of the outer container holds the widest Linear Memory Length of the ports.
+The outer container names zero entry records, and each port names the entry record of the port.
+
+\section{Executable Section Layout}\label{sec:ds-executable}
+
+This section describes the data structures that describe the executable section of an image.
+The executable section holds the PolyASM bytecode of the image.
+The section opens with the executable header.
+The function list follows the header, and the data object list closes the section.
+Each function record of the function list holds a function header, a name, and a code stream.
+Each data object holds a header, a name, the initial bytes, and the relocation entries of the object.
+
+The ordinal of a function record equals the position of the record in the function list.
+A Record operand names a function record by that ordinal.
+An import names a registered service operation and carries zero code.
+A defined record carries the code stream of the record.
+
+Section~\ref{sec:ds-executable-header} defines the executable header.
+The function header follows in Section~\ref{sec:ds-function-header}.
+Section~\ref{sec:ds-frame-request} defines the frame request.
+The code stream follows in Section~\ref{sec:ds-code-stream}.
+
+\subsection{Executable Header}\label{sec:ds-executable-header}
+
+The executable header opens the executable section.
+Each executable header spans 20 bytes.
+A reader reads the Signature before every length of the section.
+Figure~\ref{fig:ds-eh} defines the executable header.
+
+\begin{specbytes}{Executable Header}\label{fig:ds-eh}
+03:00 & \textbf{Signature:} the bytes 80, 88, 69, and 51 in order.
+\tabularnewline\cline{1-2}
+07:04 & \textbf{Function Count:} the count of function records.
+This field holds a count of up to 65535 records.
+\tabularnewline\cline{1-2}
+11:08 & \textbf{Data Count:} the count of data objects.
+\tabularnewline\cline{1-2}
+15:12 & \textbf{Entry Record:} the ordinal of the record where a run begins.
+The value 4294967295 names zero entry records.
+\tabularnewline\cline{1-2}
+19:16 & \textbf{Pointer Width:} the width in bits of every guest address of the image.
+\begin{specsubvalues}
+32 & \textbf{Narrow Addresses:} every guest address spans 4 bytes.
+\tabularnewline\cline{1-2}
+64 & \textbf{Wide Addresses:} every guest address spans 8 bytes.
+\tabularnewline\cline{1-2}
+\end{specsubvalues}
+
+A reader stops on each remaining value.
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+The Entry Record and the Function Count equal the same fields of the container header.
+A section opening with the bytes 80, 88, 69, and 50 carries a second executable form.
+The header of that form ends at the Entry Record.
+A reader names that signature in the error the reader reports, and the producer builds the image from the guest.
+
+\subsection{Function Header}\label{sec:ds-function-header}
+
+Each function record holds a header of 32 bytes followed by the name and the call parameters.
+The record closes with the code stream, followed by the relocation entries.
+Figure~\ref{fig:ds-fh} defines the function header.
+
+\begin{specbytes}{Function Header}\label{fig:ds-fh}
+01:00 & \textbf{Name Length:} the count of name bytes.
+\tabularnewline\cline{1-2}
+02 & \textbf{Linkage:} the linkage of the record.
+\begin{specsubvalues}
+64 & \textbf{Import:} a registered service operation.
+\tabularnewline\cline{1-2}
+65 & \textbf{Local:} the name stays within the image.
+\tabularnewline\cline{1-2}
+66 & \textbf{Hidden:} the name stays within the linked unit.
+\tabularnewline\cline{1-2}
+67 & \textbf{Preemptive:} a definition outside the image takes the name first.
+\tabularnewline\cline{1-2}
+68 & \textbf{Export:} the name leaves the image.
+\tabularnewline\cline{1-2}
+\end{specsubvalues}
+\tabularnewline\cline{1-2}
+03 & \textbf{Defined:} the value 1 for a defined body, or the value 0 for an import.
+\tabularnewline\cline{1-2}
+04 & \textbf{Calling Convention:} the convention of the call.
+\begin{specsubvalues}
+80 & \textbf{Fast:} the fast convention.
+\tabularnewline\cline{1-2}
+81 & \textbf{Cold:} the convention of a record entered at a low rate.
+\tabularnewline\cline{1-2}
+82 & \textbf{Tail:} the convention of a tail call.
+\tabularnewline\cline{1-2}
+83 & \textbf{Platform:} the standard convention of the platform.
+\tabularnewline\cline{1-2}
+\end{specsubvalues}
+\tabularnewline\cline{1-2}
+06:05 & \textbf{Request:} the offload request of the record.
+Section~\ref{sec:ds-frame-request} defines the request.
+\tabularnewline\cline{1-2}
+09:07 & \textbf{Dot Product Budget:} the error budget of the dot products of the record.
+\begin{specsubtable}{|C{30bp}|D{358.99bp}|}{\spechd{Byte} & \spechd{Description}}
+07 & \textbf{Kind:} 0 for zero budgets, and 1 for a budget over 32-bit floats.
+\tabularnewline\cline{1-2}
+08 & \textbf{Exponent:} the exponent G of the budget.
+\tabularnewline\cline{1-2}
+09 & \textbf{Accumulator:} the scalar kind 23, the 32-bit float.
+\tabularnewline\cline{1-2}
+\end{specsubtable}
+\tabularnewline\cline{1-2}
+11:10 & \textbf{Parameter Count:} the count of call parameters in the parameter list.
+\tabularnewline\cline{1-2}
+13:12 & \textbf{Return Count:} the count of call parameters in the return list.
+\tabularnewline\cline{1-2}
+17:14 & \textbf{Alignment:} the power of 2 that the placement of the record aligns to.
+\tabularnewline\cline{1-2}
+21:18 & \textbf{Code Length:} the count of code bytes in the record.
+\tabularnewline\cline{1-2}
+25:22 & \textbf{Code Size:} the count of bytes that the record adds to the program counter.
+\tabularnewline\cline{1-2}
+29:26 & \textbf{Relocation Count:} the count of relocation entries of the record.
+\tabularnewline\cline{1-2}
+31:30 & \textbf{Service Call Number:} the service of an import.
+A defined record holds 65535 in this field.
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+A defined record holds 1 in the Defined field and 65535 in the Service Call Number field.
+An import holds 0 in the Defined field and carries the Import linkage.
+An import holds 1 in the Alignment field, zero code bytes, and zero relocation entries.
+The Request and the Dot Product Budget of an import hold zero values.
+The Code Length counts the bytes of the code stream.
+The Code Size sums the Advance fields of the instruction frames.
+
+The Dot Product Budget bounds the error of the dot products of the record over finite inputs.
+The bound equals 2 to the power of minus G, times the sum of the absolute products of the inputs and the weights.
+The budget travels with the body as the word of the producer.
+
+The name follows the header, and the parameter list and the return list follow the name.
+Each call parameter spans 8 bytes.
+Figure~\ref{fig:ds-cp} defines the call parameter.
+
+\begin{specbytes}{Call Parameter}\label{fig:ds-cp}
+00 & \textbf{Scalar Kind:} the scalar of the value.
+\begin{specsubvalues}
+17 & \textbf{Integer of 8 Bits:} an integer of 8 bits.
+\tabularnewline\cline{1-2}
+18 & \textbf{Integer of 16 Bits:} an integer of 16 bits.
+\tabularnewline\cline{1-2}
+19 & \textbf{Integer of 32 Bits:} an integer of 32 bits.
+\tabularnewline\cline{1-2}
+20 & \textbf{Integer of 64 Bits:} an integer of 64 bits.
+\tabularnewline\cline{1-2}
+21 & \textbf{Integer of 128 Bits:} an integer of 128 bits.
+\tabularnewline\cline{1-2}
+22 & \textbf{Float of 16 Bits:} a float of 16 bits.
+\tabularnewline\cline{1-2}
+23 & \textbf{Float of 32 Bits:} a float of 32 bits.
+\tabularnewline\cline{1-2}
+24 & \textbf{Float of 64 Bits:} a float of 64 bits.
+\tabularnewline\cline{1-2}
+25 & \textbf{Float of 128 Bits:} a float of 128 bits.
+\tabularnewline\cline{1-2}
+\end{specsubvalues}
+\tabularnewline\cline{1-2}
+01 & \textbf{Extension:} the widening of a narrow value to a whole register.
+\begin{specsubvalues}
+32 & \textbf{Plain:} the value carries zero widening.
+\tabularnewline\cline{1-2}
+33 & \textbf{Zero Extension:} the value widens with zero bits.
+\tabularnewline\cline{1-2}
+34 & \textbf{Sign Extension:} the value widens with the sign bit.
+\tabularnewline\cline{1-2}
+\end{specsubvalues}
+\tabularnewline\cline{1-2}
+02 & \textbf{Purpose:} the role of the value in the call.
+\begin{specsubvalues}
+48 & \textbf{Plain Value:} a value in registers.
+\tabularnewline\cline{1-2}
+49 & \textbf{Structure Argument:} a compound argument that the caller hands over in memory.
+\tabularnewline\cline{1-2}
+50 & \textbf{Structure Return:} the memory that the caller names for a compound answer.
+\tabularnewline\cline{1-2}
+51 & \textbf{Machine Context:} the context that the convention hands along.
+\tabularnewline\cline{1-2}
+\end{specsubvalues}
+\tabularnewline\cline{1-2}
+03 & Reserved
+\tabularnewline\cline{1-2}
+07:04 & \textbf{Structure Size:} the byte count of a compound argument.
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+A Structure Argument carries a Structure Size of 1 or greater.
+Each remaining purpose carries a zero Structure Size.
+
+\subsection{Frame Request}\label{sec:ds-frame-request}
+
+The Frame Request field defines the offload request for a record or for a direct call, defined in Figure~\ref{fig:ds-fr}.
+A value of 0 for the Frame Request field names a request with zero properties and zero targets.
+The function header carries the request of the record.
+Each frame of a direct call carries the request of that call.
+Every other frame holds 0 in this field.
+
+\begin{specbits}{Frame Request}\label{fig:ds-fr}
+15:08 & \textbf{Architecture:} the target that the request names.
+Figure~\ref{fig:ds-ra} lists the values.
+\tabularnewline\cline{1-2}
+07:00 & \textbf{Properties:} the properties the producer states.
+Figure~\ref{fig:ds-rc} defines the bits.
+\tabularnewline\cline{1-2}
+\end{specbits}
+
+A compiler hint of the guest names a property and a target for a body.
+The compiler writes the request from that hint.
+Both bytes of a request carry the word of the producer, and any holder of the image file rewrites them.
+The Placement reads the request to order the search over the Machines.
+A walk over the steps of the body decides the Machine, and the request carries zero trust.
+Figure~\ref{fig:ds-rc} defines each bit of the Properties field.
+
+\begin{specbits}{Request Properties}\label{fig:ds-rc}
+07 & \textbf{Uniform Branch:} if this bit holds `1', then every lane takes each branch alike.
+\tabularnewline\cline{1-2}
+06 & \textbf{Static Memory Bound:} if this bit holds `1', then the record addresses memory below a fixed bound alone.
+\tabularnewline\cline{1-2}
+05 & \textbf{Static Memory:} if this bit holds `1', then the record addresses memory fixed before the run alone.
+\tabularnewline\cline{1-2}
+04 & \textbf{Static Clock:} if this bit holds `1', then the timing of the record holds fixed at compile time.
+\tabularnewline\cline{1-2}
+03 & \textbf{Kernel Safe:} if this bit holds `1', then the record fits Linux kernel space.
+\tabularnewline\cline{1-2}
+02 & \textbf{eBPF Form:} if this bit holds `1', then the eBPF instruction set spells the record.
+\tabularnewline\cline{1-2}
+01 & \textbf{Bounded Loops:} if this bit holds `1', then every loop of the record carries a bound that a walk finds.
+\tabularnewline\cline{1-2}
+00 & \textbf{Accelerator:} if this bit holds `1', then the record gains from a move onto an attached accelerator.
+\tabularnewline\cline{1-2}
+\end{specbits}
+
+Each bit holding `0' adds zero properties to the record.
+Properties combine by intersection, and a reader stops on any bit outside Figure~\ref{fig:ds-rc}.
+Figure~\ref{fig:ds-ra} lists the values of the Architecture field.
+
+\begin{specvalues}{Request Architecture Values}[Description][52bp]\label{fig:ds-ra}
+0 & \textbf{Zero Targets:} the request names zero targets.
+\tabularnewline\cline{1-2}
+1 & \textbf{Arm Architecture:} the 64-bit Arm architecture.
+\tabularnewline\cline{1-2}
+2 & \textbf{Compute Express Link:} a memory device on the Compute Express Link.
+\tabularnewline\cline{1-2}
+3 & \textbf{Data Processing Unit:} a data processing unit.
+\tabularnewline\cline{1-2}
+4 & \textbf{eBPF Machine:} the extended Berkeley Packet Filter machine of Linux.
+\tabularnewline\cline{1-2}
+5 & \textbf{Gate Array:} a field programmable gate array.
+\tabularnewline\cline{1-2}
+6 & \textbf{Graphics Processing Unit:} a graphics processing unit.
+\tabularnewline\cline{1-2}
+7 & \textbf{Runtime Processor:} the processor of the runtime environment.
+\tabularnewline\cline{1-2}
+8 & \textbf{Neural Processing Unit:} a neural processing unit.
+\tabularnewline\cline{1-2}
+9 & \textbf{PolyASM Machine:} the PolyASM bytecode machine.
+\tabularnewline\cline{1-2}
+10 & \textbf{Open Reduced Instruction Set:} the 64-bit open reduced instruction set architecture.
+\tabularnewline\cline{1-2}
+11 & \textbf{WebAssembly:} the WebAssembly machine with 32-bit addresses.
+\tabularnewline\cline{1-2}
+12 & \textbf{Intel 64 Architecture:} the 64-bit Intel architecture.
+\tabularnewline\cline{1-2}
+13 & \textbf{Express Data Path:} the express data path of the Linux network stack.
+\tabularnewline\cline{1-2}
+14 & \textbf{Gate Array Board 1:} the first registered gate array board, clocked at 100 MHz.
+\tabularnewline\cline{1-2}
+15 & \textbf{Gate Array Board 2:} the second registered gate array board, clocked at 250 MHz.
+\tabularnewline\cline{1-2}
+16 & \textbf{Gate Array Board 3:} the third registered gate array board, clocked at 300 MHz.
+\tabularnewline\cline{1-2}
+17 to 255 & Reserved
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+A request names a single target.
+A change of the hint from a first target to a second target moves the work to the second target.
+That change alters the request bytes alone, and the guest code stays as written.
+
+\subsection{Code Stream}\label{sec:ds-code-stream}
+
+The code stream of a function record holds the instruction frames of the record.
+Each instruction frame holds a frame header of 10 bytes, followed by the operand bytes of the instruction.
+The frames of a record follow each other with zero gaps.
+The Operand Length field lets a reader walk a code stream with zero schema tables.
+Figure~\ref{fig:ds-ifr} defines the instruction frame.
+
+\begin{specbytes}{Instruction Frame}[40bp]\label{fig:ds-ifr}
+01:00 & \textbf{Tag:} the row of the instruction.
+Figure~\ref{fig:ds-tag} defines the tag.
+\tabularnewline\cline{1-2}
+03:02 & \textbf{Operand Length:} the count of operand bytes after the frame header.
+\tabularnewline\cline{1-2}
+05:04 & \textbf{Advance:} the count of bytes that the instruction adds to the program counter.
+This field holds 1 or greater.
+\tabularnewline\cline{1-2}
+07:06 & \textbf{Operand Offset:} the offset of the operands within the Advance.
+\tabularnewline\cline{1-2}
+09:08 & \textbf{Frame Request:} the request of a direct call.
+Section~\ref{sec:ds-frame-request} defines the field.
+\tabularnewline\cline{1-2}
+L+9:10 & \textbf{Operand Bytes:} the operand bytes of the instruction.
+The count L equals the Operand Length.
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+The program counter of a record counts the bytes of the Common Instruction Format.
+The Operand Offset holds 2, the width of the tag, and the Advance equals the Operand Offset plus the Operand Length.
+The Code Size of a record equals the sum of the Advance fields of the record.
+Each Target operand counts the bytes of the program counter.
+A reader stops on a frame whose Operand Length differs from the extent of the operand schema.
+
+The relocation entries of a function record follow the code stream.
+Each relocation entry holds a header of 28 bytes and a name.
+Figure~\ref{fig:ds-rel} defines the relocation entry.
+
+\begin{specbytes}{Relocation Entry}[40bp]\label{fig:ds-rel}
+03:00 & \textbf{Offset:} the start of the written field in the carrier bytes.
+\tabularnewline\cline{1-2}
+07:04 & \textbf{Place Offset:} the start of the written field in the placement of the carrier.
+A relative kind measures from here.
+\tabularnewline\cline{1-2}
+08 & \textbf{Kind:} the form of the written field.
+\begin{specsubvalues}
+96 & \textbf{Absolute 32:} the address written as 32 bits.
+\tabularnewline\cline{1-2}
+97 & \textbf{Absolute 64:} the address written as 64 bits.
+\tabularnewline\cline{1-2}
+98 & \textbf{Counter Relative 32:} the distance from the Place Offset, written as 32 bits.
+\tabularnewline\cline{1-2}
+99 & \textbf{Service Call 8:} a service number written as 8 bits.
+\tabularnewline\cline{1-2}
+\end{specsubvalues}
+\tabularnewline\cline{1-2}
+09 & \textbf{Target:} the name space of the Target Index.
+\begin{specsubvalues}
+112 & \textbf{Function:} the Target Index names a function record.
+\tabularnewline\cline{1-2}
+113 & \textbf{Data:} the Target Index names a data object.
+\tabularnewline\cline{1-2}
+114 & \textbf{Service Operation:} a registered service operation.
+\tabularnewline\cline{1-2}
+115 & \textbf{Function Offset:} the target sits within the carrier record.
+\tabularnewline\cline{1-2}
+\end{specsubvalues}
+\tabularnewline\cline{1-2}
+11:10 & \textbf{Name Length:} the count of name bytes.
+\tabularnewline\cline{1-2}
+19:12 & \textbf{Addend:} the signed value that the link adds to the resolved address.
+\tabularnewline\cline{1-2}
+23:20 & \textbf{Target Offset:} the byte offset within the target.
+\tabularnewline\cline{1-2}
+27:24 & \textbf{Target Index:} the index of the target within the name space of the Target field.
+\tabularnewline\cline{1-2}
+L+27:28 & \textbf{Name:} the name of the symbol of the entry.
+The count L equals the Name Length.
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+The relocation entries of a carrier follow ascending Offset, and the written fields stay apart.
+A Function Offset target carries 4294967295 in the Target Index.
+The link adds the Addend to the resolved address before the link writes the field.
+
+\section{Identifier Format and Layout}\label{sec:ds-identifiers}
+
+This section gives informative guidance for the identifiers defined in the instructions and in the images of PolyASM\@.
+Each example names a field together with the bytes of the field.
+The example then gives the value of those bytes in decimal form.
+Every identifier holds the least significant byte first.
+The opcode registry assigns the tags of the rows.
+The service registry assigns the numbers of the service operations.
+The register files assign the indices of the registers.
+A compiler reads these identifiers from the registries and writes them into the image.
+A Machine reads the same identifiers from the image and finds the row, the service, or the register.
+The identifiers stay the same on every target and on every Machine.
+
+Section~\ref{sec:ds-tag-id} describes the opcode tag.
+The service call number follows in Section~\ref{sec:ds-service}.
+Section~\ref{sec:ds-register-id} describes the register names.
+
+\subsection{Opcode Tag}\label{sec:ds-tag-id}
+
+The Tag of an instruction occupies bytes 01:00 of the instruction entry.
+The opcode registry assigns each tag.
+Each tag holds a 16-bit number with the least significant byte first.
+
+Example:
+\begin{itemize}
+\item Tag = 5184, the tag of the general matrix product row.
+\end{itemize}
+
+\begin{spectable}{Opcode Tag of the Matrix Product Row}{|C{80bp}|C{140bp}|C{195.68bp}|}{\spechd{Bytes} & \spechd{00} & \spechd{01}}\label{fig:ds-tag-example}
+Value & 64 & 20
+\tabularnewline\cline{1-3}
+\end{spectable}
+
+The high byte holds the Tag Space in bits 07:04 and the high bits of the Row Number in bits 03:00 of the byte.
+Figure~\ref{fig:ds-tag-ranges} lists the tag ranges of the opcode registry.
+
+\begin{spectable}{Tag Ranges}{|C{100bp}|D{336.48bp}|}{\spechd{Tags} & \spechd{Rows}}\label{fig:ds-tag-ranges}
+0 to 4095 & Reserved
+\tabularnewline\cline{1-2}
+4096 to 4937 & The base rows and the vector rows.
+\tabularnewline\cline{1-2}
+5120 to 5153 & The counted memory rows together with the extension rows.
+\tabularnewline\cline{1-2}
+5154 to 5177 & The elementary rows.
+\tabularnewline\cline{1-2}
+5184 to 5205 & The operator rows.
+\tabularnewline\cline{1-2}
+5376 to 5396 & The packet rows.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+The base rows of this range include the atomic rows together with the service call row.
+Every tag outside the rows of the registry stays reserved, and a decoder reports a reserved tag as an error.
+The sections of this specification that define the instruction sets list the tag of each row.
+A Machine reads the tag before the operand bytes, and the tag selects the operand schema.
+
+\subsection{Service Call Number}\label{sec:ds-service}
+
+The Service Call Number field of a service call occupies byte 00 of the Service Call layout.
+The same number occupies bytes 31:30 of the function header of an import.
+The service registry assigns each number.
+
+Example:
+\begin{itemize}
+\item Service Call Number = 64, the file open operation.
+\end{itemize}
+
+\begin{spectable}{Service Call Number of the File Open Operation}{|C{80bp}|C{140bp}|C{195.68bp}|}{\spechd{Bytes} & \spechd{30} & \spechd{31}}\label{fig:ds-service-example}
+Value & 64 & 0
+\tabularnewline\cline{1-3}
+\end{spectable}
+
+The function header of a defined record holds 65535 in the same bytes, with 255 in each byte.
+Figure~\ref{fig:ds-service-ranges} lists the ranges of the service call numbers.
+
+\begin{spectable}{Service Call Number Ranges}{|C{100bp}|D{336.48bp}|}{\spechd{Values} & \spechd{Group}}\label{fig:ds-service-ranges}
+0 to 31 & The eDMA operations and the pipe endpoint operations.
+\tabularnewline\cline{1-2}
+32 to 47 & The pipe operations.
+\tabularnewline\cline{1-2}
+48 to 63 & The socket operations.
+\tabularnewline\cline{1-2}
+64 to 95 & The file operations and the directory operations.
+\tabularnewline\cline{1-2}
+96 to 111 & The clock operations.
+\tabularnewline\cline{1-2}
+112 to 127 & The submissions to the pipe endpoint of the runtime environment.
+\tabularnewline\cline{1-2}
+128 to 255 & The process operations.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+Each range keeps the remaining numbers of the range for operations of that range.
+Figure~\ref{fig:ds-service-values} lists the assigned service call numbers.
+
+\begin{specvalues}{Service Call Numbers}[Description][52bp]\label{fig:ds-service-values}
+0 & \textbf{eDMA Read:} reads memory through eDMA\@.
+\tabularnewline\cline{1-2}
+1 & \textbf{eDMA Write:} writes memory through eDMA\@.
+\tabularnewline\cline{1-2}
+2 & \textbf{Endpoint Receive:} receives bytes from a pipe endpoint.
+\tabularnewline\cline{1-2}
+3 & \textbf{Endpoint Send:} sends bytes to a pipe endpoint.
+\tabularnewline\cline{1-2}
+32 & \textbf{Pipe Read at Offset:} reads from a pipe at a given position.
+\tabularnewline\cline{1-2}
+33 & \textbf{Pipe Write at Offset:} writes to a pipe at a given position.
+\tabularnewline\cline{1-2}
+34 & \textbf{Pipe Copy:} copies bytes from a pipe to a pipe.
+\tabularnewline\cline{1-2}
+35 & \textbf{Pipe Close:} closes a pipe.
+\tabularnewline\cline{1-2}
+36 & \textbf{Pipe Size Limit:} reads the size limit of pipes.
+\tabularnewline\cline{1-2}
+37 & \textbf{Pipe Size:} reads the size of a pipe.
+\tabularnewline\cline{1-2}
+38 & \textbf{Pipe Read:} reads from a pipe in sequence.
+\tabularnewline\cline{1-2}
+39 & \textbf{Pipe Write:} writes to a pipe in sequence.
+\tabularnewline\cline{1-2}
+48 & \textbf{Socket Receive:} receives bytes from a socket.
+\tabularnewline\cline{1-2}
+49 & \textbf{Socket Send:} sends bytes to a socket.
+\tabularnewline\cline{1-2}
+50 & \textbf{Socket Accept Series:} accepts a series of connections.
+\tabularnewline\cline{1-2}
+51 & \textbf{Socket Bind Stream:} binds a stream socket.
+\tabularnewline\cline{1-2}
+52 & \textbf{Socket Connect Stream:} connects a stream socket.
+\tabularnewline\cline{1-2}
+53 & \textbf{Socket Listen:} opens a socket for connections.
+\tabularnewline\cline{1-2}
+54 & \textbf{Socket Connect Local:} connects a local socket.
+\tabularnewline\cline{1-2}
+55 & \textbf{Socket Bind Message:} binds a message socket.
+\tabularnewline\cline{1-2}
+56 & \textbf{Socket Connect Message:} connects a message socket.
+\tabularnewline\cline{1-2}
+57 & \textbf{Socket Accept:} accepts a stream connection.
+\tabularnewline\cline{1-2}
+58 & \textbf{Socket Bind Local:} binds a local socket to a path.
+\tabularnewline\cline{1-2}
+64 & \textbf{File Open:} opens a file.
+\tabularnewline\cline{1-2}
+65 & \textbf{File Open with Status:} opens a file and reads the file status.
+\tabularnewline\cline{1-2}
+66 & \textbf{File Status:} reads the status of a file.
+\tabularnewline\cline{1-2}
+67 & \textbf{Directory Make:} makes a directory.
+\tabularnewline\cline{1-2}
+68 & \textbf{File Remove:} removes a link to a file.
+\tabularnewline\cline{1-2}
+69 & \textbf{File Flush:} flushes a file to storage.
+\tabularnewline\cline{1-2}
+70 & \textbf{Directory Remove:} removes a directory.
+\tabularnewline\cline{1-2}
+71 & \textbf{File Lock:} locks a file.
+\tabularnewline\cline{1-2}
+72 & \textbf{Link Read:} reads the path of a link.
+\tabularnewline\cline{1-2}
+73 & \textbf{File Rename:} renames a file.
+\tabularnewline\cline{1-2}
+80 & \textbf{Directory List:} lists a directory as a stream.
+\tabularnewline\cline{1-2}
+96 & \textbf{Wall Clock Read:} reads the wall clock.
+\tabularnewline\cline{1-2}
+97 & \textbf{Random Fill:} fills memory with random bytes.
+\tabularnewline\cline{1-2}
+98 & \textbf{Sleep:} sleeps for a count of nanoseconds.
+\tabularnewline\cline{1-2}
+113 & \textbf{Endpoint Submit:} submits a command to the runtime endpoint.
+\tabularnewline\cline{1-2}
+114 & \textbf{Endpoint Spawn:} spawns a process on the runtime endpoint.
+\tabularnewline\cline{1-2}
+128 & \textbf{Process Spawn:} starts a process.
+\tabularnewline\cline{1-2}
+129 & \textbf{Process Status:} reads the status of a process.
+\tabularnewline\cline{1-2}
+130 & \textbf{Process Wait:} waits for a process.
+\tabularnewline\cline{1-2}
+131 & \textbf{Process End:} ends a process.
+\tabularnewline\cline{1-2}
+132 & \textbf{Process Release:} releases the handle of a process.
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+Every number outside Figure~\ref{fig:ds-service-values} stays reserved.
+A guest reaches each service operation through an eDMA ring or through the Service Call layout.
+The runtime environment serves each operation for the guest.
+
+\subsection{Register Name}\label{sec:ds-register-id}
+
+Each register operand names the register through the Register Index in bits 04:00 of the operand byte.
+The register file of the slot follows the opcode registry.
+Each register index holds a number from 0 to 31, and bits 07:05 of the operand byte hold zero.
+
+Example:
+\begin{itemize}
+\item Register Index = 30, the stack pointer of the integer file.
+\end{itemize}
+
+\begin{spectable}{Register Operand of the Stack Pointer}{|C{80bp}|C{140bp}|C{195.68bp}|}{\spechd{Bits} & \spechd{07:05} & \spechd{04:00}}\label{fig:ds-register-example}
+Value & 0 & 30
+\tabularnewline\cline{1-3}
+\end{spectable}
+
+A Packed Register Word names three registers in a single word.
+The first register occupies the low bits, and the third register occupies the high bits of the word.
+
+Example:
+\begin{itemize}
+\item Registers 1, 2, and 3 in the first, second, and third slots.
+\end{itemize}
+
+The three registers form the word 3137 in decimal form.
+
+\begin{spectable}{Packed Register Word of Registers 1, 2, and 3}{|C{80bp}|C{140bp}|C{195.68bp}|}{\spechd{Bytes} & \spechd{00} & \spechd{01}}\label{fig:ds-packed-example}
+Value & 65 & 12
+\tabularnewline\cline{1-3}
+\end{spectable}
+
+Byte 00 holds the first register together with the low bits of the second register.
+Byte 01 holds the high bits of the second register together with the third register.
+Bit 15 of the word holds zero.
+
+\section{List Data Structures}\label{sec:ds-lists}
+
+This section describes list data structures used in this specification.
+An image holds a container header and a payload.
+The payload holds the source records, the function records, and the section table.
+The executable section holds the Function List, followed by the Data Object List.
+Each function record and each data object holds a Relocation List.
+The work table section holds the Work Table.
+Each list opens with a count or with a header and holds the entries in ascending order.
+
+The Section Table orders sections by position.
+The Function List orders function records by ordinal.
+The Relocation List orders entries by Offset.
+The Work Table orders the works by Work Identifier.
+Each entry of a list follows the entry before it with zero gaps.
+Section~\ref{sec:ds-section-table} defines the Section Table.
+Section~\ref{sec:ds-function-list} defines the Function List, and Section~\ref{sec:ds-work-table} defines the Work Table.
+
+\subsection{Function List}\label{sec:ds-function-list}
+
+A Function List, defined in Figure~\ref{fig:ds-fl}, holds an ordered list of function records in ascending ordinal.
+The ordinal of a function record equals the position of the record in the list.
+The executable header counts the function records of the list.
+Each function record holds a header of 32 bytes, the name, and the call parameters.
+The record closes with the code stream, followed by the relocation entries.
+
+\begin{specbytes}{Function List Format}[52bp]
+\multicolumn{2}{|c|}{\cellcolor{specshade}\textbf{Header}\label{fig:ds-fl}}
+\tabularnewline\cline{1-2}
+19:00 & \textbf{Executable Header:} the header of the section.
+The Function Count field holds the count of records.
+\tabularnewline\cline{1-2}
+\multicolumn{2}{|c|}{\cellcolor{specshade}\textbf{Function Record List}}
+\tabularnewline\cline{1-2}
+\dots & \textbf{Function Record 0:} the record with the ordinal 0, if present.
+\tabularnewline\cline{1-2}
+\dots & \textbf{Function Record 1:} the record with the ordinal 1, if present.
+\tabularnewline\cline{1-2}
+\dots & \dots
+\tabularnewline\cline{1-2}
+\dots & \textbf{Last Function Record:} the record with the highest ordinal, if present.
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+Figure~\ref{fig:ds-fr} defines the format of a function record.
+
+\begin{specbytes}{Function Record Format}[40bp]\label{fig:ds-fr}
+31:00 & \textbf{Function Header:} the header of the record.
+Figure~\ref{fig:ds-fh} defines the header.
+\tabularnewline\cline{1-2}
+\dots & \textbf{Name:} the name bytes.
+The Name Length gives the count.
+\tabularnewline\cline{1-2}
+\dots & \textbf{Parameter List:} a call parameter of 8 bytes for each parameter.
+\tabularnewline\cline{1-2}
+\dots & \textbf{Return List:} a call parameter of 8 bytes for each return.
+\tabularnewline\cline{1-2}
+\dots & \textbf{Code Stream:} the instruction frames of the record.
+The Code Length gives the count of bytes.
+\tabularnewline\cline{1-2}
+\dots & \textbf{Relocation List:} the relocation entries of the record.
+Figure~\ref{fig:ds-rel} defines the relocation entry.
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+The Data Object List follows the last function record.
+Each data object holds a header of 16 bytes, the name, the initial bytes, and the relocation entries.
+Figure~\ref{fig:ds-doh} defines the data object header.
+
+\begin{specbytes}{Data Object Header}\label{fig:ds-doh}
+01:00 & \textbf{Name Length:} the count of name bytes.
+\tabularnewline\cline{1-2}
+02 & \textbf{Linkage:} the linkage of the object.
+\tabularnewline\cline{1-2}
+03 & \textbf{Flags:} the flags of the object.
+\begin{specsubbits}[Description][24bp]
+07:03 & Reserved
+\tabularnewline\cline{1-2}
+02 & \textbf{Thread Local:} each thread holds a private instance.
+\tabularnewline\cline{1-2}
+01 & \textbf{Writable:} the placement takes writes.
+\tabularnewline\cline{1-2}
+00 & \textbf{Present:} this bit holds `1'.
+\tabularnewline\cline{1-2}
+\end{specsubbits}
+\tabularnewline\cline{1-2}
+07:04 & \textbf{Alignment:} the power of 2 of the placement.
+The value 0 names zero alignment.
+\tabularnewline\cline{1-2}
+11:08 & \textbf{Byte Length:} the count of initial bytes.
+\tabularnewline\cline{1-2}
+15:12 & \textbf{Relocation Count:} the count of relocation entries.
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+The name, the initial bytes, and the relocation entries follow the header in that order.
+The link places every data object at a guest address of 1 or greater.
+A guest pointer of 0 thus names zero objects.
+
+\subsection{Work Table}\label{sec:ds-work-table}
+
+A Work Table, defined in Figure~\ref{fig:ds-wt}, lists the works of an image in ascending Work Identifier.
+An image publishes a function as a work through the export attribute.
+The offload attribute, the extension of the export attribute, marks a work for the offload.
+The compiler writes the work table into the image and adds zero other publications.
+A served model publishes a single work, the handler of the web requests of the model.
+
+\begin{specbytes}{Work Table Format}[52bp]
+\multicolumn{2}{|c|}{\cellcolor{specshade}\textbf{Header}\label{fig:ds-wt}}
+\tabularnewline\cline{1-2}
+03:00 & \textbf{Heap Reserve Record:} the heap allocator.
+This field holds the ordinal of the record reserving heap memory.
+\tabularnewline\cline{1-2}
+07:04 & \textbf{Heap Release Record:} the heap releaser.
+This field holds the ordinal of the record releasing heap memory.
+\tabularnewline\cline{1-2}
+11:08 & \textbf{Work Count:} the count of works in the list.
+The count holds 1 or greater.
+\tabularnewline\cline{1-2}
+\multicolumn{2}{|c|}{\cellcolor{specshade}\textbf{Work List}}
+\tabularnewline\cline{1-2}
+\dots & \textbf{Work 0:} the work with the lowest Work Identifier.
+\tabularnewline\cline{1-2}
+\dots & \dots
+\tabularnewline\cline{1-2}
+\dots & \textbf{Last Work:} the work with the highest Work Identifier.
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+Each work entry holds a header of 28 bytes, followed by the manifest of the work.
+Figure~\ref{fig:ds-we} defines the work entry.
+
+\begin{specbytes}{Work Entry}[52bp]\label{fig:ds-we}
+03:00 & \textbf{Work Identifier:} the identifier of the work.
+\tabularnewline\cline{1-2}
+07:04 & \textbf{Reserve Record:} the record reserving the work memory.
+\tabularnewline\cline{1-2}
+11:08 & \textbf{Start Record:} the record beginning the work.
+\tabularnewline\cline{1-2}
+15:12 & \textbf{Poll Record:} the record advancing the work.
+\tabularnewline\cline{1-2}
+19:16 & \textbf{Drop Record:} the record tearing the work down.
+\tabularnewline\cline{1-2}
+23:20 & \textbf{Release Record:} the record releasing the work memory.
+\tabularnewline\cline{1-2}
+27:24 & \textbf{Manifest Length:} the count of manifest bytes.
+\tabularnewline\cline{1-2}
+M+27:28 & \textbf{Manifest:} the manifest the work publishes.
+The count M equals the Manifest Length.
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+The runtime environment enters each record of a work through a fixed signature.
+Figure~\ref{fig:ds-wr} defines the roles and the signatures.
+
+\begin{spectable}{Work Roles}{|C{40bp}|L{90bp}|D{295.68bp}|}{\spechd{Value} & \spechd{Role} & \spechd{Signature}}\label{fig:ds-wr}
+0 & Reserve & Takes a memory size and answers the address of the work memory.
+\tabularnewline\cline{1-3}
+1 & Start & Takes the work memory and answers the outcome of the poll as a byte.
+\tabularnewline\cline{1-3}
+2 & Poll & Takes the work memory and answers the outcome of the poll as a byte.
+\tabularnewline\cline{1-3}
+3 & Drop & Takes the work memory and answers zero values.
+\tabularnewline\cline{1-3}
+4 & Release & Takes the work memory and answers zero values.
+\tabularnewline\cline{1-3}
+\end{spectable}
+
+The heap reserve record takes a size with an alignment and answers an address.
+The heap release record takes an address and a size with an alignment.
+Each address, each size, and each alignment spans the pointer width of the image.
+The poll outcome spans a single byte at every width and widens with zero bits.
+
+The works follow ascending Work Identifier, and each identifier occurs once.
+Each record field names a function record below the Function Count.
+A manifest of 1 or more bytes ends with a single zero byte and holds zero other zero bytes.
+
+\section{Unicode String Processing}\label{sec:ds-strings}
+
+The compiler, the Machines, and the runtime environment process the strings of an image as byte strings.
+Each string of an image follows the 8-bit Unicode Transformation Format.
+The roles apply zero text logic specific to the Unicode standard or to a locale.
+Any such text logic, as Unicode normalization, belongs to the entry of each string into the compiler.
+Figure~\ref{fig:ds-sp} marks that entry as points 1 and 3 of the figure.
+Each string received through an image keeps the bytes as written.
+Figure~\ref{fig:ds-sp} marks that receipt as points 2 and 4 of the figure.
+
+Upon entry into the compiler at point 1, the compiler processes the string with text logic.
+At point 3, the runtime environment processes the string with text logic upon entry.
+Upon receipt by the compiler at point 2 of the string from an image, the compiler keeps the bytes as written.
+At point 4, the runtime environment keeps the bytes as written upon receipt of the string from an image.
+
+\def\dsdrawstrings{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0, 0) rectangle (468, 250.6);
+  \draw[line width=0.75bp] (58.30, 8.82) rectangle (138.30, 35.96);
+  \draw[line width=0.75bp] (287.27, 7.09) rectangle (418.53, 34.23);
+  \begin{scope}[nodes={inner sep=0pt, font=\speccalibrifont\fontsize{18.05bp}{21.7bp}\selectfont}]
+    \node[anchor=base] at (98.30, 27.62) {Compiler};
+    \node[anchor=base] at (352.90, 25.87) {Runtime};
+  \end{scope}
+  \begin{scope}[nodes={anchor=base west, inner sep=0pt, font=\speccalibrifont\fontsize{9.78bp}{11.7bp}\selectfont}]
+    \node at (82.54, 57.42) {UTF-8 Entry};
+    \node at (327.85, 57.42) {UTF-8 Entry};
+  \end{scope}
+  \draw[line width=0.75bp] (109.13, 67.79) rectangle (192.22, 131.25);
+  \draw[line width=0.75bp] (248.79, 68.07) rectangle (343.85, 131.54);
+  \draw[line width=0.75bp] (108.27, 145.03) rectangle (189.95, 207.99);
+  \draw[line width=0.75bp] (254.83, 145.68) rectangle (342.71, 208.65);
+  \begin{scope}[nodes={anchor=base west, inner sep=0pt, font=\speccalibrifont\fontsize{12.6bp}{15.1bp}\selectfont}]
+    \node at (112.96, 78.13) {Text};
+    \node at (112.96, 95.21) {processed};
+    \node at (112.96, 112.29) {upon entry};
+    \node at (112.96, 129.37) {to Compiler};
+    \node at (252.90, 78.43) {Text processed};
+    \node at (252.90, 95.51) {upon entry to};
+    \node at (252.90, 112.59) {Runtime};
+    \node at (112.08, 163.90) {Bytes kept};
+    \node at (112.08, 180.98) {as written};
+    \node at (112.08, 198.06) {upon receipt};
+    \node at (258.93, 164.56) {Bytes kept};
+    \node at (258.93, 181.64) {as written};
+    \node at (258.93, 198.72) {upon receipt};
+  \end{scope}
+  \begin{scope}[nodes={anchor=base west, inner sep=0pt, font=\speccalibrifont\fontsize{14.3bp}{17.1bp}\selectfont}]
+    \node at (63.50, 104.89) {1};
+    \node at (383.10, 105.75) {3};
+    \node at (63.50, 181.57) {2};
+    \node at (383.10, 182.45) {4};
+  \end{scope}
+  \draw[line width=0.24bp] (67.37, 100.64) ellipse (17.73bp and 17.87bp);
+  \draw[line width=0.24bp] (386.36, 101.51) ellipse (17.73bp and 17.87bp);
+  \draw[line width=0.24bp] (67.37, 177.10) ellipse (17.73bp and 17.87bp);
+  \draw[line width=0.24bp] (386.36, 177.97) ellipse (17.73bp and 17.87bp);
+  \draw[line width=0.75bp, dash pattern=on 5.25bp off 3.75bp] (49.64, 140.22) -- (404.95, 140.22);
+  \draw[draw=specnavy, line width=0.75bp] (96.12, 67.57) -- (96.12, 208.15);
+  \fill[specnavy] (86.32, 205.68) -- (105.93, 205.68) -- (96.12, 225.45) -- cycle;
+  \draw[draw=specnavy, line width=0.75bp] (353.11, 67.24) -- (353.11, 207.83);
+  \fill[specnavy] (343.30, 205.36) -- (362.92, 205.36) -- (353.11, 225.13) -- cycle;
+  \draw[draw=specnavy, line width=0.75bp] (114.03, 225.01) -- (335.65, 225.46);
+  \fill[specnavy] (116.46, 234.90) -- (96.87, 224.98) -- (116.50, 215.13) -- cycle;
+  \fill[specnavy] (333.22, 215.57) -- (352.82, 225.50) -- (333.18, 235.34) -- cycle;
+  \node[speclabel, anchor=center] at (224.84, 225.24) {Image};
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Unicode Input Processing\label{fig:ds-sp}}
+\dsdrawstrings%
+\end{specdrawing}
+
+Each string holds 1 or more bytes, and each byte holds a value from 1 to 255 inclusive.
+The length field before each string bounds the string at 65535 bytes.
+Each name of an image follows this rule, and the field before the name holds the length of the name in bytes.
+A comparison of two names compares the bytes of the names in order.

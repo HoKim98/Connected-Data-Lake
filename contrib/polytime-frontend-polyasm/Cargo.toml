@@ -20,16 +20,13 @@ workspace = true
 default = []
 # The options struct is a `clap` one, which links `std`, so this crate builds
 # on `std` in every configuration; `std` forwards to the crates below.
-std = ["polytime-core/std", "wasm-direct-core/std"]
-tracing = ["polytime-core/tracing", "wasm-direct-core/tracing"]
-tracing-debug = [
-    "polytime-core/tracing-debug",
-    "tracing",
-    "wasm-direct-core/tracing-debug",
-]
+std = ["polyasm-format/std", "polytime-core/std", "wasm-direct-core/std"]
 
 [dependencies]
 clap = { workspace = true, features = ["derive", "env", "std"] }
+# The target direction ports the bytecode to the width a target reads, and
+# that width is a `clap` value on the command line.
+polyasm-format = { workspace = true, features = ["clap"] }
 polytime-core = { workspace = true }
 # `clap` links `std`, which owns `panic_impl` and the global allocator in every
 # configuration of this crate, so `foreign-lang-items` hands both over here.

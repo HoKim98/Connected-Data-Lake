@@ -1,46 +1,34 @@
-//! Builds the guest for every lane and measures each scenario on each lane.
+//! Builds the guest for every lane and times each scenario on each lane.
 //!
-//! One guest is measured on every named engine under one set of numbers: the
+//! One guest is timed on every named engine under one set of numbers: the
 //! native engine over a shared object, Wasmtime over a `.wasm`, and the two
 //! PolyASM lanes over one `.poly`. Each lane is one `wasm-direct bench`
-//! process over its artifact, handed the same scenarios, the same criterion
-//! settings, the same payload and the same pin, so a difference between two
-//! rows is the engine. The PolyASM lanes reach the container through the
-//! `polytime` runtimes `wasm-direct-dylib-polytime` composes: the emitting
-//! lane through the ahead-of-time backend and the host machine's emission,
-//! the in-process lane through the stepping backend. The run itself reads the
-//! same container through a runtime of the PolyASM frontend and the cost
-//! plugin, and reports its records, steps and price beside the timings.
+//! process over its artifact, handed the same scenarios and the same
+//! criterion settings, so a difference between two rows is the engine. The
+//! PolyASM lanes reach the container through the runtime `wasm-direct`
+//! composes, and the run reads the same container through a
+//! `polytime::Runtime` of the PolyASM frontend for its records and steps.
 //!
-//! Every fact is one `key<TAB>value` line: `scenarios`, `src_bytes`, each
-//! build's `*_build_exit`, `poly_records`, `poly_steps` and `poly_price`, and
-//! for each lane `bench_<lane>_exit` and `sink_after_<lane>`, the bytes the
-//! ePipe work left in its sink.
+//! Every fact is one `key<TAB>value` line: `scenarios`, each build's
+//! `*_build_exit`, `poly_records`, `poly_steps`, and `bench_<lane>_exit` for
+//! each lane.
 
 use std::{
-    fs::{self, File},
-    io::{self, ErrorKind},
+    fs, io,
     path::{self, Path, PathBuf},
     process::{Command, ExitCode},
-    time::Duration,
 };
 
 use clap::Args;
-use polytime_frontend_polyasm::PolyasmFrontendOptions;
-use polytime_plugin_cost::CostOptions;
-use wasm_direct_example_polyasm_bench_guest::consts::{
-    NAMESPACE, SINK, SOURCE,
-};
+use wasm_direct_example_polyasm_bench_guest::consts::NAMESPACE;
 
 use crate::{
-    child::{self, Pin},
+    child,
     consts::{
-        ARTIFACTS_DIR, BENCH_TIMEOUT, BENCHMARKER, BENCHMARKER_FEATURES, BLOCK,
-        BLOCKS, BUILD_ROOT, BUILD_TIMEOUT, CARGO, CONFIDENCE_LEVEL,
-        CRITERION_DIR, EDMA_KIND, EMITTER, EMITTER_FEATURES, EMITTER_KEY,
-        EMITTER_PACKAGE, GUEST_DIR, HOST_DIR, LANES, MEASUREMENT_TIME, OUTPUT,
-        PACKAGE, POLYASM_BACKEND, POLYASM_TARGET, POLYASM_TOOLCHAIN, PROFILE,
-        RANDOM, RUN_DIR, SAMPLE_SIZE, SCENARIOS, WARMUP_TIME, WASM_TARGET,
+        ARTIFACTS_DIR, BENCHMARKER, BENCHMARKER_FEATURES, CONFIDENCE_LEVEL,
+        CRITERION_DIR, EDMA_KIND, FACTS_FILE, GUEST_DIR, HOST_DIR, LANES,
+        MEASUREMENT_TIME, PACKAGE, POLYASM_BACKEND, POLYASM_TARGET, PROFILE,
+        RUN_DIR, SAMPLE_SIZE, SCENARIOS, WARMUP_TIME, WASM_TARGET,
     },
     inspect::Survey,
     lane::{Artifact, Lane},
@@ -51,15 +39,6 @@ use crate::{
 /// Build the guest on every lane and measure each scenario
 #[derive(Debug, Args)]
 pub(crate) struct RunArgs {
-    /// Where every build tree, artifact and record of this run stands
-    #[arg(
-        long,
-        value_name = "DIR",
-        env = "POLYASM_BENCH_BUILD_ROOT",
-        default_value = BUILD_ROOT,
-    )]
-    build_root: PathBuf,
-
     /// The scenario lists whose works this run measures
     #[arg(
         long,
@@ -73,52 +52,30 @@ pub(crate) struct RunArgs {
     #[arg(long, value_enum, value_delimiter = ',', default_values_t = LANES)]
     lane: Vec<Lane>,
 
-    /// The cargo profile the benchmarker and the guest are built under
+    /// The Cargo profile the benchmarker and the guest build under
     #[arg(long, value_name = "PROFILE", default_value = PROFILE)]
     profile: String,
 
-    /// The benchmarker features this run is taken with
+    /// The benchmarker features of this run
     #[arg(long, value_name = "FEATURES", default_value = BENCHMARKER_FEATURES)]
     features: String,
 
-    /// A benchmarker already built; by default the run builds one under the
-    /// build root
+    /// A benchmarker already built; the run builds one under the build root
+    /// by default
     #[arg(long, value_name = "PATH")]
     benchmarker: Option<PathBuf>,
-
-    /// The PolyASM LLVM emitter the toolchain lowers the guest with; by
-    /// default the run builds one under the build root
-    #[arg(long, value_name = "PATH", env = "POLYASM_LLVM_EMITTER")]
-    emitter: Option<PathBuf>,
 
     /// The guest package every lane measures
     #[arg(long, value_name = "PACKAGE", default_value = PACKAGE)]
     package: String,
 
-    /// The target the PolyASM lanes' guest is compiled for
+    /// The target the PolyASM lanes' guest builds for
     #[arg(long, value_name = "TARGET", default_value = POLYASM_TARGET)]
     polyasm_target: String,
 
-    /// The toolchain that carries the PolyASM target
-    #[arg(
-        long,
-        value_name = "TOOLCHAIN",
-        env = "POLYASM_BENCH_TOOLCHAIN",
-        default_value = POLYASM_TOOLCHAIN,
-    )]
-    polyasm_toolchain: String,
-
-    /// The codegen backend that lowers the PolyASM guest
+    /// The code generator that lowers the PolyASM guest
     #[arg(long, value_name = "BACKEND", default_value = POLYASM_BACKEND)]
     polyasm_backend: String,
-
-    /// The 4-KiB blocks of the payload the ePipe work copies
-    #[arg(long, value_name = "BLOCKS", default_value_t = BLOCKS)]
-    blocks: u64,
-
-    /// A file whose leading blocks every lane copies, random bytes by default
-    #[arg(long, value_name = "PATH")]
-    payload: Option<PathBuf>,
 
     /// The samples criterion collects for every work
     #[arg(long, value_name = "COUNT", default_value_t = SAMPLE_SIZE)]
@@ -136,61 +93,50 @@ pub(crate) struct RunArgs {
     #[arg(long, value_name = "LEVEL", default_value = CONFIDENCE_LEVEL)]
     confidence_level: String,
 
-    /// The physical CPU every measured process is pinned to
-    #[arg(long, value_name = "CPU", env = "EXAMPLE_CPU")]
-    cpu: Option<usize>,
-
-    /// The NUMA node a pinned measured process allocates from
-    #[arg(long, value_name = "NODE", env = "EXAMPLE_NUMA_NODE")]
-    numa_node: Option<usize>,
-
-    /// How long one build is given, in seconds
-    #[arg(long, value_name = "SECONDS", default_value_t = BUILD_TIMEOUT)]
-    build_timeout: u64,
-
-    /// How long one measured lane is given, in seconds
-    #[arg(long, value_name = "SECONDS", default_value_t = BENCH_TIMEOUT)]
-    bench_timeout: u64,
-
     /// The parallel jobs of every build
     #[arg(short = 'j', long, value_name = "N")]
     jobs: Option<u32>,
 
-    /// Build from the local registry and sources alone
+    /// Builds from the local registry and sources alone
     #[arg(long)]
     offline: bool,
 
-    /// The cargo every build runs; a toolchain proxy, so `+TOOLCHAIN` picks
-    /// the PolyASM one
-    #[arg(long, value_name = "PATH", default_value = CARGO)]
-    cargo: PathBuf,
-
-    /// Where this run's facts are written
-    #[arg(long, value_name = "PATH", default_value = OUTPUT)]
-    output: PathBuf,
+    /// Where this run's facts are written; `facts.tsv` under the build root
+    /// by default
+    #[arg(long, value_name = "PATH")]
+    output: Option<PathBuf>,
 
     /// Arguments handed to the benchmarker of every lane
     #[arg(last = true, value_name = "ARG")]
     forwarded: Vec<String>,
 }
 
+/// What the command line fixes for every run: the build root, the PolyASM
+/// toolchain and the Cargo program.
+#[derive(Copy, Clone, Debug)]
+pub(crate) struct Host<'a> {
+    /// Where every build tree, artifact and record of the run stands.
+    pub(crate) build_root: &'a Path,
+    /// The toolchain that carries the PolyASM target.
+    pub(crate) polyasm_toolchain: &'a str,
+    /// The Cargo program every build runs.
+    pub(crate) cargo: &'a Path,
+}
+
 /// Where one run keeps what it builds, what it reads and what it records.
 struct Layout {
-    /// The build tree of the benchmarker and the emitter.
+    /// The build tree of the benchmarker.
     host: PathBuf,
-
     /// The build trees of the guest, one per artifact kind.
     guest: PathBuf,
-
     /// The artifacts every lane reads, one directory per artifact kind.
     artifacts: PathBuf,
-
-    /// The benchmarker's working directory, which holds the payload and the
-    /// sink.
+    /// The benchmarker's working directory.
     run: PathBuf,
-
     /// The criterion records of every lane.
     criterion: PathBuf,
+    /// The facts of the run by default.
+    facts: PathBuf,
 }
 
 impl Layout {
@@ -204,13 +150,14 @@ impl Layout {
             artifacts: root.join(ARTIFACTS_DIR),
             run: root.join(RUN_DIR),
             criterion: root.join(CRITERION_DIR),
+            facts: root.join(FACTS_FILE),
         };
         fs::create_dir_all(&layout.run)?;
         fs::create_dir_all(&layout.criterion)?;
         Ok(layout)
     }
 
-    /// Answers the artifact `lane` reads, given the guest's file stem.
+    /// Answers the artifact of `artifact`, given the guest's file stem.
     fn artifact(&self, artifact: Artifact, stem: &str) -> PathBuf {
         self.artifacts
             .join(artifact.directory())
@@ -218,7 +165,7 @@ impl Layout {
     }
 }
 
-/// Answers the directory cargo writes `profile`'s outputs into.
+/// Answers the directory Cargo writes `profile`'s outputs into.
 fn profile_directory(profile: &str) -> &str {
     match profile {
         "dev" => "debug",
@@ -233,22 +180,41 @@ fn exit(status: i32) -> ExitCode {
 }
 
 /// Builds every lane's guest and measures every scenario on every lane.
-pub(crate) fn run(args: &RunArgs) -> io::Result<ExitCode> {
-    let mut facts = Facts::open(&args.output)?;
-    let layout = Layout::new(&args.build_root)?;
+pub(crate) fn run(args: &RunArgs, host: &Host<'_>) -> io::Result<ExitCode> {
+    let layout = Layout::new(host.build_root)?;
+    let mut facts =
+        Facts::logged(args.output.as_deref().unwrap_or(&layout.facts))?;
     let stem = args.package.replace('-', "_");
 
     let scenarios = scenarios::read(&args.scenarios)?;
     facts.say("scenarios", scenarios.len())?;
     let pattern = scenarios::pattern(&scenarios);
 
-    let written = write_payload(args, &layout)?;
-    facts.say("src_bytes", written)?;
+    let mut artifacts: Vec<Artifact> =
+        args.lane.iter().map(|lane| lane.artifact()).collect();
+    artifacts.sort_unstable();
+    artifacts.dedup();
+    for &artifact in &artifacts {
+        let built = build_guest(args, host, &layout, artifact)?;
+        facts.say(
+            format_args!("guest_build_{}_exit", artifact.directory()),
+            built,
+        )?;
+        if built != 0 {
+            return Ok(exit(built));
+        }
+    }
+
+    if artifacts.contains(&Artifact::Poly) {
+        let survey = Survey::read(&layout.artifact(Artifact::Poly, &stem))?;
+        facts.say("poly_records", survey.records.len())?;
+        facts.say("poly_steps", survey.steps())?;
+    }
 
     let benchmarker = match &args.benchmarker {
         Some(path) => path::absolute(path)?,
         None => {
-            let built = build_benchmarker(args, &layout)?;
+            let built = build_benchmarker(args, host, &layout)?;
             facts.say("host_build_exit", built)?;
             if built != 0 {
                 return Ok(exit(built));
@@ -260,70 +226,11 @@ pub(crate) fn run(args: &RunArgs) -> io::Result<ExitCode> {
         }
     };
 
-    let mut artifacts: Vec<Artifact> =
-        args.lane.iter().map(|lane| lane.artifact()).collect();
-    artifacts.sort_unstable();
-    artifacts.dedup();
-
-    let emitter = match (&args.emitter, artifacts.contains(&Artifact::Poly)) {
-        (_, false) => None,
-        (Some(path), true) => Some(path::absolute(path)?),
-        (None, true) => {
-            let built = build_emitter(args, &layout)?;
-            facts.say("emitter_build_exit", built)?;
-            if built != 0 {
-                return Ok(exit(built));
-            }
-            Some(
-                layout
-                    .host
-                    .join(profile_directory(&args.profile))
-                    .join(EMITTER),
-            )
-        }
-    };
-
-    for &artifact in &artifacts {
-        let built = build_guest(args, &layout, artifact, emitter.as_deref())?;
-        facts.say(
-            format_args!("guest_build_{}_exit", artifact.directory()),
-            built,
-        )?;
-        if built != 0 {
-            return Ok(exit(built));
-        }
-    }
-
-    if artifacts.contains(&Artifact::Poly) {
-        let container = layout.artifact(Artifact::Poly, &stem);
-        let frontend = PolyasmFrontendOptions { heap_end: None };
-        match Survey::read(&container, frontend, CostOptions::default()) {
-            Ok(survey) => {
-                facts.say("poly_records", survey.records.len())?;
-                facts.say("poly_steps", survey.steps())?;
-                facts.say("poly_price", survey.price())?;
-            }
-            Err(error) => ::wasm_direct_core::tracing::warn!(
-                %error,
-                "the survey of the PolyASM container stops",
-            ),
-        }
-    }
-
-    let sink = layout.run.join(SINK);
     let mut status = 0;
     for &lane in &args.lane {
         let measured =
             bench(args, &layout, &benchmarker, &stem, &pattern, lane)?;
         facts.say(format_args!("bench_{}_exit", lane.name()), measured)?;
-        let left = fs::metadata(&sink).map_or(0, |seen| seen.len());
-        facts.say(format_args!("sink_after_{}", lane.name()), left)?;
-        match fs::remove_file(&sink) {
-            Err(error) if error.kind() != ErrorKind::NotFound => {
-                return Err(error);
-            }
-            _ => {}
-        }
         if status == 0 {
             status = measured;
         }
@@ -331,20 +238,9 @@ pub(crate) fn run(args: &RunArgs) -> io::Result<ExitCode> {
     Ok(exit(status))
 }
 
-/// Writes the payload the ePipe work copies, and answers its byte count.
-fn write_payload(args: &RunArgs, layout: &Layout) -> io::Result<u64> {
-    let wanted = args.blocks.saturating_mul(BLOCK);
-    let input =
-        File::open(args.payload.as_deref().unwrap_or(Path::new(RANDOM)))?;
-    let mut output = File::create(layout.run.join(SOURCE))?;
-    let written = io::copy(&mut io::Read::take(input, wanted), &mut output)?;
-    output.sync_all()?;
-    Ok(written)
-}
-
-/// Answers a cargo invocation, on `toolchain` where one is named.
-fn cargo(args: &RunArgs, toolchain: Option<&str>) -> Command {
-    let mut command = Command::new(&args.cargo);
+/// Answers a Cargo invocation, on `toolchain` where one is named.
+fn cargo(host: &Host<'_>, toolchain: Option<&str>) -> Command {
+    let mut command = Command::new(host.cargo);
     if let Some(toolchain) = toolchain {
         command.arg(format!("+{toolchain}"));
     }
@@ -368,52 +264,33 @@ fn settle(command: &mut Command, args: &RunArgs, target_dir: &Path) {
 }
 
 /// Builds the benchmarker every lane is measured through.
-fn build_benchmarker(args: &RunArgs, layout: &Layout) -> io::Result<i32> {
-    let mut command = cargo(args, None);
+fn build_benchmarker(
+    args: &RunArgs,
+    host: &Host<'_>,
+    layout: &Layout,
+) -> io::Result<i32> {
+    let mut command = cargo(host, None);
     command
-        .arg("build")
-        .arg("--package")
-        .arg(BENCHMARKER)
-        .arg("--bin")
-        .arg(BENCHMARKER)
-        .arg("--no-default-features")
-        .arg("--features")
+        .args(["build", "--package", BENCHMARKER, "--bin", BENCHMARKER])
+        .args(["--no-default-features", "--features"])
         .arg(&args.features);
     settle(&mut command, args, &layout.host);
-    child::wait(command, Duration::from_secs(args.build_timeout))
+    child::status(command)
 }
 
-/// Builds the PolyASM LLVM emitter the toolchain's rustc runs.
-fn build_emitter(args: &RunArgs, layout: &Layout) -> io::Result<i32> {
-    let mut command = cargo(args, None);
-    command
-        .arg("build")
-        .arg("--package")
-        .arg(EMITTER_PACKAGE)
-        .arg("--bin")
-        .arg(EMITTER)
-        .arg("--features")
-        .arg(EMITTER_FEATURES);
-    settle(&mut command, args, &layout.host);
-    child::wait(command, Duration::from_secs(args.build_timeout))
-}
-
-/// Builds the guest into the artifact one kind of lane reads.
-///
-/// The PolyASM build names its codegen backend and its emitter through
-/// cargo's own configuration, so the toolchain's rustc receives both with the
-/// build itself.
+/// Builds the guest into the artifact one kind of lane reads, the PolyASM
+/// artifact on the PolyASM toolchain.
 fn build_guest(
     args: &RunArgs,
+    host: &Host<'_>,
     layout: &Layout,
     artifact: Artifact,
-    emitter: Option<&Path>,
 ) -> io::Result<i32> {
     let toolchain = match artifact {
-        Artifact::Poly => Some(args.polyasm_toolchain.as_str()),
+        Artifact::Poly => Some(host.polyasm_toolchain),
         Artifact::Native | Artifact::Wasm => None,
     };
-    let mut command = cargo(args, toolchain);
+    let mut command = cargo(host, toolchain);
     command
         .args(["-Z", "unstable-options", "build", "--lib", "--package"])
         .arg(&args.package)
@@ -434,18 +311,12 @@ fn build_guest(
             command.arg("--target").arg(target).arg("--config").arg(format!(
                 "target.{target}.rustflags=[\"-Zcodegen-backend={backend}\"]"
             ));
-            if let Some(emitter) = emitter {
-                command
-                    .arg("--config")
-                    .arg(format!("{EMITTER_KEY}={emitter:?}"));
-            }
         }
     }
-    child::wait(command, Duration::from_secs(args.build_timeout))
+    child::status(command)
 }
 
-/// Measures every scenario on one lane, pinned to the core and the node this
-/// run names.
+/// Measures every scenario on one lane.
 fn bench(
     args: &RunArgs,
     layout: &Layout,
@@ -460,31 +331,20 @@ fn bench(
         .arg(&args.profile)
         .arg("--sample-size")
         .arg(args.sample_size.to_string())
-        .arg("--warmup-time")
-        .arg(&args.warmup_time)
-        .arg("--measurement-time")
-        .arg(&args.measurement_time)
-        .arg("--confidence-level")
-        .arg(&args.confidence_level)
+        .args(["--warmup-time", &args.warmup_time])
+        .args(["--measurement-time", &args.measurement_time])
+        .args(["--confidence-level", &args.confidence_level])
         .arg("--output-directory")
         .arg(&layout.criterion)
         .arg("--namespace")
         .arg(format!("^{NAMESPACE}$"))
-        .arg("--name")
-        .arg(pattern);
+        .args(["--name", pattern]);
     if let Some(mode) = lane.mode() {
-        command.arg("--polytime-mode").arg(mode);
+        command.args(["--polytime-mode", mode]);
     }
     command
         .args(&args.forwarded)
         .arg(layout.artifact(lane.artifact(), stem))
         .current_dir(&layout.run);
-    if let Some(cpu) = args.cpu {
-        Pin {
-            cpu,
-            node: args.numa_node,
-        }
-        .apply(&mut command);
-    }
-    child::wait(command, Duration::from_secs(args.bench_timeout))
+    child::status(command)
 }

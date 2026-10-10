@@ -1,36 +1,19 @@
 # 실험 입력과 결과 규칙
 
-실험 디렉터리는 `<repository>/benchmarks/<kind>-*`이고 이름 규칙은 프로젝트 `AGENTS.md`를 따른다.
-디렉터리의 단일 Python 스크립트가 입력 구성, 컴파일, VM 배치, 서빙, 요청과 결과 계산을 수행한다.
-스크립트의 입력은 프로젝트 소스, 명시된 도구, 정식 모델, 라이선스다.
-생성 파일은 그 실험 디렉터리 안에서 처리한다.
-보관 대상은 단일 스크립트와 결과 JSON이며 중간 빌드·모델·배치 파일은 제거한다.
+노드 측정은 모두 `examples/furiosa-npu-driver-rngd` runner의 `experiment`다(`--goal`, `--npus`, `--available`). 실험 디렉터리 `<repository>/benchmarks/<kind>-<datetime>`은 runner 명령줄을 담은 단일 shell script와 결과 JSON을 보관한다.
 
-| 목표 | 비교 구성                                     | 충족 조건                                       |
-| ---- | --------------------------------------------- | ----------------------------------------------- |
-| 1    | 공식 모듈·정식 모델 ↔ 자체 모듈·정식 모델     | 출력 일치와 신뢰구간 동등 조건                  |
-| 2    | 공식 구성 ↔ 자체 PolyASM·EDF·FXB·자체 모듈    | 출력 일치, 실제 측정과 신뢰구간 동등 조건       |
-| 3    | 자체 드라이버 서빙 ↔ polytime AOT Gateway·NPU | 출력 일치, NPU 상주 실행과 구간별 신뢰구간 조건 |
+| 목표 | 비교 구성                                                            | 충족 조건                                   |
+| ---- | -------------------------------------------------------------------- | ------------------------------------------- |
+| 1    | 공식 serve·공식 artifact 위의 vendor 모듈 ↔ 자체 모듈                | 응답 비트 일치, 블록 신뢰구간 동등·우위     |
+| 2    | 공식 EDF task(자체 모듈 `pe_trace`) ↔ polytime device stage(gateway) | stage PE 시간이 같은 shape의 공식 task 이하 |
+| 3    | 공식 serve ↔ `wasm-direct gateway`의 PolyASM guest                   | 응답 일치, 블록 신뢰구간 동등·우위          |
 
-공급 FXB·EDF를 사용하는 구성은 그 파일의 라이선스(Qwen·GPT 모두 Apache-2.0)를 따르고 LICENSE 사본을 함께 둔다.
-목표 2의 충족 판단에는 실제 측정 결과를 사용한다.
+한 lease의 VM이 두 arm을 함께 실행하고, 블록마다 카드 reset·모듈 적재·서버 기동을 반복한다. 블록의 shape별 기하평균이 한 표본이고, 지표비 신뢰구간은 블록 로그값의 Welch t 95%다. warm-up 블록은 대상 arm부터 두 arm을 번갈아 실행하고 비교에서 빠진다. 측정 블록은 ABBA 순서다. `parity`는 concurrency 1의 e2e 구간과 모든 throughput 구간이 동등 또는 우위일 때 참이다. 구간이 1을 포함하면 동등, 시간 상한이 1보다 작으면 우위다.
 
-VM 커널·CPU 형식·vCPU 수·메모리·PCI 배치·네트워크 구성을 비교군에 동일하게 적용한다.
-요청 클라이언트는 NPU host에 배치한다.
-모델·토크나이저·요청 본문·출력 길이·캐시 정책·워밍업 횟수·표본 수를 스크립트 입력으로 고정한다.
-목표 1의 비교 변수는 커널 모듈이다.
-목표 2의 비교 변수는 자체 컴파일 산출물과 자체 커널 모듈이다.
-목표 3은 동일 PolyASM 함수의 호출 위치 메타데이터로 NPU 실행을 선택한다.
+VM 메모리는 모델 디렉터리와 guest image 바이트에 32 GiB를 더하고, 부팅 시 가용 메모리의 4/5가 상한이다. 네 카드는 NUMA node 1(64 GB)에 있어, 그보다 큰 VM은 polylogy의 preferred 배치로 두 node에 걸친다.
 
-결과에는 전체 요청·원문 응답·표본·배치 순서·프로세스 명령·VM 구성을 저장한다.
-컴파일 명령, 도구 식별 정보, 원본 모델 위치와 라이선스를 함께 기록한다.
-통계 방법·유의 수준·표본 수는 스크립트의 고정 입력이다.
-자체 구성/비교 구성의 지표비 신뢰구간이 1을 포함하면 동등 조건을 충족한다.
-지표비 신뢰구간의 상한이 1보다 작으면 우위 조건을 충족한다.
-토큰·logprob·출력 텐서와 성능 조건은 각각의 결과 항목으로 판단한다.
+자체 모듈 블록은 shape마다 `io_metrics` 차이(H2D·D2H·PE 횟수, 바이트, ns)를 `shapes[].io`에 싣는다. H2D·D2H 횟수와 ns는 channel chain 단위다: 여러 channel로 나뉜 전송은 channel마다 한 번 세고, 각 chain의 START부터 STOP까지를 더한다. 목표 2는 shape마다 `pe_trace` opcode별 시간과 `pe_profile` slot을 싣고, gateway log의 slot 이름과 command schedule 수를 함께 둔다. `--block-probe`는 블록 측정 동안 VM 안에서 shell probe(`SERVER_PID`)를 실행하고 출력은 `control/<block>-probe.txt`에 남는다.
 
-목표 3은 두 서빙 경로에서 자체 모듈의 `io_metrics`를 요청 단위로 수집한다.
-H2D·D2H 구간은 SG START부터 STOP까지, PE 구간은 enqueue부터 펌웨어 CQ까지다.
-각 요청의 누적값 차이는 병렬 작업의 합계이며 HTTP 전체 지표와 별도 열에 기록한다.
-표본별 구간 합계에도 같은 신뢰구간 식을 적용한다.
-실행 오류는 원문 응답·서버 출력과 함께 결과 JSON의 상태 항목에 기록한다.
+이전 VM이 관리 명령 103 없이 끝나면 PE owner가 PCI reset 뒤에도 남고 vendor 모듈은 PE ATU 명령에 -16을 받는다. 대상 arm의 자체 모듈이 첫 블록에서 103으로 owner를 회수한다([MANAGEMENT_ATU](MANAGEMENT_ATU.md)).
+
+Qwen3-Reranker-0.6B p512 c1은 두 arm 모두 두 상태를 오간다(요청당 약 61 ms와 약 72–74 ms, 한 상태가 25–60 요청씩 이어짐). 블록 중앙값은 느린 상태의 비율을 따른다. 빠른 상태의 자체 모듈은 60.8–61.0 ms로 vendor(61.0–61.5 ms)와 같거나 빠르고, 느린 상태의 자체 모듈은 73.6–74.4 ms로 vendor(72.0–72.4 ms)보다 1.5–2 ms 길다.

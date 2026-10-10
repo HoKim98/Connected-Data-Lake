@@ -15,7 +15,10 @@ use ::polyasm_format::{
 
 use crate::{
     consts::{NULL_BYTE, NULL_DATA_BYTES},
-    portable::error::{Error, ErrorKind, InFunction, Result},
+    portable::{
+        container::ContainerReason,
+        error::{Error, ErrorKind, InFunction, Result},
+    },
 };
 
 #[derive(Clone, Debug)]
@@ -345,7 +348,10 @@ pub fn executable_image(sections: &[Section]) -> Result<Image> {
     }
     let section =
         executable_section.ok_or_else(|| module(ErrorKind::InvalidModule))?;
-    executable::decode(section).map_err(|_| module(ErrorKind::InvalidModule))
+    executable::decode(section).map_err(|error| {
+        module(ErrorKind::InvalidModule)
+            .from_container(ContainerReason::Executable { error })
+    })
 }
 
 /// Answers the width every guest address of a module is spelled at.

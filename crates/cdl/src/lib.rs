@@ -253,7 +253,7 @@ impl<'a> ConnectedDataLake<'a> {
         // Collect
         let mut bucket = Vec::new();
         while let Some(entry) = entries.try_next().await? {
-            // Skip non-files
+            // Keep regular files alone
             if !entry.is_file() {
                 continue;
             }
@@ -437,7 +437,7 @@ impl<'a> ObjectKey<'a> {
         fs_stream::listdir(&self.key).await
     }
 
-    /// Returns the metadata without opening a file.
+    /// Returns the metadata through one `statx` call on the key.
     #[inline]
     pub async fn metadata(&'a self) -> Result<ObjectMetadata> {
         let metadata = fs::statx(&self.key).await?;

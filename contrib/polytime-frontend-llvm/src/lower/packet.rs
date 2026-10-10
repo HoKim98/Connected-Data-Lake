@@ -18,9 +18,9 @@ use wasm_direct_core::error::bail;
 use super::{BasicOperand, Lowering};
 
 pub(super) struct Call<'name, 'ctx> {
-    pub instruction: InstructionValue<'ctx>,
-    pub name: &'name str,
-    pub order: usize,
+    pub(crate) instruction: InstructionValue<'ctx>,
+    pub(crate) name: &'name str,
+    pub(crate) order: usize,
 }
 
 /// Whether one callee names a packet intrinsic, read off `polyasm-format`'s
@@ -31,7 +31,10 @@ pub(crate) fn recognizes(name: &str) -> bool {
 
 /// Checks the declarations before LLVM runs: a declaration with removable or
 /// non-exiting effects lets LLVM drop the access or the memory preceding it.
-pub(crate) fn validate(module: &Module<'_>, layout: &TargetData) -> Result<()> {
+pub(crate) fn check_declarations(
+    module: &Module<'_>,
+    layout: &TargetData,
+) -> Result<()> {
     let declared_layout = TargetData::create(
         module.get_data_layout().as_str().to_string_lossy().as_ref(),
     );
@@ -41,7 +44,7 @@ pub(crate) fn validate(module: &Module<'_>, layout: &TargetData) -> Result<()> {
             continue;
         }
         if !recognizes(&name) {
-            bail!(Unsupported, "{name} names no packet instruction");
+            bail!(Unsupported, "{name} names zero packet instruction");
         }
         if function.count_basic_blocks() != 0 {
             bail!(InvalidData, "{name} must be an intrinsic declaration");
@@ -62,7 +65,8 @@ pub(crate) fn validate(module: &Module<'_>, layout: &TargetData) -> Result<()> {
             let Some(instruction) = instruction else {
                 bail!(
                     InvalidData,
-                    "{name} cannot escape as a function pointer"
+                    "{name} escapes as a function pointer, and a packet \
+                     intrinsic stays a direct callee"
                 );
             };
             let Ok(call) = CallSiteValue::try_from(instruction) else {
@@ -165,7 +169,8 @@ pub(crate) fn validate(module: &Module<'_>, layout: &TargetData) -> Result<()> {
             {
                 bail!(
                     InvalidData,
-                    "{name} cannot promise {attribute}: the packet operation's effect must be preserved"
+                    "{name} promises {attribute}, and the packet operation's \
+                     effect must be preserved"
                 );
             }
         }
@@ -213,7 +218,7 @@ pub(crate) fn validate(module: &Module<'_>, layout: &TargetData) -> Result<()> {
                         else {
                             bail!(
                                 InvalidData,
-                                "a packet call names no declaration"
+                                "a packet call names zero declaration"
                             );
                         };
                         if call.get_called_fn_type() != declaration.get_type() {
@@ -272,7 +277,8 @@ pub(crate) fn validate(module: &Module<'_>, layout: &TargetData) -> Result<()> {
                             {
                                 bail!(
                                     InvalidData,
-                                    "a call to {name} cannot promise {attribute}"
+                                    "a call to {name} promises {attribute}, \
+                                     which a packet call keeps clear of"
                                 );
                             }
                         }
@@ -299,7 +305,8 @@ pub(crate) fn validate(module: &Module<'_>, layout: &TargetData) -> Result<()> {
                             {
                                 bail!(
                                     InvalidData,
-                                    "a packet-capable call graph cannot promise {attribute}"
+                                    "a packet-capable call graph promises \
+                                     {attribute}, which it keeps clear of"
                                 );
                             }
                         }
@@ -324,7 +331,8 @@ pub(crate) fn validate(module: &Module<'_>, layout: &TargetData) -> Result<()> {
                     {
                         bail!(
                             InvalidData,
-                            "a packet-capable call graph cannot promise nounwind"
+                            "a packet-capable call graph promises nounwind, \
+                             which it keeps clear of"
                         );
                     }
                     changed |= exiting.insert(

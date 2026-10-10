@@ -34,6 +34,6 @@ pub(crate) const ROLE_PING: u64 = 1;
 pub(crate) const SLOT_HDR: usize = size_of::<SlotHeader>();
 /// Deadlock backstop: bail out after this many spins on a stalled ring.
 pub(crate) const SPIN_CAP: u64 = 50_000_000_000;
-/// Alignment of the shared window inside the guest arena: a real `/dev/dax`
-/// device takes mmap addresses at its default 2 MiB alignment.
+/// Alignment of the shared window inside the guest arena: one 2 MiB huge
+/// page, the granularity the host maps a shared window at.
 pub(crate) const WINDOW_ALIGN: usize = 2 * 1024 * 1024;

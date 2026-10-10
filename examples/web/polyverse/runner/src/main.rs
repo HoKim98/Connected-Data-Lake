@@ -63,6 +63,11 @@ struct Args {
     /// directory stands in when it is absent.
     #[arg(long, env = "EXAMPLE_DATA_ROOT")]
     data_root: Option<PathBuf>,
+
+    /// Log level and export of every event the server records.
+    #[cfg(feature = "tracing")]
+    #[command(flatten)]
+    runtime: ::wasm_direct_core::RuntimeBuilder,
 }
 
 /// Compiles the guest `args.example` to PolyASM in `workspace` and answers
@@ -97,37 +102,16 @@ fn shader(args: &Args, workspace: &Workspace) -> io::Result<String> {
         "crates/wasm-direct/Cargo.toml",
         &["--no-default-features", "--features", "polyverse"],
     )?;
+    // The container declares the guest's `polyasm_entry` as its entry, and
+    // `wasm-direct` enters it.
     let artifact =
         output.join(format!("wasm_direct_example_polyverse_{name}_guest.poly"));
-    let bytes = std::fs::read(&artifact)?;
-    let opened = polytime_core::portable::container::decode(&bytes)
-        .map_err(|e| io::Error::other(format!("invalid GUI artifact: {e}")))?;
-    let linked = polytime_core::portable::link::link(
-        polytime_core::portable::link::Linkable {
-            sections: &opened.sections,
-            header: opened.header,
-            heap_end: polytime_core::geometry::stack_base(),
-        },
-    )
-    .map_err(|e| io::Error::other(format!("GUI link failed: {e}")))?;
-    let mut entries = linked
-        .functions
-        .iter()
-        .filter(|f| f.name.contains("polyasm_entry"));
-    let entry = entries
-        .next()
-        .ok_or_else(|| io::Error::other("GUI guest entry is missing"))?
-        .record;
-    if entries.next().is_some() {
-        return Err(io::Error::other("GUI guest entry is ambiguous"));
-    }
     let path = workspace.work_dir("web-polyverse")?.join("guest.wgsl");
     let mut command = Command::new(workspace.release("wasm-direct"));
     command
         .current_dir(&repository)
         .arg("build")
         .arg(&artifact)
-        .args(["--machine-record", &entry.to_string()])
         .args([
             "--gui",
             "--gui-title",
@@ -205,7 +189,7 @@ fn serve(
             stream,
             404,
             "text/plain",
-            b"not found",
+            b"unknown route",
         )?;
     }
     Ok(())
@@ -213,10 +197,14 @@ fn serve(
 
 /// Compiles the shader, reports the server URL and serves the canvas.
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    // Print every event to the terminal
-    ::wasm_direct_example_web::init();
-
     let args = Args::parse();
+
+    // Print every event to the terminal
+    #[cfg(feature = "tracing")]
+    ::wasm_direct_core::edma::EDMABuilder::observe(
+        args.runtime.edma.openark.clone(),
+    );
+
     let workspace = Workspace::new(
         args.cargo.clone(),
         &args.target_dir,

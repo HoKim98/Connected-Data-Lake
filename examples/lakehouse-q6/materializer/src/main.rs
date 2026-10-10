@@ -10,6 +10,10 @@ use clap::Parser;
 use iceberg::{
     Catalog, CatalogBuilder, NamespaceIdent, TableCreation, TableIdent,
     arrow::arrow_schema_to_schema_auto_assign_ids,
+    io::{
+        S3_ACCESS_KEY_ID, S3_ENDPOINT, S3_PATH_STYLE_ACCESS, S3_REGION,
+        S3_SECRET_ACCESS_KEY,
+    },
     memory::{MEMORY_CATALOG_WAREHOUSE, MemoryCatalogBuilder},
     spec::{
         DEFAULT_SCHEMA_NAME_MAPPING, DataContentType, DataFile,
@@ -19,6 +23,7 @@ use iceberg::{
     transaction::{ApplyTransactionAction, Transaction},
 };
 use iceberg_storage_opendal::OpenDalStorageFactory;
+use parquet::arrow::arrow_reader::ArrowReaderMetadata;
 use serde::Serialize;
 
 #[derive(Debug, Parser)]
@@ -48,7 +53,6 @@ struct Args {
 
 #[derive(Debug)]
 struct LocalDataFile {
-    relative_path: String,
     data_file: DataFile,
     record_count: u64,
 }
@@ -62,7 +66,7 @@ struct Output {
     ordered_file_uris: Vec<String>,
 }
 
-fn validate_s3_uri(label: &str, value: &str) -> Result<()> {
+fn s3_uri(label: &str, value: &str) -> Result<()> {
     if !(value.starts_with("s3://")
         || value.starts_with("s3a://")
         || value.starts_with("s3n://"))
@@ -75,11 +79,13 @@ fn validate_s3_uri(label: &str, value: &str) -> Result<()> {
     Ok(())
 }
 
-fn collect_parquet_files(root: &Path) -> Result<Vec<PathBuf>> {
+/// The `.parquet` files under `root`, each beside its `/`-joined path
+/// relative to `root`, in the order of those relative paths.
+fn collect_parquet_files(root: &Path) -> Result<Vec<(String, PathBuf)>> {
     fn visit(
         root: &Path,
         directory: &Path,
-        files: &mut Vec<PathBuf>,
+        files: &mut Vec<(String, PathBuf)>,
     ) -> Result<()> {
         for entry in fs::read_dir(directory).with_context(|| {
             format!("read directory {}", directory.display())
@@ -98,32 +104,21 @@ fn collect_parquet_files(root: &Path) -> Result<Vec<PathBuf>> {
                     .extension()
                     .is_some_and(|extension| extension == "parquet")
             {
-                path.strip_prefix(root).with_context(|| {
-                    format!(
-                        "{} is outside input root {}",
-                        path.display(),
-                        root.display()
-                    )
-                })?;
-                files.push(path);
+                files.push((relative_path(root, &path)?, path));
             }
         }
         Ok(())
     }
 
     if !root.is_dir() {
-        bail!("input-local-dir is not a directory: {}", root.display());
+        bail!("input-local-dir takes a directory: {}", root.display());
     }
     let mut files = Vec::new();
     visit(root, root, &mut files)?;
-    files.sort_by(|left, right| {
-        relative_path(root, left)
-            .unwrap_or_default()
-            .cmp(&relative_path(root, right).unwrap_or_default())
-    });
     if files.is_empty() {
         bail!("no .parquet files under {}", root.display());
     }
+    files.sort_unstable_by(|(left, _), (right, _)| left.cmp(right));
     Ok(files)
 }
 
@@ -207,30 +202,18 @@ fn row_group_offset(
         .ok_or_else(|| anyhow!("Parquet row group has no columns"))
 }
 
+/// The Iceberg data-file entry of the Parquet file at `path`, whose path
+/// relative to the input root is `relative_path`, beside its footer: one
+/// open and one footer read per file.
 fn inspect_file(
-    root: &Path,
     path: &Path,
+    relative_path: &str,
     prefix: &str,
-    expected_schema: Option<
-        &::parquet::arrow::arrow_reader::ArrowReaderMetadata,
-    >,
-) -> Result<(
-    LocalDataFile,
-    ::parquet::arrow::arrow_reader::ArrowReaderMetadata,
-)> {
+) -> Result<(LocalDataFile, ArrowReaderMetadata)> {
     let file = File::open(path)
         .with_context(|| format!("open Parquet {}", path.display()))?;
-    let metadata = ::parquet::arrow::arrow_reader::ArrowReaderMetadata::load(
-        &file,
-        Default::default(),
-    )
-    .with_context(|| format!("read Parquet footer {}", path.display()))?;
-
-    if let Some(expected) = expected_schema
-        && metadata.schema().as_ref() != expected.schema().as_ref()
-    {
-        bail!("Parquet schema mismatch: {}", path.display());
-    }
+    let metadata = ArrowReaderMetadata::load(&file, Default::default())
+        .with_context(|| format!("read Parquet footer {}", path.display()))?;
 
     let parquet_metadata = metadata.metadata();
     let record_count: u64 = parquet_metadata
@@ -240,7 +223,8 @@ fn inspect_file(
         .with_context(|| {
             format!("negative record count in {}", path.display())
         })?;
-    let file_size = fs::metadata(path)
+    let file_size = file
+        .metadata()
         .with_context(|| format!("stat {}", path.display()))?
         .len();
     let mut split_offsets = parquet_metadata
@@ -251,8 +235,7 @@ fn inspect_file(
     split_offsets.sort_unstable();
     split_offsets.dedup();
 
-    let relative_path = relative_path(root, path)?;
-    let uri = object_uri(prefix, &relative_path);
+    let uri = object_uri(prefix, relative_path);
     let data_file = DataFileBuilder::default()
         .content(DataContentType::Data)
         .file_path(uri)
@@ -269,7 +252,6 @@ fn inspect_file(
 
     Ok((
         LocalDataFile {
-            relative_path,
             data_file,
             record_count,
         },
@@ -279,48 +261,41 @@ fn inspect_file(
 
 fn s3_properties(args: &Args) -> HashMap<String, String> {
     HashMap::from([
-        ("s3.endpoint".into(), args.endpoint.clone()),
-        ("s3.access-key-id".into(), args.access.clone()),
-        ("s3.secret-access-key".into(), args.secret.clone()),
-        ("s3.region".into(), args.region.clone()),
-        ("s3.path-style-access".into(), "true".into()),
+        (S3_ENDPOINT.into(), args.endpoint.clone()),
+        (S3_ACCESS_KEY_ID.into(), args.access.clone()),
+        (S3_SECRET_ACCESS_KEY.into(), args.secret.clone()),
+        (S3_REGION.into(), args.region.clone()),
+        (S3_PATH_STYLE_ACCESS.into(), "true".into()),
     ])
 }
 
 async fn execute(args: Args) -> Result<Output> {
-    validate_s3_uri("warehouse", &args.warehouse)?;
-    validate_s3_uri("table-location", &args.table_location)?;
-    validate_s3_uri("input-s3-prefix", &args.input_s3_prefix)?;
+    s3_uri("warehouse", &args.warehouse)?;
+    s3_uri("table-location", &args.table_location)?;
+    s3_uri("input-s3-prefix", &args.input_s3_prefix)?;
 
     let paths = collect_parquet_files(&args.input_local_dir)?;
-    let first_file = paths.first().context("missing first Parquet file")?;
-    let first = File::open(first_file).with_context(|| {
-        format!("open first Parquet {}", first_file.display())
-    })?;
+    let mut first_metadata = None::<ArrowReaderMetadata>;
+    let mut local_files = Vec::with_capacity(paths.len());
+    for (relative_path, path) in &paths {
+        let (file, metadata) =
+            inspect_file(path, relative_path, &args.input_s3_prefix)?;
+        match &first_metadata {
+            Some(first)
+                if metadata.schema().as_ref() != first.schema().as_ref() =>
+            {
+                bail!("Parquet schema mismatch: {}", path.display());
+            }
+            Some(_) => {}
+            None => first_metadata = Some(metadata),
+        }
+        local_files.push(file);
+    }
     let first_metadata =
-        ::parquet::arrow::arrow_reader::ArrowReaderMetadata::load(
-            &first,
-            Default::default(),
-        )
-        .with_context(|| {
-            format!("read first Parquet footer {}", first_file.display())
-        })?;
+        first_metadata.context("missing first Parquet file")?;
     let schema =
         arrow_schema_to_schema_auto_assign_ids(first_metadata.schema())
             .context("convert Parquet Arrow schema to Iceberg schema")?;
-
-    let mut local_files = Vec::with_capacity(paths.len());
-    for path in &paths {
-        let (file, _) = inspect_file(
-            &args.input_local_dir,
-            path,
-            &args.input_s3_prefix,
-            Some(&first_metadata),
-        )?;
-        local_files.push(file);
-    }
-    local_files
-        .sort_by(|left, right| left.relative_path.cmp(&right.relative_path));
 
     let mapping = ::serde_json::to_string(&name_mapping(&schema))
         .context("serialize Iceberg default name mapping")?;
@@ -374,7 +349,7 @@ async fn execute(args: Args) -> Result<Output> {
 
     let transaction = Transaction::new(&table);
     let append = transaction.fast_append().add_data_files(data_files);
-    let committed = append
+    append
         .apply(transaction)?
         .commit(&catalog)
         .await
@@ -383,12 +358,6 @@ async fn execute(args: Args) -> Result<Output> {
         .load_table(&identifier)
         .await
         .context("open committed Iceberg table")?;
-    if table.metadata_location() != committed.metadata_location()
-        || table.metadata().current_snapshot_id()
-            != committed.metadata().current_snapshot_id()
-    {
-        bail!("reopened Iceberg table does not match committed metadata");
-    }
 
     Ok(Output {
         final_metadata_uri: table

@@ -5,12 +5,11 @@
 id. Each prompt travels as one request to `<endpoint>/completions` or
 `<endpoint>/chat/completions`, where the ai-inference front runs the PolyASM
 model guest and polytime places its stages on the CPU lane or on the RNGD
-cards polylogy leases. The endpoint is `FURIOSA_LLM_ENDPOINT`, by default
+cards polylogy leases. The endpoint is the `endpoint` argument, by default
 `http://127.0.0.1:8000/v1`.
 """
 
 import enum
-import os
 
 import openai
 
@@ -155,7 +154,8 @@ class LLM:
     """A served model of `wasm-direct gateway`."""
 
     def __init__(self, model_id_or_path, *, fxb=None, revision=None, devices=None, data_parallel_size=None,
-                 pipeline_parallel_size=None, tokenizer=None, seed=None, served_model_name=None, **kwargs):
+                 pipeline_parallel_size=None, tokenizer=None, seed=None, served_model_name=None,
+                 endpoint=DEFAULT_ENDPOINT, **kwargs):
         if isinstance(served_model_name, (list, tuple)):
             served_model_name = served_model_name[0] if served_model_name else None
         self.model = served_model_name or str(model_id_or_path)
@@ -167,7 +167,7 @@ class LLM:
         self.tokenizer = tokenizer
         self.seed = seed
         self.options = kwargs
-        self.endpoint = os.environ.get("FURIOSA_LLM_ENDPOINT", DEFAULT_ENDPOINT)
+        self.endpoint = endpoint
         self._client = openai.OpenAI(base_url=self.endpoint, api_key="EMPTY")
 
     @classmethod

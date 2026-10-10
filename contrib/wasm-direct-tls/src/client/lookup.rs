@@ -6,9 +6,9 @@
 use alloc::vec::Vec;
 use core::net::{Ipv4Addr, SocketAddr};
 
-use wasm_direct_core::{error::bail, fd::AsRawFd, result::Result};
+use wasm_direct_core::{builtins, error::bail, fd::AsRawFd, result::Result};
 
-use super::{Halt, connect_halting, recv_exact_halting, send_all};
+use super::{Halt, close, connect_halting, recv_exact};
 use crate::dns::{PORT, answer_length, first_address, nameserver, question};
 
 /// Resolves a name to one IPv4 address, or answers `Ok(None)` when `halt`
@@ -32,26 +32,18 @@ pub(super) async fn resolve(
     };
     let fd = socket.as_raw_fd();
     let answer = async {
-        send_all(fd, &message).await?;
+        builtins::socket::send_exact(&message, fd).await?;
         let mut header = Vec::with_capacity(2);
-        if !recv_exact_halting(fd, &mut header, 2, halt).await? {
+        if !recv_exact(fd, &mut header, 2, Some(halt)).await? {
             return Ok(None);
         }
         let length = answer_length(&header)?;
         let mut body = Vec::with_capacity(length);
-        if !recv_exact_halting(fd, &mut body, length, halt).await? {
+        if !recv_exact(fd, &mut body, length, Some(halt)).await? {
             return Ok(None);
         }
         first_address(&body, id).map(Some)
     }
     .await;
-    let closed = socket.close().await;
-    match answer {
-        Ok(None) => Ok(None),
-        answer => {
-            let answer = answer?;
-            closed?;
-            Ok(answer)
-        }
-    }
+    close(socket, answer).await
 }

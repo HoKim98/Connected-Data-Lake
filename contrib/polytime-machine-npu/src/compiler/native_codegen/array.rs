@@ -1,12 +1,12 @@
 //! Select FP32 array maps of one unary operation from record dataflow.
 
-use polytime::RuntimeImage;
+use polytime_core::ir::Image;
 
 use super::{ArrayCallable, Kernel, kernels};
 use crate::compiler::native_vector::VectorArguments;
 
 /// Select `out[i] = exp(a[i])` and `out[i] = sqrt(a[i])` records.
-pub fn find_array_functions(image: &RuntimeImage) -> Vec<ArrayCallable> {
+pub(crate) fn find_array_functions(image: &Image) -> Vec<ArrayCallable> {
     kernels(image)
         .into_iter()
         .filter_map(|(record, kernel)| match kernel {

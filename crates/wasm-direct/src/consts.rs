@@ -28,7 +28,7 @@ pub(crate) mod bench_http {
     pub(crate) const CHUNK_SIGNATURE: &str = ";chunk-signature=";
 
     /// The number of hexadecimal digits one `HMAC-SHA256` signature is
-    /// written with: two per digest byte.
+    /// written with: two per signature byte.
     pub(crate) const SIGNATURE_LENGTH: usize =
         2 * ::core::mem::size_of::<[u8; 32]>();
 
@@ -37,7 +37,7 @@ pub(crate) mod bench_http {
     pub(crate) const CHUNK_OVERHEAD: usize =
         CHUNK_SIGNATURE.len() + SIGNATURE_LENGTH + 2 * TRAILING.len();
 
-    /// The maximum number of headers one response may carry.
+    /// The maximum number of headers one response carries.
     pub(crate) const MAX_HEADERS: usize = 64;
 
     /// The number of bytes one header-section read asks for.

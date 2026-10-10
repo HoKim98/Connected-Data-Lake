@@ -809,7 +809,8 @@ cfg_select! {
                 self,
                 base: *const u8,
                 layout: GuestLayout,
-            ) -> GuestModuleContextBuilder<'a, impl FnOnce() -> R, R> {
+            ) -> GuestModuleContextBuilder<'a, impl FnOnce() -> R, R>
+            {
                 let Self { inner, f } = self;
 
                 // Validate
@@ -857,6 +858,6 @@ cfg_select! {
                 GuestModuleContextBuilder { inner: self, f }
             }
         }
-    },
-    _ => {},
+    }
+    _ => {}
 }

@@ -137,6 +137,6 @@ minio:
     ## @param pdb.minAvailable Minimum number/percentage of pods available after the eviction
     ##
     minAvailable: ""
-    ## @param pdb.maxUnavailable Maximum number/percentage of pods that may be made unavailable after the eviction
+    ## @param pdb.maxUnavailable Maximum number/percentage of pods unavailable after the eviction
     ##
     maxUnavailable: ""

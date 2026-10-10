@@ -258,12 +258,14 @@ async fn call(config: &Config, call: Call) -> Result<Value> {
                 (count, _) => count,
             };
             let files = VmFiles::of(config, &id);
+            let memory = vm::memory(config, numa, &spec).await?;
             json!({
                 "functions": passthrough,
                 "numa": numa,
+                "memory": memory,
                 "vcpus": vcpus,
                 "group": vm::group_of(config, &id),
-                "argv": vm::arguments(&id, &spec, &passthrough, numa, vcpus, &files),
+                "argv": vm::arguments(&id, &spec, &passthrough, memory, vcpus, &files),
             })
         }
         Call::Launch(spec) => {

@@ -22,7 +22,7 @@ use crate::native::{
     NativeIndirectStub, NativeStub, NativeStubRelocation, NativeStubTarget,
 };
 
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 struct IntegerImmediate {
     destination: Register,
     source: Register,
@@ -30,7 +30,7 @@ struct IntegerImmediate {
 }
 
 #[cfg(target_arch = "riscv64")]
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 struct IntegerRegisters {
     destination: Register,
     lhs: Register,
@@ -38,47 +38,47 @@ struct IntegerRegisters {
 }
 
 #[cfg(target_arch = "riscv64")]
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 struct EncodedInteger {
     registers: IntegerRegisters,
     funct3: u32,
     funct7: u32,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 struct IntegerLoad {
     destination: Register,
     base: Register,
     offset: i32,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 struct EncodedLoad {
     loaded: IntegerLoad,
     funct3: u32,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 struct IntegerStore {
     source: Register,
     base: Register,
     offset: i32,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 struct ShiftImmediate {
     destination: Register,
     source: Register,
     amount: u32,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 struct StubImmediate {
     destination: Register,
     value: u64,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 struct StubBranch {
     condition: StubCondition,
     lhs: Register,
@@ -87,32 +87,32 @@ struct StubBranch {
 }
 
 #[cfg(target_arch = "riscv64")]
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 struct StubPendingBranch {
     condition: StubCondition,
     lhs: Register,
     rhs: Register,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 struct StubJumpRegister {
     destination: Register,
     base: Register,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 struct StubAddress {
     destination: Register,
     target: NativeStubTarget,
 }
 
 #[cfg(target_arch = "riscv64")]
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 struct StubTransfer {
     patch: usize,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 enum StubCondition {
     #[cfg(target_arch = "riscv64")]
     Equal,

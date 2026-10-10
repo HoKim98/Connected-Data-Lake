@@ -24,13 +24,13 @@ use crate::consts::compiler::native_core::{
 pub(crate) use crate::consts::compiler::native_core::{
     ELEMENTWISE_EXP, HALF, LSB,
 };
-pub use crate::consts::compiler::native_core::{
+pub(crate) use crate::consts::compiler::native_core::{
     INVERSE_RUN_BYTES, NORM_STACK_BYTES, RANGED_STACK_BYTES, STACK_BYTES,
 };
 
 /// Element-wise operations with their operand and result formats.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub enum Elementwise {
+pub(crate) enum Elementwise {
     /// `bf16(bf16(a) * bf16(b))`.
     MulBf16,
     /// `bf16(f32(a) + bf16(b))`.
@@ -118,13 +118,13 @@ impl Elementwise {
 /// Integer register slots of the operands; `right` is absent for a scalar
 /// operation, whose FP32 scalar is the first float argument.
 #[derive(Copy, Clone, Debug)]
-pub struct ElementwiseArguments {
-    pub left: u32,
-    pub right: Option<u32>,
-    pub output: u32,
-    pub length: u32,
+pub(crate) struct ElementwiseArguments {
+    pub(crate) left: u32,
+    pub(crate) right: Option<u32>,
+    pub(crate) output: u32,
+    pub(crate) length: u32,
     /// Byte offset of the FP32 scalar in the register file.
-    pub scalar: u32,
+    pub(crate) scalar: u32,
 }
 
 pub(crate) fn three(base: u32, d: u8, n: u8, m: u8) -> u32 {
@@ -149,21 +149,11 @@ pub(crate) fn narrow8(
 }
 
 /// Emit the replacement body of one elementwise operation.
-pub fn emit_elementwise(
+pub(crate) fn emit_elementwise(
     operation: Elementwise,
     arguments: ElementwiseArguments,
 ) -> Result<NativeDeviceTask, String> {
     emit_elementwise_with(operation, arguments, true)
-}
-
-/// [`emit_elementwise`] for a caller that streams whole-unit HBM spans
-/// itself: every span it hands over is PE-local or shorter than two chunks,
-/// so the body leaves out the chunk pipeline.
-pub(crate) fn emit_elementwise_local(
-    operation: Elementwise,
-    arguments: ElementwiseArguments,
-) -> Result<NativeDeviceTask, String> {
-    emit_elementwise_with(operation, arguments, false)
 }
 
 fn emit_elementwise_with(
@@ -691,8 +681,11 @@ fn buffer_address(
 
 /// Append the [`crate::compiler::native_copy`] routine at `entry`, 64-byte
 /// aligned.
-pub fn append_copy(a: &mut RngdAssembler, entry: Label) -> Result<(), String> {
-    while a.word_count() % 16 != 0 {
+pub(crate) fn append_copy(
+    a: &mut RngdAssembler,
+    entry: Label,
+) -> Result<(), String> {
+    while !a.word_count().is_multiple_of(16) {
         a.emit_word(0xd503_201f);
     }
     a.bind(entry)?;
@@ -704,11 +697,11 @@ pub fn append_copy(a: &mut RngdAssembler, entry: Label) -> Result<(), String> {
 
 /// Append the [`crate::compiler::native_copy::emit_indexed_rows`] routine at
 /// `entry`, 64-byte aligned.
-pub fn append_indexed_rows(
+pub(crate) fn append_indexed_rows(
     a: &mut RngdAssembler,
     entry: Label,
 ) -> Result<(), String> {
-    while a.word_count() % 16 != 0 {
+    while !a.word_count().is_multiple_of(16) {
         a.emit_word(0xd503_201f);
     }
     a.bind(entry)?;
@@ -722,7 +715,7 @@ pub fn append_indexed_rows(
 /// them: four words a step through paired loads and stores of X`temps`
 /// while four remain (X`steps` counts them), then single words. X`words`
 /// ends at 0.
-pub fn copy_words(
+pub(crate) fn copy_words(
     a: &mut RngdAssembler,
     src: u8,
     dst: u8,
@@ -761,7 +754,7 @@ pub fn copy_words(
 
 /// Copy X11 bytes from X10 to X9: the embedded routine moves the aligned
 /// body and a word or byte loop moves what it leaves. Uses X9..X12.
-pub fn call_copy(
+pub(crate) fn call_copy(
     a: &mut RngdAssembler,
     copy_entry: Label,
 ) -> Result<(), String> {
@@ -981,7 +974,7 @@ fn round_s(a: &mut RngdAssembler, register: u8) -> Result<(), String> {
 }
 
 /// `prfm pldl1keep, [xN, #offset]` for an offset of whole 8-byte units.
-pub fn prefetch(base: u8, offset: u32) -> u32 {
+pub(crate) fn prefetch(base: u8, offset: u32) -> u32 {
     0xf980_0000 | ((offset / 8) << 10) | (u32::from(base) << 5)
 }
 
@@ -1084,9 +1077,9 @@ fn scalar_loop(
 /// and upper bounds, the bias and 1.0; each argument vector has four
 /// temporaries.
 #[derive(Copy, Clone, Debug)]
-pub struct ExpRegisters {
-    pub constants: [u8; 7],
-    pub temporaries: [[u8; 4]; 2],
+pub(crate) struct ExpRegisters {
+    pub(crate) constants: [u8; 7],
+    pub(crate) temporaries: [[u8; 4]; 2],
 }
 
 impl ExpRegisters {
@@ -1096,7 +1089,7 @@ impl ExpRegisters {
 }
 
 /// Load the exponential constants into their registers through X{scratch}.
-pub fn exp_constants(
+pub(crate) fn exp_constants(
     a: &mut RngdAssembler,
     registers: &ExpRegisters,
     scratch: u8,
@@ -1149,13 +1142,17 @@ pub(crate) fn dup_lane(a: &mut RngdAssembler, d: u8, n: u8, lane: u8) {
 /// clamps to [-104, 89], where the exponential already rounds to zero or
 /// overflows; NaN stays NaN. Registers stay within the caller-saved set the
 /// assignment names.
-pub fn exp8(a: &mut RngdAssembler, registers: &ExpRegisters, x: [u8; 2]) {
+pub(crate) fn exp8(
+    a: &mut RngdAssembler,
+    registers: &ExpRegisters,
+    x: [u8; 2],
+) {
     exp_lanes(a, registers.constants, &x, &registers.temporaries);
 }
 
 /// [`exp8`] over the vectors `x`, vector i with temporaries `temporaries[i]`;
 /// the vectors' steps interleave.
-pub fn exp_lanes(
+pub(crate) fn exp_lanes(
     a: &mut RngdAssembler,
     constants: [u8; 7],
     x: &[u8],
@@ -1254,18 +1251,18 @@ fn silu8(a: &mut RngdAssembler, g: [u8; 2]) {
 /// Integer register slots of `transform_pairs(input, coefficients, output,
 /// pairs, groups)`.
 #[derive(Copy, Clone, Debug)]
-pub struct PairArguments {
-    pub input: u32,
-    pub coefficients: u32,
-    pub output: u32,
-    pub pairs: u32,
-    pub groups: u32,
+pub(crate) struct PairArguments {
+    pub(crate) input: u32,
+    pub(crate) coefficients: u32,
+    pub(crate) output: u32,
+    pub(crate) pairs: u32,
+    pub(crate) groups: u32,
 }
 
 /// Pair rotation `[l, r] -> [bf16(l*a + r*b), bf16(l*c + r*d)]` for every
 /// pair of every group, four pairs per vector step. The products and the sum
 /// round separately, as the source's `left * a + right * b` does.
-pub fn emit_pairwise(
+pub(crate) fn emit_pairwise(
     arguments: PairArguments,
 ) -> Result<NativeDeviceTask, String> {
     emit_pairwise_rows(arguments, None)
@@ -1274,7 +1271,7 @@ pub fn emit_pairwise(
 /// [`emit_pairwise`] over `rows` consecutive rows of `groups` groups, row r
 /// taking the coefficients `coefficients[r·pairs·4 ..]`: the source
 /// `transform_rows(input, coefficients, output, pairs, groups, rows)`.
-pub fn emit_pairwise_rows(
+pub(crate) fn emit_pairwise_rows(
     arguments: PairArguments,
     rows: Option<u32>,
 ) -> Result<NativeDeviceTask, String> {
@@ -1536,7 +1533,7 @@ pub fn emit_pairwise_rows(
 
 /// Leaf lowering of the row-wise pair transforms `(input, coefficients,
 /// output, pairs, groups, rows)` of each marked closure, selected by structure.
-pub struct PairRowLeaves;
+pub(crate) struct PairRowLeaves;
 
 impl crate::compiler::descriptor::LeafLowering for PairRowLeaves {
     fn name(&self) -> &str {
@@ -1611,7 +1608,7 @@ fn lane(a: &mut RngdAssembler, d: u8, n: u8, index: u8) {
 /// and multiplies eight columns per step and the accumulator takes the eight
 /// products lane by lane. Rows of at most one chunk that live in HBM move into
 /// SCM first; the input vector moves once.
-pub fn emit_matrix_vector(
+pub(crate) fn emit_matrix_vector(
     arguments: MatrixArguments,
     output: MatrixOutput,
 ) -> Result<NativeDeviceTask, String> {
@@ -1808,13 +1805,13 @@ fn stage_row(
 /// Register-file slots of `rms_norm_rows(input, gamma, output, rows, width,
 /// epsilon)`: four integer slots and the byte offset of the FP32 epsilon.
 #[derive(Copy, Clone, Debug)]
-pub struct NormArguments {
-    pub input: u32,
-    pub gamma: u32,
-    pub output: u32,
-    pub rows: u32,
-    pub width: u32,
-    pub epsilon: u32,
+pub(crate) struct NormArguments {
+    pub(crate) input: u32,
+    pub(crate) gamma: u32,
+    pub(crate) output: u32,
+    pub(crate) rows: u32,
+    pub(crate) width: u32,
+    pub(crate) epsilon: u32,
 }
 
 /// `v{d}.4s = bf16(v{d})` kept as FP32 bits: round to nearest even and
@@ -1931,13 +1928,13 @@ fn scale_rows(a: &mut RngdAssembler, rows: &[u8]) -> Result<(), String> {
     a.bind(finished)
 }
 
-/// Qwen2 RMSNorm over rows on the core's vector unit: four rows at a time
+/// RMS normalisation over rows on the core's vector unit: four rows at a time
 /// (one row alone), each row's square sum in the source's eight column lanes
 /// ([`lane_square_sums`]), then `1 / sqrt(sum / width + epsilon)`,
 /// `y = bf16(x * inverse)` and `bf16(y * gamma)`. Rows outside the PE-local
 /// window, widths off whole eight-element steps and widths above
 /// 4096 take the element-ordered path.
-pub fn emit_rms_norm_rows(
+pub(crate) fn emit_rms_norm_rows(
     arguments: NormArguments,
 ) -> Result<NativeDeviceTask, String> {
     let mut a = RngdAssembler::new();
@@ -2176,15 +2173,15 @@ pub fn emit_rms_norm_rows(
 /// epsilon, partials, mirrored)`: integer slots and the byte offset of the
 /// FP32 epsilon.
 #[derive(Copy, Clone, Debug)]
-pub struct RangedNormArguments {
-    pub input: u32,
-    pub gamma: u32,
-    pub output: u32,
-    pub rows: u32,
-    pub width: u32,
-    pub epsilon: u32,
-    pub partials: u32,
-    pub mirrored: u32,
+pub(crate) struct RangedNormArguments {
+    pub(crate) input: u32,
+    pub(crate) gamma: u32,
+    pub(crate) output: u32,
+    pub(crate) rows: u32,
+    pub(crate) width: u32,
+    pub(crate) epsilon: u32,
+    pub(crate) partials: u32,
+    pub(crate) mirrored: u32,
 }
 
 /// `s{d} = f32(bf16 at [x{base}])`, the pointer advancing by two. Uses X1.
@@ -2205,7 +2202,7 @@ fn bf16_scalar(a: &mut RngdAssembler, d: u8, base: u8) -> Result<(), String> {
 /// gamma)` with both products in FP32. Eight columns a step when the row,
 /// gamma and output addresses are 16-byte aligned, one column a step
 /// otherwise. A gamma row in HBM moves once into the frame.
-pub fn emit_rms_norm_ranged(
+pub(crate) fn emit_rms_norm_ranged(
     arguments: RangedNormArguments,
 ) -> Result<NativeDeviceTask, String> {
     emit_ranged(arguments, RangedOutput::Rows)
@@ -2215,7 +2212,7 @@ pub fn emit_rms_norm_ranged(
 /// row r's inverse `1 / sqrt(total)` fills the 256 bytes at `output +
 /// 256·r` as 64 FP32 copies, the run that the vector units' scale pass
 /// replicates across a row. The gamma slot goes unread.
-pub fn emit_rms_inverse_runs(
+pub(crate) fn emit_rms_inverse_runs(
     arguments: RangedNormArguments,
 ) -> Result<NativeDeviceTask, String> {
     emit_ranged(arguments, RangedOutput::InverseRuns)
@@ -2830,7 +2827,7 @@ fn ranged_lanes(
 
 /// Leaf lowering of the row-wise RMS normalizations `(input, gamma, output,
 /// rows, width, epsilon)` of each marked closure, selected by structure.
-pub struct NormLeaves;
+pub(crate) struct NormLeaves;
 
 impl crate::compiler::descriptor::LeafLowering for NormLeaves {
     fn name(&self) -> &str {

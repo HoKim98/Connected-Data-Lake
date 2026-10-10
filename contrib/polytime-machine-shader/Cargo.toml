@@ -18,11 +18,8 @@ workspace = true
 
 [features]
 default = []
-engine = ["dep:naga", "dep:wgpu", "wasm-direct-core/foreign-lang-items"]
 std = ["polytime-core/std", "wasm-direct-core/foreign-lang-items"]
-# Switches the spans of `::wasm_direct_core::tracing` on; a measuring build
-# leaves it off and every span costs nothing.
-tracing = ["wasm-direct-core/tracing"]
+engine = ["dep:naga", "dep:wgpu", "wasm-direct-core/foreign-lang-items"]
 
 [dependencies]
 naga = { workspace = true, optional = true, features = ["wgsl-in"] }

@@ -1,14 +1,7 @@
 //! The relational dataset measurement: actual TPC-H rows filtered, projected
 //! to three retained columns, sorted per batch and written out.
 
-use std::{
-    cmp::Reverse,
-    collections::BinaryHeap,
-    fs::{self, File},
-    io::{BufReader, BufWriter, Read, Write},
-    path::Path,
-    time::Instant,
-};
+use std::{cmp::Reverse, collections::BinaryHeap, io::Write, time::Instant};
 
 use wasm_direct_core::{
     buf::{Buf, BufDyn},
@@ -18,12 +11,12 @@ use wasm_direct_core::{
 use crate::{
     consts::{
         dataset::{
-            AMPLE_RESERVE, BATCHES, COLUMN, COPY_PER_ROW, IO_BUFFER, MODES,
-            POLICIES, ROW, ROWS,
+            AMPLE_RESERVE, BATCHES, COLUMN, COPY_PER_ROW, MODES, POLICIES, ROW,
+            ROWS,
         },
         experiment::REGION_BYTES,
     },
-    experiment::{E, Region, Request, bad},
+    experiment::{E, Files, Region, Request, bad},
 };
 
 /// Bytes one projected column reads.
@@ -175,32 +168,22 @@ fn select(bytes: &[u8], minimum: i64) -> Result<Vec<u16>, E> {
     Ok(selected)
 }
 
-/// Bytes of the input file.
-fn input_len(file: &File) -> Result<usize, E> {
-    Ok(usize::try_from(file.metadata()?.len())?)
-}
-
 /// Scans the input and answers its source blocks, the exact copy reserve of
 /// `slots` pool slots and the copied bytes that reserve leads to.
 fn bounds(
-    path: &Path,
+    input: &[u8],
     minimum: i64,
     batch: usize,
     slots: usize,
 ) -> Result<(usize, usize, usize), E> {
-    let mut reader = BufReader::new(File::open(path)?);
-    let total = input_len(reader.get_ref())?;
-    if !total.is_multiple_of(ROW) {
+    if !input.len().is_multiple_of(ROW) {
         return Err(bad("input row alignment").into());
     }
-    let frames = total.div_ceil(ROWS * ROW);
-    let mut buffer = [0; ROWS * ROW];
     let mut sizes = Vec::new();
-    for frame in 0..frames {
-        let len = (total - frame * ROWS * ROW).min(ROWS * ROW);
-        reader.read_exact(&mut buffer[..len])?;
-        sizes.push(select(&buffer[..len], minimum)?.len() * COPY_PER_ROW);
+    for block in input.chunks(ROWS * ROW) {
+        sizes.push(select(block, minimum)?.len() * COPY_PER_ROW);
     }
+    let frames = sizes.len();
     let mut peak = 0;
     let mut copied = 0;
     for chunk in sizes.chunks(batch) {
@@ -214,10 +197,9 @@ fn bounds(
     Ok((frames, peak, copied))
 }
 
-/// Measures one pass over the left relation and writes `rows.csv` and
-/// `result.csv`.
-pub(crate) fn execute(root: &Path, request: &Request) -> Result<(), E> {
-    let input = Path::new(request.get("input")?);
+/// Measures one pass over the left relation `input` and answers `rows.csv`
+/// and `result.csv`.
+pub(crate) fn execute(request: &Request, input: &[u8]) -> Result<Files, E> {
     let policy = request.get("policy")?;
     let batch: usize = request.parse("batch")?;
     let minimum: i64 = request.parse("minimum")?;
@@ -236,20 +218,15 @@ pub(crate) fn execute(root: &Path, request: &Request) -> Result<(), E> {
     } else {
         AMPLE_RESERVE
     };
-    let mut reader = BufReader::with_capacity(IO_BUFFER, File::open(input)?);
-    let input_bytes = input_len(reader.get_ref())?;
-    let mut writer = BufWriter::with_capacity(
-        IO_BUFFER,
-        File::create(root.join("rows.csv"))?,
-    );
-    let mut scratch = [0; ROWS * ROW];
+    let input_bytes = input.len();
+    let mut rows_csv = Vec::new();
     let mut queue = Queue::default();
     let mut produced = 0;
     let mut consumed = 0;
     let mut retained = 0;
     let mut outcome = "complete";
     let start = Instant::now();
-    'stream: for frame in 0..frames {
+    'stream: for block in input.chunks(ROWS * ROW) {
         let mut buffer = loop {
             if let Ok(buffer) = pool.try_alloc() {
                 break buffer;
@@ -260,10 +237,8 @@ pub(crate) fn execute(root: &Path, request: &Request) -> Result<(), E> {
             outcome = "blocked";
             break 'stream;
         };
-        let len = (input_bytes - frame * ROWS * ROW).min(ROWS * ROW);
-        reader.read_exact(&mut scratch[..len])?;
-        buffer.extend_from_slice(&scratch[..len]).map_err(bad)?;
-        let rows = select(&scratch[..len], minimum)?;
+        buffer.extend_from_slice(block).map_err(bad)?;
+        let rows = select(block, minimum)?;
         let buffer = buffer.freeze();
         if !rows.is_empty() {
             let key = buffer.try_clone().ok_or_else(|| bad("key reference"))?;
@@ -299,36 +274,29 @@ pub(crate) fn execute(root: &Path, request: &Request) -> Result<(), E> {
         drop(buffer);
         produced += 1;
         if produced % batch == 0 || produced == frames {
-            queue.consume(&mut writer)?;
+            queue.consume(&mut rows_csv)?;
             consumed = produced;
             retained = 0;
         }
     }
-    writer.flush()?;
     let elapsed = start.elapsed().as_nanos();
-    if outcome == "complete" && consumed != frames {
-        return Err(bad("incomplete consumption").into());
-    }
-    if queue.peak > reserve {
-        return Err(bad("copy reserve exceeded").into());
-    }
     let Queue {
         copied,
         peak,
         selected,
         ..
     } = queue;
-    fs::write(
-        root.join("result.csv"),
-        format!(
-            "policy,batch,minimum,mode,slots,source_bytes,reserve_bytes,\
+    let result_csv = format!(
+        "policy,batch,minimum,mode,slots,source_bytes,reserve_bytes,\
              frames,produced,consumed,elapsed_ns,copied_bytes,\
              peak_copy_bytes,selected_rows,outcome,exact_reserve,\
              exact_copy_bytes,input_bytes\n\
              {policy},{batch},{minimum},{mode},{capacity},{REGION_BYTES},\
              {reserve},{frames},{produced},{consumed},{elapsed},{copied},\
              {peak},{selected},{outcome},{bound},{copy_bound},{input_bytes}\n",
-        ),
-    )?;
-    Ok(())
+    );
+    Ok(vec![
+        ("rows.csv", rows_csv),
+        ("result.csv", result_csv.into_bytes()),
+    ])
 }

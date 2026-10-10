@@ -6,12 +6,12 @@
 
 use polyasm_format::executable::Linkage;
 
-/// Returns whether two definitions with one compiler symbol identity may be
-/// represented by either definition in the closed image.
+/// Returns whether either of two definitions with one compiler symbol
+/// identity represents both in the closed image.
 ///
-/// A Rust mono item can have a CGU-private body in several codegen units. Its
-/// compiler-issued symbol is the semantic identity, while instruction bytes
-/// and private relocation choices may differ after independent Cranelift
+/// A Rust mono item has a CGU-private body in each of several codegen units.
+/// Its compiler-issued symbol is the semantic identity, while instruction bytes
+/// and private relocation choices differ freely after independent Cranelift
 /// compilation. Arbitrary local symbols retain exact-definition checking.
 pub fn definitions_may_coalesce(
     left: Linkage,

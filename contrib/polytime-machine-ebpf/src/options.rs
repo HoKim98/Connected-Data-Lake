@@ -1,8 +1,8 @@
 //! Every choice this machine lets a caller make.
 //!
-//! eBPF is the target whose limits are not all in its instruction set: the
-//! kernel verifier caps how many instructions a program may hold and how
-//! large a stack frame can be, and neither cap has a field in
+//! eBPF is the target whose limits reach past its instruction set: the
+//! kernel checker caps how many instructions a program holds and how large a
+//! stack frame grows, and neither cap has a field in
 //! [`::polytime_core::capability::Capabilities`]. They are stated here so a
 //! caller sets them explicitly and an error names a number the caller chose,
 //! rather than one compiled in.
@@ -14,13 +14,13 @@ use ::std::string::String;
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Parser)]
 #[command(next_help_heading = "Polytime eBPF machine")]
 pub struct BpfMachineOptions {
-    /// Whether a signed divide or remainder can be spelled at all.
+    /// Whether a signed divide or remainder is spelled at all.
     ///
     /// Base eBPF has only an unsigned divide, so a signed one has to be
     /// synthesised or end with an error. Leaving this off is what makes
     /// [`::polytime_core::capability::Instructions::integer_divide`] answer
-    /// `false`, which is the honest answer for a machine that cannot spell
-    /// every divide PolyASM names.
+    /// `false`, which is the honest answer for a machine that spells a subset
+    /// of the divides PolyASM names.
     #[arg(
         long = "machine-ebpf-signed-division",
         env = "POLYTIME_MACHINE_EBPF_SIGNED_DIVISION",
@@ -41,8 +41,8 @@ pub struct BpfMachineOptions {
     /// sixty-four bits.
     ///
     /// The choice is the same shape as [`Self::signed_division`]: which
-    /// revision the kernel implements, answered by the caller because this
-    /// crate cannot see it.
+    /// revision the kernel implements, answered by the caller because the
+    /// kernel lies outside this crate's view.
     #[arg(
         long = "machine-ebpf-byte-swap",
         env = "POLYTIME_MACHINE_EBPF_BYTE_SWAP",
@@ -62,8 +62,8 @@ pub struct BpfMachineOptions {
     ///
     /// The choice is the same shape as [`Self::signed_division`]: which
     /// revision the thing underneath implements, answered by the caller
-    /// because this crate cannot see it. It changes no answer, only how many
-    /// words the answer takes.
+    /// because it lies outside this crate's view. It changes no answer, only
+    /// how many words the answer takes.
     #[arg(
         long = "machine-ebpf-sign-extending-loads",
         env = "POLYTIME_MACHINE_EBPF_SIGN_EXTENDING_LOADS",
@@ -72,10 +72,10 @@ pub struct BpfMachineOptions {
     )]
     pub sign_extending_loads: bool,
 
-    /// How many bytes of stack frame a record may reserve.
+    /// How many bytes of stack frame a record reserves at most.
     ///
-    /// The verifier fixes this at five hundred and twelve and gives a program
-    /// no other memory it may address freely, so a reservation past it ends
+    /// The kernel checker fixes this at five hundred and twelve and gives a
+    /// program no other freely addressed memory, so a reservation past it ends
     /// with an error before emission.
     #[arg(
         long = "machine-ebpf-stack-bytes",
@@ -102,25 +102,22 @@ pub struct BpfMachineOptions {
 }
 
 impl Default for BpfMachineOptions {
-    /// Answers what the environment says, which is what the command line
-    /// would have answered had it been given nothing.
+    /// Answers the defaults the command line answers when given nothing; a
+    /// runner flattens this struct into its own clap struct to read the
+    /// environment.
     #[inline]
     fn default() -> Self {
-        Self::from_env()
+        Self {
+            byte_swap: crate::consts::BYTE_SWAP,
+            sign_extending_loads: crate::consts::SIGN_EXTENDING_LOADS,
+            signed_division: crate::consts::SIGNED_DIVISION,
+            stack_bytes: crate::consts::MAX_STACK_BYTES,
+            synthesise_compares: crate::consts::SYNTHESISE_COMPARES,
+        }
     }
 }
 
 impl BpfMachineOptions {
-    /// Reads every option from the environment alone.
-    #[inline]
-    #[::wasm_direct_core::tracing::instrument(
-        name = "ebpf_machine_from_env",
-        level = Level::INFO,
-    )]
-    pub fn from_env() -> Self {
-        Self::parse_from([env!("CARGO_PKG_NAME")])
-    }
-
     /// The policy that spells only what eBPF has an instruction for.
     ///
     /// Nothing is synthesised and no divide is claimed, so what comes out is

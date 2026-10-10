@@ -10,7 +10,6 @@ struct Args {
     text: String,
 
     /// Log level and export of every event the runner records.
-    #[cfg(feature = "tracing")]
     #[command(flatten)]
     runtime: ::wasm_direct_core::RuntimeBuilder,
 }
@@ -20,11 +19,10 @@ fn main() {
     let args = Args::parse();
 
     // Print every event to the terminal
-    #[cfg(feature = "tracing")]
     ::wasm_direct_core::edma::EDMABuilder::observe(args.runtime.edma.openark);
 
-    let text = args.text;
-    let checksum =
-        ::wasm_direct_example_polyasm_checksum_guest::checksum(text.as_bytes());
+    let checksum = ::wasm_direct_example_polyasm_checksum_guest::checksum(
+        args.text.as_bytes(),
+    );
     ::wasm_direct_core::tracing::info!(checksum, "the bytes sum up");
 }

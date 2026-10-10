@@ -71,7 +71,10 @@ impl super::Machine<'_> {
                 .find(|(candidate, _)| *candidate == record)
                 .map(|(_, offset)| *offset)
                 .ok_or_else(|| {
-                    error!(InvalidData, "CPU callee {record} was not emitted")
+                    error!(
+                        InvalidData,
+                        "CPU callee {record} is missing from the emission"
+                    )
                 })?;
             match relocation.entered {
                 Entered::Function { .. } => {
@@ -97,7 +100,7 @@ impl super::Machine<'_> {
             .checked_add(placements.len() * 32)
             .filter(|end| *end <= machine.assembler.into.len())
             .ok_or_else(|| {
-                error!(OutOfMemory, "CPU indirect index does not fit")
+                error!(OutOfMemory, "CPU indirect index overflows the image")
             })?;
         machine.assembler.into[dispatcher..dispatcher + stub.code.len()]
             .copy_from_slice(&stub.code);
@@ -161,7 +164,9 @@ impl super::Machine<'_> {
             .iter()
             .find(|(record, _)| *record == plan.entry)
             .map(|(_, offset)| *offset)
-            .ok_or_else(|| error!(InvalidData, "CPU entry was not emitted"))?;
+            .ok_or_else(|| {
+                error!(InvalidData, "CPU entry is missing from the emission")
+            })?;
         let text_bytes = machine.assembler.written;
         let layout = Layout::after(text_bytes)?;
         machine.assembler.written = 0;
@@ -237,7 +242,8 @@ impl super::Machine<'_> {
 impl super::Machine<'_> {
     fn resolve_function_address(&mut self, resolved: Resolved) -> Result<()> {
         let Resolved { transfer, landing } = resolved;
-        let delta = landing.to_u64().cast_signed() - transfer.patch.to_u64().cast_signed();
+        let delta = landing.to_u64().cast_signed()
+            - transfer.patch.to_u64().cast_signed();
         let high = (delta + 0x800) >> 12;
         if !(-(1_i64 << 19)..(1_i64 << 19)).contains(&high) {
             bail!(Unsupported, "CPU function address exceeds AUIPC range")
@@ -256,10 +262,13 @@ impl super::Machine<'_> {
         let upper = u32::from_le_bytes(bytes[..4].try_into().unwrap());
         let lower = u32::from_le_bytes(bytes[4..].try_into().unwrap());
         bytes[..4].copy_from_slice(
-            &((upper & 0xfff) | (high.cast_unsigned().low_half() << 12)).to_le_bytes(),
+            &((upper & 0xfff) | (high.cast_unsigned().low_half() << 12))
+                .to_le_bytes(),
         );
         bytes[4..].copy_from_slice(
-            &((lower & 0xfffff) | ((low.cast_unsigned().low_half() & 0xfff) << 20)).to_le_bytes(),
+            &((lower & 0xfffff)
+                | ((low.cast_unsigned().low_half() & 0xfff) << 20))
+                .to_le_bytes(),
         );
         Ok(())
     }

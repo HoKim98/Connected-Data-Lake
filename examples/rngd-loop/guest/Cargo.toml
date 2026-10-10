@@ -20,5 +20,4 @@ workspace = true
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-polyasm = { workspace = true }
-wasm-direct-core = { workspace = true, features = ["alloc", "builtins-clock", "macros", "unwind"] }
+wasm-direct-core = { workspace = true, features = ["alloc", "macros", "unwind"] }

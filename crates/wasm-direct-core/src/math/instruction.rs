@@ -111,7 +111,9 @@ impl<R: Row, const N: usize, const A: usize> Execute for Descriptor<R, N, A> {
 }
 
 #[cfg(all(target_abi = "polyasm", not(feature = "polyasm-portable-math")))]
-impl<R: Instruction, const N: usize, const A: usize> Execute for Descriptor<R, N, A> {
+impl<R: Instruction, const N: usize, const A: usize> Execute
+    for Descriptor<R, N, A>
+{
     /// The row's PolyASM instruction.
     fn execute(&self) -> u64 {
         // SAFETY: as in the portable body; the instruction reads the same

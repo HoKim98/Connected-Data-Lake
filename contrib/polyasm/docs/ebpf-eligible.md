@@ -48,6 +48,6 @@ CARGO_TARGET_POLYASM64_UNKNOWN_UNKNOWN_RUSTFLAGS=-Zcodegen-backend=cranelift \
 진단이 나오면 [진단 읽기](ebpf-ineligible.md)에 따라 실제 접근 지점을
 확인합니다.
 
-커널 부착은 `wasm-direct build`의 산출물을 Linux verifier와 `BPF_PROG_RUN`에
+커널 부착은 `wasm-direct build`의 산출물을 Linux 커널 적재 검사와 `BPF_PROG_RUN`에
 넣어 확인합니다. 이 과정은 PolyASM 툴체인, Linux eBPF 권한, `sudo`, `ip`를
 사용합니다.

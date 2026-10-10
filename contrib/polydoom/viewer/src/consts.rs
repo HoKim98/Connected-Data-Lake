@@ -60,6 +60,14 @@ fn fragment_main(fragment: Varying) -> @location(0) vec4<f32> {
 }
 
 pub(crate) mod run {
+    use std::time::Duration;
+
+    /// The pause between two looks for the guest's connection.
+    pub(crate) const ACCEPT_POLL: Duration = Duration::from_millis(10);
+
+    /// The link socket in the run directory.
+    pub(crate) const LINK: &str = "link";
+
     /// The namespace of the guest work.
     pub(crate) const NAMESPACE: &str = "polydoom";
 
@@ -70,6 +78,6 @@ pub(crate) mod run {
 pub(crate) mod window {
     use std::time::Duration;
 
-    /// The pause between two polls of the frame file.
+    /// The pause between two looks for the link's newest frame.
     pub(crate) const POLL_INTERVAL: Duration = Duration::from_millis(2);
 }

@@ -1,5 +1,5 @@
 //! Serves CNV1 over WebSocket: one Wasm guest instance per connection, bridged
-//! to a file image or a read-only NVMe namespace.
+//! to a file image or a read-only NVMe namespace block device.
 
 use std::{
     fs,
@@ -12,6 +12,7 @@ use std::{
 
 use clap::{CommandFactory, FromArgMatches, Parser, parser::ValueSource};
 use wasm_direct_core::{
+    RuntimeBuilder,
     dylib::{
         handle::{GuestWorkHandleExt, TypedGuestWork},
         wasmtime::WasmtimeEngineBuilder,
@@ -34,8 +35,8 @@ struct Args {
     /// over an `EXAMPLE_NVME_DEVICE` environment value.
     #[arg(long, env = "EXAMPLE_CNV1_FILE")]
     file_new: Option<PathBuf>,
-    /// NVMe namespace the backend serves read-only; the command line wins
-    /// over an `EXAMPLE_CNV1_FILE` environment value.
+    /// NVMe namespace block device the backend serves read-only; the command
+    /// line wins over an `EXAMPLE_CNV1_FILE` environment value.
     #[arg(long, env = "EXAMPLE_NVME_DEVICE")]
     nvme_readonly: Option<PathBuf>,
     /// Loopback address the server listens on.
@@ -62,45 +63,56 @@ struct Args {
     /// directory stands in when it is absent.
     #[arg(long, env = "EXAMPLE_DATA_ROOT")]
     data_root: Option<PathBuf>,
+
+    /// eDMA kind, log level and export of the runtime that drives the guests.
+    #[command(flatten)]
+    runtime: RuntimeBuilder,
+}
+
+/// Parses the command line and serves the connections on the runtime it
+/// names.
+fn main() -> Result<()> {
+    let matches = Args::command().get_matches();
+    let mut args =
+        Args::from_arg_matches(&matches).unwrap_or_else(|error| error.exit());
+    let from_command_line =
+        |id: &str| matches.value_source(id) == Some(ValueSource::CommandLine);
+    match (args.file_new.is_some(), args.nvme_readonly.is_some()) {
+        (true, true)
+            if from_command_line("file_new")
+                && !from_command_line("nvme_readonly") =>
+        {
+            args.nvme_readonly = None;
+        }
+        (true, true)
+            if from_command_line("nvme_readonly")
+                && !from_command_line("file_new") =>
+        {
+            args.file_new = None;
+        }
+        (true, true) => {
+            bail!(InvalidInput, "choose one of --file-new and --nvme-readonly")
+        }
+        _ => {}
+    }
+    let runtime = args.runtime.clone();
+    runtime.try_block_on(serve(args))
 }
 
 /// Starts the backend, reports its listening record and serves the
 /// connections.
-#[wasm_direct_core::main]
-async fn main() -> Result<()> {
-    // Print every event to the terminal
-    ::wasm_direct_example_web::init();
-
-    let matches = Args::command().get_matches();
-    let args =
-        Args::from_arg_matches(&matches).unwrap_or_else(|error| error.exit());
-    let from_command_line =
-        |id: &str| matches.value_source(id) == Some(ValueSource::CommandLine);
+async fn serve(args: Args) -> Result<()> {
     if !args.listen.ip().is_loopback() {
-        bail!(
-            InvalidInput,
-            "this unauthenticated example binds loopback alone"
-        );
+        bail!(InvalidInput, "the example binds a loopback address");
     }
     let workspace =
         Workspace::new(args.cargo, &args.target_dir, args.data_root);
     let backend = Arc::new(match (args.file_new, args.nvme_readonly) {
+        (_, Some(path)) => backend::Backend::nvme_readonly(&path)?,
         (Some(path), None) => backend::Backend::file_new(&path)?,
-        (None, Some(path)) => backend::Backend::nvme_readonly(&path)?,
         (None, None) => backend::Backend::file_new(
             &workspace.work_dir("cnv1")?.join("namespace.bin"),
         )?,
-        (Some(file), Some(device)) => match (
-            from_command_line("file_new"),
-            from_command_line("nvme_readonly"),
-        ) {
-            (true, false) => backend::Backend::file_new(&file)?,
-            (false, true) => backend::Backend::nvme_readonly(&device)?,
-            _ => bail!(
-                InvalidInput,
-                "choose one of --file-new and --nvme-readonly"
-            ),
-        },
     });
     let module = match args.module {
         Some(path) => path,
@@ -111,9 +123,6 @@ async fn main() -> Result<()> {
     };
     let engine = WasmtimeEngineBuilder::default().build()?;
     let bytes = std::fs::read(module)?;
-    if !bytes.starts_with(b"\0asm") {
-        bail!(InvalidData, "the module is no Wasm module");
-    }
     let module = engine.load_bytes::<u32>(&bytes)?;
     let template = module.get("converged".into(), "serve".into())?;
     let listener = TcpListener::bind(args.listen)?;
@@ -127,7 +136,7 @@ async fn main() -> Result<()> {
         "readonly": backend.readonly,
     });
     if let Some(path) = args.announce {
-        // A reader sees the whole record or none: the rename publishes it.
+        // The rename publishes the whole record at once.
         let partial = path.with_extension("partial");
         fs::write(&partial, record.to_string())?;
         fs::rename(&partial, &path)?;
@@ -135,13 +144,14 @@ async fn main() -> Result<()> {
     ::wasm_direct_core::tracing::info!(%record, "the backend listens");
     for conn in 1..=args.connections {
         let (stream, _) = listener.accept()?;
+        // A client and the backend idle between requests as long as the
+        // client keeps its connection; the guest waits 15 seconds for each
+        // completion.
         stream.set_nodelay(true)?;
-        stream.set_read_timeout(Some(Duration::from_secs(30)))?;
         stream.set_write_timeout(Some(Duration::from_secs(30)))?;
         let (guest_side, host_side) = UnixStream::pair()?;
         guest_side.set_read_timeout(Some(Duration::from_secs(15)))?;
         guest_side.set_write_timeout(Some(Duration::from_secs(15)))?;
-        host_side.set_read_timeout(Some(Duration::from_secs(35)))?;
         host_side.set_write_timeout(Some(Duration::from_secs(15)))?;
         let owned = backend.clone();
         let worker = std::thread::spawn(move || owned.bridge(host_side, conn));

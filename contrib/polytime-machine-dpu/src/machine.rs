@@ -3,30 +3,31 @@
 //!
 //! Emission works and works well: the unit is an ordinary sixty-four-bit
 //! core, so a directive becomes one instruction more often here than on any
-//! other target in this tree. What the trait cannot say is anything about
-//! *when* the body runs, and on this device that is most of what matters.
+//! other target in this tree. What the trait leaves unsaid is *when* the body
+//! runs, and on this device that is most of what matters.
 //!
-//! * **A record is triggered, not entered.** [`Machine::enter`] is synchronous:
-//!   it takes a record and answers a status. A data-path unit's real interface
-//!   is a descriptor arriving on a queue and a completion being posted
-//!   afterwards, with nobody waiting in between. There is no way in this trait
-//!   to say "this record is what runs when something arrives", so entering ends
-//!   with an error and the arrangement belongs to whatever loads the image.
+//! * **A record is triggered rather than entered.** [`Machine::enter`] is
+//!   synchronous: it takes a record and answers a status. A data-path unit's
+//!   real interface is a descriptor arriving on a queue and a completion being
+//!   posted afterwards, with nobody waiting in between. There is no way in this
+//!   trait to say "this record is what runs when something arrives", so
+//!   entering ends with an error and the arrangement belongs to whatever loads
+//!   the image.
 //! * **A host call is a bus crossing and the trait models it as a call.**
 //!   Reaching the host is a doorbell write and a completion poll costing
 //!   microseconds, during which the unit should be running one of its other
-//!   threads. Saying so needs a record that can end and resume, and PolyASM
+//!   threads. Saying so needs a record that ends and resumes, and PolyASM
 //!   already has one: [`::polyasm_format::work::Role::Poll`]. So
 //!   [`Emitter::emit_CallIndirectHost`] and every host-runtime role end with an
 //!   error here and a record that must reach the host is written as a work's
 //!   `poll` instead. The GPU machine arrives at the same seam from the other
 //!   direction.
-//! * **The window has to be registered and nothing can say that it is.** A
+//! * **The window has to be registered and the trait stays silent on it.** A
 //!   guest address here is an offset into memory the driver mapped for the bus.
-//!   An address outside that mapping is not slow, it is unreachable.
+//!   An address outside that mapping is unreachable rather than slow.
 //!   [`::polytime_core::capability::Windows`] carries a size and a base and
-//!   nothing about registration, so a placement decision cannot tell a window
-//!   this machine can address from one it cannot. It is stated in
+//!   nothing about registration, so a placement decision sees the same window
+//!   whether this machine reaches it or stays outside it. It is stated in
 //!   [`crate::options::DpuMachineOptions`] instead.
 //! * **There are many units and one register file in the trait.** The same
 //!   disagreement the GPU machine has, arriving from a device with tens of
@@ -68,7 +69,11 @@ use crate::{
 /// the procedure call standard. `RECORDS` is how many records the table
 /// holds, because the table an indirect call reads is written once they have
 /// all been closed and has to know what they are.
-pub struct DpuMachine<'a, const REGISTERS: usize, const RECORDS: usize> {
+pub struct DpuMachine<
+    'a,
+    const REGISTERS: usize = { crate::consts::OFFER_REGISTERS },
+    const RECORDS: usize = { crate::consts::OFFER_RECORDS },
+> {
     emitted: usize,
     finalized: bool,
     frame_bytes: u32,
@@ -82,20 +87,31 @@ pub struct DpuMachine<'a, const REGISTERS: usize, const RECORDS: usize> {
     registers: [u64; REGISTERS],
 }
 
+impl<const REGISTERS: usize, const RECORDS: usize> Default
+    for DpuMachine<'_, REGISTERS, RECORDS>
+{
+    /// Reads a machine under the default policy with zero bytes of room: it
+    /// answers what this machine is, and every write into it stops.
+    #[inline]
+    fn default() -> Self {
+        Self::opened(&mut [], DpuMachineOptions::default())
+    }
+}
+
 impl<'a, const REGISTERS: usize, const RECORDS: usize>
     DpuMachine<'a, REGISTERS, RECORDS>
 {
     /// `REGISTERS` in the width every directive and capability states it in.
     ///
     /// A register number is thirty-two bits wherever this machine writes or
-    /// answers one, so the narrowing is spelled once here, and never at each
+    /// answers one, so the narrowing is spelled once here rather than at each
     /// of the twenty places that need the file's width.
     #[inline]
     fn held_registers() -> u32 {
         // SAFETY: `REGISTERS` is the length of the `[u64; REGISTERS]` array
         // this machine holds inline, so a file wider than `u32::MAX` would be
-        // an object of more than thirty-two gibibytes held by value and
-        // cannot be instantiated.
+        // an object of more than thirty-two gibibytes held by value, past
+        // every instantiation.
         unsafe { u32::from_usize_unchecked(REGISTERS) }
     }
 
@@ -124,21 +140,27 @@ impl<'a, const REGISTERS: usize, const RECORDS: usize>
         {
             bail!(
                 InvalidInput,
-                "the DPU module prefix is not an assembler identifier"
+                "the DPU module prefix lies outside the assembler identifiers"
             )
         }
         if !options.registered_window {
             bail!(
                 InvalidInput,
-                "a DPU cannot emit accesses for an unregistered host window"
+                "a DPU emits accesses for a registered host window alone"
             )
         }
         let _ = vector::division(&options)?;
-        let mut sink = Sink::new(object);
+        let mut machine = Self::opened(object, options);
+        let mut sink = Sink::new(&mut *machine.object);
         emit::header(&mut sink)?;
-        let emitted = sink.written();
-        Ok(Self {
-            emitted,
+        machine.emitted = sink.written();
+        Ok(machine)
+    }
+
+    /// Reads a machine over `object` that has written nothing yet.
+    fn opened(object: &'a mut [u8], options: DpuMachineOptions) -> Self {
+        Self {
+            emitted: 0,
             finalized: false,
             frame_bytes: 0,
             linear: [],
@@ -149,7 +171,7 @@ impl<'a, const REGISTERS: usize, const RECORDS: usize>
             opened_count: 0,
             options: Configuration::Owned(options),
             registers: [0; REGISTERS],
-        })
+        }
     }
 
     /// Answers the assembly emitted so far.
@@ -233,7 +255,7 @@ impl<'a, const REGISTERS: usize, const RECORDS: usize>
 impl<const REGISTERS: usize, const RECORDS: usize> Environment
     for DpuMachine<'_, REGISTERS, RECORDS>
 {
-    /// Answers what a data-path unit can do, and what this machine spells.
+    /// Answers what a data-path unit does, and what this machine spells.
     ///
     /// Two answers are worth reading twice. `vector128` is false although the
     /// hardware has a vector unit: this machine writes none, and a placement
@@ -243,11 +265,11 @@ impl<const REGISTERS: usize, const RECORDS: usize> Environment
     ///
     /// `ordering` is relaxed, because the unit sees host memory through a bus
     /// and nothing it writes is visible until a fence says so. `linear_bytes`
-    /// is zero because this machine emits and does not run: the window is the
-    /// loader's to map and is handed to a body in the base register, so there
-    /// is none here to lend. Whether that window is *registered* for the
-    /// bus (which decides whether an address is slow or simply unreachable) has
-    /// no field here at all.
+    /// is zero because this machine emits and leaves running to the device: the
+    /// window is the loader's to map and is handed to a body in the base
+    /// register, so there is none here to lend. Whether that window is
+    /// *registered* for the bus (which decides whether an address is slow
+    /// or simply unreachable) has no field here at all.
     fn capabilities(&self) -> Capabilities {
         Capabilities {
             arch: Arch::Aarch64,
@@ -280,7 +302,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Environment
                 stack_bytes: u64::from(self.options.frame_bytes),
                 read_only_bytes: 0,
                 max_access_bytes: {
-                    // SAFETY: the widest access this machine builds a test at
+                    // SAFETY: the widest access this machine builds a check at
                     // is one register, and `size_of::<u64>()` is eight.
                     unsafe {
                         u32::from_usize_unchecked(::core::mem::size_of::<u64>())
@@ -301,8 +323,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Environment
         &mut self.linear
     }
 
-    /// Answers one register file, which a unit of many threads does not have
-    /// one of.
+    /// Answers one register file, which a unit of many threads lacks.
     #[inline]
     fn registers(&mut self) -> &mut [u64] {
         &mut self.registers
@@ -310,15 +331,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Environment
 
     /// Answers an error: the device runs what this machine writes.
     ///
-    /// A body here is what runs when a descriptor arrives, not something a
-    /// caller enters. Answering a status synchronously would be answering for
-    /// an arrangement this machine did not make.
+    /// A body here is what runs when a descriptor arrives, rather than
+    /// something a caller enters. Answering a status synchronously would be
+    /// answering for an arrangement another component makes.
     #[inline]
     fn enter(&mut self, _record: u32) -> Result<u32> {
         bail!(
             Unsupported,
             "a body on this unit is triggered by a descriptor and posts a \
-             completion; it is not entered and does not answer to a caller"
+             completion; the loader triggers it rather than a caller"
         )
     }
 
@@ -554,7 +575,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
     fn emit_call_foreign(&mut self, called: Called) -> Result<()> {
         bail!(
             Unsupported,
-            "this data-path unit cannot call record {} on {:?}",
+            "this data-path unit leaves record {} on {:?} uncalled",
             called.record,
             called.machine
         )

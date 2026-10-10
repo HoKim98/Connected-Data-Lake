@@ -4,9 +4,9 @@ use crate::compiler::{
     device_vector::{self, NativeFp32UnaryConfiguration, UnaryOperation},
     isa::MainSfrImage,
 };
-pub use crate::consts::compiler::device_compare::THRESHOLD_OFFSET;
+pub(crate) use crate::consts::compiler::device_compare::THRESHOLD_OFFSET;
 
-pub fn scalar_configuration(
+pub(crate) fn scalar_configuration(
     input: u64,
     output: u64,
 ) -> Result<NativeFp32UnaryConfiguration, String> {
@@ -16,7 +16,7 @@ pub fn scalar_configuration(
     Ok(configuration)
 }
 
-pub fn array_configuration(
+pub(crate) fn array_configuration(
     input: u64,
     output: u64,
 ) -> Result<NativeFp32UnaryConfiguration, String> {

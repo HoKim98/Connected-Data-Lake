@@ -3,7 +3,7 @@ use crate::doomdef::Pixel;
 /// What the game asks of the music player. A platform that plays the music
 /// itself (see [`DoomPlatform::music_open`]) receives these through
 /// [`DoomPlatform::music_command`], in the order the game issues them.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum MusicCommand<'a> {
     /// Loads a song, replacing the previous one. The bytes are the song's MUS
     /// lump and are only valid for the duration of the call.
@@ -32,7 +32,7 @@ pub trait DoomPlatform {
     ///
     /// `indices` is the engine's own 8-bit screen, `SCREENWIDTH * SCREENHEIGHT`
     /// (320 x 200) palette indices in row-major order, with no scaling applied
-    /// (`-scaling` and `-gfxmode` do not affect it). `palette` maps an index to
+    /// (`-scaling` and `-gfxmode` keep it as is). `palette` maps an index to
     /// a `0x00RRGGBB` pixel with gamma already applied. Both are only valid
     /// for the duration of the call.
     ///
@@ -58,13 +58,13 @@ pub trait DoomPlatform {
     /// [`audio_open`](Self::audio_open) succeeded; the engine mixes exactly
     /// that many and passes them to [`audio_write`](Self::audio_write). The
     /// platform owns the pacing: a real-time sink returns the frames
-    /// elapsed since it was last fed (capped, so a stall does not queue
-    /// seconds of audio), a DMA ring returns its free space.
+    /// elapsed since it was last fed (capped, so a stall queues a bounded
+    /// amount of audio), a DMA ring returns its free space.
     fn audio_frames_wanted(&mut self) -> usize {
         0
     }
     /// Queues `samples` (interleaved left/right, `2 * frames` values) for
-    /// playback. Called from the game loop, so it must not block for long.
+    /// playback. Called from the game loop, so it returns promptly.
     fn audio_write(&mut self, _samples: &[i16]) {}
     /// Optional: lets the platform play the music instead of the engine's own
     /// synthesizer, for a platform that runs it somewhere else (another
@@ -80,7 +80,7 @@ pub trait DoomPlatform {
         false
     }
     /// A music request, only after [`music_open`](Self::music_open) returned
-    /// `true`. Called from the game loop, so it must not block for long.
+    /// `true`. Called from the game loop, so it returns promptly.
     fn music_command(&mut self, _command: MusicCommand<'_>) {}
     fn sleep_ms(&mut self, ms: u32);
     fn get_ticks_ms(&mut self) -> u32;

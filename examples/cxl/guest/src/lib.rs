@@ -1,5 +1,5 @@
-//! `wasm-direct-example-cxl-guest` — a wasm-direct **guest** that shares CXL
-//! memory zero-copy.
+//! `wasm-direct-example-cxl-guest` — a wasm-direct **guest** that shares part
+//! of its memory with a peer guest zero-copy.
 //!
 //! This crate is a guest sandbox module: `#![no_std]`, built as a native `.so`
 //! or to `wasm32`, exposing `#[export] async` entry points. The host
@@ -11,14 +11,13 @@
 //!    formats the shared region's layout (header + two SPSC rings) at runtime.
 //! 2. The **other guest dynamically attaches a same-size shared region** —
 //!    roles `ping`/`echo` recompute the identical layout from the region size.
-//! 3. Both guests operate on the **same physical CXL pages**: the host runner
-//!    maps the CXL dax device (`MAP_SHARED`) and hands each guest the base
-//!    pointer of that mapping. Two guests in two VMs therefore read and write
-//!    the very same CXL bytes **in place** — zero-copy across guests. Both ends
-//!    fold a checksum over every payload, so the bytes cross intact and
-//!    unserialized.
+//! 3. Both guests operate on the **same physical pages**: the host maps the
+//!    shared medium and hands each guest the base pointer of that mapping. Two
+//!    guests therefore read and write the very same bytes **in place** —
+//!    zero-copy across guests. Both ends fold a checksum over every payload, so
+//!    the bytes cross intact and unserialized.
 //!
-//! The runtime maps the devices: the `no_std` guest receives the mapped shared
+//! The runtime maps the medium: the `no_std` guest receives the mapped shared
 //! region as a raw pointer and runs the lock-free producer/consumer protocol
 //! over it.
 
@@ -163,11 +162,8 @@ unsafe fn slot_at(
     unsafe { base.add(off + RING_HDR + idx * slot_bytes.to_usize()) }
 }
 
-/// Byte-wise volatile copy. It stands in for `ptr::copy_nonoverlapping`
-/// (which lowers to libc `memcpy`) because (a) the destination is
-/// device-mapped CXL memory, where volatile access is the correct semantics,
-/// and (b) glibc's vectorized `memcpy` picks CPU paths that fault under some
-/// emulated CPUs.
+/// Byte-wise volatile copy: the destination is memory a peer shares, where
+/// volatile access is the correct semantics.
 ///
 /// # Safety
 /// `dst`/`src` must be valid for `len` bytes.
@@ -315,7 +311,7 @@ unsafe fn ring_produce_pattern(
 /// same byte-serial fold every peer pays on every payload pass — reading the
 /// shared bytes through word-wide volatile loads (byte-wide at the unaligned
 /// head and tail). The fold skips any staging buffer, so arbitrarily large
-/// payloads fold without allocation.
+/// payloads fold allocation-free.
 ///
 /// The three passes below are the head that walks bytes until the pointer is
 /// eight-byte aligned, the aligned middle whose word-wide loads feed a fold
@@ -431,7 +427,7 @@ fn attach(base: *mut u8, size: usize) -> Result<(u32, u32, usize, usize)> {
 /// response is held to. A response arrives from a peer-writable slot, so its
 /// length meets the slot capacity before the body is read, and the body is
 /// then re-folded in place from the shared bytes — the same fold every arm
-/// pays — so a payload of any size checks out without allocation. The run
+/// pays — so a payload of any size checks out allocation-free. The run
 /// closes by asking the responder to stop.
 fn ping(base: *mut u8, size: usize, count: u64, payload: usize) -> Result<u32> {
     let (slot_bytes, ring_slots, req_off, resp_off) = attach(base, size)?;
@@ -607,39 +603,38 @@ pub async fn run_epipe(
     EPipeCommand::new().eval(command).await
 }
 
-/// Host upcall the guest invokes to request sharing. The host remaps
-/// `arena[window_off .. window_off+window_len)` of this guest's CXL-backed
-/// linear memory onto the shared CXL partition (MAP_FIXED), so that window —
-/// and only that window — aliases the peer guest's window. Returns the host
-/// pointer of the now-shared window, or 0 on failure.
+/// Host entry the guest calls to request sharing. The host backs
+/// `arena[window_off .. window_off+window_len)` of this guest's linear memory
+/// with the shared medium, so that window — and that window alone — aliases
+/// the peer guest's window. Answers the address of the shared window, or 0
+/// on failure.
 type ShareFn = extern "C" fn(window_off: u64, window_len: u64) -> u64;
 
 /// The guest export the `init`, `ping` and `echo` roles enter.
 ///
-/// The guest's **entire linear memory is a CXL-backed arena** (`arena_base`,
+/// The guest's **entire linear memory is an arena** (`arena_base`,
 /// `arena_len`). The guest **dynamically chooses a sub-region** of that arena
 /// and asks the host (`share_fn`) to back exactly that window with the shared
-/// CXL partition (`shared_len` bytes). Everything outside the window stays
-/// private to this guest; the window becomes zero-copy shared with the peer.
+/// medium (`shared_len` bytes). Everything outside the window stays private
+/// to this guest; the window becomes zero-copy shared with the peer.
 ///
 /// Params (all `u64` so the host tuple and the guest's `#[repr(C)]` params
 /// struct have an identical layout):
-/// - `arena_base`/`arena_len`: this guest's CXL linear-memory arena,
-/// - `share_fn`: host upcall pointer (native backend),
+/// - `arena_base`/`arena_len`: this guest's linear-memory arena,
+/// - `share_fn`: the host entry that shares a window,
 /// - `shared_len`: size of the shared window to request,
 /// - `role`: 0=init, 1=ping, 2=echo,
 /// - `count`/`payload`: round-trip parameters for `ping`.
 ///
 /// The window is picked a quarter of the way into the arena, leaving private
-/// margins on both sides, and aligned to [`WINDOW_ALIGN`] because a real
-/// `/dev/dax` device requires the mmap address to match its default alignment
-/// and the host overlays this window onto that device. The host must answer
-/// with exactly the sub-region asked for — only that window is shared, the
-/// rest of the arena stays private — and the pointer it answers, though it
-/// sits inside the arena at `arena_base + window_off`, is from then on backed
-/// by the shared CXL partition: the very pages the peer sees.
+/// margins on both sides, and aligned to [`WINDOW_ALIGN`], the granularity
+/// the host overlays shared windows at. The host answers with exactly the
+/// sub-region asked for — that window alone is shared, the rest of the arena
+/// stays private — and the pointer it answers, which sits inside the arena at
+/// `arena_base + window_off`, is from then on backed by the shared medium:
+/// the very pages the peer sees.
 #[export]
-pub async fn cxl_share(
+pub async fn share_window(
     arena_base: u64,
     arena_len: u64,
     share_fn: u64,

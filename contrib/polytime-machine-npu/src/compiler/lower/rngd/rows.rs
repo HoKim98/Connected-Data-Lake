@@ -26,21 +26,18 @@
 use std::collections::BTreeSet;
 
 use polyasm_format::{executable::Opcode, operator};
-use polytime::RuntimeImage;
+use polytime_core::ir::Image;
 
-use crate::compiler::{
-    native_stream::{self, Stream},
-    native_vector,
-};
+use crate::compiler::native_stream::Stream;
 use crate::consts::compiler::lower::rngd::rows::{
-    AREA_HEADER, BARRIER, BATCH_CELLS, BATCH_COMMANDS, COHERENT,
-    ENGINE_PROGRAMS, ENTRY_FRAME, GROUP_BLOCK, GROUP_GLOBAL, GROUP_LINEAR,
-    GROUP_VALUE, GROUP_WORD, GROUP_ZERO, LOAD_RUN, LOAD_TAG, MARK, POLL_LIMIT,
-    STALL_RECORD, STALLED, UNPATCHED, WINDOW_BYTES, WINDOW_LIMIT,
+    AGAIN, AREA_HEADER, BARRIER, BATCH_CELLS, BATCH_COMMANDS, CHAIN_LOOKAHEAD,
+    CHAIN_ROWS, COHERENT, ENGINE_PROGRAMS, ENTRY_FRAME, GATE, GROUP_BLOCK,
+    GROUP_GLOBAL, GROUP_LINEAR, GROUP_VALUE, GROUP_WORD, GROUP_ZERO, JUMP,
+    LOAD_RUN, LOAD_TAG, MARK, POLL_LIMIT, SETTLED, SKIP, STALL_RECORD, STALLED,
+    UNPATCHED, WINDOW_BYTES, WINDOW_LIMIT,
 };
-pub use crate::consts::compiler::lower::rngd::rows::{
-    BASE_ALIGN, DECLINED, EMPTY_DMA, HBM_WRITE_BACK_ALIAS, TEXT_BYTES, TRAPPED,
-    WORKSPACE_BYTES,
+pub(crate) use crate::consts::compiler::lower::rngd::rows::{
+    BASE_ALIGN, EMPTY_DMA, HBM_WRITE_BACK_ALIAS, TEXT_BYTES, TRAPPED,
 };
 
 // ---------------------------------------------------------------------------
@@ -49,11 +46,11 @@ pub use crate::consts::compiler::lower::rngd::rows::{
 
 /// One data block of a schedule, by ordinal.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub struct BlockId(pub u32);
+pub(crate) struct BlockId(pub(crate) u32);
 
 /// What a run-time address or value counts from.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Base {
+pub(crate) enum Base {
     /// The addend alone: slice SRAM, SFR fields, immediates.
     Zero,
     /// The device address of guest linear-memory byte `addend`.
@@ -76,29 +73,49 @@ pub enum Base {
     Constant,
 }
 
-/// An integer the call's memory holds at entry, scaled into an address:
-/// `scale` times the signed little-endian integer of `bytes` (4 or 8) at the
-/// guest address invocation word `word` holds plus `offset`.
+/// An integer of the call's memory scaled into an address: `scale` times the
+/// signed little-endian integer of `bytes` (4 or 8) at the guest address
+/// invocation word `word` holds plus `offset`, or at linear-memory byte
+/// `offset` where `word` is `None`.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub struct Index {
-    pub word: u32,
-    pub offset: i64,
-    pub bytes: u8,
-    pub scale: i64,
+pub(crate) struct Index {
+    pub(crate) word: Option<u32>,
+    pub(crate) offset: i64,
+    pub(crate) bytes: u8,
+    pub(crate) scale: i64,
+    /// A step of the stage writes the integer: the stage reads it once every
+    /// step before the step it addresses for has retired, else at entry.
+    pub(crate) late: bool,
+    /// The linear-memory bytes `start..end` of the allocation the address
+    /// moves in, for every integer the stage serves.
+    pub(crate) bounds: Option<(i64, i64)>,
+}
+
+/// The range a row-written integer takes on every call the stage serves:
+/// the integer at `at` (its base `Linear` or `Word`, no index) of `bytes`
+/// bytes lies in `low..=high` and equals none of `except`; any other
+/// integer answers [`TRAPPED`] and the call runs its CPU body.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Guard {
+    pub(crate) at: Address,
+    pub(crate) bytes: u8,
+    pub(crate) low: i64,
+    pub(crate) high: i64,
+    pub(crate) except: Vec<i64>,
 }
 
 /// A run-time address or value: `base` plus `addend`, plus the scaled
 /// integer of `index`.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub struct Address {
-    pub base: Base,
-    pub addend: i64,
-    pub index: Option<Index>,
+pub(crate) struct Address {
+    pub(crate) base: Base,
+    pub(crate) addend: i64,
+    pub(crate) index: Option<Index>,
 }
 
 impl Address {
     /// The value `value` itself.
-    pub const fn zero(value: u64) -> Self {
+    pub(crate) const fn zero(value: u64) -> Self {
         Self {
             base: Base::Zero,
             addend: value as i64,
@@ -107,7 +124,7 @@ impl Address {
     }
 
     /// Guest linear-memory byte `offset`.
-    pub const fn linear(offset: u64) -> Self {
+    pub(crate) const fn linear(offset: u64) -> Self {
         Self {
             base: Base::Linear,
             addend: offset as i64,
@@ -116,7 +133,7 @@ impl Address {
     }
 
     /// The guest byte invocation word `word` points at, plus `offset`.
-    pub const fn word(word: u32, offset: i64) -> Self {
+    pub(crate) const fn word(word: u32, offset: i64) -> Self {
         Self {
             base: Base::Word(word),
             addend: offset,
@@ -124,17 +141,8 @@ impl Address {
         }
     }
 
-    /// The value of invocation word `word`.
-    pub const fn value(word: u32) -> Self {
-        Self {
-            base: Base::Value(word),
-            addend: 0,
-            index: None,
-        }
-    }
-
     /// The PE-local address of `block`.
-    pub const fn block(block: BlockId) -> Self {
+    pub(crate) const fn block(block: BlockId) -> Self {
         Self {
             base: Base::Block(block),
             addend: 0,
@@ -143,7 +151,7 @@ impl Address {
     }
 
     /// `block` in the lead PE's global window.
-    pub const fn global(block: BlockId) -> Self {
+    pub(crate) const fn global(block: BlockId) -> Self {
         Self {
             base: Base::Global(block),
             addend: 0,
@@ -152,7 +160,7 @@ impl Address {
     }
 
     /// This address `bytes` further on.
-    pub const fn offset(self, bytes: i64) -> Self {
+    pub(crate) const fn offset(self, bytes: i64) -> Self {
         Self {
             addend: self.addend + bytes,
             ..self
@@ -160,7 +168,7 @@ impl Address {
     }
 
     /// `block` as fused PE `pe`'s DMA engine reads it.
-    pub const fn descriptor(block: BlockId, pe: usize) -> Self {
+    pub(crate) const fn descriptor(block: BlockId, pe: usize) -> Self {
         if pe == 0 {
             Self::block(block)
         } else {
@@ -171,7 +179,7 @@ impl Address {
     /// The power of two the run-time address is a multiple of: linear
     /// memory, ports, scratch and constants start on 256-byte boundaries,
     /// schedule blocks on 8-byte ones.
-    pub fn align(&self) -> u64 {
+    pub(crate) fn align(&self) -> u64 {
         let base = match self.base {
             Base::Zero => 1 << 62,
             Base::Linear | Base::Word(_) | Base::Scratch | Base::Constant => {
@@ -198,26 +206,26 @@ impl Address {
 
 /// One operand of a row: where element (0, .., 0) sits and how its axes step.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub struct View {
-    pub at: Address,
-    pub encoding: operator::Encoding,
-    pub rank: usize,
+pub(crate) struct View {
+    pub(crate) at: Address,
+    pub(crate) encoding: operator::Encoding,
+    pub(crate) rank: usize,
     /// Outermost first.
-    pub extents: [u64; operator::RANK],
+    pub(crate) extents: [u64; operator::RANK],
     /// Signed, in elements; 0 broadcasts.
-    pub strides: [i64; operator::RANK],
+    pub(crate) strides: [i64; operator::RANK],
     /// What the row does with the operand.
-    pub role: operator::Role,
+    pub(crate) role: operator::Role,
 }
 
 impl View {
     /// Elements the view names.
-    pub fn elements(&self) -> u64 {
+    pub(crate) fn elements(&self) -> u64 {
         self.extents[..self.rank].iter().product()
     }
 
     /// Bytes of one element; nothing for block encodings.
-    pub fn element_bytes(&self) -> Option<u64> {
+    pub(crate) fn element_bytes(&self) -> Option<u64> {
         match self.encoding.block() {
             (1, bytes) => Some(bytes),
             _ => None,
@@ -225,7 +233,7 @@ impl View {
     }
 
     /// The element count of a dense row-major view.
-    pub fn dense(&self) -> Option<u64> {
+    pub(crate) fn dense(&self) -> Option<u64> {
         let mut step = 1_u64;
         for axis in (0..self.rank).rev() {
             if self.extents[axis] != 1 && self.strides[axis] != step as i64 {
@@ -238,7 +246,7 @@ impl View {
 
     /// The byte span the view's elements cover from its address: the
     /// offset of its first byte and the bytes up to its last.
-    pub fn span(&self) -> Option<(i64, u64)> {
+    pub(crate) fn span(&self) -> Option<(i64, u64)> {
         let bytes = self.element_bytes()? as i64;
         let (mut low, mut high) = (0_i64, 0_i64);
         for axis in 0..self.rank {
@@ -253,7 +261,7 @@ impl View {
     }
 
     /// The view of one descriptor operand at `at`.
-    pub fn of(operand: &operator::Operand, at: Address) -> Self {
+    pub(crate) fn of(operand: &operator::Operand, at: Address) -> Self {
         let mut extents = [1_u64; operator::RANK];
         let mut strides = [0_i64; operator::RANK];
         extents[..operand.rank]
@@ -273,25 +281,25 @@ impl View {
 
 /// One row as a program reads it.
 #[derive(Clone, Debug)]
-pub struct Form {
-    pub row: Opcode,
+pub(crate) struct Form {
+    pub(crate) row: Opcode,
     /// Descriptor slot order; an absent slot is `None`.
-    pub operands: Vec<Option<View>>,
-    pub attributes: Vec<u64>,
+    pub(crate) operands: Vec<Option<View>>,
+    pub(crate) attributes: Vec<u64>,
 }
 
 impl Form {
-    pub fn operand(&self, slot: usize) -> Option<&View> {
+    pub(crate) fn operand(&self, slot: usize) -> Option<&View> {
         self.operands.get(slot).and_then(Option::as_ref)
     }
 
-    pub fn attribute(&self, index: usize) -> u64 {
+    pub(crate) fn attribute(&self, index: usize) -> u64 {
         self.attributes.get(index).copied().unwrap_or(0)
     }
 
     /// The form as text: the row, its attribute words, each present
-    /// operand's encoding code, extents and strides.
-    pub fn label(&self) -> String {
+    /// operand's encoding code, extents, strides and address.
+    pub(crate) fn label(&self) -> String {
         let mut text = format!("{:?}", self.row);
         for (index, attribute) in self.attributes.iter().enumerate() {
             text += &format!(" a{index}={attribute:#x}");
@@ -299,10 +307,17 @@ impl Form {
         for (slot, view) in self.operands.iter().enumerate() {
             if let Some(view) = view {
                 text += &format!(
-                    " {slot}:{}{:?}{:?}",
+                    " {slot}:{}{:?}{:?}@{:?}{:+}{}",
                     view.encoding.code(),
                     &view.extents[..view.rank],
-                    &view.strides[..view.rank]
+                    &view.strides[..view.rank],
+                    view.at.base,
+                    view.at.addend,
+                    if view.at.index.is_some() {
+                        "+index"
+                    } else {
+                        ""
+                    }
                 );
             }
         }
@@ -312,20 +327,20 @@ impl Form {
 
 /// One operand cell of a command: the resolved address or value, OR `bits`.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub struct Cell {
-    pub at: Address,
-    pub bits: u64,
+pub(crate) struct Cell {
+    pub(crate) at: Address,
+    pub(crate) bits: u64,
 }
 
 impl Cell {
-    pub const fn immediate(value: u64) -> Self {
+    pub(crate) const fn immediate(value: u64) -> Self {
         Self {
             at: Address::zero(0),
             bits: value,
         }
     }
 
-    pub const fn at(at: Address, bits: u64) -> Self {
+    pub(crate) const fn at(at: Address, bits: u64) -> Self {
         Self { at, bits }
     }
 }
@@ -334,26 +349,26 @@ impl Cell {
 /// layout of `isa::DirectDmaDescriptor` with its mode, selector, access
 /// count and tail.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Dma {
+pub(crate) struct Dma {
     /// +0x00: direct 0, source indirect 1, destination indirect 2.
-    pub mode: u64,
+    pub(crate) mode: u64,
     /// +0x08: selected axis (bits 0..2) and list-address form (bit 8).
-    pub select: u16,
+    pub(crate) select: u16,
     /// +0x0c: indirect accesses.
-    pub accesses: u32,
-    pub source: Address,
-    pub destination: Address,
-    pub source_limits: [u16; 8],
-    pub source_strides: [i32; 8],
-    pub destination_limits: [u16; 8],
-    pub destination_strides: [i32; 8],
+    pub(crate) accesses: u32,
+    pub(crate) source: Address,
+    pub(crate) destination: Address,
+    pub(crate) source_limits: [u16; 8],
+    pub(crate) source_strides: [i32; 8],
+    pub(crate) destination_limits: [u16; 8],
+    pub(crate) destination_strides: [i32; 8],
     /// +0x80: list addresses or byte deltas.
-    pub tail: [i32; 32],
+    pub(crate) tail: [i32; 32],
 }
 
 impl Dma {
     /// A direct transfer.
-    pub fn direct(
+    pub(crate) fn direct(
         source: Address,
         source_limits: [u16; 8],
         source_strides: [i32; 8],
@@ -378,7 +393,7 @@ impl Dma {
     /// A direct copy of `count` runs of `run` bytes, each `step` bytes past
     /// the one before on both ends (`run` at most 8 KiB, `count` at most
     /// 65535).
-    pub fn runs(
+    pub(crate) fn runs(
         source: Address,
         destination: Address,
         run: u64,
@@ -431,10 +446,10 @@ impl Dma {
 
 /// A unit program: `Ok(true)` when it compiled the row into the unit,
 /// `Ok(false)` when the form lies outside its rules.
-pub type Program = fn(&Form, &mut Unit) -> Result<bool, String>;
+pub(crate) type Program = fn(&Form, &mut Unit) -> Result<bool, String>;
 
 /// Every program the engine asks, in order.
-pub fn programs() -> Vec<(&'static str, Program)> {
+pub(crate) fn programs() -> Vec<(&'static str, Program)> {
     let mut programs: Vec<(&'static str, Program)> = Vec::new();
     programs.extend_from_slice(ENGINE_PROGRAMS);
     programs.extend_from_slice(super::dma::PROGRAMS);
@@ -469,13 +484,13 @@ fn cells_of(opcode: u32) -> Option<usize> {
         1 | 4 | 7 => 1,
         8 => 3,
         12 | 13 | 22 => 4,
-        16 | 17 | 18 => 0,
+        16..=18 => 0,
         _ => return None,
     })
 }
 
 /// What one row's program adds to its stage's schedule.
-pub struct Unit {
+pub(crate) struct Unit {
     pes: u8,
     first_block: u32,
     blocks: Vec<Block>,
@@ -487,7 +502,7 @@ pub struct Unit {
 
 impl Unit {
     /// Fused PEs of the stage, 1..=4.
-    pub fn pes(&self) -> u8 {
+    pub(crate) fn pes(&self) -> u8 {
         self.pes
     }
 
@@ -498,7 +513,7 @@ impl Unit {
 
     /// Read-only bytes in the PE-local text (Main and Sub images, page
     /// tables); equal bytes of the stage share one place.
-    pub fn block(&mut self, bytes: &[u8], alignment: u64) -> BlockId {
+    pub(crate) fn block(&mut self, bytes: &[u8], alignment: u64) -> BlockId {
         self.push_block(Block {
             bytes: bytes.to_vec(),
             alignment: alignment.max(8),
@@ -509,7 +524,7 @@ impl Unit {
 
     /// PE-local bytes the row's commands write (index lists, staged words):
     /// a place of the block's own, holding `bytes` at load.
-    pub fn local(&mut self, bytes: &[u8], alignment: u64) -> BlockId {
+    pub(crate) fn local(&mut self, bytes: &[u8], alignment: u64) -> BlockId {
         self.push_block(Block {
             bytes: bytes.to_vec(),
             alignment: alignment.max(8),
@@ -520,7 +535,7 @@ impl Unit {
 
     /// Bytes with u64 fields at `fields` (byte offsets) the entry writes
     /// with their resolved addresses.
-    pub fn patched(
+    pub(crate) fn patched(
         &mut self,
         bytes: &[u8],
         alignment: u64,
@@ -535,7 +550,7 @@ impl Unit {
     }
 
     /// A 256-byte aligned tensor DMA descriptor.
-    pub fn dma(&mut self, descriptor: &Dma) -> BlockId {
+    pub(crate) fn dma(&mut self, descriptor: &Dma) -> BlockId {
         let bytes = descriptor.bytes();
         self.patched(
             &bytes,
@@ -545,7 +560,7 @@ impl Unit {
     }
 
     /// `bytes` of linear memory, 256-byte aligned, the row's own.
-    pub fn scratch(&mut self, bytes: u64) -> Address {
+    pub(crate) fn scratch(&mut self, bytes: u64) -> Address {
         let at = self.scratch.next_multiple_of(256);
         self.scratch = at + bytes.max(1);
         Address {
@@ -557,7 +572,7 @@ impl Unit {
 
     /// `bytes` of linear memory the load writes, 256-byte aligned; equal
     /// bytes share one place.
-    pub fn constant(&mut self, bytes: &[u8]) -> Address {
+    pub(crate) fn constant(&mut self, bytes: &[u8]) -> Address {
         let step = bytes.len().next_multiple_of(256).max(256);
         let mut at = 0;
         while at + bytes.len() <= self.pool.len() {
@@ -581,7 +596,7 @@ impl Unit {
     }
 
     /// One command with the cells of its operands, in operand order.
-    pub fn command(
+    pub(crate) fn command(
         &mut self,
         command: crate::compiler::isa::TucCommand,
         cells: &[Cell],
@@ -607,7 +622,7 @@ impl Unit {
 /// One step of a stage: an operator row, or bytes the stage's own code
 /// stores (the guest values of `fields` at their offsets).
 #[derive(Clone, Debug)]
-pub enum Step {
+pub(crate) enum Step {
     Row(Form),
     Store {
         at: Address,
@@ -618,6 +633,27 @@ pub enum Step {
     /// drains its queue and the next step starts once every cluster has
     /// ([`Sync`]).
     Barrier,
+    /// The queue drains and the stage reads a row-written integer: the call
+    /// keeps the traced path while it lies in the guard's range.
+    Guard(Guard),
+    /// The queue drains and the stage reads a row-written integer: the
+    /// steps up to the [`Step::Land`] of `to` run where it lies in the
+    /// guard's range, and the stage passes them for every other integer.
+    Skip {
+        guard: Guard,
+        to: u32,
+    },
+    /// Where the [`Step::Skip`] and [`Step::Again`] steps of its identifier
+    /// land.
+    Land(u32),
+    /// The queue drains and the stage reads a row-written integer: the
+    /// stage moves back to the [`Step::Land`] of `to` where it lies in the
+    /// guard's range and equals none of its excepted values, and goes on
+    /// past this step for every other integer (the end of a loop pass).
+    Again {
+        guard: Guard,
+        to: u32,
+    },
 }
 
 /// The meeting words of a stage over several PE clusters of one chip: one
@@ -625,41 +661,199 @@ pub enum Step {
 /// cluster has passed. A cluster passes a barrier once every other
 /// cluster's word reaches its own.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub struct Sync {
-    pub at: u64,
-    pub cluster: u8,
-    pub clusters: u8,
+pub(crate) struct Sync {
+    pub(crate) at: u64,
+    pub(crate) cluster: u8,
+    pub(crate) clusters: u8,
 }
 
 /// A compiled stage: its commands, blocks and constants, and per step the
 /// program that took it.
 #[derive(Clone, Debug)]
-pub struct Compiled {
-    pub pes: u8,
+pub(crate) struct Compiled {
+    pub(crate) pes: u8,
     blocks: Vec<Block>,
     commands: Vec<Command>,
     /// Per step: the program's name, the step's form and its first command.
-    pub steps: Vec<(&'static str, String, usize)>,
+    pub(crate) steps: Vec<(&'static str, String, usize)>,
     /// Constant bytes, 256-byte aligned pieces.
-    pub constants: Vec<u8>,
+    pub(crate) constants: Vec<u8>,
     /// Scratch bytes of the widest row.
-    pub scratch_bytes: u64,
+    pub(crate) scratch_bytes: u64,
     /// Per step: its first block.
     step_blocks: Vec<usize>,
+    /// The guards of the stage, by the step they stand at.
+    guards: Vec<(usize, Guard)>,
+    /// The skips of the stage, by the step they stand at, each with its
+    /// landing's identifier and whether it moves back where its integer
+    /// lies inside its range ([`Step::Again`]).
+    skips: Vec<(usize, Guard, u32, bool)>,
+    /// The landings of the stage, by the step they stand at.
+    lands: Vec<(usize, u32)>,
+    /// Per step: the bytes it writes, by base (`low..high`).
+    written: Vec<Vec<(Base, i64, i64)>>,
+}
+
+/// The bytes `step` writes, by base: an indexed or unknown span covers its
+/// whole base.
+fn written(step: &Step) -> Vec<(Base, i64, i64)> {
+    match step {
+        Step::Row(form) => form
+            .operands
+            .iter()
+            .flatten()
+            .filter(|view| {
+                matches!(
+                    view.role,
+                    operator::Role::Write | operator::Role::ReadWrite
+                )
+            })
+            .map(|view| match (view.at.index, view.span()) {
+                (None, Some((offset, bytes))) => (
+                    view.at.base,
+                    view.at.addend + offset,
+                    view.at.addend + offset + bytes as i64,
+                ),
+                _ => (view.at.base, i64::MIN, i64::MAX),
+            })
+            .collect(),
+        Step::Store { at, bytes, .. } => {
+            vec![(at.base, at.addend, at.addend + bytes.len() as i64)]
+        }
+        Step::Barrier
+        | Step::Guard(_)
+        | Step::Skip { .. }
+        | Step::Land(_)
+        | Step::Again { .. } => Vec::new(),
+    }
+}
+
+/// The bytes `step` reads, by base: the operands it reads, the integers its
+/// addresses count and its guard's integer; an indexed or unknown span
+/// covers its whole base.
+pub(crate) fn read(step: &Step) -> Vec<(Base, i64, i64)> {
+    let integer = |index: &Index| {
+        (
+            index.word.map_or(Base::Linear, Base::Word),
+            index.offset,
+            index.offset + i64::from(index.bytes),
+        )
+    };
+    match step {
+        Step::Row(form) => {
+            let mut spans = Vec::new();
+            for view in form.operands.iter().flatten() {
+                if let Some(index) = &view.at.index {
+                    spans.push(integer(index));
+                }
+                if matches!(
+                    view.role,
+                    operator::Role::Read | operator::Role::ReadWrite
+                ) {
+                    spans.push(match (view.at.index, view.span()) {
+                        (None, Some((offset, bytes))) => (
+                            view.at.base,
+                            view.at.addend + offset,
+                            view.at.addend + offset + bytes as i64,
+                        ),
+                        _ => (view.at.base, i64::MIN, i64::MAX),
+                    });
+                }
+            }
+            spans
+        }
+        Step::Store { at, fields, .. } => at
+            .index
+            .iter()
+            .chain(fields.iter().filter_map(|(_, held)| held.index.as_ref()))
+            .map(integer)
+            .collect(),
+        Step::Guard(guard)
+        | Step::Skip { guard, .. }
+        | Step::Again { guard, .. } => vec![(
+            guard.at.base,
+            guard.at.addend,
+            guard.at.addend + i64::from(guard.bytes),
+        )],
+        Step::Barrier | Step::Land(_) => Vec::new(),
+    }
+}
+
+/// Whether every path into step `start` passes a drain after the last step
+/// that writes any of `reads` (base, low, high): the steps before it in
+/// order back to the last drain, and past each landing the path of every
+/// forward skip to it that reads at once. `drains` holds the steps that
+/// drain the queue ahead of their commands.
+fn unwritten(
+    start: usize,
+    reads: &[(Base, i64, i64)],
+    written: &[Vec<(Base, i64, i64)>],
+    drains: &BTreeSet<usize>,
+    landings: &std::collections::BTreeMap<usize, u32>,
+    skips: &[(usize, Guard, u32, bool)],
+    known: &mut std::collections::BTreeMap<usize, bool>,
+) -> bool {
+    if let Some(&held) = known.get(&start) {
+        return held;
+    }
+    let mut answer = true;
+    for step in (0..start).rev() {
+        let writes = written.get(step).is_some_and(|spans| {
+            spans.iter().any(|&(base, first, end)| {
+                reads.iter().any(|&(held, low, high)| {
+                    held == base && first < high && low < end
+                })
+            })
+        });
+        if writes {
+            answer = false;
+            break;
+        }
+        if drains.contains(&step) {
+            break;
+        }
+        if let Some(&id) = landings.get(&step) {
+            let jumps = skips
+                .iter()
+                .filter(|(from, _, to, back)| {
+                    *to == id
+                        && !*back
+                        && *from < step
+                        && !drains.contains(from)
+                })
+                .map(|(from, ..)| *from)
+                .collect::<Vec<_>>();
+            if jumps.into_iter().any(|from| {
+                !unwritten(from, reads, written, drains, landings, skips, known)
+            }) {
+                answer = false;
+                break;
+            }
+        }
+    }
+    known.insert(start, answer);
+    answer
 }
 
 impl Compiled {
-    pub(crate) fn command_count(&self) -> usize {
-        self.commands.len()
+    /// The kind of step `step`: its program and the row it takes.
+    pub(crate) fn kind(&self, step: usize) -> String {
+        let (program, label, _) = &self.steps[step];
+        let row = label.split_whitespace().next().unwrap_or_default();
+        format!("{program} {row}")
     }
 
-    /// Commands by TUC opcode.
-    pub fn opcodes(&self) -> std::collections::BTreeMap<u32, usize> {
-        let mut counts = std::collections::BTreeMap::new();
-        for command in &self.commands {
-            *counts.entry(command.word >> 25).or_default() += 1;
+    /// The kinds of the steps, each once, in the order they first take a
+    /// step: the profile pair of a program and its row by kind.
+    pub(crate) fn kinds(&self) -> Vec<String> {
+        let mut kinds = Vec::new();
+        for step in 0..self.steps.len() {
+            let kind = self.kind(step);
+            if !kinds.contains(&kind) {
+                kinds.push(kind);
+            }
         }
-        counts
+        kinds
     }
 }
 
@@ -727,7 +921,103 @@ fn store(
 
 /// Compile `steps` over `pes` fused PEs: each row takes the first program
 /// whose rules hold. A row no program takes answers its index and form.
-pub fn compile(steps: &[Step], pes: u8) -> Result<Compiled, (usize, String)> {
+/// The steps in an order that keeps them correct and puts rows that extend
+/// an elementwise chain ([`super::vector::chain_length`]) next to it: from
+/// each chain, the row the next `CHAIN_LOOKAHEAD` rows hold that extends it
+/// moves up to the chain where it touches none of the rows it passes, else
+/// those rows move ahead of the chain where they touch none of its rows.
+/// Guards, stores and barriers keep their places and bound every move.
+fn chained_order(steps: &[Step]) -> Vec<Step> {
+    let form = |step: &Step| match step {
+        Step::Row(form) => Some(form.clone()),
+        _ => None,
+    };
+    let mut steps = steps.to_vec();
+    let mut start = 0;
+    while start < steps.len() {
+        let opens = form(&steps[start]).is_some_and(|form| {
+            super::vector::chain_length(std::slice::from_ref(&form)) == 1
+        });
+        if !opens {
+            start += 1;
+            continue;
+        }
+        let mut end = start + 1;
+        while end - start < CHAIN_ROWS && end < steps.len() {
+            let chain = steps[start..end]
+                .iter()
+                .filter_map(form)
+                .collect::<Vec<_>>();
+            // The row that extends the chain, and whether it moves up (the
+            // rows it passes stay) or the rows it passes move ahead.
+            let mut found = None;
+            let last = (end + CHAIN_LOOKAHEAD).min(steps.len());
+            for candidate in end..last {
+                let Some(row) = form(&steps[candidate]) else {
+                    break;
+                };
+                let mut trial = chain.clone();
+                trial.push(row);
+                if super::vector::chain_length(&trial) != trial.len() {
+                    continue;
+                }
+                let between = &steps[end..candidate];
+                if between
+                    .iter()
+                    .all(|step| super::clusters::apart(step, &steps[candidate]))
+                {
+                    found = Some((candidate, true));
+                    break;
+                }
+                if between.iter().all(|step| {
+                    steps[start..end]
+                        .iter()
+                        .all(|held| super::clusters::apart(step, held))
+                }) {
+                    found = Some((candidate, false));
+                    break;
+                }
+            }
+            match found {
+                Some((candidate, true)) => {
+                    let moved = steps.remove(candidate);
+                    steps.insert(end, moved);
+                    end += 1;
+                }
+                Some((candidate, false)) => {
+                    let ahead = steps.drain(end..candidate).collect::<Vec<_>>();
+                    let count = ahead.len();
+                    for (offset, step) in ahead.into_iter().enumerate() {
+                        steps.insert(start + offset, step);
+                    }
+                    start += count;
+                    end += count + 1;
+                }
+                None => break,
+            }
+        }
+        start = end;
+    }
+    steps
+}
+
+pub(crate) fn compile(
+    steps: &[Step],
+    pes: u8,
+) -> Result<Compiled, (usize, String)> {
+    compile_kept(steps, pes, &[])
+}
+
+/// [`compile`] for the steps of one PE cluster: `kept` holds the bytes the
+/// steps of the other clusters read (base, low, high).
+pub(crate) fn compile_kept(
+    steps: &[Step],
+    pes: u8,
+    kept: &[(Base, i64, i64)],
+) -> Result<Compiled, (usize, String)> {
+    let ordered = chained_order(steps);
+    let steps = ordered.as_slice();
+    let reads = steps.iter().map(read).collect::<Vec<_>>();
     let programs = programs();
     let mut compiled = Compiled {
         pes,
@@ -737,10 +1027,17 @@ pub fn compile(steps: &[Step], pes: u8) -> Result<Compiled, (usize, String)> {
         constants: Vec::new(),
         scratch_bytes: 0,
         step_blocks: Vec::new(),
+        guards: Vec::new(),
+        skips: Vec::new(),
+        lands: Vec::new(),
+        written: Vec::new(),
     };
     // Every step compiles, so a stage some program leaves names each form it
     // leaves once, at its first step.
     let mut missing = Vec::<(usize, String)>::new();
+    // Rows the vector chain of a step ahead of them took: each compiles to
+    // an empty unit of its own.
+    let mut chained = 0_usize;
     for (index, step) in steps.iter().enumerate() {
         let fresh = |compiled: &mut Compiled| Unit {
             pes,
@@ -753,8 +1050,105 @@ pub fn compile(steps: &[Step], pes: u8) -> Result<Compiled, (usize, String)> {
         let first = compiled.commands.len();
         let mut taken = None;
         let mut failed = None;
+        // A row that opens a chain of elementwise rows over one index space
+        // takes the chain as one vector kernel.
+        if chained > 0 {
+            chained -= 1;
+            taken = Some(("vector chain", fresh(&mut compiled)));
+        } else if let Step::Row(_) = step {
+            let forms = steps[index..]
+                .iter()
+                .map_while(|held| match held {
+                    Step::Row(form) => Some(form.clone()),
+                    _ => None,
+                })
+                .take(CHAIN_ROWS)
+                .collect::<Vec<_>>();
+            // The longest chain whose kernel the units hold.
+            let mut length = super::vector::chain_length(&forms);
+            while length >= 2 && taken.is_none() {
+                // A chain row's output stays in slice SRAM where its bytes
+                // lie in the stage's arena and no step outside the chain,
+                // nor a step of another cluster, reads them.
+                let outside = reads
+                    .iter()
+                    .enumerate()
+                    .filter(|(at, _)| !(index..index + length).contains(at))
+                    .flat_map(|(_, spans)| spans)
+                    .chain(kept)
+                    .collect::<Vec<_>>();
+                let live = forms[..length]
+                    .iter()
+                    .map(|form| {
+                        written(&Step::Row(form.clone())).into_iter().any(
+                            |(base, low, high)| {
+                                base != Base::Linear
+                                    || low == i64::MIN
+                                    || outside.iter().any(
+                                        |&&(held, first, end)| {
+                                            held == base
+                                                && first < high
+                                                && low < end
+                                        },
+                                    )
+                            },
+                        )
+                    })
+                    .collect::<Vec<_>>();
+                let mut unit = fresh(&mut compiled);
+                let mark = unit.pool.len();
+                if let Ok(true) = super::vector::chain_program(
+                    &forms[..length],
+                    &live,
+                    &mut unit,
+                ) {
+                    taken = Some(("vector chain", unit));
+                    chained = length - 1;
+                } else {
+                    unit.pool.truncate(mark);
+                    compiled.constants = unit.pool;
+                    length -= 1;
+                }
+            }
+        }
         match step {
+            _ if taken.is_some() => {}
             Step::Barrier => taken = Some(("barrier", fresh(&mut compiled))),
+            Step::Guard(guard)
+            | Step::Skip { guard, .. }
+            | Step::Again { guard, .. } => {
+                let at = guard.at;
+                if at.index.is_some()
+                    || !matches!(at.base, Base::Linear | Base::Word(_))
+                    || !matches!(guard.bytes, 4 | 8)
+                {
+                    failed = Some(format!(
+                        "a guard reads {at:?} of {} bytes",
+                        guard.bytes
+                    ));
+                } else if let Step::Skip { to, .. } | Step::Again { to, .. } =
+                    step
+                {
+                    let back = matches!(step, Step::Again { .. });
+                    compiled.skips.push((
+                        compiled.steps.len(),
+                        guard.clone(),
+                        *to,
+                        back,
+                    ));
+                    taken = Some((
+                        if back { "again" } else { "skip" },
+                        fresh(&mut compiled),
+                    ));
+                } else {
+                    compiled.guards.push((compiled.steps.len(), guard.clone()));
+                    taken = Some(("guard", fresh(&mut compiled)));
+                }
+            }
+            Step::Land(id) => {
+                compiled.lands.push((compiled.steps.len(), *id));
+                taken = Some(("land", fresh(&mut compiled)));
+            }
             Step::Store { at, bytes, fields } => {
                 let mut unit = fresh(&mut compiled);
                 match store(&mut unit, *at, bytes, fields) {
@@ -800,6 +1194,10 @@ pub fn compile(steps: &[Step], pes: u8) -> Result<Compiled, (usize, String)> {
                     String::from("the store takes no program")
                 }
                 Step::Barrier => String::from("the barrier takes no program"),
+                Step::Guard(_) | Step::Skip { .. } | Step::Again { .. } => {
+                    String::from("the guard takes no program")
+                }
+                Step::Land(_) => String::from("the landing takes no program"),
             });
             if !missing.iter().any(|(_, held)| *held == reason) {
                 missing.push((index, reason));
@@ -807,6 +1205,7 @@ pub fn compile(steps: &[Step], pes: u8) -> Result<Compiled, (usize, String)> {
             continue;
         };
         compiled.step_blocks.push(compiled.blocks.len());
+        compiled.written.push(written(step));
         compiled.blocks.extend(unit.blocks);
         compiled.commands.extend(unit.commands);
         compiled.constants = unit.pool;
@@ -815,6 +1214,19 @@ pub fn compile(steps: &[Step], pes: u8) -> Result<Compiled, (usize, String)> {
             Step::Row(form) => form.label(),
             Step::Store { bytes, .. } => format!("Store {} bytes", bytes.len()),
             Step::Barrier => String::from("Barrier"),
+            Step::Guard(guard) => format!(
+                "Guard {}..={} of {} bytes",
+                guard.low, guard.high, guard.bytes
+            ),
+            Step::Skip { guard, to } => format!(
+                "Skip to {to} outside {}..={} of {} bytes",
+                guard.low, guard.high, guard.bytes
+            ),
+            Step::Land(id) => format!("Land {id}"),
+            Step::Again { guard, to } => format!(
+                "Again to {to} inside {}..={} of {} bytes",
+                guard.low, guard.high, guard.bytes
+            ),
         };
         compiled.steps.push((name, label, first));
     }
@@ -831,30 +1243,32 @@ pub fn compile(steps: &[Step], pes: u8) -> Result<Compiled, (usize, String)> {
 
 /// Where a compiled stage's linear-memory parts sit and what its entry reads.
 #[derive(Copy, Clone, Debug)]
-pub struct Layout {
+pub(crate) struct Layout {
     /// Invocation words below the guest register file.
-    pub words: usize,
-    /// First linear-memory byte the scratch span may take.
-    pub offset: u64,
+    pub(crate) words: usize,
+    /// First linear-memory byte of the scratch span.
+    pub(crate) offset: u64,
     /// `{count, ticks}` pairs at this PE address and their count: step `s`
     /// of `n` drains the queue at its end and adds its ticks to pair
-    /// `1 + s * pairs / n`.
-    pub profile: Option<(u64, usize)>,
+    /// `1 + s * pairs / n`, or with `by_kind` to the pair of its program
+    /// ([`Compiled::kinds`]).
+    pub(crate) profile: Option<(u64, usize)>,
+    pub(crate) by_kind: bool,
 }
 
 /// The text of a compiled stage.
 #[derive(Clone, Debug)]
-pub struct StageText {
-    pub text: Vec<u8>,
+pub(crate) struct StageText {
+    pub(crate) text: Vec<u8>,
     /// Linear-memory offset of the constants and their bytes.
-    pub table: (u64, Vec<u8>),
+    pub(crate) table: (u64, Vec<u8>),
     /// First linear-memory byte past the scratch span and the constants.
-    pub end: u64,
-    pub native_stack_bytes: usize,
+    pub(crate) end: u64,
+    pub(crate) native_stack_bytes: usize,
     /// Batches, commands, operand cells and patched fields.
-    pub counts: (usize, usize, usize, usize),
+    pub(crate) counts: (usize, usize, usize, usize),
     /// Text load alignment.
-    pub alignment: usize,
+    pub(crate) alignment: usize,
 }
 
 /// Where a field's bytes live: the text's data, or a segmented text's area.
@@ -909,29 +1323,23 @@ impl Compiled {
     /// them in linear memory ([`Self::segments`]): its text holds the entry
     /// and one window, and each segment of steps first loads its blocks into
     /// the window with one DMA_W.
-    /// `POLYTIME_SCHEDULE_WINDOW` (bytes) segments every stage with that
-    /// window at least.
-    pub fn lower(&self, layout: &Layout) -> Result<StageText, String> {
+    #[cfg(all(feature = "linux", target_os = "linux"))]
+    pub(crate) fn lower(&self, layout: &Layout) -> Result<StageText, String> {
         self.lower_synced(layout, None)
     }
 
     /// [`Self::lower`] for one cluster of a stage over several: its
     /// barriers meet the other clusters at `sync`'s words.
-    pub fn lower_synced(
+    pub(crate) fn lower_synced(
         &self,
         layout: &Layout,
         sync: Option<Sync>,
     ) -> Result<StageText, String> {
-        let forced = std::env::var("POLYTIME_SCHEDULE_WINDOW")
-            .ok()
-            .and_then(|value| value.parse::<u64>().ok());
-        if forced.is_none() {
-            let whole = self.lower_in(layout, None, sync)?;
-            if whole.text.len() <= TEXT_BYTES {
-                return Ok(whole);
-            }
+        let whole = self.lower_in(layout, None, sync)?;
+        if whole.text.len() <= TEXT_BYTES {
+            return Ok(whole);
         }
-        let window = self.window(forced.unwrap_or(WINDOW_BYTES))?;
+        let window = self.window(WINDOW_BYTES)?;
         let segments = self.segments(window)?;
         let text = self.lower_in(layout, Some((window, segments)), sync)?;
         if text.text.len() > TEXT_BYTES {
@@ -1016,6 +1424,10 @@ impl Compiled {
         let mut firsts = Vec::<usize>::with_capacity(self.steps.len());
         // Synthetic blocks past the stage's: the window, then each load.
         let mut loads = Vec::<(u64, Dma)>::new();
+        // The steps that open a segment: their blocks load after a gate
+        // before them patches the area. Each step's segment.
+        let mut opening = vec![false; self.steps.len()];
+        let mut segment_of = vec![0_usize; self.steps.len()];
         match &segmented {
             None => {
                 let mut shared =
@@ -1122,16 +1534,23 @@ impl Compiled {
                         .0,
                         cells: Vec::new(),
                     });
-                    for step in first..end {
-                        firsts.push(self.steps[step].2 - start + at + 2);
+                    for step in &self.steps[first..end] {
+                        firsts.push(step.2 - start + at + 2);
+                    }
+                    if let Some(open) = opening.get_mut(first) {
+                        *open = true;
+                    }
+                    for held in &mut segment_of[first..end] {
+                        *held = segment;
                     }
                     commands.extend(self.commands[start..stop].iter().cloned());
                 }
             }
         }
-        // Fields: (place, address) the entry writes; addresses of the Zero
-        // base resolve here.
-        let mut fields = Vec::<(Target, Address)>::new();
+        // Fields: (place, address, step) the entry writes, or the gate before
+        // the step for an address that counts a late integer; addresses of
+        // the Zero base resolve here.
+        let mut fields = Vec::<(Target, Address, Option<usize>)>::new();
         let settle = |address: Address| -> Address {
             match address.base {
                 Base::Scratch => Address {
@@ -1147,39 +1566,145 @@ impl Compiled {
                 _ => address,
             }
         };
-        let place_field = |data: &mut Vec<u8>,
-                           area: &mut Vec<u8>,
-                           at: Target,
-                           address: Address,
-                           bits: u64,
-                           fields: &mut Vec<(Target, Address)>|
-         -> Result<(), String> {
-            let address = settle(address);
-            // A relocated field takes its bits in the addend: every base
-            // stays below the bits a cell ORs in (tags from bit 40, SFR
-            // fields from bit 24 over 24-bit local addresses).
-            let value = match (address.base, address.index) {
-                (Base::Zero, None) => address.addend as u64 | bits,
-                _ => {
-                    fields.push((
-                        at,
-                        Address {
-                            addend: address.addend.wrapping_add(bits as i64),
-                            ..address
-                        },
-                    ));
-                    bits
+        let place_field =
+            |data: &mut Vec<u8>,
+             area: &mut Vec<u8>,
+             at: Target,
+             address: Address,
+             bits: u64,
+             step: Option<usize>,
+             fields: &mut Vec<(Target, Address, Option<usize>)>|
+             -> Result<(), String> {
+                let address = settle(address);
+                // A relocated field takes its bits in the addend: every base
+                // stays below the bits a cell ORs in (tags from bit 40, SFR
+                // fields from bit 24 over 24-bit local addresses).
+                let value = match (address.base, address.index) {
+                    (Base::Zero, None) => address.addend as u64 | bits,
+                    _ => {
+                        fields.push((
+                            at,
+                            Address {
+                                addend: address
+                                    .addend
+                                    .wrapping_add(bits as i64),
+                                ..address
+                            },
+                            step,
+                        ));
+                        bits
+                    }
+                };
+                let (bytes, offset) = match at {
+                    Target::Text(offset) => (data, offset),
+                    Target::Area(offset) => (area, offset),
+                };
+                bytes[offset as usize..offset as usize + 8]
+                    .copy_from_slice(&value.to_le_bytes());
+                Ok(())
+            };
+        // The landings by step: a late field read past a landing takes its
+        // gate there where its own gate stands before it, so a skip that
+        // passes that gate leaves the field resolved.
+        let landing = self
+            .lands
+            .iter()
+            .map(|&(step, _)| step)
+            .collect::<std::collections::BTreeSet<_>>();
+        let step_of = |command: usize| -> Option<usize> {
+            firsts
+                .partition_point(|&first| first <= command)
+                .checked_sub(1)
+        };
+        // The span of steps whose gate serves a late field of step
+        // `consumer`: from the step after the last step before it that
+        // writes the integer (or the last landing between them, which every
+        // path into the consumer passes) through the consumer itself.
+        let late_span = |consumer: usize, index: Index| -> (usize, usize) {
+            let base = index.word.map_or(Base::Linear, Base::Word);
+            let (low, high) =
+                (index.offset, index.offset + i64::from(index.bytes));
+            let first = (0..consumer)
+                .rev()
+                .find(|&step| {
+                    self.written.get(step).is_some_and(|spans| {
+                        spans.iter().any(|&(held, first, end)| {
+                            held == base && first < high && low < end
+                        })
+                    })
+                })
+                .map_or(consumer, |producer| producer + 1);
+            let first = landing
+                .range(first..consumer)
+                .next_back()
+                .copied()
+                .unwrap_or(first);
+            (first, consumer)
+        };
+        // The gates of the late fields: the guards' gates, then the fewest
+        // steps more that give every field's span a gate. The spans in the
+        // order of their last steps each take their last step where every
+        // gate so far stands outside them, so integers that rows write one
+        // after another share one gate ahead of their first reader, and a
+        // guard's gate inside a span serves its fields.
+        let mut spans = Vec::<(usize, usize)>::new();
+        for (index, block) in self.blocks.iter().enumerate() {
+            let step = self
+                .step_blocks
+                .partition_point(|&first| first <= index)
+                .checked_sub(1);
+            for &(_, address) in &block.fields {
+                if let (Some(held), Some(consumer)) = (address.index, step)
+                    && held.late
+                {
+                    spans.push(late_span(consumer, held));
                 }
-            };
-            let (bytes, offset) = match at {
-                Target::Text(offset) => (data, offset),
-                Target::Area(offset) => (area, offset),
-            };
-            bytes[offset as usize..offset as usize + 8]
-                .copy_from_slice(&value.to_le_bytes());
-            Ok(())
+            }
+        }
+        for (command, held) in commands.iter().enumerate() {
+            for cell in &held.cells {
+                if let (Some(index), Some(step)) =
+                    (cell.at.index, step_of(command))
+                    && index.late
+                {
+                    spans.push(late_span(step, index));
+                }
+            }
+        }
+        spans.sort_unstable_by_key(|&(first, last)| (last, first));
+        let mut late_gates = self
+            .guards
+            .iter()
+            .map(|&(step, _)| step)
+            .collect::<BTreeSet<_>>();
+        for (first, last) in spans {
+            if late_gates.range(first..=last).next().is_none() {
+                late_gates.insert(last);
+            }
+        }
+        // The step whose gate resolves a late field of step `consumer`.
+        let late_gate = |consumer: usize, index: Index| -> usize {
+            let (first, last) = late_span(consumer, index);
+            late_gates
+                .range(first..=last)
+                .next()
+                .copied()
+                .unwrap_or(last)
+        };
+        // The segment the window holds when the gate before `step` runs.
+        let loaded = |step: usize| -> usize {
+            let segment = segment_of.get(step).copied().unwrap_or(0);
+            if opening.get(step).copied().unwrap_or(false) {
+                segment.saturating_sub(1)
+            } else {
+                segment
+            }
         };
         for (index, block) in self.blocks.iter().enumerate() {
+            let step = self
+                .step_blocks
+                .partition_point(|&first| first <= index)
+                .checked_sub(1);
             for &(offset, address) in &block.fields {
                 // A field's own bytes hold the bits ORed into it.
                 let start = offset as usize;
@@ -1188,12 +1713,31 @@ impl Compiled {
                         .try_into()
                         .map_err(|_| "field")?,
                 );
+                // A late field patches the loaded window where its segment
+                // is loaded at its gate, else its segment's area image
+                // before that segment loads.
+                let (at, owner) = match (address.index, step) {
+                    (Some(held), Some(consumer)) if held.late => {
+                        let gate = late_gate(consumer, held);
+                        let consumed =
+                            segment_of.get(consumer).copied().unwrap_or(0);
+                        let at = match homes[index] {
+                            Target::Area(_) if loaded(gate) == consumed => {
+                                Target::Text(places[index] + u64::from(offset))
+                            }
+                            home => home.offset(u64::from(offset)),
+                        };
+                        (at, Some(gate))
+                    }
+                    _ => (homes[index].offset(u64::from(offset)), step),
+                };
                 place_field(
                     &mut data,
                     &mut area,
-                    homes[index].offset(u64::from(offset)),
+                    at,
                     address,
                     bits,
+                    owner,
                     &mut fields,
                 )?;
             }
@@ -1207,6 +1751,7 @@ impl Compiled {
                 Target::Text(at + 0x10),
                 load.source,
                 0,
+                None,
                 &mut fields,
             )?;
             place_field(
@@ -1215,9 +1760,21 @@ impl Compiled {
                 Target::Text(at + 0x18),
                 load.destination,
                 0,
+                None,
                 &mut fields,
             )?;
         }
+        // Gates: before step `s` (before its segment's load where `s` opens
+        // one) the queue drains, the guards of `s` read their integers and
+        // the late fields of `s` take theirs.
+        let gate_at = |step: usize| -> usize {
+            let first = firsts.get(step).copied().unwrap_or(commands.len());
+            if opening.get(step).copied().unwrap_or(false) {
+                first.saturating_sub(2)
+            } else {
+                first
+            }
+        };
         // The batch table: per batch a header (commands | cells << 8 |
         // half << 16), the cells, the command words; a profiled step ends
         // with a mark header (MARK | step << 32). A segmented text keeps it
@@ -1234,7 +1791,64 @@ impl Compiled {
             data.resize(table_at, 0);
         }
         let mut table = Vec::<u8>::new();
-        let mut table_fields = Vec::<(u64, Address, u64)>::new();
+        let mut table_fields = Vec::<(u64, Address, u64, usize)>::new();
+        // The skips and landings at one position part its records: those of
+        // the steps before a skip resolve ahead of it, those of a landing
+        // and the steps after it past it. A gate's key: its position and
+        // its part.
+        let mut separators =
+            std::collections::BTreeMap::<usize, Vec<usize>>::new();
+        for step in self
+            .skips
+            .iter()
+            .map(|(step, _, _, _)| *step)
+            .chain(landing.iter().copied())
+        {
+            separators.entry(gate_at(step)).or_default().push(step);
+        }
+        for held in separators.values_mut() {
+            held.sort_unstable();
+        }
+        let key_of = |step: usize| -> (usize, usize) {
+            let position = gate_at(step);
+            let before = separators.get(&position).map_or(0, |held| {
+                held.iter().filter(|&&separator| separator < step).count()
+            });
+            (position, before + usize::from(landing.contains(&step)))
+        };
+        // Gate keys: every step with a guard or a late field.
+        let mut gate_keys = std::collections::BTreeSet::<(usize, usize)>::new();
+        for &(step, _) in &self.guards {
+            gate_keys.insert(key_of(step));
+        }
+        for &(_, address, step) in &fields {
+            if let (Some(step), Some(index)) = (step, address.index)
+                && index.late
+            {
+                gate_keys.insert(key_of(step));
+            }
+        }
+        for (command, held) in commands.iter().enumerate() {
+            for cell in &held.cells {
+                if let (Some(index), Some(step)) =
+                    (cell.at.index, step_of(command))
+                    && index.late
+                {
+                    gate_keys.insert(key_of(late_gate(step, index)));
+                }
+            }
+        }
+        // Positions with a header of their own: a batch ends there.
+        let headed = gate_keys
+            .iter()
+            .map(|&(position, _)| position)
+            .chain(separators.keys().copied())
+            .collect::<std::collections::BTreeSet<_>>();
+        // Each gate header names its records in the data, each skip header
+        // its record, each landing the table offset past it: placed below.
+        let mut gate_headers = Vec::<((usize, usize), u64)>::new();
+        let mut skip_headers = Vec::<(usize, u64)>::new();
+        let mut land_targets = std::collections::BTreeMap::<u32, u64>::new();
         let marks: std::collections::BTreeMap<usize, usize> = if layout
             .profile
             .is_some()
@@ -1260,18 +1874,56 @@ impl Compiled {
                 *barriers.entry(first).or_default() += 1;
             }
         }
-        let barrier_header = |table: &mut Vec<u8>, at: usize| {
-            for _ in 0..barriers.get(&at).copied().unwrap_or(0) {
-                table.extend_from_slice(&BARRIER.to_le_bytes());
-            }
+        // The headers at one position: its barriers, then per part its gate
+        // and the skip or landing that closes the part.
+        let landed = |step: usize| {
+            self.lands
+                .iter()
+                .find(|&&(held, _)| held == step)
+                .map(|&(_, id)| id)
         };
+        let barrier_header =
+            |table: &mut Vec<u8>,
+             gate_headers: &mut Vec<((usize, usize), u64)>,
+             skip_headers: &mut Vec<(usize, u64)>,
+             land_targets: &mut std::collections::BTreeMap<u32, u64>,
+             at: usize| {
+                for _ in 0..barriers.get(&at).copied().unwrap_or(0) {
+                    table.extend_from_slice(&BARRIER.to_le_bytes());
+                }
+                let parted = separators.get(&at).map_or(&[][..], Vec::as_slice);
+                for part in 0..=parted.len() {
+                    if gate_keys.contains(&(at, part)) {
+                        gate_headers.push(((at, part), table.len() as u64));
+                        table.extend_from_slice(&GATE.to_le_bytes());
+                    }
+                    let Some(&separator) = parted.get(part) else {
+                        continue;
+                    };
+                    match landed(separator) {
+                        Some(id) => {
+                            land_targets.insert(id, table.len() as u64);
+                        }
+                        None => {
+                            skip_headers.push((separator, table.len() as u64));
+                            table.extend_from_slice(&0_u64.to_le_bytes());
+                        }
+                    }
+                }
+            };
         let (mut batches, mut cell_count) = (0_usize, 0_usize);
         let mut index = 0;
         let mut half = 0_u64;
         while index < commands.len() {
-            barrier_header(&mut table, index);
-            // One batch: commands while both bounds hold, up to a mark or
-            // a barrier.
+            barrier_header(
+                &mut table,
+                &mut gate_headers,
+                &mut skip_headers,
+                &mut land_targets,
+                index,
+            );
+            // One batch: commands while both bounds hold, up to a mark, a
+            // barrier, a gate, a skip or a landing.
             let mut end = index;
             let mut cells = 0;
             while end < commands.len()
@@ -1280,7 +1932,10 @@ impl Compiled {
             {
                 cells += commands[end].cells.len();
                 end += 1;
-                if marks.contains_key(&end) || barriers.contains_key(&end) {
+                if marks.contains_key(&end)
+                    || barriers.contains_key(&end)
+                    || headed.contains(&end)
+                {
                     break;
                 }
             }
@@ -1294,13 +1949,14 @@ impl Compiled {
             table.extend_from_slice(&header.to_le_bytes());
             let mut cell = 0_u32;
             let mut words = Vec::new();
-            for command in &commands[index..end] {
+            for (ordinal, command) in commands[index..end].iter().enumerate() {
                 let mut word = command.word;
                 for (slot, value) in command.cells.iter().enumerate() {
                     table_fields.push((
                         table.len() as u64,
                         value.at,
                         value.bits,
+                        index + ordinal,
                     ));
                     table.extend_from_slice(&[0; 8]);
                     let shift = 19 - 6 * slot as u32;
@@ -1316,7 +1972,17 @@ impl Compiled {
             table.resize(table.len().next_multiple_of(8), 0);
             if let Some(&step) = marks.get(&end) {
                 let pairs = layout.profile.map_or(1, |(_, pairs)| pairs.max(1));
-                let pair = step * pairs / self.steps.len().max(1);
+                let pair = if layout.by_kind {
+                    let kinds = self.kinds();
+                    let kind = self.kind(step);
+                    kinds
+                        .iter()
+                        .position(|held| *held == kind)
+                        .unwrap_or(0)
+                        .min(pairs - 1)
+                } else {
+                    step * pairs / self.steps.len().max(1)
+                };
                 table.extend_from_slice(
                     &(MARK | (pair as u64) << 32).to_le_bytes(),
                 );
@@ -1326,20 +1992,103 @@ impl Compiled {
             half ^= 1;
             index = end;
         }
-        barrier_header(&mut table, commands.len());
+        barrier_header(
+            &mut table,
+            &mut gate_headers,
+            &mut skip_headers,
+            &mut land_targets,
+            commands.len(),
+        );
         table.extend_from_slice(&0_u64.to_le_bytes());
+        // A skip that lands in another segment of a segmented text passes
+        // through its landing's trampoline past the table's end: one batch
+        // of the landing segment's load and its wait, then a jump to the
+        // landing.
+        let mut trampolines = std::collections::BTreeMap::<u32, u64>::new();
+        if segmented.is_some() {
+            for &(skip_step, _, to, _) in &self.skips {
+                let Some(&(land_step, _)) =
+                    self.lands.iter().find(|&&(_, id)| id == to)
+                else {
+                    continue;
+                };
+                let segment = segment_of.get(land_step).copied().unwrap_or(0);
+                if segment_of.get(skip_step).copied().unwrap_or(0) == segment
+                    || trampolines.contains_key(&to)
+                {
+                    continue;
+                }
+                let Some(&target) = land_targets.get(&to) else {
+                    continue;
+                };
+                trampolines.insert(to, table.len() as u64);
+                let descriptor =
+                    BlockId(self.blocks.len() as u32 + 1 + segment as u32);
+                let cells = [
+                    Cell::at(Address::block(descriptor), LOAD_TAG << 40),
+                    Cell::immediate(EMPTY_DMA),
+                    Cell::immediate(EMPTY_DMA),
+                    Cell::immediate(EMPTY_DMA),
+                ];
+                let header = 2_u64 | (cells.len() as u64) << 8 | half << 16;
+                table.extend_from_slice(&header.to_le_bytes());
+                let mut word =
+                    crate::compiler::isa::TucCommand::dma_w([0, 1, 2, 3])?.0;
+                for (slot, value) in cells.iter().enumerate() {
+                    table_fields.push((
+                        table.len() as u64,
+                        value.at,
+                        value.bits,
+                        commands.len(),
+                    ));
+                    table.extend_from_slice(&[0; 8]);
+                    let shift = 19 - 6 * slot as u32;
+                    word = (word & !(63 << shift))
+                        | ((half as u32 * 32 + slot as u32) << shift);
+                }
+                table.extend_from_slice(&word.to_le_bytes());
+                table.extend_from_slice(
+                    &crate::compiler::isa::TucCommand::wait(
+                        false,
+                        1,
+                        LOAD_TAG as u16,
+                    )
+                    .0
+                    .to_le_bytes(),
+                );
+                table.resize(table.len().next_multiple_of(8), 0);
+                half ^= 1;
+                table.extend_from_slice(
+                    &(JUMP | (table_at as u64 + target) << 32).to_le_bytes(),
+                );
+            }
+        }
         if in_area {
             area.extend_from_slice(&table);
         } else {
             data.extend_from_slice(&table);
         }
-        for (offset, at, bits) in table_fields {
+        for (offset, at, bits, command) in table_fields {
             let target = if in_area {
                 Target::Area(table_at as u64 + offset)
             } else {
                 Target::Text(table_at as u64 + offset)
             };
-            place_field(&mut data, &mut area, target, at, bits, &mut fields)?;
+            let owner = match (at.index, step_of(command)) {
+                (Some(index), Some(step)) if index.late => {
+                    Some(late_gate(step, index))
+                }
+                (_, step) => step,
+            };
+            place_field(
+                &mut data,
+                &mut area,
+                target,
+                at,
+                bits,
+                owner,
+                &mut fields,
+            )?;
         }
         // Relocation groups: per base a header (kind | word << 8, count,
         // last base), then (field, addend) pairs; indexed fields last, each
@@ -1349,7 +2098,12 @@ impl Compiled {
             std::collections::BTreeMap::new(),
         ];
         let mut indexed = [Vec::new(), Vec::new()];
-        for &(target, address) in &fields {
+        // Late fields by gate key and side.
+        let mut late = std::collections::BTreeMap::<
+            (usize, usize),
+            [Vec<(u64, (u64, u64), i64, Index)>; 2],
+        >::new();
+        for &(target, address, step) in &fields {
             let key = match address.base {
                 Base::Linear => (GROUP_LINEAR, 0),
                 Base::Word(word) => (GROUP_WORD, u64::from(word)),
@@ -1374,11 +2128,44 @@ impl Compiled {
                 Target::Text(at) => (0, at),
                 Target::Area(at) => (1, at),
             };
-            match address.index {
-                Some(index) => indexed[side].push((at, key, addend, index)),
-                None => groups[side].entry(key).or_default().push((at, addend)),
+            match (address.index, step) {
+                (Some(index), Some(step)) if index.late => {
+                    late.entry(key_of(step)).or_default()[side]
+                        .push((at, key, addend, index));
+                }
+                (Some(index), _) if index.late => {
+                    return Err(String::from(
+                        "a late index outside every step",
+                    ));
+                }
+                (Some(index), _) => {
+                    indexed[side].push((at, key, addend, index))
+                }
+                (None, _) => {
+                    groups[side].entry(key).or_default().push((at, addend))
+                }
             }
         }
+        // The place of an integer as the group kind word `base_value`
+        // reads: linear memory, or an invocation word's guest address.
+        let integer = |word: Option<u32>| match word {
+            Some(word) => GROUP_WORD | u64::from(word) << 8,
+            None => GROUP_LINEAR,
+        };
+        // One indexed field: (at, kind | word << 8, addend, the integer's
+        // kind word, its offset, its bytes, the scale).
+        let record =
+            |at: u64, (kind, word): (u64, u64), addend: i64, index: Index| {
+                [
+                    at,
+                    kind | word << 8,
+                    addend as u64,
+                    integer(index.word),
+                    index.offset as u64,
+                    u64::from(index.bytes),
+                    index.scale as u64,
+                ]
+            };
         let mut relocations_at = [0_u64; 2];
         let mut indexed_at = [0_u64; 2];
         for side in 0..2 {
@@ -1400,20 +2187,225 @@ impl Compiled {
         // every call.
         for side in 0..2 {
             indexed_at[side] = data.len() as u64;
-            for &(at, (kind, word), addend, index) in &indexed[side] {
-                for value in [
-                    at,
-                    kind | word << 8,
-                    addend as u64,
-                    u64::from(index.word) | u64::from(index.bytes) << 32,
-                    index.offset as u64,
-                    index.scale as u64,
-                ] {
+            for &(at, key, addend, index) in &indexed[side] {
+                for value in record(at, key, addend, index) {
                     data.extend_from_slice(&value.to_le_bytes());
                 }
             }
             data.extend_from_slice(&[0_u8; 16]);
         }
+        // Settled reads: a gate or a forward skip whose integers no step
+        // since the last drain before it writes, on every path into it,
+        // reads at once. Each gate reads its guards' and its late fields'
+        // integers from its first step on; a pass end always drains, so a
+        // pass starts with every command of the pass before it retired. A
+        // gate of a segmented text that patches late fields drains, so no
+        // segment load still writes the window it patches.
+        let span_of = |base: Base, offset: i64, bytes: u8| {
+            (base, offset, offset + i64::from(bytes))
+        };
+        let mut gate_reads = std::collections::BTreeMap::<
+            (usize, usize),
+            (usize, Vec<(Base, i64, i64)>),
+        >::new();
+        let mut gate_read =
+            |key: (usize, usize), step: usize, read: (Base, i64, i64)| {
+                let held = gate_reads.entry(key).or_insert((step, Vec::new()));
+                held.0 = held.0.min(step);
+                held.1.push(read);
+            };
+        for (step, guard) in &self.guards {
+            gate_read(
+                key_of(*step),
+                *step,
+                span_of(guard.at.base, guard.at.addend, guard.bytes),
+            );
+        }
+        let mut patching = BTreeSet::<(usize, usize)>::new();
+        for &(_, address, step) in &fields {
+            if let (Some(index), Some(step)) = (address.index, step)
+                && index.late
+            {
+                gate_read(
+                    key_of(step),
+                    step,
+                    span_of(
+                        index.word.map_or(Base::Linear, Base::Word),
+                        index.offset,
+                        index.bytes,
+                    ),
+                );
+                if in_area {
+                    patching.insert(key_of(step));
+                }
+            }
+        }
+        let landings = self
+            .lands
+            .iter()
+            .map(|&(step, id)| (step, id))
+            .collect::<std::collections::BTreeMap<_, _>>();
+        // Readers and barriers in step order; at one step a gate stands
+        // ahead of the skip that closes its part.
+        let mut readers = gate_reads
+            .iter()
+            .map(|(&key, &(step, _))| (step, 0_u8, key))
+            .chain(self.skips.iter().map(|&(step, ..)| (step, 1, (0, 0))))
+            .chain(
+                self.steps
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, step)| step.0 == "barrier")
+                    .map(|(step, _)| (step, 2, (0, 0))),
+            )
+            .collect::<Vec<_>>();
+        readers.sort_unstable();
+        let mut drains = BTreeSet::<usize>::new();
+        let mut settled_gates = BTreeSet::<(usize, usize)>::new();
+        let mut settled_skips = BTreeSet::<usize>::new();
+        for (step, kind, key) in readers {
+            let reads = match kind {
+                0 if patching.contains(&key) => None,
+                0 => gate_reads.get(&key).map(|held| held.1.clone()),
+                1 => self
+                    .skips
+                    .iter()
+                    .find(|(held, _, _, back)| *held == step && !*back)
+                    .map(|(_, guard, _, _)| {
+                        vec![span_of(
+                            guard.at.base,
+                            guard.at.addend,
+                            guard.bytes,
+                        )]
+                    }),
+                _ => None,
+            };
+            let settled = reads.is_some_and(|reads| {
+                unwritten(
+                    step,
+                    &reads,
+                    &self.written,
+                    &drains,
+                    &landings,
+                    &self.skips,
+                    &mut std::collections::BTreeMap::new(),
+                )
+            });
+            match (kind, settled) {
+                (0, true) => {
+                    settled_gates.insert(key);
+                }
+                (1, true) => {
+                    settled_skips.insert(step);
+                }
+                _ => {
+                    drains.insert(step);
+                }
+            }
+        }
+        // Each gate's records in the text: its guards (the integer's kind
+        // word, offset and bytes, the range, the excepted count and values),
+        // a zero word, then its late fields per side, each list ending in a
+        // zero kind word.
+        let guards_at = |position: (usize, usize)| {
+            self.guards
+                .iter()
+                .filter(move |(step, _)| key_of(*step) == position)
+                .map(|(_, guard)| guard)
+        };
+        // The records of a segmented text take its area, beside its table.
+        for &(position, header) in &gate_headers {
+            let store = if in_area { &mut area } else { &mut data };
+            let records = store.len().next_multiple_of(8);
+            store.resize(records, 0);
+            for guard in guards_at(position) {
+                let word = match guard.at.base {
+                    Base::Word(word) => Some(word),
+                    _ => None,
+                };
+                let guard_record = [
+                    integer(word),
+                    guard.at.addend as u64,
+                    u64::from(guard.bytes),
+                    guard.low as u64,
+                    guard.high as u64,
+                    guard.except.len() as u64,
+                ];
+                for value in guard_record
+                    .into_iter()
+                    .chain(guard.except.iter().map(|&value| value as u64))
+                {
+                    store.extend_from_slice(&value.to_le_bytes());
+                }
+            }
+            store.extend_from_slice(&0_u64.to_le_bytes());
+            let fields = late.remove(&position).unwrap_or_default();
+            for side in fields {
+                for (at, key, addend, index) in side {
+                    for value in record(at, key, addend, index) {
+                        store.extend_from_slice(&value.to_le_bytes());
+                    }
+                }
+                store.extend_from_slice(&[0_u8; 16]);
+            }
+            let settled = if settled_gates.contains(&position) {
+                SETTLED
+            } else {
+                0
+            };
+            let word = GATE | settled | (records as u64) << 32;
+            let at = table_at + header as usize;
+            store[at..at + 8].copy_from_slice(&word.to_le_bytes());
+        }
+        // Each skip's record beside the gates': the integer's kind word, offset
+        // and bytes, its range, the landing's table offset past the table's
+        // base register, the excepted count and values.
+        for &(step, header) in &skip_headers {
+            let (_, guard, to, back) = self
+                .skips
+                .iter()
+                .find(|(held, _, _, _)| *held == step)
+                .ok_or("a skip header of no skip")?;
+            let store = if in_area { &mut area } else { &mut data };
+            let target = trampolines
+                .get(to)
+                .or_else(|| land_targets.get(to))
+                .ok_or_else(|| {
+                    format!("skip {step} lands at {to}, a landing the stage holds none of")
+                })?;
+            let records = store.len().next_multiple_of(8);
+            store.resize(records, 0);
+            let word = match guard.at.base {
+                Base::Word(word) => Some(word),
+                _ => None,
+            };
+            let record = [
+                integer(word),
+                guard.at.addend as u64,
+                u64::from(guard.bytes),
+                guard.low as u64,
+                guard.high as u64,
+                table_at as u64 + target,
+                guard.except.len() as u64,
+            ];
+            for value in record
+                .into_iter()
+                .chain(guard.except.iter().map(|&value| value as u64))
+            {
+                store.extend_from_slice(&value.to_le_bytes());
+            }
+            let kind = if *back { AGAIN } else { SKIP };
+            let settled = if settled_skips.contains(&step) {
+                SETTLED
+            } else {
+                0
+            };
+            let word = kind | settled | (records as u64) << 32;
+            let at = table_at + header as usize;
+            store[at..at + 8].copy_from_slice(&word.to_le_bytes());
+        }
+        let has_skip = self.skips.iter().any(|skip| !skip.3);
+        let has_again = self.skips.iter().any(|skip| skip.3);
         let area_bytes = area.len().next_multiple_of(256) as u64;
         area.resize(area_bytes as usize, 0);
 
@@ -1522,47 +2514,10 @@ impl Compiled {
             if indexed[side].is_empty() {
                 continue;
             }
-            let (field, base_ready, wide, read, fields_done) =
-                (a.label(), a.label(), a.label(), a.label(), a.label());
             a.mov_reg64(29, if side == 0 { 26 } else { 28 })?;
             a.mov_imm64(9, indexed_at[side])?;
             a.add_reg64(21, 26, 9)?;
-            a.bind(field)?;
-            a.load(Width::Dword, 9, 21, 8)?;
-            a.cmp_imm64(9, 0)?;
-            a.b_cond(Condition::Eq, fields_done)?;
-            a.load(Width::Dword, 11, 21, 0)?;
-            self.base_value(&mut a, 9, 10, base_ready)?;
-            a.bind(base_ready)?;
-            a.load(Width::Dword, 12, 21, 16)?;
-            a.add_reg64(10, 10, 12)?;
-            // X12: the integer's guest address; X13 its bytes.
-            a.load(Width::Dword, 12, 21, 24)?;
-            a.lsr_imm64(13, 12, 32)?;
-            a.mov_imm64(14, 0xffff_ffff)?;
-            a.and_reg64(12, 12, 14)?;
-            a.lsl_imm64(12, 12, 3)?;
-            a.add_reg64(12, 25, 12)?;
-            a.load(Width::Dword, 12, 12, 0)?;
-            a.load(Width::Dword, 14, 21, 32)?;
-            a.add_reg64(12, 12, 14)?;
-            a.add_reg64(12, 12, 20)?;
-            a.cmp_imm64(13, 8)?;
-            a.b_cond(Condition::Eq, wide)?;
-            a.emit_word(0xb980_018c); // ldrsw x12, [x12]
-            a.b(read)?;
-            a.bind(wide)?;
-            a.load(Width::Dword, 12, 12, 0)?;
-            a.bind(read)?;
-            a.load(Width::Dword, 14, 21, 40)?;
-            a.mul_reg64(12, 12, 14)?;
-            a.add_reg64(10, 10, 12)?;
-            a.add_reg64(11, 11, 29)?;
-            a.store(Width::Dword, 10, 11, 0)?;
-            a.dc_cvac(11)?;
-            a.add_imm64(21, 21, 48)?;
-            a.b(field)?;
-            a.bind(fields_done)?;
+            self.resolve_fields(&mut a)?;
         }
         a.dsb_sy();
         // X24: the meeting words; X23: the barriers this cluster passed.
@@ -1603,6 +2558,7 @@ impl Compiled {
             a.label(),
         );
         let barrier = a.label();
+        let (gate, trapped) = (a.label(), a.label());
         a.bind(next)?;
         a.emit_word(0xf840_854d); // ldr x13, [x10], #8
         a.cmp_imm64(13, 0)?;
@@ -1615,6 +2571,33 @@ impl Compiled {
         a.and_reg64(14, 13, 14)?;
         a.cmp_imm64(14, 0)?;
         a.b_cond(Condition::Ne, barrier)?;
+        if !gate_headers.is_empty() {
+            a.mov_imm64(14, GATE)?;
+            a.and_reg64(14, 13, 14)?;
+            a.cmp_imm64(14, 0)?;
+            a.b_cond(Condition::Ne, gate)?;
+        }
+        let skip = a.label();
+        if has_skip {
+            a.mov_imm64(14, SKIP)?;
+            a.and_reg64(14, 13, 14)?;
+            a.cmp_imm64(14, 0)?;
+            a.b_cond(Condition::Ne, skip)?;
+        }
+        let again = a.label();
+        if has_again {
+            a.mov_imm64(14, AGAIN)?;
+            a.and_reg64(14, 13, 14)?;
+            a.cmp_imm64(14, 0)?;
+            a.b_cond(Condition::Ne, again)?;
+        }
+        let jump = a.label();
+        if !trampolines.is_empty() {
+            a.mov_imm64(14, JUMP)?;
+            a.and_reg64(14, 13, 14)?;
+            a.cmp_imm64(14, 0)?;
+            a.b_cond(Condition::Ne, jump)?;
+        }
         // X14 commands, X15 cells, X16 half.
         a.emit_word(0x9240_1dae); // and x14, x13, #0xff
         a.emit_word(0xd348_3daf); // ubfx x15, x13, #8, #8
@@ -1735,6 +2718,195 @@ impl Compiled {
             a.mov_imm64(12, 0)?;
             a.b(next)?;
         }
+        // A gate: drain, then read the guards' integers (one outside its
+        // range answers TRAPPED and the call runs its CPU body) and resolve
+        // the late fields of the steps after it. X1..X4 keep X9..X12.
+        if !gate_headers.is_empty() {
+            a.bind(gate)?;
+            let (poll, drained) = (a.label(), a.label());
+            // A settled gate reads at once.
+            a.mov_imm64(14, SETTLED)?;
+            a.and_reg64(14, 13, 14)?;
+            a.cmp_imm64(14, 0)?;
+            a.b_cond(Condition::Ne, drained)?;
+            a.mov_imm64(21, POLL_LIMIT)?;
+            a.bind(poll)?;
+            a.load(Width::Dword, 17, 9, 0x20)?;
+            a.cmp_reg64(17, 11)?;
+            a.b_cond(Condition::Eq, drained)?;
+            a.sub_imm64(21, 21, 1)?;
+            a.cmp_imm64(21, 0)?;
+            a.b_cond(Condition::Ne, poll)?;
+            a.b(stalled)?;
+            a.bind(drained)?;
+            a.dsb_sy();
+            for (keep, register) in [(1, 9), (2, 10), (3, 11), (4, 12)] {
+                a.mov_reg64(keep, register)?;
+            }
+            a.lsr_imm64(13, 13, 32)?;
+            a.add_reg64(21, if in_area { 28 } else { 26 }, 13)?;
+            // Guards: (kind word, offset, bytes, low, high, excepted count,
+            // excepted values), a zero word after the last.
+            let (guard, guarded, base_ready, wide, read, excepts) = (
+                a.label(),
+                a.label(),
+                a.label(),
+                a.label(),
+                a.label(),
+                a.label(),
+            );
+            a.bind(guard)?;
+            a.load(Width::Dword, 12, 21, 0)?;
+            a.cmp_imm64(12, 0)?;
+            a.b_cond(Condition::Eq, guarded)?;
+            self.base_value(&mut a, 12, 12, base_ready)?;
+            a.bind(base_ready)?;
+            a.load(Width::Dword, 14, 21, 8)?;
+            a.add_reg64(12, 12, 14)?;
+            a.load(Width::Dword, 13, 21, 16)?;
+            a.cmp_imm64(13, 8)?;
+            a.b_cond(Condition::Eq, wide)?;
+            a.emit_word(0xb980_018c); // ldrsw x12, [x12]
+            a.b(read)?;
+            a.bind(wide)?;
+            a.load(Width::Dword, 12, 12, 0)?;
+            a.bind(read)?;
+            a.load(Width::Dword, 14, 21, 24)?;
+            a.cmp_reg64(12, 14)?;
+            a.b_cond(Condition::Lt, trapped)?;
+            a.load(Width::Dword, 14, 21, 32)?;
+            a.cmp_reg64(12, 14)?;
+            a.b_cond(Condition::Gt, trapped)?;
+            a.load(Width::Dword, 15, 21, 40)?;
+            a.add_imm64(21, 21, 48)?;
+            a.bind(excepts)?;
+            a.cmp_imm64(15, 0)?;
+            a.b_cond(Condition::Eq, guard)?;
+            a.emit_word(0xf840_86ae); // ldr x14, [x21], #8
+            a.cmp_reg64(12, 14)?;
+            a.b_cond(Condition::Eq, trapped)?;
+            a.sub_imm64(15, 15, 1)?;
+            a.b(excepts)?;
+            a.bind(guarded)?;
+            a.add_imm64(21, 21, 8)?;
+            // Late fields of the text, then of the area.
+            a.mov_reg64(29, 26)?;
+            self.resolve_fields(&mut a)?;
+            a.add_imm64(21, 21, 16)?;
+            if in_area {
+                a.mov_reg64(29, 28)?;
+                self.resolve_fields(&mut a)?;
+            }
+            a.dsb_sy();
+            for (keep, register) in [(1, 9), (2, 10), (3, 11)] {
+                a.mov_reg64(register, keep)?;
+            }
+            a.mov_imm64(12, 0)?;
+            a.b(next)?;
+            // A guard outside its range: the call runs its CPU body.
+            a.bind(trapped)?;
+            a.dsb_sy();
+            a.mov_imm64(0, TRAPPED)?;
+            a.b(done)?;
+        }
+        // A skip or a pass end: drain, then read its integer. A skip moves
+        // the table cursor to its landing where the integer lies outside
+        // its range or equals an excepted value; a pass end moves it back
+        // to its landing where the integer lies inside its range and equals
+        // none of them.
+        for (entry, back) in [(skip, false), (again, true)] {
+            if !(if back { has_again } else { has_skip }) {
+                continue;
+            }
+            a.bind(entry)?;
+            let (poll, drained) = (a.label(), a.label());
+            // A settled skip reads at once.
+            a.mov_imm64(14, SETTLED)?;
+            a.and_reg64(14, 13, 14)?;
+            a.cmp_imm64(14, 0)?;
+            a.b_cond(Condition::Ne, drained)?;
+            a.mov_imm64(21, POLL_LIMIT)?;
+            a.bind(poll)?;
+            a.load(Width::Dword, 17, 9, 0x20)?;
+            a.cmp_reg64(17, 11)?;
+            a.b_cond(Condition::Eq, drained)?;
+            a.sub_imm64(21, 21, 1)?;
+            a.cmp_imm64(21, 0)?;
+            a.b_cond(Condition::Ne, poll)?;
+            a.b(stalled)?;
+            a.bind(drained)?;
+            a.dsb_sy();
+            // X21: the record (kind word, offset, bytes, low, high, target,
+            // excepted count, excepted values); X12: the integer; X16: the
+            // landing.
+            a.lsr_imm64(13, 13, 32)?;
+            a.add_reg64(21, if in_area { 28 } else { 26 }, 13)?;
+            let (base_ready, wide, read, excepts) =
+                (a.label(), a.label(), a.label(), a.label());
+            let (outside, inside, moved, kept) =
+                (a.label(), a.label(), a.label(), a.label());
+            a.load(Width::Dword, 12, 21, 0)?;
+            self.base_value(&mut a, 12, 12, base_ready)?;
+            a.bind(base_ready)?;
+            a.load(Width::Dword, 14, 21, 8)?;
+            a.add_reg64(12, 12, 14)?;
+            a.load(Width::Dword, 13, 21, 16)?;
+            a.cmp_imm64(13, 8)?;
+            a.b_cond(Condition::Eq, wide)?;
+            a.emit_word(0xb980_018c); // ldrsw x12, [x12]
+            a.b(read)?;
+            a.bind(wide)?;
+            a.load(Width::Dword, 12, 12, 0)?;
+            a.bind(read)?;
+            a.load(Width::Dword, 16, 21, 40)?;
+            a.load(Width::Dword, 14, 21, 24)?;
+            a.cmp_reg64(12, 14)?;
+            a.b_cond(Condition::Lt, outside)?;
+            a.load(Width::Dword, 14, 21, 32)?;
+            a.cmp_reg64(12, 14)?;
+            a.b_cond(Condition::Gt, outside)?;
+            a.load(Width::Dword, 15, 21, 48)?;
+            a.add_imm64(21, 21, 56)?;
+            a.bind(excepts)?;
+            a.cmp_imm64(15, 0)?;
+            a.b_cond(Condition::Eq, inside)?;
+            a.emit_word(0xf840_86ae); // ldr x14, [x21], #8
+            a.cmp_reg64(12, 14)?;
+            a.b_cond(Condition::Eq, outside)?;
+            a.sub_imm64(15, 15, 1)?;
+            a.b(excepts)?;
+            a.bind(outside)?;
+            a.b(if back { kept } else { moved })?;
+            a.bind(inside)?;
+            a.b(if back { moved } else { kept })?;
+            a.bind(moved)?;
+            a.add_reg64(10, if in_area { 28 } else { 26 }, 16)?;
+            a.bind(kept)?;
+            a.mov_imm64(12, 0)?;
+            a.b(next)?;
+        }
+        // A jump: the table cursor moves to the header's offset once the
+        // trampoline's load has retired, so the batch at the landing takes
+        // either cell half.
+        if !trampolines.is_empty() {
+            a.bind(jump)?;
+            a.lsr_imm64(13, 13, 32)?;
+            a.add_reg64(10, if in_area { 28 } else { 26 }, 13)?;
+            let (poll, drained) = (a.label(), a.label());
+            a.mov_imm64(21, POLL_LIMIT)?;
+            a.bind(poll)?;
+            a.load(Width::Dword, 17, 9, 0x20)?;
+            a.cmp_reg64(17, 11)?;
+            a.b_cond(Condition::Eq, drained)?;
+            a.sub_imm64(21, 21, 1)?;
+            a.cmp_imm64(21, 0)?;
+            a.b_cond(Condition::Ne, poll)?;
+            a.b(stalled)?;
+            a.bind(drained)?;
+            a.dsb_sy();
+            a.mov_imm64(12, 0)?;
+            a.b(next)?;
+        }
         // The queue drains: every command and its waits retire.
         a.bind(drain)?;
         let (poll, drained) = (a.label(), a.label());
@@ -1773,7 +2945,7 @@ impl Compiled {
         }
         a.release_stack(ENTRY_FRAME)?;
         a.ret(30)?;
-        while a.word_count() % 64 != 0 {
+        while !a.word_count().is_multiple_of(64) {
             a.emit_word(0);
         }
         a.bind(data_label)?;
@@ -1802,6 +2974,59 @@ impl Compiled {
             counts: (batches, commands.len(), cell_count, fields.len()),
             alignment: 256,
         })
+    }
+
+    /// Resolve the indexed fields at X21 into the bytes at X29: each record
+    /// (at, kind word, addend, the integer's kind word, its offset, its
+    /// bytes, the scale) writes base + addend + scale · the integer and
+    /// cleans its line; a zero kind word ends the list, X21 on it. Uses
+    /// X9..X14.
+    fn resolve_fields(
+        &self,
+        a: &mut crate::compiler::isa::RngdAssembler,
+    ) -> Result<(), String> {
+        use crate::compiler::isa::{Condition, Width};
+        let (field, base_ready, integer_ready, wide, read, fields_done) = (
+            a.label(),
+            a.label(),
+            a.label(),
+            a.label(),
+            a.label(),
+            a.label(),
+        );
+        a.bind(field)?;
+        a.load(Width::Dword, 9, 21, 8)?;
+        a.cmp_imm64(9, 0)?;
+        a.b_cond(Condition::Eq, fields_done)?;
+        a.load(Width::Dword, 11, 21, 0)?;
+        self.base_value(a, 9, 10, base_ready)?;
+        a.bind(base_ready)?;
+        a.load(Width::Dword, 12, 21, 16)?;
+        a.add_reg64(10, 10, 12)?;
+        // X12: the integer's device address.
+        a.load(Width::Dword, 12, 21, 24)?;
+        self.base_value(a, 12, 12, integer_ready)?;
+        a.bind(integer_ready)?;
+        a.load(Width::Dword, 14, 21, 32)?;
+        a.add_reg64(12, 12, 14)?;
+        a.load(Width::Dword, 13, 21, 40)?;
+        a.cmp_imm64(13, 8)?;
+        a.b_cond(Condition::Eq, wide)?;
+        a.emit_word(0xb980_018c); // ldrsw x12, [x12]
+        a.b(read)?;
+        a.bind(wide)?;
+        a.load(Width::Dword, 12, 12, 0)?;
+        a.bind(read)?;
+        a.load(Width::Dword, 14, 21, 48)?;
+        a.mul_reg64(12, 12, 14)?;
+        a.add_reg64(10, 10, 12)?;
+        a.add_reg64(11, 11, 29)?;
+        a.store(Width::Dword, 10, 11, 0)?;
+        a.dc_cvac(11)?;
+        a.add_imm64(21, 21, 56)?;
+        a.b(field)?;
+        a.bind(fields_done)?;
+        Ok(())
     }
 
     /// X`out` = the base of relocation kind word X`kind` (kind | word << 8);
@@ -1853,15 +3078,15 @@ impl Compiled {
 
 /// One operator row kind of a closure and the record its rows carry.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub struct Entry {
-    pub row: Opcode,
-    pub record: u32,
+pub(crate) struct Entry {
+    pub(crate) row: Opcode,
+    pub(crate) record: u32,
 }
 
 /// The operator rows of `records` by kind: every row kind and record pair
 /// the rows of those records carry, read from the rows themselves.
-pub fn entries(
-    image: &RuntimeImage,
+pub(crate) fn entries(
+    image: &Image,
     records: impl IntoIterator<Item = u32>,
 ) -> Vec<Entry> {
     use polyasm_format::ir::{Program, Site};
@@ -1888,7 +3113,8 @@ pub fn entries(
 }
 
 /// The row kinds among `entries`, each once.
-pub fn kinds(entries: &[Entry]) -> Vec<Opcode> {
+#[cfg(all(feature = "linux", target_os = "linux"))]
+pub(crate) fn kinds(entries: &[Entry]) -> Vec<Opcode> {
     let mut kinds = entries.iter().map(|entry| entry.row).collect::<Vec<_>>();
     kinds.sort_unstable();
     kinds.dedup();
@@ -1919,7 +3145,7 @@ impl Arith {
 
 /// The encodings of one vector-unit arithmetic: left, right, output.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Format {
+pub(crate) enum Format {
     F32,
     Bf16,
     F32ToBf16,
@@ -2045,53 +3271,14 @@ pub(crate) enum Routine {
     Binary(Arith, Format, bool),
     /// [`crate::compiler::native_vector`]: Exp (true) or Sqrt (false) over FP32.
     Vector(bool),
-    /// [`crate::compiler::native_reduce`]: Max (true) or Sum (false) over FP32.
-    Reduce(bool),
-    /// [`crate::compiler::native_argmax`]: the first index of the BF16 maximum.
-    Argmax,
     /// [`crate::compiler::native_stream`]: one elementwise stream over dense arrays
     /// on the vector units of the fused PEs.
     Stream(Stream),
 }
 
 impl Routine {
-    /// Every program, the binary ones in each operation, format and form.
-    pub fn all() -> Vec<Self> {
-        let mut all = vec![
-            Self::Matrix,
-            Self::Vector(true),
-            Self::Vector(false),
-            Self::Reduce(false),
-            Self::Reduce(true),
-            Self::Argmax,
-        ];
-        all.extend(native_stream::STREAMS.map(Self::Stream));
-        for arith in [
-            Arith::Add,
-            Arith::Sub,
-            Arith::Mul,
-            Arith::Div,
-            Arith::SigmoidMul,
-        ] {
-            for format in Format::ALL {
-                all.push(Self::Binary(arith, format, false));
-                if format != Format::F32Bf16ToBf16 {
-                    all.push(Self::Binary(arith, format, true));
-                }
-            }
-        }
-        all
-    }
-
-    /// The program one [`Self::name`] names.
-    pub fn named(name: &str) -> Option<Self> {
-        Self::all()
-            .into_iter()
-            .find(|program| program.name() == name)
-    }
-
     /// The program's name in a stage record.
-    pub fn name(self) -> String {
+    pub(crate) fn name(self) -> String {
         match self {
             Self::Matrix => String::from("matrix"),
             Self::Binary(arith, format, scalar) => format!(
@@ -2102,10 +3289,6 @@ impl Routine {
             Self::Vector(exp) => {
                 String::from(if exp { "vector-exp" } else { "vector-sqrt" })
             }
-            Self::Reduce(max) => {
-                String::from(if max { "reduce-max" } else { "reduce-sum" })
-            }
-            Self::Argmax => String::from("argmax"),
             Self::Stream(stream) => format!("stream-{stream:?}").to_lowercase(),
         }
     }
@@ -2113,25 +3296,14 @@ impl Routine {
 
 /// What the observed calls of a closure fix for its programs.
 #[derive(Clone, Debug)]
-pub struct Forms {
+pub(crate) struct Forms {
     /// Reduction lengths K of the `Gemm` calls: each compiles its own
     /// stationary, K-group or streamed block.
-    pub gemm_widths: BTreeSet<u64>,
+    pub(crate) gemm_widths: BTreeSet<u64>,
     /// The programs the observed descriptors take.
-    pub programs: BTreeSet<Routine>,
-    /// PEs of the fused group the stage runs on (1..=4).
-    pub fused_pes: u8,
-    /// Address bytes of the image: 4 reads the low word of a guest address.
-    pub pointer_bytes: u8,
-    /// Guest address of a 32-byte aligned scratch span of
-    /// [`WORKSPACE_BYTES`] the vector programs stage their packets in.
-    pub workspace: u64,
-    /// Guest address of a 256-byte aligned span of [`Self::staging_bytes`]
-    /// the routines stage intermediate operands in (a matrix product's FP32
-    /// sums before its bias).
-    pub staging: u64,
+    pub(crate) programs: BTreeSet<Routine>,
     /// Bytes the observed rows stage at most.
-    pub staging_bytes: u64,
+    pub(crate) staging_bytes: u64,
 }
 
 /// The element count of a dense operand, nothing for a strided one.
@@ -2148,7 +3320,7 @@ fn dense(operand: &operator::Operand) -> Option<u64> {
 
 /// One descriptor's form as text: the row, its attribute words, and each
 /// present operand's encoding code, extents and strides.
-pub fn form_label(words: &[u64]) -> Option<String> {
+pub(crate) fn form_label(words: &[u64]) -> Option<String> {
     let descriptor = operator::Descriptor::read(words)?;
     let row = Opcode::from_tag(descriptor.head.tag)?;
     let mut text = format!("{row:?}");
@@ -2170,20 +3342,10 @@ pub fn form_label(words: &[u64]) -> Option<String> {
 
 impl Forms {
     /// The forms of the observed descriptors `calls` (each one row's words).
-    /// The staging span follows the workspace.
-    pub fn of(
-        calls: &[Vec<u64>],
-        fused_pes: u8,
-        pointer_bytes: u8,
-        workspace: u64,
-    ) -> Self {
+    pub(crate) fn of(calls: &[Vec<u64>]) -> Self {
         let mut forms = Self {
             gemm_widths: BTreeSet::new(),
             programs: BTreeSet::new(),
-            fused_pes,
-            pointer_bytes,
-            workspace,
-            staging: (workspace + WORKSPACE_BYTES).next_multiple_of(256),
             staging_bytes: 0,
         };
         for words in calls {
@@ -2193,7 +3355,7 @@ impl Forms {
     }
 
     /// Adds the programs one descriptor's rules take.
-    pub fn observe(&mut self, words: &[u64]) {
+    pub(crate) fn observe(&mut self, words: &[u64]) {
         use operator::Encoding;
         let Some(descriptor) = operator::Descriptor::read(words) else {
             return;
@@ -2356,7 +3518,7 @@ impl Forms {
             }
             // `Reduce` rows wait for the vector-unit reduction Mains: the
             // core-packed tree and argmax programs give wrong sums on the
-            // card (`benchmarks/rngd-rows-20261006T182707`), so their rows
+            // card (`benchmarks/rngd-rows-*`), so their rows
             // execute the call they carry.
             Opcode::MapUnary | Opcode::Convert => {
                 let (Some(x), Some(y)) = (code(0), code(1)) else {
@@ -2433,7 +3595,7 @@ impl Forms {
 
 /// A body that answers every call with [`TRAPPED`]: the replacement of the
 /// record an operator row carries where that record leaves the device.
-pub fn trap() -> Vec<u8> {
+pub(crate) fn trap() -> Vec<u8> {
     [0xd280_0000 | (TRAPPED as u32) << 5, 0xd65f_03c0_u32]
         .iter()
         .flat_map(|word| word.to_le_bytes())

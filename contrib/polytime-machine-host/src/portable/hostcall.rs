@@ -12,9 +12,26 @@ use crate::{
     syscall::{Host, SyscallBuffer, SyscallRequest},
 };
 
+/// One transfer a caller admits: the endpoint and the remote offset it
+/// names, and the `len` guest bytes at `bytes`, `offset` bytes into guest
+/// memory.
+#[derive(Copy, Clone, Debug)]
+pub struct AdmittedTransfer {
+    /// The endpoint or pipe the transfer names.
+    pub endpoint: u64,
+    /// The offset on the endpoint's side.
+    pub remote_offset: u64,
+    /// The guest offset of the transferred bytes.
+    pub offset: usize,
+    /// The host address of the transferred guest bytes.
+    pub bytes: *mut u8,
+    /// How many bytes the transfer moves.
+    pub len: usize,
+}
+
 /// A closed, numeric PolyASM-machine host-operation provider.
 pub trait PortableHost {
-    /// Executes one validated operation using only its stable numeric ID.
+    /// Executes one admitted operation using only its stable numeric ID.
     fn call(
         &mut self,
         id: Id,
@@ -51,12 +68,12 @@ pub trait PortableHost {
     ///
     /// # Safety
     ///
-    /// The caller has proven the provider serves `id`, that `args` carries
-    /// the arity and the scalar domain the descriptor for `id` declares, and
-    /// that `memory` is the guest memory whose extents every range in `args`
-    /// is validated against. Overriding this opens the authority to act on
-    /// those without looking, so a caller that has not looked hands an
-    /// implementor values nothing checked.
+    /// The caller has established that the provider serves `id`, that `args`
+    /// carries the arity and the scalar domain the descriptor for `id`
+    /// declares, and that `memory` is the guest memory whose extents every
+    /// range in `args` is checked against. Overriding this opens the authority
+    /// to act on those without looking, so a caller that skips the looking
+    /// hands an implementor unchecked values.
     #[inline(always)]
     unsafe fn call_admitted(
         &mut self,
@@ -78,14 +95,17 @@ pub trait PortableHost {
     #[inline(always)]
     unsafe fn transfer_admitted<const ID: u8>(
         &mut self,
-        endpoint: u64,
-        remote_offset: u64,
-        offset: usize,
-        bytes: *mut u8,
-        len: usize,
+        admitted: AdmittedTransfer,
         memory: &mut dyn PortableGuestMemory,
         site: Option<Site>,
     ) -> Result<u64> {
+        let AdmittedTransfer {
+            endpoint,
+            remote_offset,
+            offset,
+            bytes,
+            len,
+        } = admitted;
         let Some(operation) = transfer_syscall(ID) else {
             return Err(failure(ErrorKind::UnsupportedSyscall, site));
         };
@@ -100,11 +120,10 @@ pub trait PortableHost {
     fn transfer(
         &mut self,
         request: SyscallRequest,
-        buffer: SyscallBuffer<'_>,
+        _buffer: SyscallBuffer<'_>,
         memory: &mut dyn PortableGuestMemory,
         site: Option<Site>,
     ) -> Result<u64> {
-        drop(buffer);
         let range = request.memory();
         let offset = u64::from_usize(range.start);
         let len = u64::from_usize(range.len());
@@ -147,8 +166,7 @@ pub trait PortableHost {
 /// Returns whether `operation` fills guest memory instead of reading it.
 ///
 /// The direction is stated here once. Every buffer this module hands a host
-/// asks this, so a transfer cannot be built read-only on one path and
-/// writable on another.
+/// asks this, so a transfer is read-only or writable on every path alike.
 #[inline]
 pub const fn transfer_writes_guest(operation: Syscall) -> bool {
     matches!(operation, Syscall::EdmaRead | Syscall::EpipeReceive)
@@ -175,7 +193,7 @@ const fn transfer_syscall(id: u8) -> Option<Syscall> {
 /// Returns the stable syscall ID naming `operation`.
 ///
 /// Total over the transfer family, so the reverse direction states no numbers
-/// either and cannot answer one operation with another.
+/// either and answers each operation with itself.
 #[inline]
 const fn transfer_id(operation: Syscall) -> Id {
     match operation {
@@ -261,27 +279,12 @@ where
     #[inline(always)]
     unsafe fn transfer_admitted<const ID: u8>(
         &mut self,
-        endpoint: u64,
-        remote_offset: u64,
-        offset: usize,
-        bytes: *mut u8,
-        len: usize,
+        admitted: AdmittedTransfer,
         memory: &mut dyn PortableGuestMemory,
         site: Option<Site>,
     ) -> Result<u64> {
         // SAFETY: the obligation is forwarded whole to this caller.
-        unsafe {
-            T::transfer_admitted::<ID>(
-                *self,
-                endpoint,
-                remote_offset,
-                offset,
-                bytes,
-                len,
-                memory,
-                site,
-            )
-        }
+        unsafe { T::transfer_admitted::<ID>(*self, admitted, memory, site) }
     }
 
     #[inline]
@@ -311,9 +314,9 @@ where
 ///
 /// The adapter also forwards [`Host`] itself, so wrapping any eDMA/ePipe
 /// provider yields one value that satisfies both [`Host`] and [`PortableHost`]
-/// (which is what `polytime`'s `WorkHost` is a blanket alias for), and
-/// can back a graph-unit work lifecycle and its linked PolyASM fallback at the
-/// same time.
+/// (which is what `polytime`'s `WorkHost` is a blanket alias for), and backs
+/// a graph-unit work lifecycle and its linked PolyASM fallback at the same
+/// time.
 #[derive(Clone, Debug, Default)]
 pub struct HostAdapter<H> {
     host: H,
@@ -416,14 +419,17 @@ where
     #[inline(always)]
     unsafe fn transfer_admitted<const ID: u8>(
         &mut self,
-        endpoint: u64,
-        remote_offset: u64,
-        offset: usize,
-        bytes: *mut u8,
-        len: usize,
+        admitted: AdmittedTransfer,
         _memory: &mut dyn PortableGuestMemory,
         site: Option<Site>,
     ) -> Result<u64> {
+        let AdmittedTransfer {
+            endpoint,
+            remote_offset,
+            offset,
+            bytes,
+            len,
+        } = admitted;
         let Some(operation) = transfer_syscall(ID) else {
             return Err(failure(ErrorKind::UnsupportedSyscall, site));
         };
@@ -491,7 +497,7 @@ where
 }
 
 /// A numeric host provider that rejects every operation.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Copy, Clone, Debug, Default)]
 pub struct UnsupportedPortableHost;
 
 impl PortableHost for UnsupportedPortableHost {

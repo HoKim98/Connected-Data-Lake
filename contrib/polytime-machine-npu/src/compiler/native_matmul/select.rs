@@ -18,7 +18,7 @@ use polyasm_format::{
     register::Register,
     written::{Written, written},
 };
-use polytime::RuntimeImage;
+use polytime_core::ir::Image;
 use polytime_core::portable::decode::Instruction;
 
 use crate::compiler::{
@@ -543,7 +543,7 @@ fn step(
     Some(())
 }
 
-fn select(image: &RuntimeImage, record: u32) -> Option<MatmulCallable> {
+fn select(image: &Image, record: u32) -> Option<MatmulCallable> {
     let program = image.program();
     let function = program.function_by_record(record)?;
     let parameters = function.params.len();
@@ -684,7 +684,7 @@ fn select(image: &RuntimeImage, record: u32) -> Option<MatmulCallable> {
 /// Every BF16 contraction leaf of the image: the listed loop shapes of
 /// `native_codegen::find_matmul_functions` and every leaf whose dataflow
 /// states the same contraction.
-pub fn find_leaves(image: &RuntimeImage) -> Vec<MatmulCallable> {
+pub(crate) fn find_leaves(image: &Image) -> Vec<MatmulCallable> {
     let mut leaves =
         crate::compiler::native_codegen::find_matmul_functions(image);
     for record in image.program().records() {

@@ -22,8 +22,8 @@ use crate::p_setup::LineId;
 use crate::p_spec::do_donut;
 use crate::p_telept::teleport;
 
-/// One thing a special line can do.
-#[derive(Clone, Copy, Eq, PartialEq)]
+/// One thing a special line does.
+#[derive(Copy, Clone, PartialEq, Eq)]
 pub enum LineEffect {
     Door(VldoorE),
     /// A door that needs a key the toucher has.
@@ -126,7 +126,7 @@ impl LineEffect {
         }
     }
 
-    /// A switch that ends the level flips before the level ends, not after.
+    /// A switch that ends the level flips before the level ends.
     pub const fn ends_the_level(self) -> bool {
         matches!(self, Self::Exit | Self::SecretExit)
     }
@@ -254,7 +254,7 @@ pub const fn walk_rule(special: i16) -> Option<WalkRule> {
 /// What using a line with a given special does.
 pub struct UseRule {
     pub effect: LineEffect,
-    /// A switch that can be used again (`SR`), rather than once (`S1`).
+    /// A switch that works repeatedly (`SR`), rather than once (`S1`).
     pub repeatable: bool,
 }
 

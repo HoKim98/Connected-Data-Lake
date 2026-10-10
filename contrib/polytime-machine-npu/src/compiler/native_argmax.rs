@@ -3,28 +3,25 @@
 use crate::compiler::{
     device::NativeDeviceTask,
     device_argmax,
-    isa::{
-        Condition, Label, RngdAssembler, TUC_YIELD_STACK_BYTES, TucCommand,
-        TucOperand, Width,
-    },
+    isa::{Condition, Label, RngdAssembler, TucCommand, TucOperand, Width},
 };
 use crate::consts::compiler::native_argmax::{FRAME_BYTES, FRESH_ELEMENTS};
-pub use crate::consts::compiler::native_argmax::{
+pub(crate) use crate::consts::compiler::native_argmax::{
     STACK_BYTES, WORKSPACE_BYTES,
 };
 
 /// Input pointer, element count, and returned index use guest integer slots.
 #[derive(Copy, Clone, Debug)]
-pub struct ArgmaxArguments {
-    pub input: u32,
-    pub length: u32,
-    pub output: u32,
+pub(crate) struct ArgmaxArguments {
+    pub(crate) input: u32,
+    pub(crate) length: u32,
+    pub(crate) output: u32,
 }
 
 /// The first packet element carries the preceding winner, so equal values
 /// select the earliest source index across every batch. Integer memory moves
 /// preserve original BF16 bits; Branch, Logic, and IntMax perform selection.
-pub fn emit_callable(
+pub(crate) fn emit_callable(
     arguments: ArgmaxArguments,
     workspace: u64,
 ) -> Result<NativeDeviceTask, String> {

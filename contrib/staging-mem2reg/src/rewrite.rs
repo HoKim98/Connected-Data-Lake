@@ -1,16 +1,15 @@
 //! Turning the plan into values.
 //!
 //! Two walks. The first asks whether every load of a promoted cell has an
-//! answer and whether every edge can carry what the block on its far side
+//! answer and whether every edge carries what the block on its far side
 //! wants; it touches nothing. Only when that walk agrees does the second one
 //! append the block parameters, replace each load with the value that reaches
 //! it, drop each store, and hand every branch the values its target now takes.
 //!
 //! The order matters more than it looks. A pass that removed the stores and
-//! then discovered a load it could not answer would have written a function
-//! that reads memory nobody fills, and the verifier would not catch it because
-//! the result is well formed and wrong. Asking first makes that outcome a
-//! no-op instead.
+//! then discovered an unanswerable load would have written a function that
+//! reads memory nobody fills, a result well formed and wrong that passes every
+//! structural check. Asking first makes that outcome a no-op instead.
 
 use cranelift_codegen::{
     cursor::{Cursor, FuncCursor},
@@ -31,10 +30,10 @@ use crate::{
 
 /// The value a load answers when no store on any path reached its cell.
 ///
-/// Such a load reads a slot the function never wrote at that offset, so every
-/// answer is equally faithful; `cranelift-frontend`'s own SSA construction
-/// answers the same reads with a zero of the type. Naming it once here keeps
-/// the choice out of the walk.
+/// Such a load reads a slot the function left unwritten at that offset, so
+/// every answer is equally faithful; `cranelift-frontend`'s own SSA
+/// construction answers the same reads with a zero of the type. Naming it once
+/// here keeps the choice out of the walk.
 fn unwritten(cursor: &mut FuncCursor<'_>, ty: Type) -> Option<Value> {
     if ty.is_int() && ty.bits() <= u64::BITS {
         return Some(cursor.ins().iconst(ty, i64::default()));
@@ -77,7 +76,7 @@ fn targets(func: &Function, inst: Inst) -> Vec<Block> {
         .collect()
 }
 
-/// Whether the plan can be carried out without leaving a load unanswered.
+/// Whether the plan is carried out without leaving a load unanswered.
 ///
 /// Walks every block with definedness in place of values: a cell is defined on
 /// entry when it is live in there or when the block is the entry block, and a
@@ -275,7 +274,8 @@ fn sweep(func: &mut Function, retired: &[Inst], orphaned: &mut Vec<Value>) {
     }
 }
 
-/// Carries out the plan, or answers an untouched function when it cannot.
+/// Carries out the plan, or answers an untouched function when the plan
+/// leaves a load unanswered.
 pub(crate) fn run(
     func: &mut Function,
     plan: &Plan,
@@ -347,7 +347,7 @@ pub(crate) fn run(
 ///
 /// A slot the pass emptied still costs the frame its bytes, and a frame whose
 /// every slot is empty costs the prologue and the epilogue that save and
-/// restore it. Nothing can read a slot no instruction addresses, so its size is
+/// restore it. Nothing reads a slot no instruction addresses, so its size is
 /// space the function hands back. Slots keep their identity and their number;
 /// the size is what falls to zero.
 fn empty(func: &mut Function, report: &mut Report) {

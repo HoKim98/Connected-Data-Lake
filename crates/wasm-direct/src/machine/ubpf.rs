@@ -2,7 +2,15 @@
 
 use super::*;
 use crate::consts::machine::ubpf::UBPF_INSTRUCTION_CAPACITY;
-use polytime_backend_jit::allocation::{self, Allocating};
+
+/// Answers the register map the independent BPF machine states.
+const fn map() -> polytime::backend_jit::allocation::RegisterMap {
+    polytime::backend_jit::allocation::RegisterMap {
+        kernel: polytime_machine_ubpf::KERNEL_CALLS,
+        parameters: polytime_machine_ubpf::ARGUMENT_REGISTERS,
+        registers: polytime_machine_ubpf::ALLOCATED_REGISTERS,
+    }
+}
 
 pub(super) struct ProgramExecution<'a> {
     pub program: &'a Program,
@@ -11,11 +19,7 @@ pub(super) struct ProgramExecution<'a> {
 
 pub(super) fn artifact(program: &Program) -> Result<Vec<u8>> {
     let symbols = program.data_symbols()?;
-    let allocated = allocation::allocate(Allocating {
-        program: program.bodies(),
-        target: allocation::Target::IndependentBpf,
-        entry: program.entry,
-    })?;
+    let allocated = program.allocated(map())?;
     let mut memory = program.memory.clone();
     let mut stack = vec![
         0;
@@ -43,11 +47,13 @@ pub(super) fn artifact(program: &Program) -> Result<Vec<u8>> {
         bodies: &allocated.program,
         machine: &mut machine,
     })?;
-    let bytes = bpf::relocate(bpf::Relocating {
+    let mut bytes = bpf::linked(machine.instructions());
+    polytime_machine_ebpf::link(polytime_machine_ebpf::Linking {
+        entry: program.entry,
         instructions: machine.instructions(),
+        into: &mut bytes,
         opened: machine.opened(),
         relocations: machine.relocations(),
-        entry: program.entry,
     })?;
     if program.memory.is_empty() {
         return Ok(bytes);
@@ -113,11 +119,7 @@ impl Selection {
                 "an allocated uBPF record exposes its R0 return value"
             )
         }
-        let allocated = allocation::allocate(Allocating {
-            program: program.bodies(),
-            target: allocation::Target::IndependentBpf,
-            entry: program.entry,
-        })?;
+        let allocated = program.allocated(map())?;
         let entry = allocated
             .records
             .iter()
@@ -132,7 +134,7 @@ impl Selection {
             else {
                 bail!(
                     InvalidInput,
-                    "{:?} is not an input of this record",
+                    "{:?} lies outside the inputs of this record",
                     value.register
                 )
             };
@@ -221,7 +223,7 @@ impl Selection {
         {
             bail!(
                 InvalidData,
-                "independent BPF cannot execute Linux map-value relocations"
+                "Linux map-value relocations run on the Linux eBPF machine alone"
             )
         }
         let mut initial = image

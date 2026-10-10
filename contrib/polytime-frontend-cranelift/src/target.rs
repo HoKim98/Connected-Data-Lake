@@ -1,0 +1,92 @@
+//! PolyASM IR carried through Cranelift all the way to a target's code: the
+//! target direction of this frontend's `source -> PolyASM IR -> target`.
+//!
+//! [`image`] opens a container into the records the lowering reads,
+//! [`lower`] lowers one record into one Cranelift function, and [`module`]
+//! builds every record, the dispatch and the entries of the work ABI into
+//! one object through Cranelift's own module and object writer. The object
+//! stands beside the PolyASM IR as one target section of the container. The
+//! ahead-of-time or just-in-time form that code takes is the backend's, and
+//! the machine a runtime composes this frontend with is the target itself.
+
+mod image;
+mod lower;
+mod module;
+
+use ::alloc::vec::Vec;
+use ::polyasm_format::{Header, Section, SectionKind};
+use ::polytime_core::{
+    Result,
+    portable::container::{ExecutableContainer, decode},
+};
+use ::wasm_direct_core::error::bail;
+
+use crate::CraneliftFrontend;
+
+impl CraneliftFrontend {
+    /// Carries the PolyASM IR of one container into `target`'s code and
+    /// answers the container with the object beside its PolyASM IR, as one
+    /// target section.
+    ///
+    /// # Errors
+    ///
+    /// Answers `Err` where the target names an instruction set outside the
+    /// target sections, the container fails to open, a record stops at
+    /// lowering, or the container stops at encoding.
+    #[::wasm_direct_core::tracing::instrument(
+        name = "cranelift_target",
+        level = Level::INFO,
+        skip(self, bytes),
+        err(Display),
+    )]
+    pub(crate) fn targeted(
+        &self,
+        bytes: Vec<u8>,
+        target: &str,
+    ) -> Result<Vec<u8>> {
+        let kind = match target.split('-').next() {
+            Some("x86_64") => SectionKind::NativeX86_64,
+            Some("aarch64") => SectionKind::NativeAarch64,
+            Some(arch) if arch.starts_with("riscv64") => {
+                SectionKind::NativeRiscv64
+            }
+            _ => bail!(
+                Unsupported,
+                "PolyASM translates into x86_64, aarch64 and riscv64 code, \
+                 and {target} names another architecture"
+            ),
+        };
+        let image = image::open(&bytes)?;
+        let object = module::build(&module::Building {
+            image: &image,
+            target,
+            options: &self.target,
+        })?;
+        let ExecutableContainer {
+            header,
+            mut sections,
+        } = match decode(&bytes) {
+            Err(error) => {
+                bail!(InvalidData, "the image holds no container: {error}")
+            }
+            Ok(container) => container,
+        };
+        sections.retain(|section| section.standardized_kind() != kind);
+        sections.push(Section::standardized(kind, object));
+        match ::polyasm_format::container::encode_container(
+            ::polyasm_format::container::Container {
+                domain: &[],
+                header: Header {
+                    source_count: 0,
+                    ..header
+                },
+                sections: &sections,
+            },
+        ) {
+            Err(error) => {
+                bail!(InvalidData, "the targeted image stops encoding: {error}")
+            }
+            Ok(encoded) => Ok(encoded),
+        }
+    }
+}

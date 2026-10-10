@@ -337,7 +337,8 @@ cfg_select! {
                             // SAFETY: The state object does not escape the
                             // thread boundary.
                             Poll::Ready(output) => unsafe {
-                                *this.state.output.as_mut_unchecked() = Some(output);
+                                *this.state.output.as_mut_unchecked() =
+                                    Some(output);
                                 *this.state.completed.as_mut_unchecked() = true;
                                 Poll::Ready(())
                             },
@@ -355,6 +356,6 @@ cfg_select! {
             }
         }
         pub use self::spawn_local::{LocalJoinHandle, spawn_local};
-    },
-    _ => {},
+    }
+    _ => {}
 }

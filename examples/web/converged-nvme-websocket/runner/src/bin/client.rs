@@ -1,4 +1,4 @@
-//! Runs one CNV1 request and reports its status, size and SHA-256.
+//! Runs one CNV1 request and reports its status and size.
 
 use std::path::PathBuf;
 
@@ -36,25 +36,33 @@ struct Args {
     #[arg(default_value_t = 1)]
     blocks: u32,
     /// Regular file of at most 1 MiB a write sends.
+    #[arg(long)]
     input: Option<PathBuf>,
     /// Logical block size of the namespace in bytes.
-    #[arg(default_value_t = 4096)]
+    #[arg(long, default_value_t = 4096)]
     block_size: u32,
+
+    /// Log level and export of every event the client records.
+    #[cfg(feature = "tracing")]
+    #[command(flatten)]
+    runtime: ::wasm_direct_core::RuntimeBuilder,
 }
 
 /// Parses the request and runs it.
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    // Print every event to the terminal
-    ::wasm_direct_example_web::init();
-
     let args = Args::parse();
+
+    // Print every event to the terminal
+    #[cfg(feature = "tracing")]
+    ::wasm_direct_core::edma::EDMABuilder::observe(args.runtime.edma.openark);
+
     let (op, lba, blocks) = match args.operation {
         Operation::Read => (READ, args.lba, args.blocks),
         Operation::Write => (WRITE, args.lba, args.blocks),
         Operation::Flush => (FLUSH, 0, 0),
     };
     let data = if op == WRITE {
-        let path = args.input.ok_or("write requires input file")?;
+        let path = args.input.ok_or("a write takes --input")?;
         let m = std::fs::symlink_metadata(&path)?;
         if !m.is_file() || m.len() > u64::try_from(MAX_DATA)? {
             return Err("regular file at most 1 MiB required".into());
@@ -67,7 +75,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .exchange(op, lba, blocks, &data)?;
     ::wasm_direct_core::tracing::info!(
         bytes = result.len(),
-        sha256 = %::wasm_direct_example_web::digest(&result),
         status = OK,
         "the request completed"
     );

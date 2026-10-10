@@ -1,0 +1,2315 @@
+\chapter{Operator Instruction Set}\label{ch:operator-instruction-set}
+\def\oinoteone{\textsuperscript{1}}%
+\def\oinotetwo{\textsuperscript{2}}%
+\def\oinotethree{\textsuperscript{3}}%
+
+An operator instruction reads a single operator descriptor from linear memory.
+Figure~\ref{fig:oi-opcodes} lists the operator instructions that PolyASM defines for every target.
+The following sections provide the definition of each instruction.
+Section~\ref{sec:ar-instruction-support} names the required instructions of each target.
+
+The element encoding of each operand follows the operand record of the descriptor.
+Figure~\ref{fig:ds-codes} lists the code of every element encoding.
+Section~\ref{sec:ds-descriptor} defines the block rule of each scaled operand.
+
+A guest issues an operator instruction once the descriptor and every operand stand in linear memory.
+The Descriptor Register of the instruction holds the guest address of the descriptor.
+
+Section~\ref{sec:ds-common-instruction} defines the Common Instruction Format of every instruction.
+Figure~\ref{fig:ds-cif-op} defines the fields common to all operator instructions.
+Each operator instruction carries a single register and a single record.
+The register holds the descriptor address, and the record holds the portable body of the row.
+Every operator instruction answers the status word of Section~\ref{sec:ds-status-word}.
+This section defines the descriptor fields specific to each operator instruction.
+Those fields cover the operand slots of each row together with the attribute words of each row.
+
+The Combined Tag column holds the tag of each row in decimal form.
+The two Tag by Field columns hold the Tag Space and the Row Number, the 2 fields of that tag.
+Figure~\ref{fig:ds-tag} defines those fields.
+
+{\setlength{\LTleft}{-13.92bp}%
+\begin{spectable}{Opcodes for Operator Instructions}{|C{40bp}|C{42bp}|C{30bp}|C{46bp}|C{76bp}|C{138.78bp}|C{46bp}|}{\multicolumn{2}{|c|}{\cellcolor{specshade}\textbf{Tag by Field}} & \cellcolor{specshade} & \cellcolor{specshade} & \cellcolor{specshade} & \cellcolor{specshade} & \cellcolor{specshade}\tabularnewline\cline{1-2}
+\spechd{15:12} & \spechd{11:00} & \cellcolor{specshade} & \cellcolor{specshade} & \cellcolor{specshade} & \cellcolor{specshade} & \cellcolor{specshade}\tabularnewline%
+\spechd{Tag Space} & \spechd{Row Number} & \multirow{-3}{=}{\centering\cellcolor{specshade}\textbf{O/M\oinoteone}} & \multirow{-3}{=}{\centering\cellcolor{specshade}\textbf{Combined Tag\oinotetwo}} & \multirow{-3}{=}{\centering\cellcolor{specshade}\textbf{Operand Schema\oinotethree}} & \multirow{-3}{=}{\centering\cellcolor{specshade}\textbf{Instruction}} & \multirow{-3}{=}{\centering\cellcolor{specshade}\textbf{Reference}}}\label{fig:oi-opcodes}
+
+0001b & 1088 & M & 5184 & Call with a Register & General Matrix Multiply. &\ref{sec:oi-gemm}\tabularnewline\cline{1-7}
+
+0001b & 1089 & M & 5185 & Call with a Register & Grouped General Matrix Multiply. &\ref{sec:oi-grouped}\tabularnewline\cline{1-7}
+
+0001b & 1090 & M & 5186 & Call with a Register & Convolution. &\ref{sec:oi-convolution}\tabularnewline\cline{1-7}
+
+0001b & 1091 & M & 5187 & Call with a Register & Pooling. &\ref{sec:oi-pooling}\tabularnewline\cline{1-7}
+
+0001b & 1092 & M & 5188 & Call with a Register & Map Single. &\ref{sec:oi-single}\tabularnewline\cline{1-7}
+
+0001b & 1093 & M & 5189 & Call with a Register & Map Binary. &\ref{sec:oi-binary}\tabularnewline\cline{1-7}
+
+0001b & 1094 & M & 5190 & Call with a Register & Select. &\ref{sec:oi-select}\tabularnewline\cline{1-7}
+
+0001b & 1095 & M & 5191 & Call with a Register & Gated. &\ref{sec:oi-gated}\tabularnewline\cline{1-7}
+
+0001b & 1096 & M & 5192 & Call with a Register & Normalize. &\ref{sec:oi-normalize}\tabularnewline\cline{1-7}
+
+0001b & 1097 & M & 5193 & Call with a Register & Normalized Exponential. &\ref{sec:oi-exponential}\tabularnewline\cline{1-7}
+
+0001b & 1098 & M & 5194 & Call with a Register & Reduce. &\ref{sec:oi-reduce}\tabularnewline\cline{1-7}
+
+0001b & 1099 & M & 5195 & Call with a Register & Top K Selection. &\ref{sec:oi-top}\tabularnewline\cline{1-7}
+
+0001b & 1100 & M & 5196 & Call with a Register & Scan. &\ref{sec:oi-scan}\tabularnewline\cline{1-7}
+
+0001b & 1101 & M & 5197 & Call with a Register & Rotate. &\ref{sec:oi-rotate}\tabularnewline\cline{1-7}
+
+0001b & 1102 & M & 5198 & Call with a Register & Gather. &\ref{sec:oi-gather}\tabularnewline\cline{1-7}
+
+0001b & 1103 & M & 5199 & Call with a Register & Scatter. &\ref{sec:oi-scatter}\tabularnewline\cline{1-7}
+
+0001b & 1104 & M & 5200 & Call with a Register & Convert. &\ref{sec:oi-convert}\tabularnewline\cline{1-7}
+
+0001b & 1105 & M & 5201 & Call with a Register & Fill. &\ref{sec:oi-fill}\tabularnewline\cline{1-7}
+
+0001b & 1106 & M & 5202 & Call with a Register & Attend. &\ref{sec:oi-attend}\tabularnewline\cline{1-7}
+
+0001b & 1107 & M & 5203 & Call with a Register & Map Ternary. &\ref{sec:oi-ternary}\tabularnewline\cline{1-7}
+
+0001b & 1108 & M & 5204 & Call with a Register & Quantize. &\ref{sec:oi-quantize}\tabularnewline\cline{1-7}
+
+0001b & 1109 & M & 5205 & Call with a Register & Compact. &\ref{sec:oi-compact}\tabularnewline\cline{1-7}
+\specnotes{7}{%
+\item O/M definition: O = Optional, M = Required.
+\item The opcode registry assigns each tag of this figure to an operator instruction.
+Tags outside this figure belong to the remaining instruction sets or stay reserved.
+\item Figure~\ref{fig:ds-rtl} defines the Call with a Register layout.}
+\end{spectable}}
+
+% ---------------------------------------------------------------------------
+\section{General Matrix Multiply instruction}\label{sec:oi-gemm}
+
+The General Matrix Multiply instruction computes the product of 2 matrices at every batch position.
+The row scales the product by the Product Scale and adds the scaled output element that the row reads.
+A bias operand then adds a term to every output element.
+Thus, the row writes $Y = \alpha \cdot A \cdot B + \beta \cdot Y + C$ for every element of the output.
+
+This instruction uses operand slots 0 to 3 and attribute words 0 to 1 of the descriptor.
+Slots 4 to 7 hold the block scale operands of the first 4 slots.
+Figure~\ref{fig:oi-gemm-slots} defines the operand slots.
+The attribute words follow in Figure~\ref{fig:oi-gemm-attributes}.
+
+\begin{spectable}{General Matrix Multiply – Operand Slots}{|C{35.4bp}|C{70bp}|D{330.28bp}|}{\spechd{Slot} & \spechd{Role} & \spechd{Description}}\label{fig:oi-gemm-slots}
+
+0 & Read & \textbf{Left Matrix:} the matrix $A$ with M rows of K elements.
+\tabularnewline\cline{1-3}
+1 & Read & \textbf{Right Matrix:} the matrix $B$ with K rows of N elements.
+\tabularnewline\cline{1-3}
+2 & Write & \textbf{Output:} the matrix $Y$ with M rows of N elements.
+An Output Scale that differs from 0 takes the role Read and Write.
+\tabularnewline\cline{1-3}
+3 & Read & \textbf{Bias:} the term $C$ that the row adds to each output element.
+An Idle Slot role names a row with zero bias terms.
+\tabularnewline\cline{1-3}
+4 to 7 & Read & \textbf{Block Scales:} the scale operands of slots 0 to 3, with the zero operands of those slots.
+\tabularnewline\cline{1-3}
+\end{spectable}
+
+\begin{spectable}{General Matrix Multiply – Attribute Words}{|C{35.4bp}|D{411.08bp}|}{\spechd{Word} & \spechd{Description}}\label{fig:oi-gemm-attributes}
+
+0 & \textbf{Product Scale:} the scale $\alpha$ of each product.
+This word holds a Float of 64 Bits, and the row reads the word 0 as a scale of 1 for the product.
+\tabularnewline\cline{1-2}
+1 & \textbf{Output Scale:} the scale $\beta$ of the output element that the row reads.
+This word holds a Float of 64 Bits.
+An Output Scale of 0 reads zero output elements.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+\subsection{Matrix Product requirements}\label{sec:oi-gemm-product}
+
+The 2 innermost axes of each operand hold a matrix, and every outer axis names a batch position.
+The output holds M rows of N elements, and the left matrix holds M rows of K elements.
+The right matrix holds K rows of N elements.
+Each batch extent of the left matrix equals 1 or the output extent of that axis.
+The same rule holds for each batch extent of the right matrix.
+A batch extent of 1 repeats the matrix along that axis.
+The bias broadcasts onto the output by the strides of the bias.
+
+Each sum runs over K products in ascending order of depth.
+The row computes in single precision and narrows each result once into the output encoding.
+An output of 64-bit float elements moves the computation to double precision.
+Integer matrices with an integer output take an exact path through the row.
+On that path, every product and every sum keeps all bits in 64 bits.
+The exact path requires a Product Scale of 1, an Output Scale of 0, and zero block scales on the matrices.
+Each sum on that path then wraps to the width of the output encoding.
+A matrix with block scales reads each element as the code minus the zero point, times the scale.
+A device with a matrix engine runs each batch position of the row on that engine.
+
+\subsection{Instruction Completion}\label{sec:oi-gemm-completion}
+
+Upon completion of this instruction, the Machine writes the status word.
+Register 0 of the integer file holds that word, as Section~\ref{sec:ds-status-word} defines.
+Figure~\ref{fig:oi-gemm-status} defines the status values specific to this instruction.
+
+\begin{specvalues}{General Matrix Multiply – Instruction Specific Status Values}\label{fig:oi-gemm-status}
+
+2 & \textbf{Operation Out of Reach:} an encoding beyond the body.
+The answering body writes zero values of the output encoding.
+\tabularnewline\cline{1-2}
+3 & \textbf{Extent Conflict:} the extents of the matrices differ.
+A rank below 2 or a differing operand rank takes this status.
+A batch extent that differs from both the output extent and 1 takes this status as well.
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+A status of 0 places the result in each operand with a writing role.
+Figure~\ref{fig:oi-gemm-written} defines those operands upon completion.
+
+\begin{spectable}{General Matrix Multiply – Written Operands}{|L{100bp}|D{346.48bp}|}{\spechd{Operand} & \spechd{Contents}}\label{fig:oi-gemm-written}
+
+Output & Each element holds the narrowed result for the row and the column of that element.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+The Extent Conflict status stands before the first write of the row.
+Each operand then keeps every byte, and the guest reads the status word to learn the outcome.
+
+% ---------------------------------------------------------------------------
+\section{Grouped General Matrix Multiply instruction}\label{sec:oi-grouped}
+
+The Grouped General Matrix Multiply instruction routes each token row to a set of weight groups.
+Each group holds a weight matrix and a bias row of that group.
+The row multiplies the token row by the weight matrix of each routed group.
+A route weight then scales the product of each route slot.
+The Output Form word names the layout of the result.
+
+This instruction uses operand slots 0 to 5 and attribute word 0 of the descriptor.
+Slots 6 to 7 hold the block scales that slots 0 to 5 name.
+Figure~\ref{fig:oi-grouped-slots} defines the operand slots.
+The attribute word follows in Figure~\ref{fig:oi-grouped-attributes}.
+
+\begin{spectable}{Grouped General Matrix Multiply – Operand Slots}{|C{35.4bp}|C{70bp}|D{330.28bp}|}{\spechd{Slot} & \spechd{Role} & \spechd{Description}}\label{fig:oi-grouped-slots}
+
+0 & Read & \textbf{Input:} T token rows of K elements.
+\tabularnewline\cline{1-3}
+1 & Read & \textbf{Group Weights:} G matrices of K rows by N columns.
+\tabularnewline\cline{1-3}
+2 & Read & \textbf{Route:} T rows of P group indices in an integer encoding.
+\tabularnewline\cline{1-3}
+3 & Read & \textbf{Route Weights:} T rows of P weights.
+An Idle Slot role names a weight of 1 for every route slot.
+\tabularnewline\cline{1-3}
+4 & Write & \textbf{Output:} the result in the layout of the Output Form word.
+\tabularnewline\cline{1-3}
+5 & Read & \textbf{Group Bias:} G rows of N terms.
+An Idle Slot role names zero bias terms.
+\tabularnewline\cline{1-3}
+6 to 7 & Read & \textbf{Block Scales:} the scale operands of slots 0 to 5, with the zero operands of those slots.
+\tabularnewline\cline{1-3}
+\end{spectable}
+
+\begin{spectable}{Grouped General Matrix Multiply – Attribute Words}{|C{35.4bp}|D{411.08bp}|}{\spechd{Word} & \spechd{Description}}\label{fig:oi-grouped-attributes}
+
+0 & \textbf{Output Form:} the layout of the output.
+\begin{specsubvalues}
+0 & \textbf{Combined:} T rows of N elements.
+Each element holds the sum over the P route slots of the token.
+\tabularnewline\cline{1-2}
+1 & \textbf{Per Slot:} T rows of P route slots of N elements.
+Each route slot holds the weighted product of that slot.
+\tabularnewline\cline{1-2}
+2 and higher & Reserved
+\tabularnewline\cline{1-2}
+\end{specsubvalues}
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+\subsection{Route requirements}\label{sec:oi-grouped-route}
+
+The input holds T token rows of K elements.
+The group weights hold G matrices, and each matrix holds K rows of N elements.
+The route holds T rows of P route slots.
+Each route slot names a group by the index of the group.
+A route slot with a group index outside the range from 0 to G minus 1 adds zero terms to the token.
+
+For each token and each route slot, the row multiplies the token row by the weight matrix of the group.
+Each product sums K terms in ascending order of depth.
+The row adds the bias row of the group to the product and then applies the route weight.
+The Combined form sums the weighted products over the route slots of the token.
+The Per Slot form writes the weighted product of each route slot to a row for that slot.
+All sums and products compute in single precision.
+An output of 64-bit float elements moves the computation to double precision.
+The row narrows each result once into the output encoding.
+A device with a matrix engine runs the products of each group on that engine.
+
+\subsection{Instruction Completion}\label{sec:oi-grouped-completion}
+
+Upon completion of this instruction, the Machine writes the status word.
+Register 0 of the integer file holds that word, as Section~\ref{sec:ds-status-word} defines.
+Figure~\ref{fig:oi-grouped-status} defines the status values specific to this instruction.
+
+\begin{specvalues}{Grouped General Matrix Multiply – Instruction Specific Status Values}\label{fig:oi-grouped-status}
+
+2 & \textbf{Operation Out of Reach:} an encoding beyond the body.
+The answering body writes zero values of the output encoding.
+\tabularnewline\cline{1-2}
+3 & \textbf{Extent Conflict:} the extents of the operands differ.
+The input holds 2 axes, the group weights hold 3 axes, and the route holds 2 axes.
+A descriptor with a differing rank or a differing depth K takes this status.
+A route with a token count that differs from T takes this status as well.
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+A status of 0 places the result in each operand with a writing role.
+Figure~\ref{fig:oi-grouped-written} defines those operands upon completion.
+
+\begin{spectable}{Grouped General Matrix Multiply – Written Operands}{|L{100bp}|D{346.48bp}|}{\spechd{Operand} & \spechd{Contents}}\label{fig:oi-grouped-written}
+
+Output & Each element holds the narrowed sum or the narrowed slot product for the token and the column of that element.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+The Extent Conflict status stands before the first write of the row.
+Each operand then keeps every byte, and the guest reads the status word to learn the outcome.
+
+% ---------------------------------------------------------------------------
+\section{Convolution instruction}\label{sec:oi-convolution}
+
+The Convolution instruction slides a kernel over 1 to 3 spatial axes of an input.
+The row computes a grouped convolution with the stride, the padding, and the dilation step of each spatial axis.
+The bias then adds a term for each output channel.
+
+This instruction uses operand slots 0 to 3 and attribute words 0 to 10 of the descriptor.
+Attribute words 11 to 12 stay reserved.
+Figure~\ref{fig:oi-convolution-slots} defines the operand slots.
+The attribute words follow in Figure~\ref{fig:oi-convolution-attributes}.
+
+\begin{spectable}{Convolution – Operand Slots}{|C{35.4bp}|C{70bp}|D{330.28bp}|}{\spechd{Slot} & \spechd{Role} & \spechd{Description}}\label{fig:oi-convolution-slots}
+
+0 & Read & \textbf{Input:} the input images.
+Each image holds C channels over the spatial axes.
+\tabularnewline\cline{1-3}
+1 & Read & \textbf{Weights:} O kernels, each kernel over C divided by G channels.
+Axes 2 and higher of the weights hold the kernel extent of each spatial axis.
+\tabularnewline\cline{1-3}
+2 & Read & \textbf{Bias:} O terms, a term for each output channel.
+An Idle Slot role names zero bias terms.
+\tabularnewline\cline{1-3}
+3 & Write & \textbf{Output:} the output images.
+Each image holds O channels over the output axes.
+\tabularnewline\cline{1-3}
+\end{spectable}
+
+\begin{spectable}{Convolution – Attribute Words}{|C{35.4bp}|D{411.08bp}|}{\spechd{Word} & \spechd{Description}}\label{fig:oi-convolution-attributes}
+
+0 & \textbf{Spatial Axes:} the count of spatial axes, from 1 to 3 axes.
+The rank of each operand equals 2 plus the Spatial Axes count.
+\tabularnewline\cline{1-2}
+1 to 3 & \textbf{Stride:} the stride of spatial axes 0 to 2 in axis order.
+The row reads the word 0 as a stride of 1 on that axis.
+\tabularnewline\cline{1-2}
+4 to 6 & \textbf{Padding:} the padding before spatial axes 0 to 2 in axis order.
+\tabularnewline\cline{1-2}
+7 to 9 & \textbf{Dilation:} the dilation of spatial axes 0 to 2 in axis order.
+The row reads the word 0 as a dilation step of 1 on that axis.
+\tabularnewline\cline{1-2}
+10 & \textbf{Groups:} the count G of channel groups.
+The row reads the word 0 as a single group.
+\tabularnewline\cline{1-2}
+11 to 12 & Reserved
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+\subsection{Window requirements}\label{sec:oi-convolution-window}
+
+The input holds images of C channels, and each channel spans the spatial axes.
+The weights hold O kernels, and each kernel spans C divided by G channels for G groups.
+Output channel $c$ reads the input channels of group $\lfloor c G / O \rfloor$ of the input.
+The input holds a rank equal to the Spatial Axes count plus 2, and the other operands share that rank.
+
+Each output element sums the products of the kernel with a window of the input.
+A window position takes the output position times the stride.
+The row adds the kernel position times the dilation step to that term.
+The row then subtracts the padding from that sum of 2 terms.
+A window position outside the input adds zero terms to the sum.
+Each sum computes in single precision, or in double precision for an output of 64-bit floats.
+The bias then adds the term of the output channel to the sum.
+The row narrows each result once into the output encoding.
+A device with a matrix engine runs the window products on that engine.
+
+\subsection{Instruction Completion}\label{sec:oi-convolution-completion}
+
+Upon completion of this instruction, the Machine writes the status word.
+Register 0 of the integer file holds that word, as Section~\ref{sec:ds-status-word} defines.
+Figure~\ref{fig:oi-convolution-status} defines the status values specific to this instruction.
+
+\begin{specvalues}{Convolution – Instruction Specific Status Values}\label{fig:oi-convolution-status}
+
+1 & \textbf{Descriptor Layout Error:} the Spatial Axes word holds a count outside the range of 1 to 3 axes.
+\tabularnewline\cline{1-2}
+2 & \textbf{Operation Out of Reach:} an encoding beyond the body.
+The answering body writes zero values of the output encoding.
+\tabularnewline\cline{1-2}
+3 & \textbf{Extent Conflict:} the extents of the operands differ.
+An input rank differing from the Spatial Axes count plus 2 takes this status.
+Differing operand ranks take this status, as do channel counts outside the Groups split.
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+A status of 0 places the result in each operand with a writing role.
+Figure~\ref{fig:oi-convolution-written} defines those operands upon completion.
+
+\begin{spectable}{Convolution – Written Operands}{|L{100bp}|D{346.48bp}|}{\spechd{Operand} & \spechd{Contents}}\label{fig:oi-convolution-written}
+
+Output & Each element holds the narrowed window sum for the image, the channel, and the position of that element.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+The Descriptor Layout Error and Extent Conflict statuses stand before the first write of the row.
+Each operand then keeps every byte, and the guest reads the status word to learn the outcome.
+
+% ---------------------------------------------------------------------------
+\section{Pooling instruction}\label{sec:oi-pooling}
+
+The Pooling instruction folds a window over 1 to 3 spatial axes into each output element.
+The window follows the stride, the padding, and the dilation step of the Convolution instruction.
+The Pooling instruction states the kernel extents in the attribute words.
+
+This instruction uses operand slots 0 to 1 and attribute words 0 to 13 of the descriptor.
+Figure~\ref{fig:oi-pooling-slots} defines the operand slots.
+The attribute words follow in Figure~\ref{fig:oi-pooling-attributes}.
+
+\begin{spectable}{Pooling – Operand Slots}{|C{35.4bp}|C{70bp}|D{330.28bp}|}{\spechd{Slot} & \spechd{Role} & \spechd{Description}}\label{fig:oi-pooling-slots}
+
+0 & Read & \textbf{Input:} the input images.
+Each image holds C channels over the spatial axes.
+\tabularnewline\cline{1-3}
+1 & Write & \textbf{Output:} the output images.
+Each image holds C channels over the output axes.
+\tabularnewline\cline{1-3}
+\end{spectable}
+
+\begin{spectable}{Pooling – Attribute Words}{|C{35.4bp}|D{411.08bp}|}{\spechd{Word} & \spechd{Description}}\label{fig:oi-pooling-attributes}
+
+0 & \textbf{Window Fold:} the fold of the window.
+\begin{specsubvalues}
+0 & \textbf{Largest:} the largest window element.
+\tabularnewline\cline{1-2}
+1 & \textbf{Average:} the mean over the window positions within the input.
+\tabularnewline\cline{1-2}
+2 & \textbf{Average with Padding:} the window sum over the full window size.
+\tabularnewline\cline{1-2}
+3 and higher & Reserved
+\tabularnewline\cline{1-2}
+\end{specsubvalues}
+\tabularnewline\cline{1-2}
+1 & \textbf{Spatial Axes:} the count of spatial axes, from 1 to 3 axes.
+\tabularnewline\cline{1-2}
+2 to 4 & \textbf{Kernel:} the kernel extent of spatial axes 0 to 2 in axis order.
+The row reads the word 0 as an extent of 1 on that axis.
+\tabularnewline\cline{1-2}
+5 to 7 & \textbf{Stride:} the stride of spatial axes 0 to 2 in axis order.
+The row reads the word 0 as a stride of 1 on that axis.
+\tabularnewline\cline{1-2}
+8 to 10 & \textbf{Padding:} the padding before spatial axes 0 to 2 in axis order.
+\tabularnewline\cline{1-2}
+11 to 13 & \textbf{Dilation:} the dilation of spatial axes 0 to 2 in axis order.
+The row reads the word 0 as a dilation step of 1 on that axis.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+\subsection{Window Fold requirements}\label{sec:oi-pooling-fold}
+
+The input holds images of C channels, and each channel spans the spatial axes.
+The input holds a rank equal to the Spatial Axes count plus 2, and the output holds the same rank.
+Each output element reads a window within the image and channel of that element.
+A window position takes the output position times the stride.
+The row adds the kernel position times the dilation step and subtracts the padding.
+A window position outside the input adds zero elements to the window.
+
+The Window Fold word names the answer of each window.
+With the Largest fold, the row writes the largest window element within the input.
+The Average fold divides the window sum by the count of window positions within the input.
+With the Average with Padding fold, the row divides the window sum by the full window size.
+The full window size equals the product of the kernel extents.
+Each sum computes in single precision, or in double precision for an output of 64-bit floats.
+The row narrows each result once into the output encoding.
+A device with a vector engine runs the window folds on that engine.
+
+\subsection{Instruction Completion}\label{sec:oi-pooling-completion}
+
+Upon completion of this instruction, the Machine writes the status word.
+Register 0 of the integer file holds that word, as Section~\ref{sec:ds-status-word} defines.
+Figure~\ref{fig:oi-pooling-status} defines the status values specific to this instruction.
+
+\begin{specvalues}{Pooling – Instruction Specific Status Values}\label{fig:oi-pooling-status}
+
+1 & \textbf{Descriptor Layout Error:} the Spatial Axes word holds a count outside the range of 1 to 3 axes.
+\tabularnewline\cline{1-2}
+2 & \textbf{Operation Out of Reach:} a reserved Window Fold word.
+An output encoding beyond the reach of the answering body takes this status as well.
+\tabularnewline\cline{1-2}
+3 & \textbf{Extent Conflict:} the input rank differs from the Spatial Axes count plus 2 axes.
+A differing output rank takes this status as well.
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+A status of 0 places the result in each operand with a writing role.
+Figure~\ref{fig:oi-pooling-written} defines those operands upon completion.
+
+\begin{spectable}{Pooling – Written Operands}{|L{100bp}|D{346.48bp}|}{\spechd{Operand} & \spechd{Contents}}\label{fig:oi-pooling-written}
+
+Output & Each element holds the narrowed fold of the window for the image, the channel, and the position of that element.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+The Descriptor Layout Error and Extent Conflict statuses stand before the first write of the row.
+Each operand then keeps every byte, and the guest reads the status word to learn the outcome.
+
+% ---------------------------------------------------------------------------
+\section{Map Single instruction}\label{sec:oi-single}
+
+The Map Single instruction applies a single operation to every element of the output.
+Each output element reads the input element at the same position.
+The operation code and 2 scalars travel in the attribute words.
+Figure~\ref{fig:oi-single-codes} lists the operation codes.
+
+This instruction uses operand slots 0 to 1 and attribute words 0 to 2 of the descriptor.
+Slot 2 holds the block scales that slot 0 names.
+Figure~\ref{fig:oi-single-slots} defines the operand slots.
+The attribute words follow in Figure~\ref{fig:oi-single-attributes}.
+
+\begin{spectable}{Map Single – Operand Slots}{|C{35.4bp}|C{70bp}|D{330.28bp}|}{\spechd{Slot} & \spechd{Role} & \spechd{Description}}\label{fig:oi-single-slots}
+
+0 & Read & \textbf{Input:} the elements that the operation reads.
+\tabularnewline\cline{1-3}
+1 & Write & \textbf{Output:} the elements that the operation writes.
+\tabularnewline\cline{1-3}
+2 & Read & \textbf{Block Scales:} the scale operand of the input slot.
+\tabularnewline\cline{1-3}
+\end{spectable}
+
+\begin{spectable}{Map Single – Attribute Words}{|C{35.4bp}|D{411.08bp}|}{\spechd{Word} & \spechd{Description}}\label{fig:oi-single-attributes}
+
+0 & \textbf{Operation:} the operation code.
+Figure~\ref{fig:oi-single-codes} defines the codes.
+\tabularnewline\cline{1-2}
+1 & \textbf{First Scalar:} a Float of 64 Bits that the operation reads as $a$ in the figure.
+\tabularnewline\cline{1-2}
+2 & \textbf{Second Scalar:} a Float of 64 Bits that the operation reads as $b$ in the figure.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+In Figure~\ref{fig:oi-single-codes}, $x$ names the input element of each output element.
+
+\begin{specvalues}{Map Single – Operation Codes}[Operation]\label{fig:oi-single-codes}
+
+0 & \textbf{Identity:} the input element.
+\tabularnewline\cline{1-2}
+1 & \textbf{Additive Inverse:} the value $-x$ of the input.
+\tabularnewline\cline{1-2}
+2 & \textbf{Absolute Value:} the value $|x|$ of the input.
+\tabularnewline\cline{1-2}
+3 & \textbf{Exponential:} the value $e^{x}$ of the input.
+\tabularnewline\cline{1-2}
+4 & \textbf{Base 2 Exponential:} the value $2^{x}$ of the input.
+\tabularnewline\cline{1-2}
+5 & \textbf{Exponential Minus 1:} the value $e^{x} - 1$ of the input.
+\tabularnewline\cline{1-2}
+6 & \textbf{Natural Logarithm:} the value $\ln x$ of the input.
+\tabularnewline\cline{1-2}
+7 & \textbf{Base 2 Logarithm:} the value $\log_{2} x$ of the input.
+\tabularnewline\cline{1-2}
+8 & \textbf{Logarithm of 1 Plus:} the value $\ln(1 + x)$ of the input.
+\tabularnewline\cline{1-2}
+9 & \textbf{Square Root:} the value $\sqrt{x}$ of the input.
+\tabularnewline\cline{1-2}
+10 & \textbf{Reciprocal Square Root:} the value $1 / \sqrt{x}$ of the input.
+\tabularnewline\cline{1-2}
+11 & \textbf{Reciprocal:} the value $1 / x$ of the input.
+\tabularnewline\cline{1-2}
+12 & \textbf{Logistic:} the value $1 / (1 + e^{-x})$ of the input.
+\tabularnewline\cline{1-2}
+13 & \textbf{Swish:} the value $x / (1 + e^{-a x})$ of the input.
+The row reads a First Scalar of 0 as the scale 1 for this operation.
+\tabularnewline\cline{1-2}
+14 & \textbf{Hyperbolic Tangent:} the value $\tanh x$ of the input.
+\tabularnewline\cline{1-2}
+15 & \textbf{Error Function:} the value $\mathrm{erf}\, x$ of the input.
+\tabularnewline\cline{1-2}
+16 & \textbf{Gaussian Error Linear Unit:} the input times the standard normal distribution function of the input.
+\tabularnewline\cline{1-2}
+17 & \textbf{Tangent Gaussian Error Linear Unit:} the value $x (1 + \tanh u) / 2$ of the input.
+The term $u$ equals $\sqrt{2 / \pi} (x + 0.044715 x^{3})$ for the input.
+\tabularnewline\cline{1-2}
+18 & \textbf{Rectified Linear Unit:} the input where the input exceeds 0, and 0 elsewhere.
+\tabularnewline\cline{1-2}
+19 & \textbf{Leaky Rectified Linear Unit:} the input from 0 upward, and the input times $a$ elsewhere.
+\tabularnewline\cline{1-2}
+20 & \textbf{Exponential Linear Unit:} the input where the input exceeds 0, and the value $a (e^{x} - 1)$ elsewhere.
+\tabularnewline\cline{1-2}
+21 & \textbf{Soft Rectifier:} the value $\ln(1 + e^{a x}) / a$ of the input.
+Where $a x$ exceeds $b$, the row writes the input.
+The row reads a First Scalar of 0 as the scale 1 and a Second Scalar of 0 as the threshold 20 here.
+\tabularnewline\cline{1-2}
+22 & \textbf{Hard Logistic:} the value $x / 6 + 1 / 2$ of the input, held within the range from 0 to 1 in the result.
+\tabularnewline\cline{1-2}
+23 & \textbf{Hard Swish:} the input times the value $x + 3$ held within the range from 0 to 6, over 6 in the result.
+\tabularnewline\cline{1-2}
+24 & \textbf{Soft Rectifier Tangent:} the value $x \cdot \tanh(\ln(1 + e^{x}))$ of the input.
+\tabularnewline\cline{1-2}
+25 & \textbf{Sine:} the value $\sin x$ of the input.
+\tabularnewline\cline{1-2}
+26 & \textbf{Cosine:} the value $\cos x$ of the input.
+\tabularnewline\cline{1-2}
+27 & \textbf{Floor:} the largest integer at or below the input.
+\tabularnewline\cline{1-2}
+28 & \textbf{Ceiling:} the smallest integer at or over the input.
+\tabularnewline\cline{1-2}
+29 & \textbf{Nearest Integer:} the integer nearest to the input, with ties away from 0 in the result.
+\tabularnewline\cline{1-2}
+30 & \textbf{Nearest Even Integer:} the integer nearest to the input, with ties to the even integer.
+\tabularnewline\cline{1-2}
+31 & \textbf{Truncate:} the integer part of the input.
+\tabularnewline\cline{1-2}
+32 & \textbf{Power of Scalar:} the value $x^{a}$ of the input.
+\tabularnewline\cline{1-2}
+33 & \textbf{Clamp:} the input held within the range from $a$ to $b$ in the result.
+A scalar whose exponent bits all hold `1' and whose fraction differs from 0 opens that bound.
+\tabularnewline\cline{1-2}
+34 & \textbf{Affine:} the value $a x + b$ of the input.
+\tabularnewline\cline{1-2}
+35 & \textbf{Complement:} the complement of each bit of an integer code.
+A float or a truth value of 0 gives 1, and every remaining float or truth value gives 0 in the result.
+\tabularnewline\cline{1-2}
+36 & \textbf{Sign:} 1 for an input over 0, the value $-1$ for an input below 0, and the input elsewhere.
+\tabularnewline\cline{1-2}
+37 & \textbf{Square:} the value $x^{2}$ of the input.
+\tabularnewline\cline{1-2}
+38 and higher & Reserved
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+\subsection{Element Operation requirements}\label{sec:oi-single-operation}
+
+The input broadcasts onto the output, with the input axes on the innermost output axes.
+Each input extent equals 1 or the output extent of that axis.
+An input extent of 1 repeats the input element along that axis.
+The input rank stays at or below the output rank.
+
+With integer codes on the input and the output, 5 operations compute on the integers.
+Those operations hold the codes 0, 1, 2, 35, and 36 in the figure.
+Every remaining operation computes in single precision, or in double precision for a 64-bit float.
+The row narrows each result once into the output encoding.
+The rounding of that narrowing follows the Rounding field of the output.
+A block-scaled input reads each element as the code minus the zero point, times the scale.
+The 2 scalars hold the bits of a Float of 64 Bits, and a single precision row narrows them once.
+A device with a vector engine runs the operation on that engine.
+
+\subsection{Instruction Completion}\label{sec:oi-single-completion}
+
+Upon completion of this instruction, the Machine writes the status word.
+Register 0 of the integer file holds that word, as Section~\ref{sec:ds-status-word} defines.
+Figure~\ref{fig:oi-single-status} defines the status values specific to this instruction.
+
+\begin{specvalues}{Map Single – Instruction Specific Status Values}\label{fig:oi-single-status}
+
+2 & \textbf{Operation Out of Reach:} a reserved operation code.
+An output encoding beyond the reach of the answering body takes this status as well.
+\tabularnewline\cline{1-2}
+3 & \textbf{Extent Conflict:} an input extent differs from 1 and from the output extent.
+An input rank over the output rank takes this status as well.
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+A status of 0 places the result in each operand with a writing role.
+Figure~\ref{fig:oi-single-written} defines those operands upon completion.
+
+\begin{spectable}{Map Single – Written Operands}{|L{100bp}|D{346.48bp}|}{\spechd{Operand} & \spechd{Contents}}\label{fig:oi-single-written}
+
+Output & Each element holds the narrowed operation result for the input element at the same position.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+The Extent Conflict status stands before the first write of the row.
+Each operand then keeps every byte, and the guest reads the status word to learn the outcome.
+
+% ---------------------------------------------------------------------------
+\section{Map Binary instruction}\label{sec:oi-binary}
+
+The Map Binary instruction applies a single binary operation to every pair of elements.
+Each output element reads the 2 input elements at the same position.
+Figure~\ref{fig:oi-binary-codes} lists the operation codes.
+
+This instruction uses operand slots 0 to 2 and attribute words 0 to 2 of the descriptor.
+Slot 3 holds the block scales that slot 0 or slot 1 names.
+Figure~\ref{fig:oi-binary-slots} defines the operand slots.
+The attribute words follow in Figure~\ref{fig:oi-binary-attributes}.
+
+\begin{spectable}{Map Binary – Operand Slots}{|C{35.4bp}|C{70bp}|D{330.28bp}|}{\spechd{Slot} & \spechd{Role} & \spechd{Description}}\label{fig:oi-binary-slots}
+
+0 & Read & \textbf{First Input:} the elements that the operation reads as $a$ in the figure.
+\tabularnewline\cline{1-3}
+1 & Read & \textbf{Second Input:} the elements that the operation reads as $b$ in the figure.
+An Idle Slot role names the Constant word as $b$ for every pair.
+\tabularnewline\cline{1-3}
+2 & Write & \textbf{Output:} the elements that the operation writes.
+\tabularnewline\cline{1-3}
+3 & Read & \textbf{Block Scales:} the scale operand of either input slot.
+\tabularnewline\cline{1-3}
+\end{spectable}
+
+\begin{spectable}{Map Binary – Attribute Words}{|C{35.4bp}|D{411.08bp}|}{\spechd{Word} & \spechd{Description}}\label{fig:oi-binary-attributes}
+
+0 & \textbf{Operation:} the operation code.
+Figure~\ref{fig:oi-binary-codes} defines the codes.
+\tabularnewline\cline{1-2}
+1 & \textbf{Constant:} a Float of 64 Bits.
+An idle second input reads this value as $b$ for every pair.
+\tabularnewline\cline{1-2}
+2 & \textbf{Second Scale:} a Float of 64 Bits that scales $b$ for the Add and Subtract operations.
+The row reads the word 0 as the scale 1 for the second input.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+In Figure~\ref{fig:oi-binary-codes}, $a$ and $b$ name the 2 input elements of each pair.
+The symbol $\gamma$ names the Second Scale, and each comparison writes 1 where the relation holds and 0 elsewhere.
+
+\begin{specvalues}{Map Binary – Operation Codes}[Operation]\label{fig:oi-binary-codes}
+
+0 & \textbf{Add:} the value $a + \gamma b$ of the pair.
+\tabularnewline\cline{1-2}
+1 & \textbf{Subtract:} the value $a - \gamma b$ of the pair.
+\tabularnewline\cline{1-2}
+2 & \textbf{Multiply:} the value $a b$ of the pair.
+\tabularnewline\cline{1-2}
+3 & \textbf{Divide:} the value $a / b$ of the pair.
+\tabularnewline\cline{1-2}
+4 & \textbf{Larger:} the larger element of the pair.
+\tabularnewline\cline{1-2}
+5 & \textbf{Smaller:} the smaller element of the pair.
+\tabularnewline\cline{1-2}
+6 & \textbf{Power:} the value $a^{b}$ of the pair.
+\tabularnewline\cline{1-2}
+7 & \textbf{Modulus:} the value $a - b \lfloor a / b \rfloor$ of the pair, with the sign of the second element.
+\tabularnewline\cline{1-2}
+8 & \textbf{Floor Divide:} the quotient $a / b$, rounded down to an integer.
+\tabularnewline\cline{1-2}
+9 & \textbf{Arc Tangent of Quotient:} the angle of the plane point with the coordinates $(b, a)$ in that order.
+The angle runs from $-\pi$ to $\pi$ in the result.
+\tabularnewline\cline{1-2}
+10 & \textbf{Equal:} the relation $a = b$ of the pair.
+\tabularnewline\cline{1-2}
+11 & \textbf{Differ:} the relation $a \ne b$ of the pair.
+\tabularnewline\cline{1-2}
+12 & \textbf{Lower:} the relation $a < b$ of the pair.
+\tabularnewline\cline{1-2}
+13 & \textbf{Lower or Equal:} the relation $a \le b$ of the pair.
+\tabularnewline\cline{1-2}
+14 & \textbf{Higher:} the relation $a > b$ of the pair.
+\tabularnewline\cline{1-2}
+15 & \textbf{Higher or Equal:} the relation $a \ge b$ of the pair.
+\tabularnewline\cline{1-2}
+16 & \textbf{And:} the bit by bit result for integer codes.
+A float pair gives 1 where both elements differ from 0, and 0 elsewhere.
+\tabularnewline\cline{1-2}
+17 & \textbf{Or:} the bit by bit result for integer codes.
+A float pair gives 1 where either element differs from 0, and 0 elsewhere.
+\tabularnewline\cline{1-2}
+18 & \textbf{Exclusive Or:} the bit by bit result for integer codes.
+A float pair gives 1 where a single element of the pair holds 0, and 0 elsewhere.
+\tabularnewline\cline{1-2}
+19 & \textbf{Shift Left:} the first element shifted toward the high bits by $b$ bits, for integer codes.
+\tabularnewline\cline{1-2}
+20 & \textbf{Shift Right:} the first element shifted toward the low bits by $b$ bits with a sign fill, for integer codes.
+\tabularnewline\cline{1-2}
+21 and higher & Reserved
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+\subsection{Pair Operation requirements}\label{sec:oi-binary-operation}
+
+Both inputs broadcast onto the output by the rule of the Map Single instruction.
+An idle second input reads the Constant word as the second element of every pair.
+The Second Scale multiplies the second element of the Add and Subtract operations.
+
+The integer path of the row takes integer codes on both inputs together with an integer output.
+That path also requires a Second Scale of 1.
+The 6 comparison operations take that path for every output encoding.
+Each integer sum and each integer product wraps to 64 bits.
+The 2 shift operations compute on the integer path alone.
+Every remaining pair computes in single precision, or in double precision for a 64-bit float.
+The row narrows each result once into the output encoding.
+A block-scaled input reads each element as the code minus the zero point, times the scale.
+A device with a vector engine runs the operation on that engine.
+
+\subsection{Instruction Completion}\label{sec:oi-binary-completion}
+
+Upon completion of this instruction, the Machine writes the status word.
+Register 0 of the integer file holds that word, as Section~\ref{sec:ds-status-word} defines.
+Figure~\ref{fig:oi-binary-status} defines the status values specific to this instruction.
+
+\begin{specvalues}{Map Binary – Instruction Specific Status Values}\label{fig:oi-binary-status}
+
+2 & \textbf{Operation Out of Reach:} a reserved operation code.
+An integer division by 0 takes this status, as does each shift of a float pair.
+The Power operation and the Arc Tangent of Quotient operation on the integer path take this status too.
+An output encoding beyond the reach of the answering body takes this status as well.
+\tabularnewline\cline{1-2}
+3 & \textbf{Extent Conflict:} an input extent differs from 1 and from the output extent.
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+A status of 0 places the result in each operand with a writing role.
+Figure~\ref{fig:oi-binary-written} defines those operands upon completion.
+
+\begin{spectable}{Map Binary – Written Operands}{|L{100bp}|D{346.48bp}|}{\spechd{Operand} & \spechd{Contents}}\label{fig:oi-binary-written}
+
+Output & Each element holds the narrowed operation result for the pair at the same position.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+The Extent Conflict status stands before the first write of the row.
+An integer division by 0 ends the row at that pair.
+The elements before that pair hold their results.
+
+% ---------------------------------------------------------------------------
+\section{Map Ternary instruction}\label{sec:oi-ternary}
+
+The Map Ternary instruction applies a single ternary operation to every triple of elements.
+Each output element reads the 3 input elements at the same position.
+The Value word scales the first input of the 2 scaled operations.
+
+This instruction uses operand slots 0 to 3 and attribute words 0 to 1 of the descriptor.
+Slot 4 holds the block scales that slots 0 to 2 name, and attribute word 2 stays reserved.
+Figure~\ref{fig:oi-ternary-slots} defines the operand slots.
+The attribute words follow in Figure~\ref{fig:oi-ternary-attributes}.
+
+\begin{spectable}{Map Ternary – Operand Slots}{|C{35.4bp}|C{70bp}|D{330.28bp}|}{\spechd{Slot} & \spechd{Role} & \spechd{Description}}\label{fig:oi-ternary-slots}
+
+0 & Read & \textbf{First Input:} the elements that the operation reads as $a$ in the figure.
+\tabularnewline\cline{1-3}
+1 & Read & \textbf{Second Input:} the elements that the operation reads as $b$ in the figure.
+\tabularnewline\cline{1-3}
+2 & Read & \textbf{Third Input:} the elements that the operation reads as $c$ in the figure.
+\tabularnewline\cline{1-3}
+3 & Write & \textbf{Output:} the elements that the operation writes.
+\tabularnewline\cline{1-3}
+4 & Read & \textbf{Block Scales:} the scale operand of the input slots.
+\tabularnewline\cline{1-3}
+\end{spectable}
+
+\begin{spectable}{Map Ternary – Attribute Words}{|C{35.4bp}|D{411.08bp}|}{\spechd{Word} & \spechd{Description}}\label{fig:oi-ternary-attributes}
+
+0 & \textbf{Operation:} the operation code.
+\begin{specsubvalues}[Operation]
+0 & \textbf{Fused Multiply Add:} the value $a b + c$ of the triple, with a single narrowing.
+\tabularnewline\cline{1-2}
+1 & \textbf{Scaled Product Add:} the value $c + (v a) b$ of the triple.
+\tabularnewline\cline{1-2}
+2 & \textbf{Scaled Quotient Add:} the value $c + (v a) / b$ of the triple.
+\tabularnewline\cline{1-2}
+3 & \textbf{Linear Interpolation:} the value $a + c (b - a)$ of the triple.
+A weight $c$ of 1/2 or more computes the value $b - (b - a)(1 - c)$ of the triple.
+\tabularnewline\cline{1-2}
+4 & \textbf{Clamp:} the first element held within the range from $b$ to $c$ in the result.
+\tabularnewline\cline{1-2}
+5 and higher & Reserved
+\tabularnewline\cline{1-2}
+\end{specsubvalues}
+\tabularnewline\cline{1-2}
+1 & \textbf{Value:} a Float of 64 Bits that the operation reads as $v$ in the figure.
+The row reads the word 0 as the value 1 for the scaled operations.
+\tabularnewline\cline{1-2}
+2 & Reserved
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+\subsection{Triple Operation requirements}\label{sec:oi-ternary-operation}
+
+The 3 inputs broadcast onto the output by the rule of the Map Single instruction.
+Each input extent equals 1 or the output extent of that axis.
+The Fused Multiply Add operation narrows the product and the sum once, as a single operation.
+The 2 scaled operations multiply the first element by the Value.
+The Linear Interpolation operation moves from the first element toward the second element by the third element.
+
+Every operation computes in single precision, or in double precision for a 64-bit float operand.
+The row narrows each result once into the output encoding.
+A block-scaled input reads each element as the code minus the zero point, times the scale.
+The Value word holds the bits of a Float of 64 Bits, and a single precision row narrows that value once.
+A device with a vector engine runs the operation on that engine.
+
+\subsection{Instruction Completion}\label{sec:oi-ternary-completion}
+
+Upon completion of this instruction, the Machine writes the status word.
+Register 0 of the integer file holds that word, as Section~\ref{sec:ds-status-word} defines.
+Figure~\ref{fig:oi-ternary-status} defines the status values specific to this instruction.
+
+\begin{specvalues}{Map Ternary – Instruction Specific Status Values}\label{fig:oi-ternary-status}
+
+2 & \textbf{Operation Out of Reach:} a reserved operation code.
+An output encoding beyond the reach of the answering body takes this status as well.
+\tabularnewline\cline{1-2}
+3 & \textbf{Extent Conflict:} an input extent differs from 1 and from the output extent.
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+A status of 0 places the result in each operand with a writing role.
+Figure~\ref{fig:oi-ternary-written} defines those operands upon completion.
+
+\begin{spectable}{Map Ternary – Written Operands}{|L{100bp}|D{346.48bp}|}{\spechd{Operand} & \spechd{Contents}}\label{fig:oi-ternary-written}
+
+Output & Each element holds the narrowed operation result for the triple at the same position.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+The Extent Conflict status stands before the first write of the row.
+Each operand then keeps every byte, and the guest reads the status word to learn the outcome.
+
+% ---------------------------------------------------------------------------
+\section{Select instruction}\label{sec:oi-select}
+
+The Select instruction picks each output element from 1 of 2 choices by a condition.
+Each output element reads the condition element at the same position.
+A condition element that differs from 0 selects the first choice.
+A condition element of 0 selects the second choice.
+
+This instruction uses operand slots 0 to 3 of the descriptor.
+The descriptor of the row holds zero attribute words.
+Figure~\ref{fig:oi-select-slots} defines the operand slots.
+
+\begin{spectable}{Select – Operand Slots}{|C{35.4bp}|C{70bp}|D{330.28bp}|}{\spechd{Slot} & \spechd{Role} & \spechd{Description}}\label{fig:oi-select-slots}
+
+0 & Read & \textbf{Condition:} the elements that pick the choice.
+\tabularnewline\cline{1-3}
+1 & Read & \textbf{First Choice:} the elements for a condition that differs from 0 at that position.
+\tabularnewline\cline{1-3}
+2 & Read & \textbf{Second Choice:} the elements for a condition of 0 at that position.
+\tabularnewline\cline{1-3}
+3 & Write & \textbf{Output:} the picked elements.
+\tabularnewline\cline{1-3}
+\end{spectable}
+
+\subsection{Condition requirements}\label{sec:oi-select-condition}
+
+The condition and the 2 choices broadcast onto the output by the rule of the Map Single instruction.
+Each extent of those operands equals 1 or the output extent of that axis.
+The row reads each condition element as a value of the condition encoding.
+Every condition encoding selects by the comparison of the element with 0 in that encoding.
+
+Integer choices with an integer output carry the integer codes with every bit.
+Every remaining choice moves through a float value and narrows once into the output encoding.
+A block-scaled choice reads each element as the code minus the zero point, times the scale.
+The row reads the chosen element alone at each position.
+A device with a vector engine runs the selection on that engine.
+The selection writes each output element once, in row-major order of the output.
+
+\subsection{Instruction Completion}\label{sec:oi-select-completion}
+
+Upon completion of this instruction, the Machine writes the status word.
+Register 0 of the integer file holds that word, as Section~\ref{sec:ds-status-word} defines.
+Figure~\ref{fig:oi-select-status} defines the status values specific to this instruction.
+
+\begin{specvalues}{Select – Instruction Specific Status Values}\label{fig:oi-select-status}
+
+2 & \textbf{Operation Out of Reach:} an encoding beyond the body.
+The answering body writes zero values of the output encoding.
+\tabularnewline\cline{1-2}
+3 & \textbf{Extent Conflict:} an extent of the condition or of a choice differs from 1 and from the output extent.
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+A status of 0 places the result in each operand with a writing role.
+Figure~\ref{fig:oi-select-written} defines those operands upon completion.
+
+\begin{spectable}{Select – Written Operands}{|L{100bp}|D{346.48bp}|}{\spechd{Operand} & \spechd{Contents}}\label{fig:oi-select-written}
+
+Output & Each element holds the picked choice for the condition at the same position.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+The Extent Conflict status stands before the first write of the row.
+Each operand then keeps every byte, and the guest reads the status word to learn the outcome.
+
+% ---------------------------------------------------------------------------
+\section{Gated instruction}\label{sec:oi-gated}
+
+The Gated instruction multiplies an activated gate by an up projection.
+Each output element reads the gate and up elements at the same position.
+Thus, the row writes $Y = f(\min(G, g)) \cdot (\min(\max(U, l), h) + o)$ for the activation $f$ of the row.
+
+This instruction uses operand slots 0 to 2 and attribute words 0 to 5 of the descriptor.
+Figure~\ref{fig:oi-gated-slots} defines the operand slots.
+The attribute words follow in Figure~\ref{fig:oi-gated-attributes}.
+
+\begin{spectable}{Gated – Operand Slots}{|C{35.4bp}|C{70bp}|D{330.28bp}|}{\spechd{Slot} & \spechd{Role} & \spechd{Description}}\label{fig:oi-gated-slots}
+
+0 & Read & \textbf{Gate:} the elements $G$ that the activation reads.
+\tabularnewline\cline{1-3}
+1 & Read & \textbf{Up:} the elements $U$ that scale the activated gate.
+\tabularnewline\cline{1-3}
+2 & Write & \textbf{Output:} the gated elements $Y$ of the row.
+\tabularnewline\cline{1-3}
+\end{spectable}
+
+\begin{spectable}{Gated – Attribute Words}{|C{35.4bp}|D{411.08bp}|}{\spechd{Word} & \spechd{Description}}\label{fig:oi-gated-attributes}
+
+0 & \textbf{Activation:} the activation of the gate.
+Each code follows the Map Single operation of the same name in Figure~\ref{fig:oi-single-codes}.
+\begin{specsubvalues}[Activation]
+0 & \textbf{Swish:} with the Swish Scale as the scale.
+\tabularnewline\cline{1-2}
+1 & \textbf{Gaussian Error Linear Unit:} the Map Single operation of that name.
+\tabularnewline\cline{1-2}
+2 & \textbf{Tangent Gaussian Error Linear Unit:} the Map Single operation of that name.
+\tabularnewline\cline{1-2}
+3 & \textbf{Logistic:} the Map Single operation of that name.
+\tabularnewline\cline{1-2}
+4 & \textbf{Rectified Linear Unit:} the Map Single operation of that name.
+\tabularnewline\cline{1-2}
+5 & \textbf{Identity:} the bounded gate itself.
+\tabularnewline\cline{1-2}
+6 and higher & Reserved
+\tabularnewline\cline{1-2}
+\end{specsubvalues}
+\tabularnewline\cline{1-2}
+1 & \textbf{Swish Scale:} the scale of the gate within the logistic term.
+This word holds a Float of 64 Bits, and the row reads the word 0 as the scale 1 for the gate.
+\tabularnewline\cline{1-2}
+2 & \textbf{Gate Ceiling:} the upper bound $g$ of the gate, a Float of 64 Bits.
+\tabularnewline\cline{1-2}
+3 & \textbf{Up Floor:} the lower bound $l$ of the up element, a Float of 64 Bits.
+\tabularnewline\cline{1-2}
+4 & \textbf{Up Ceiling:} the upper bound $h$ of the up element, a Float of 64 Bits.
+\tabularnewline\cline{1-2}
+5 & \textbf{Up Offset:} the term $o$ that the row adds to the bounded up element, a Float of 64 Bits.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+\subsection{Gate requirements}\label{sec:oi-gated-gate}
+
+The gate and the up projection broadcast onto the output by the rule of the Map Single instruction.
+The row bounds each gate element by the Gate Ceiling and applies the activation to the bounded gate.
+The Up Floor and Up Ceiling bound each up element.
+The Up Offset then adds to the bounded up element.
+The row multiplies the activated gate by the offset up element.
+
+A bound word whose exponent bits all hold `1' and whose fraction differs from 0 opens that bound.
+The Swish activation scales the gate by the Swish Scale within the logistic term alone.
+The multiplier outside the logistic term keeps the bounded gate.
+Every step computes in single precision, or in double precision for an output of 64-bit floats.
+The row narrows each result once into the output encoding.
+A block-scaled operand reads each element as the code minus the zero point, times the scale.
+A device with a vector engine runs the gate on that engine.
+
+\subsection{Instruction Completion}\label{sec:oi-gated-completion}
+
+Upon completion of this instruction, the Machine writes the status word.
+Register 0 of the integer file holds that word, as Section~\ref{sec:ds-status-word} defines.
+Figure~\ref{fig:oi-gated-status} defines the status values specific to this instruction.
+
+\begin{specvalues}{Gated – Instruction Specific Status Values}\label{fig:oi-gated-status}
+
+2 & \textbf{Operation Out of Reach:} a reserved activation code.
+An output encoding beyond the reach of the answering body takes this status as well.
+\tabularnewline\cline{1-2}
+3 & \textbf{Extent Conflict:} an extent of the gate or of the up projection differs from 1 and from the output extent.
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+A status of 0 places the result in each operand with a writing role.
+Figure~\ref{fig:oi-gated-written} defines those operands upon completion.
+
+\begin{spectable}{Gated – Written Operands}{|L{100bp}|D{346.48bp}|}{\spechd{Operand} & \spechd{Contents}}\label{fig:oi-gated-written}
+
+Output & Each element holds the narrowed product of the activated gate with the bounded up element.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+The Extent Conflict status stands before the first write of the row.
+Each operand then keeps every byte, and the guest reads the status word to learn the outcome.
+
+% ---------------------------------------------------------------------------
+\section{Normalize instruction}\label{sec:oi-normalize}
+
+The Normalize instruction normalizes each row of the innermost axis.
+The Kind word names the normalization of each row.
+A gain, a shift, and a residual operand complete the row.
+
+This instruction uses operand slots 0 to 4 and attribute words 0 to 3 of the descriptor.
+Figure~\ref{fig:oi-normalize-slots} defines the operand slots.
+The attribute words follow in Figure~\ref{fig:oi-normalize-attributes}.
+
+\begin{spectable}{Normalize – Operand Slots}{|C{35.4bp}|C{70bp}|D{330.28bp}|}{\spechd{Slot} & \spechd{Role} & \spechd{Description}}\label{fig:oi-normalize-slots}
+
+0 & Read & \textbf{Input:} the rows to normalize.
+\tabularnewline\cline{1-3}
+1 & Read & \textbf{Gain:} the scale of each normalized element, broadcast by the strides of the gain.
+An Idle Slot role names a gain of 1 for every element.
+\tabularnewline\cline{1-3}
+2 & Read & \textbf{Shift:} the term that the row adds to each scaled element.
+An Idle Slot role names zero shift terms.
+\tabularnewline\cline{1-3}
+3 & Read and Write & \textbf{Residual:} the elements that add to the input.
+The row writes the sum back into this operand.
+An Idle Slot role names zero residual terms.
+\tabularnewline\cline{1-3}
+4 & Write & \textbf{Output:} the normalized rows.
+\tabularnewline\cline{1-3}
+\end{spectable}
+
+\begin{spectable}{Normalize – Attribute Words}{|C{35.4bp}|D{411.08bp}|}{\spechd{Word} & \spechd{Description}}\label{fig:oi-normalize-attributes}
+
+0 & \textbf{Kind:} the normalization of each row.
+\begin{specsubvalues}
+0 & \textbf{Root-Mean-Square:} the element over the root-mean-square value of the row.
+\tabularnewline\cline{1-2}
+1 & \textbf{Layer:} the centered element over the standard deviation of the row.
+\tabularnewline\cline{1-2}
+2 & \textbf{Group:} the Layer normalization of each run of the row.
+\tabularnewline\cline{1-2}
+3 and higher & Reserved
+\tabularnewline\cline{1-2}
+\end{specsubvalues}
+\tabularnewline\cline{1-2}
+1 & \textbf{Epsilon:} a Float of 64 Bits that adds to the mean square or to the variance.
+\tabularnewline\cline{1-2}
+2 & \textbf{Gain Offset:} the value 1 reads each gain as 1 plus the stored gain.
+The value 0 reads each gain as stored.
+\tabularnewline\cline{1-2}
+3 & \textbf{Groups:} the count of runs for the Group kind.
+The row reads the word 0 as a single run.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+\subsection{Normalization requirements}\label{sec:oi-normalize-normalization}
+
+A Root-Mean-Square normalization divides each element by the root-mean-square value of the row.
+A Layer normalization subtracts the mean of the row and divides by the standard deviation of the row.
+A Group normalization splits the innermost axis into runs of equal width.
+Each run then takes the Layer normalization on that run alone.
+Epsilon adds to the mean square or to the variance before the square root.
+
+The gain then scales each normalized element, and the shift adds a term to each element.
+With a Gain Offset of 1, each gain reads as 1 plus the stored gain.
+A residual operand adds to the input first.
+The row writes that sum back into the residual and normalizes the sum.
+The output holds the extents of the input, and a residual holds those extents as well.
+Each mean and each sum computes in single precision, or in double precision for 64-bit floats.
+The row narrows each result once into the output encoding.
+A device with a vector engine runs the normalization on that engine.
+
+\subsection{Instruction Completion}\label{sec:oi-normalize-completion}
+
+Upon completion of this instruction, the Machine writes the status word.
+Register 0 of the integer file holds that word, as Section~\ref{sec:ds-status-word} defines.
+Figure~\ref{fig:oi-normalize-status} defines the status values specific to this instruction.
+
+\begin{specvalues}{Normalize – Instruction Specific Status Values}\label{fig:oi-normalize-status}
+
+2 & \textbf{Operation Out of Reach:} a reserved Kind word.
+An output encoding beyond the reach of the answering body takes this status as well.
+\tabularnewline\cline{1-2}
+3 & \textbf{Extent Conflict:} the output extents or the residual extents differ from the input extents.
+A Groups count that splits the innermost width into runs of differing width takes this status.
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+A status of 0 places the result in each operand with a writing role.
+Figure~\ref{fig:oi-normalize-written} defines those operands upon completion.
+
+\begin{spectable}{Normalize – Written Operands}{|L{100bp}|D{346.48bp}|}{\spechd{Operand} & \spechd{Contents}}\label{fig:oi-normalize-written}
+
+Residual & Each element holds the sum of the input element and the residual element.
+\tabularnewline\cline{1-2}
+Output & Each element holds the narrowed, scaled, and shifted normalization of that element.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+The Extent Conflict status stands before the first write of the row.
+Each operand then keeps every byte, and the guest reads the status word to learn the outcome.
+
+% ---------------------------------------------------------------------------
+\section{Normalized Exponential instruction}\label{sec:oi-exponential}
+
+The Normalized Exponential instruction turns each row of the innermost axis into weights.
+The weights of each row sum to 1 in the result.
+Each weight equals the exponential of a term over the sum of the exponential terms of the row.
+
+This instruction uses operand slots 0 to 3 and attribute words 0 to 2 of the descriptor.
+Figure~\ref{fig:oi-exponential-slots} defines the operand slots.
+The attribute words follow in Figure~\ref{fig:oi-exponential-attributes}.
+
+\begin{spectable}{Normalized Exponential – Operand Slots}{|C{35.4bp}|C{70bp}|D{330.28bp}|}{\spechd{Slot} & \spechd{Role} & \spechd{Description}}\label{fig:oi-exponential-slots}
+
+0 & Read & \textbf{Input:} the rows of terms.
+\tabularnewline\cline{1-3}
+1 & Read & \textbf{Mask:} the mask of each term, broadcast onto the input.
+An Idle Slot role names zero mask terms.
+\tabularnewline\cline{1-3}
+2 & Read & \textbf{Sink:} a single term for each row, broadcast over the outer axes.
+An Idle Slot role names zero sink terms.
+\tabularnewline\cline{1-3}
+3 & Write & \textbf{Output:} the weights, with the extents of the input.
+\tabularnewline\cline{1-3}
+\end{spectable}
+
+\begin{spectable}{Normalized Exponential – Attribute Words}{|C{35.4bp}|D{411.08bp}|}{\spechd{Word} & \spechd{Description}}\label{fig:oi-exponential-attributes}
+
+0 & \textbf{Scale:} a Float of 64 Bits that scales each input element.
+The row reads the word 0 as the scale 1 for each element.
+\tabularnewline\cline{1-2}
+1 & \textbf{Soft Cap:} a Float of 64 Bits that bounds each scaled term.
+A Soft Cap of 0 keeps each term.
+\tabularnewline\cline{1-2}
+2 & \textbf{Logarithm:} the value 1 writes the logarithm of each weight.
+The value 0 writes the weights.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+\subsection{Weight requirements}\label{sec:oi-exponential-weight}
+
+The row multiplies each input element by the Scale to form the term.
+A Soft Cap $c$ maps each term $t$ to $c \tanh(t / c)$ for that term.
+A mask of truth values removes each term at a mask element of 0 from the row.
+A mask of a remaining encoding adds the mask element to the term.
+A sink adds a single term for each row to the sum of the exponential terms.
+The sink term writes zero output elements.
+
+The row subtracts the largest term of the row before each exponential.
+With a Logarithm word of 1, the row writes the logarithm of each weight.
+A removed term writes 0, or $-\infty$ for the logarithm form.
+The output holds the extents of the input, and the mask broadcasts onto the input.
+Each exponential and each sum computes in single precision, or in double precision for 64-bit floats.
+The row narrows each weight once into the output encoding.
+A device with a vector engine runs the weights on that engine.
+
+\subsection{Instruction Completion}\label{sec:oi-exponential-completion}
+
+Upon completion of this instruction, the Machine writes the status word.
+Register 0 of the integer file holds that word, as Section~\ref{sec:ds-status-word} defines.
+Figure~\ref{fig:oi-exponential-status} defines the status values specific to this instruction.
+
+\begin{specvalues}{Normalized Exponential – Instruction Specific Status Values}\label{fig:oi-exponential-status}
+
+2 & \textbf{Operation Out of Reach:} an encoding beyond the body.
+The answering body writes zero values of the output encoding.
+\tabularnewline\cline{1-2}
+3 & \textbf{Extent Conflict:} the output extents differ from the input extents.
+A mask extent that differs from the input extent and from 1 takes this status as well.
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+A status of 0 places the result in each operand with a writing role.
+Figure~\ref{fig:oi-exponential-written} defines those operands upon completion.
+
+\begin{spectable}{Normalized Exponential – Written Operands}{|L{100bp}|D{346.48bp}|}{\spechd{Operand} & \spechd{Contents}}\label{fig:oi-exponential-written}
+
+Output & Each element holds the narrowed weight of the term at the same position, or the logarithm of that weight.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+The Extent Conflict status stands before the first write of the row.
+Each operand then keeps every byte, and the guest reads the status word to learn the outcome.
+
+% ---------------------------------------------------------------------------
+\section{Reduce instruction}\label{sec:oi-reduce}
+
+The Reduce instruction folds the input over the axes that the Axis Mask names.
+Bit N of the Axis Mask names axis N of the input.
+Figure~\ref{fig:oi-reduce-codes} lists the folds.
+
+This instruction uses operand slots 0 to 1 and attribute words 0 to 1 of the descriptor.
+Figure~\ref{fig:oi-reduce-slots} defines the operand slots.
+The attribute words follow in Figure~\ref{fig:oi-reduce-attributes}.
+
+\begin{spectable}{Reduce – Operand Slots}{|C{35.4bp}|C{70bp}|D{330.28bp}|}{\spechd{Slot} & \spechd{Role} & \spechd{Description}}\label{fig:oi-reduce-slots}
+
+0 & Read & \textbf{Input:} the elements to fold.
+\tabularnewline\cline{1-3}
+1 & Write & \textbf{Output:} the folds, with the rank of the input.
+\tabularnewline\cline{1-3}
+\end{spectable}
+
+\begin{spectable}{Reduce – Attribute Words}{|C{35.4bp}|D{411.08bp}|}{\spechd{Word} & \spechd{Description}}\label{fig:oi-reduce-attributes}
+
+0 & \textbf{Reduction:} the code of the fold.
+Figure~\ref{fig:oi-reduce-codes} defines the codes.
+\tabularnewline\cline{1-2}
+1 & \textbf{Axis Mask:} bit N set to `1' folds axis N of the input.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+\begin{specvalues}{Reduce – Reduction Codes}\label{fig:oi-reduce-codes}
+
+0 & \textbf{Sum:} the sum of the elements.
+\tabularnewline\cline{1-2}
+1 & \textbf{Mean:} the sum over the count of the elements.
+\tabularnewline\cline{1-2}
+2 & \textbf{Largest:} the largest element.
+\tabularnewline\cline{1-2}
+3 & \textbf{Smallest:} the smallest element.
+\tabularnewline\cline{1-2}
+4 & \textbf{Product:} the product of the elements.
+\tabularnewline\cline{1-2}
+5 & \textbf{Sum of Squares:} the sum of the squared elements.
+\tabularnewline\cline{1-2}
+6 & \textbf{Any:} 1 where an element differs from 0, and 0 elsewhere.
+\tabularnewline\cline{1-2}
+7 & \textbf{All:} 1 where every element differs from 0, and 0 elsewhere.
+\tabularnewline\cline{1-2}
+8 & \textbf{Index of Largest:} the row-major position of the first largest element.
+\tabularnewline\cline{1-2}
+9 & \textbf{Index of Smallest:} the row-major position of the first smallest element.
+\tabularnewline\cline{1-2}
+10 & \textbf{Logarithm of Summed Exponential Terms:} the value $\ln \sum e^{x}$ over the elements of the fold.
+\tabularnewline\cline{1-2}
+11 and higher & Reserved
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+\subsection{Fold requirements}\label{sec:oi-reduce-fold}
+
+The output holds the rank of the input.
+A folded axis holds an extent of 1 in the output.
+Every kept axis holds the input extent in the output.
+An output element folds the input elements that share the kept coordinates of that element.
+
+A fold over zero elements writes the identity of the fold.
+The identity holds 0 for the sum fold, the fold of squares, and the Any fold.
+For the Product and All folds, the identity holds 1 in the result.
+The fold of the Logarithm of Summed Exponential Terms writes $-\infty$ over zero elements.
+The 2 index folds write the first position in row-major order.
+Each fold computes in single precision, or in double precision for an input or an output of 64-bit floats.
+The row narrows each result once into the output encoding.
+A device with a vector engine runs the fold on that engine.
+
+\subsection{Instruction Completion}\label{sec:oi-reduce-completion}
+
+Upon completion of this instruction, the Machine writes the status word.
+Register 0 of the integer file holds that word, as Section~\ref{sec:ds-status-word} defines.
+Figure~\ref{fig:oi-reduce-status} defines the status values specific to this instruction.
+
+\begin{specvalues}{Reduce – Instruction Specific Status Values}\label{fig:oi-reduce-status}
+
+2 & \textbf{Operation Out of Reach:} a reserved Reduction word.
+An output encoding beyond the reach of the answering body takes this status as well.
+\tabularnewline\cline{1-2}
+3 & \textbf{Extent Conflict:} the output rank differs from the input rank.
+A folded axis with an output extent over 1 takes this status.
+A kept axis with an output extent that differs from the input extent takes this status as well.
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+A status of 0 places the result in each operand with a writing role.
+Figure~\ref{fig:oi-reduce-written} defines those operands upon completion.
+
+\begin{spectable}{Reduce – Written Operands}{|L{100bp}|D{346.48bp}|}{\spechd{Operand} & \spechd{Contents}}\label{fig:oi-reduce-written}
+
+Output & Each element holds the narrowed fold of the input elements that share the kept coordinates of that element.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+The Extent Conflict status stands before the first write of the row.
+Each operand then keeps every byte, and the guest reads the status word to learn the outcome.
+
+% ---------------------------------------------------------------------------
+\section{Top K instruction}\label{sec:oi-top}
+
+The Top K instruction selects the K largest or the K smallest elements of each innermost row.
+The row writes the selected elements in rank order.
+Slot 1 receives the selected elements, and slot 2 receives the positions of those elements.
+
+This instruction uses operand slots 0 to 2 and attribute words 0 to 1 of the descriptor.
+Attribute word 2 stays reserved.
+Figure~\ref{fig:oi-top-slots} defines the operand slots.
+The attribute words follow in Figure~\ref{fig:oi-top-attributes}.
+
+\begin{spectable}{Top K – Operand Slots}{|C{35.4bp}|C{70bp}|D{330.28bp}|}{\spechd{Slot} & \spechd{Role} & \spechd{Description}}\label{fig:oi-top-slots}
+
+0 & Read & \textbf{Input:} the rows to rank.
+\tabularnewline\cline{1-3}
+1 & Write & \textbf{Values:} the selected elements of each row.
+An Idle Slot role writes zero values.
+\tabularnewline\cline{1-3}
+2 & Write & \textbf{Indices:} the input positions of the selected elements in an integer encoding.
+An Idle Slot role writes zero indices.
+\tabularnewline\cline{1-3}
+\end{spectable}
+
+\begin{spectable}{Top K – Attribute Words}{|C{35.4bp}|D{411.08bp}|}{\spechd{Word} & \spechd{Description}}\label{fig:oi-top-attributes}
+
+0 & \textbf{K:} the count of selected elements of each row, up to the innermost width.
+\tabularnewline\cline{1-2}
+1 & \textbf{Largest:} the value 1 selects the largest elements.
+The value 0 selects the smallest elements.
+\tabularnewline\cline{1-2}
+2 & Reserved
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+\subsection{Rank Order requirements}\label{sec:oi-top-rank}
+
+With the Largest word at 1, the row places the largest element of each row first.
+With the Largest word at 0, the row places the smallest element of each row first.
+Equal elements keep the lower index first.
+Each written operand holds K elements on the innermost axis.
+The outer axes of each written operand match the outer axes of the input.
+
+The row writes either output slot or both output slots.
+Each selected value moves through a double precision value and narrows once into the output encoding.
+The index of each selected element counts from 0 at the first element of the row.
+A device with a vector engine runs the ranking on that engine.
+Each rank scans the full innermost row of the input.
+
+\subsection{Instruction Completion}\label{sec:oi-top-completion}
+
+Upon completion of this instruction, the Machine writes the status word.
+Register 0 of the integer file holds that word, as Section~\ref{sec:ds-status-word} defines.
+Figure~\ref{fig:oi-top-status} defines the status values specific to this instruction.
+
+\begin{specvalues}{Top K – Instruction Specific Status Values}\label{fig:oi-top-status}
+
+2 & \textbf{Operation Out of Reach:} an encoding beyond the body.
+The answering body writes zero values of the output encoding.
+\tabularnewline\cline{1-2}
+3 & \textbf{Extent Conflict:} K exceeds the innermost width of the input.
+A descriptor with an idle slot 1 and an idle slot 2 takes this status as well.
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+A status of 0 places the result in each operand with a writing role.
+Figure~\ref{fig:oi-top-written} defines those operands upon completion.
+
+\begin{spectable}{Top K – Written Operands}{|L{100bp}|D{346.48bp}|}{\spechd{Operand} & \spechd{Contents}}\label{fig:oi-top-written}
+
+Values & Element R of each row holds the selected element of rank R in the row.
+\tabularnewline\cline{1-2}
+Indices & Element R of each row holds the input position of the selected element of rank R in the row.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+The Extent Conflict status stands before the first write of the row.
+Each operand then keeps every byte, and the guest reads the status word to learn the outcome.
+
+% ---------------------------------------------------------------------------
+\section{Scan instruction}\label{sec:oi-scan}
+
+The Scan instruction writes a running fold along a single axis.
+Each output element holds the fold of the input elements up to the position of that element.
+A Recurrence fold carries a value $h$ along the axis.
+
+This instruction uses operand slots 0 to 1 and 3 to 5, and attribute words 0 to 2 of the descriptor.
+Operand slot 2 stays reserved.
+Figure~\ref{fig:oi-scan-slots} defines the operand slots.
+The attribute words follow in Figure~\ref{fig:oi-scan-attributes}.
+
+\begin{spectable}{Scan – Operand Slots}{|C{35.4bp}|C{70bp}|D{330.28bp}|}{\spechd{Slot} & \spechd{Role} & \spechd{Description}}\label{fig:oi-scan-slots}
+
+0 & Read & \textbf{Input:} the elements to fold.
+\tabularnewline\cline{1-3}
+1 & Read & \textbf{Decay:} the decay $a$ of each step of a Recurrence fold.
+An Idle Slot role names a decay of 1 for every step.
+\tabularnewline\cline{1-3}
+2 & Idle Slot & Reserved
+\tabularnewline\cline{1-3}
+3 & Read & \textbf{Readout:} the readout $c$ of each step of a Recurrence fold.
+An Idle Slot role writes the value $h$ of each step.
+\tabularnewline\cline{1-3}
+4 & Read and Write & \textbf{Carry:} the starting value $h$ of each row, and the last value $h$ upon completion.
+An Idle Slot role starts each row at 0 for the carry.
+\tabularnewline\cline{1-3}
+5 & Write & \textbf{Output:} the running folds, with the extents of the input.
+\tabularnewline\cline{1-3}
+\end{spectable}
+
+\begin{spectable}{Scan – Attribute Words}{|C{35.4bp}|D{411.08bp}|}{\spechd{Word} & \spechd{Description}}\label{fig:oi-scan-attributes}
+
+0 & \textbf{Running Fold:} the fold along the axis.
+\begin{specsubvalues}
+0 & \textbf{Sum:} the running sum.
+\tabularnewline\cline{1-2}
+1 & \textbf{Product:} the running product.
+\tabularnewline\cline{1-2}
+2 & \textbf{Largest:} the running largest element.
+\tabularnewline\cline{1-2}
+3 & \textbf{Smallest:} the running smallest element.
+\tabularnewline\cline{1-2}
+4 & \textbf{Recurrence:} the linear recurrence of the decay, the readout, and the carry.
+\tabularnewline\cline{1-2}
+5 and higher & Reserved
+\tabularnewline\cline{1-2}
+\end{specsubvalues}
+\tabularnewline\cline{1-2}
+1 & \textbf{Axis:} the axis of the fold.
+\tabularnewline\cline{1-2}
+2 & \textbf{Reverse:} the value 1 runs the fold from the last position.
+The value 0 runs the fold from the first position.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+\subsection{Running Fold requirements}\label{sec:oi-scan-fold}
+
+The Axis word names the axis of the fold, and the output holds the extents of the input.
+Each line along the axis takes a separate fold, from the first position to the last position.
+A Reverse word of 1 runs the fold from the last position to the first position.
+The Sum, Product, Largest, and Smallest folds start each row at the identity of the fold.
+
+A Recurrence fold carries a value $h$ along the axis.
+Each step computes $h = a h + x$ for the decay $a$ and the input element $x$ of the step.
+The output then holds the value $c h$ for the readout $c$ of the step.
+An idle Decay slot names a decay of 1, and an idle Readout slot writes $h$ for each step.
+The Carry operand holds the starting value $h$ of each row.
+The row writes the last value $h$ of each row back into the Carry operand.
+Each step computes in single precision, or in double precision for an output of 64-bit floats.
+The row narrows each result once into the output encoding.
+
+\subsection{Instruction Completion}\label{sec:oi-scan-completion}
+
+Upon completion of this instruction, the Machine writes the status word.
+Register 0 of the integer file holds that word, as Section~\ref{sec:ds-status-word} defines.
+Figure~\ref{fig:oi-scan-status} defines the status values specific to this instruction.
+
+\begin{specvalues}{Scan – Instruction Specific Status Values}\label{fig:oi-scan-status}
+
+1 & \textbf{Descriptor Layout Error:} the Axis word exceeds the address width of the Machine.
+\tabularnewline\cline{1-2}
+2 & \textbf{Operation Out of Reach:} a reserved Running Fold word.
+An output encoding beyond the reach of the answering body takes this status as well.
+\tabularnewline\cline{1-2}
+3 & \textbf{Extent Conflict:} the Axis names an axis at the input rank or higher.
+Output extents that differ from the input extents take this status as well.
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+A status of 0 places the result in each operand with a writing role.
+Figure~\ref{fig:oi-scan-written} defines those operands upon completion.
+
+\begin{spectable}{Scan – Written Operands}{|L{100bp}|D{346.48bp}|}{\spechd{Operand} & \spechd{Contents}}\label{fig:oi-scan-written}
+
+Carry & Each element holds the last value $h$ of the row of a Recurrence fold.
+\tabularnewline\cline{1-2}
+Output & Each element holds the narrowed running fold up to the position of that element.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+The Descriptor Layout Error and Extent Conflict statuses stand before the first write of the row.
+Each operand then keeps every byte, and the guest reads the status word to learn the outcome.
+
+% ---------------------------------------------------------------------------
+\section{Rotate instruction}\label{sec:oi-rotate}
+
+The Rotate instruction rotates pairs of elements of each innermost row by angles from 2 tables.
+Each pair takes the cosine and the sine at the position of the pair.
+The Pair Layout word names the 2 elements of each pair.
+
+This instruction uses operand slots 0 to 3 and attribute words 0 to 1 of the descriptor.
+Slot 4 holds the block scales that slots 0 to 2 name, and attribute word 2 stays reserved.
+Figure~\ref{fig:oi-rotate-slots} defines the operand slots.
+The attribute words follow in Figure~\ref{fig:oi-rotate-attributes}.
+
+\begin{spectable}{Rotate – Operand Slots}{|C{35.4bp}|C{70bp}|D{330.28bp}|}{\spechd{Slot} & \spechd{Role} & \spechd{Description}}\label{fig:oi-rotate-slots}
+
+0 & Read & \textbf{Input:} the rows to rotate.
+\tabularnewline\cline{1-3}
+1 & Read & \textbf{Cosine Table:} the cosine of each pair.
+\tabularnewline\cline{1-3}
+2 & Read & \textbf{Sine Table:} the sine of each pair.
+\tabularnewline\cline{1-3}
+3 & Write & \textbf{Output:} the rotated rows, with the extents of the input.
+\tabularnewline\cline{1-3}
+4 & Read & \textbf{Block Scales:} the scale operand of the input slots.
+\tabularnewline\cline{1-3}
+\end{spectable}
+
+\begin{spectable}{Rotate – Attribute Words}{|C{35.4bp}|D{411.08bp}|}{\spechd{Word} & \spechd{Description}}\label{fig:oi-rotate-attributes}
+
+0 & \textbf{Pair Layout:} the elements of each pair.
+\begin{specsubvalues}
+0 & \textbf{Split Half:} element $i$ with element $i + R / 2$ of the row.
+\tabularnewline\cline{1-2}
+1 & \textbf{Interleaved:} element $2 i$ with element $2 i + 1$ of the row.
+\tabularnewline\cline{1-2}
+2 and higher & Reserved
+\tabularnewline\cline{1-2}
+\end{specsubvalues}
+\tabularnewline\cline{1-2}
+1 & \textbf{Rotary Width:} the count R of rotated elements of each row.
+The word 0 names the full innermost width.
+Any word over the innermost width names that width.
+\tabularnewline\cline{1-2}
+2 & Reserved
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+\subsection{Pair Rotation requirements}\label{sec:oi-rotate-pair}
+
+For the left element $l$ and the right element $r$ of a pair, the row writes 2 terms.
+With the cosine $c$ and the sine $s$, the left element receives the value $l c - r s$ of the pair.
+The right element receives the value $r c + l s$ of the pair.
+The Split Half layout pairs element $i$ with element $i + R / 2$ for a Rotary Width of R elements.
+The Interleaved layout pairs element $2 i$ with element $2 i + 1$ of the row.
+
+The rotation covers the first R elements of each row.
+The row copies the elements at positions R and higher.
+Both tables broadcast onto the rows by their strides, and each table holds a value for each pair.
+The Rotary Width holds an even count.
+Each rotation computes in single precision, or in double precision for an output of 64-bit floats.
+The row narrows each result once into the output encoding.
+A device with a vector engine runs the rotation on that engine.
+
+\subsection{Instruction Completion}\label{sec:oi-rotate-completion}
+
+Upon completion of this instruction, the Machine writes the status word.
+Register 0 of the integer file holds that word, as Section~\ref{sec:ds-status-word} defines.
+Figure~\ref{fig:oi-rotate-status} defines the status values specific to this instruction.
+
+\begin{specvalues}{Rotate – Instruction Specific Status Values}\label{fig:oi-rotate-status}
+
+2 & \textbf{Operation Out of Reach:} a reserved Pair Layout word.
+An output encoding beyond the reach of the answering body takes this status as well.
+\tabularnewline\cline{1-2}
+3 & \textbf{Extent Conflict:} the output extents differ from the input extents.
+An odd Rotary Width takes this status as well.
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+A status of 0 places the result in each operand with a writing role.
+Figure~\ref{fig:oi-rotate-written} defines those operands upon completion.
+
+\begin{spectable}{Rotate – Written Operands}{|L{100bp}|D{346.48bp}|}{\spechd{Operand} & \spechd{Contents}}\label{fig:oi-rotate-written}
+
+Output & Each rotated element holds the narrowed rotation of the pair of that element.
+Each remaining element holds the input element at the same position.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+The Extent Conflict status stands before the first write of the row.
+Each operand then keeps every byte, and the guest reads the status word to learn the outcome.
+
+% ---------------------------------------------------------------------------
+\section{Gather instruction}\label{sec:oi-gather}
+
+The Gather instruction reads table elements at the positions that an index operand names.
+The Take form selects whole slices of the table along the Axis.
+The Per Element form reads a single table element for each index element.
+
+This instruction uses operand slots 0 to 2 and attribute words 0 to 2 of the descriptor.
+Slot 3 holds the block scales that slot 0 names.
+Figure~\ref{fig:oi-gather-slots} defines the operand slots.
+The attribute words follow in Figure~\ref{fig:oi-gather-attributes}.
+
+\begin{spectable}{Gather – Operand Slots}{|C{35.4bp}|C{70bp}|D{330.28bp}|}{\spechd{Slot} & \spechd{Role} & \spechd{Description}}\label{fig:oi-gather-slots}
+
+0 & Read & \textbf{Table:} the elements to read.
+\tabularnewline\cline{1-3}
+1 & Read & \textbf{Index:} the positions on the Axis in an integer encoding.
+\tabularnewline\cline{1-3}
+2 & Write & \textbf{Output:} the gathered elements.
+\tabularnewline\cline{1-3}
+3 & Read & \textbf{Block Scales:} the scale operand of the table slot.
+\tabularnewline\cline{1-3}
+\end{spectable}
+
+\begin{spectable}{Gather – Attribute Words}{|C{35.4bp}|D{411.08bp}|}{\spechd{Word} & \spechd{Description}}\label{fig:oi-gather-attributes}
+
+0 & \textbf{Axis:} the table axis that the index names.
+\tabularnewline\cline{1-2}
+1 & \textbf{Outside Policy:} the answer for an index outside the axis.
+\begin{specsubvalues}[Policy]
+0 & \textbf{Zero:} the output element receives the value 0 of the output encoding.
+\tabularnewline\cline{1-2}
+1 & \textbf{Clamp:} the index moves to the nearest position on the axis.
+\tabularnewline\cline{1-2}
+2 & \textbf{Fault:} the row ends with the Index Out of Range status.
+\tabularnewline\cline{1-2}
+3 and higher & Reserved
+\tabularnewline\cline{1-2}
+\end{specsubvalues}
+\tabularnewline\cline{1-2}
+2 & \textbf{Form:} the shape of the output.
+\begin{specsubvalues}[Form]
+0 & \textbf{Take:} whole slices along the Axis.
+\tabularnewline\cline{1-2}
+1 & \textbf{Per Element:} a single table element for each index element.
+\tabularnewline\cline{1-2}
+2 and higher & Reserved
+\tabularnewline\cline{1-2}
+\end{specsubvalues}
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+\subsection{Index requirements}\label{sec:oi-gather-index}
+
+The Take form reads complete slices of the table along the Axis.
+The output axes start with the table axes before the Axis.
+The index axes follow, then the table axes after the Axis.
+The output rank thus equals the table rank plus the index rank, minus 1 for the Axis.
+The Per Element form reads a single table element for each index element.
+The output extents follow the index, and each index replaces the coordinate on the Axis.
+
+An index below 0 counts back from the end of the axis.
+The Outside Policy word names the answer for an index outside the axis.
+The Zero policy writes 0, and the Clamp policy moves the index to the nearest position.
+The Fault policy ends the row with the Index Out of Range status.
+A table and an output of the same encoding with zero block scales copy the bytes of each element.
+Every remaining element moves through a float value and narrows once into the output encoding.
+A device with a transfer engine runs the gather on that engine.
+
+\subsection{Instruction Completion}\label{sec:oi-gather-completion}
+
+Upon completion of this instruction, the Machine writes the status word.
+Register 0 of the integer file holds that word, as Section~\ref{sec:ds-status-word} defines.
+Figure~\ref{fig:oi-gather-status} defines the status values specific to this instruction.
+
+\begin{specvalues}{Gather – Instruction Specific Status Values}\label{fig:oi-gather-status}
+
+1 & \textbf{Descriptor Layout Error:} the Axis word exceeds the address width of the Machine.
+\tabularnewline\cline{1-2}
+2 & \textbf{Operation Out of Reach:} an encoding beyond the body.
+The answering body writes zero values of the output encoding.
+\tabularnewline\cline{1-2}
+3 & \textbf{Extent Conflict:} the Axis names an axis at the table rank or higher.
+An output rank differing from the rank of the Form takes this status as well.
+\tabularnewline\cline{1-2}
+4 & \textbf{Index Out of Range:} an index names a position outside the axis under the Fault policy.
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+A status of 0 places the result in each operand with a writing role.
+Figure~\ref{fig:oi-gather-written} defines those operands upon completion.
+
+\begin{spectable}{Gather – Written Operands}{|L{100bp}|D{346.48bp}|}{\spechd{Operand} & \spechd{Contents}}\label{fig:oi-gather-written}
+
+Output & Each element holds the table element that the index names at that element.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+The Descriptor Layout Error and Extent Conflict statuses stand before the first write of the row.
+The Index Out of Range status ends the row at that index.
+The elements before that index hold their results.
+
+% ---------------------------------------------------------------------------
+\section{Scatter instruction}\label{sec:oi-scatter}
+
+The Scatter instruction writes source elements into a table at the positions of an index operand.
+The Take form writes whole slices of the source along the Axis.
+The Per Element form writes a single source element for each index element.
+
+This instruction uses operand slots 0 to 2 and attribute words 0 to 2 of the descriptor.
+Figure~\ref{fig:oi-scatter-slots} defines the operand slots.
+The attribute words follow in Figure~\ref{fig:oi-scatter-attributes}.
+
+\begin{spectable}{Scatter – Operand Slots}{|C{35.4bp}|C{70bp}|D{330.28bp}|}{\spechd{Slot} & \spechd{Role} & \spechd{Description}}\label{fig:oi-scatter-slots}
+
+0 & Read and Write & \textbf{Table:} the elements that receive the source.
+\tabularnewline\cline{1-3}
+1 & Read & \textbf{Index:} the positions on the Axis in an integer encoding.
+\tabularnewline\cline{1-3}
+2 & Read & \textbf{Source:} the elements to write.
+\tabularnewline\cline{1-3}
+\end{spectable}
+
+\begin{spectable}{Scatter – Attribute Words}{|C{35.4bp}|D{411.08bp}|}{\spechd{Word} & \spechd{Description}}\label{fig:oi-scatter-attributes}
+
+0 & \textbf{Axis:} the table axis that the index names.
+\tabularnewline\cline{1-2}
+1 & \textbf{Combine:} the fold of each source element into the table.
+\begin{specsubvalues}[Combine]
+0 & \textbf{Assign:} the source element replaces the table element.
+\tabularnewline\cline{1-2}
+1 & \textbf{Add:} the table element gains the source element.
+\tabularnewline\cline{1-2}
+2 & \textbf{Largest:} the table element keeps the larger of the 2 elements.
+\tabularnewline\cline{1-2}
+3 and higher & Reserved
+\tabularnewline\cline{1-2}
+\end{specsubvalues}
+\tabularnewline\cline{1-2}
+2 & \textbf{Form:} the Take form or the Per Element form of the Gather instruction.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+\subsection{Combine requirements}\label{sec:oi-scatter-combine}
+
+The Take form writes whole slices of the source along the Axis, in the layout of the Gather instruction.
+The source axes hold the table axes before the Axis, then the index axes, then the table axes after the Axis.
+The Per Element form writes a single source element for each index element.
+The source extents then follow the index, and each index replaces the coordinate on the Axis.
+
+An index below 0 counts back from the end of the axis.
+An index outside the axis ends the row with the Index Out of Range status.
+The Combine word names the fold of a source element into the table element.
+The row walks the source in row-major order.
+For the Assign combine, the last source element of a shared position holds that position.
+The Add combine sums every source element of a shared position into the table element.
+Each sum computes in single precision, or in double precision for a table of 64-bit floats.
+A device with a transfer engine runs the scatter on that engine.
+
+\subsection{Instruction Completion}\label{sec:oi-scatter-completion}
+
+Upon completion of this instruction, the Machine writes the status word.
+Register 0 of the integer file holds that word, as Section~\ref{sec:ds-status-word} defines.
+Figure~\ref{fig:oi-scatter-status} defines the status values specific to this instruction.
+
+\begin{specvalues}{Scatter – Instruction Specific Status Values}\label{fig:oi-scatter-status}
+
+1 & \textbf{Descriptor Layout Error:} the Axis word exceeds the address width of the Machine.
+\tabularnewline\cline{1-2}
+2 & \textbf{Operation Out of Reach:} a reserved Combine word.
+A table encoding beyond the reach of the answering body takes this status as well.
+\tabularnewline\cline{1-2}
+3 & \textbf{Extent Conflict:} the Axis names an axis at the table rank or higher.
+A source rank differing from the rank of the Form takes this status as well.
+\tabularnewline\cline{1-2}
+4 & \textbf{Index Out of Range:} an index names a position outside the axis.
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+A status of 0 places the result in each operand with a writing role.
+Figure~\ref{fig:oi-scatter-written} defines those operands upon completion.
+
+\begin{spectable}{Scatter – Written Operands}{|L{100bp}|D{346.48bp}|}{\spechd{Operand} & \spechd{Contents}}\label{fig:oi-scatter-written}
+
+Table & Each named element holds the fold of the source elements that name that element.
+Each remaining element keeps the bytes of the table.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+The Descriptor Layout Error and Extent Conflict statuses stand before the first write of the row.
+The Index Out of Range status ends the row at that index.
+The elements before that index hold their results.
+
+% ---------------------------------------------------------------------------
+\section{Convert instruction}\label{sec:oi-convert}
+
+The Convert instruction carries each input element into the encoding and layout of the output.
+The input broadcasts onto the output by the rule of the Map Single instruction.
+The row writes block-scaled input elements as plain elements of the output encoding.
+
+This instruction uses operand slots 0 to 1 of the descriptor.
+Slots 2 to 3 hold the block scale operands of the input slot.
+The descriptor holds attribute word 0, and that word stays reserved.
+Figure~\ref{fig:oi-convert-slots} defines the operand slots.
+
+\begin{spectable}{Convert – Operand Slots}{|C{35.4bp}|C{70bp}|D{330.28bp}|}{\spechd{Slot} & \spechd{Role} & \spechd{Description}}\label{fig:oi-convert-slots}
+
+0 & Read & \textbf{Input:} the elements to carry.
+\tabularnewline\cline{1-3}
+1 & Write & \textbf{Output:} the carried elements.
+\tabularnewline\cline{1-3}
+2 to 3 & Read & \textbf{Block Scales:} the scale operand of slot 0, with the zero operand of that slot.
+\tabularnewline\cline{1-3}
+\end{spectable}
+
+\subsection{Encoding requirements}\label{sec:oi-convert-encoding}
+
+An input with the output encoding and zero block scales copies the bytes of each element.
+The byte copy covers every encoding with whole bytes for each element.
+An integer code moves into an integer code with the bits that the output width holds.
+A float element moves into an integer code with the fraction cut off.
+Each narrowed write into a float encoding follows the Rounding field of the output.
+Each block-scaled element reads as the code minus the zero point, times the scale.
+
+The output extents and strides name the layout of the result.
+A guest thus builds a transposed copy with a single row.
+The input broadcasts onto the output, and each input extent equals 1 or the output extent.
+The row writes each output element once, in row-major order of the output.
+A device with a transfer engine or a vector engine runs the conversion on that engine.
+The conversion reads every input element through the encoding word of the input.
+
+\subsection{Instruction Completion}\label{sec:oi-convert-completion}
+
+Upon completion of this instruction, the Machine writes the status word.
+Register 0 of the integer file holds that word, as Section~\ref{sec:ds-status-word} defines.
+Figure~\ref{fig:oi-convert-status} defines the status values specific to this instruction.
+
+\begin{specvalues}{Convert – Instruction Specific Status Values}\label{fig:oi-convert-status}
+
+2 & \textbf{Operation Out of Reach:} an encoding beyond the body.
+The answering body writes zero values of the output encoding.
+\tabularnewline\cline{1-2}
+3 & \textbf{Extent Conflict:} an input extent differs from 1 and from the output extent.
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+A status of 0 places the result in each operand with a writing role.
+Figure~\ref{fig:oi-convert-written} defines those operands upon completion.
+
+\begin{spectable}{Convert – Written Operands}{|L{100bp}|D{346.48bp}|}{\spechd{Operand} & \spechd{Contents}}\label{fig:oi-convert-written}
+
+Output & Each element holds the input element at the same position in the output encoding.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+The Extent Conflict status stands before the first write of the row.
+Each operand then keeps every byte, and the guest reads the status word to learn the outcome.
+
+% ---------------------------------------------------------------------------
+\section{Fill instruction}\label{sec:oi-fill}
+
+The Fill instruction writes a constant or an arithmetic sequence into every output element.
+The Constant form writes the Start value into every element.
+The Sequence form writes the Start value plus the position times the Step.
+
+This instruction uses operand slot 0 and attribute words 0 to 2 of the descriptor.
+Figure~\ref{fig:oi-fill-slots} defines the operand slot.
+The attribute words follow in Figure~\ref{fig:oi-fill-attributes}.
+
+\begin{spectable}{Fill – Operand Slots}{|C{35.4bp}|C{70bp}|D{330.28bp}|}{\spechd{Slot} & \spechd{Role} & \spechd{Description}}\label{fig:oi-fill-slots}
+
+0 & Write & \textbf{Output:} the elements to fill.
+\tabularnewline\cline{1-3}
+\end{spectable}
+
+\begin{spectable}{Fill – Attribute Words}{|C{35.4bp}|D{411.08bp}|}{\spechd{Word} & \spechd{Description}}\label{fig:oi-fill-attributes}
+
+0 & \textbf{Form:} the values to write.
+\begin{specsubvalues}[Form]
+0 & \textbf{Constant:} the Start value in every element.
+\tabularnewline\cline{1-2}
+1 & \textbf{Sequence:} the Start value plus the position times the Step.
+\tabularnewline\cline{1-2}
+2 and higher & Reserved
+\tabularnewline\cline{1-2}
+\end{specsubvalues}
+\tabularnewline\cline{1-2}
+1 & \textbf{Start:} a Float of 64 Bits.
+\tabularnewline\cline{1-2}
+2 & \textbf{Step:} a Float of 64 Bits.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+\subsection{Sequence requirements}\label{sec:oi-fill-sequence}
+
+The position counts the output elements in row-major order, starting at 0 for the first element.
+The Sequence form writes the Start value plus the position times the Step into each element.
+The Constant form writes the Start value into each element.
+The row computes each value in double precision from the 2 attribute words.
+A float output receives each value with a single narrowing into the output encoding.
+An integer output receives each value with the fraction cut off.
+
+The output extents and strides name the elements of the fill.
+A stride of 0 on an axis writes the same element along that axis.
+The row writes each output element in row-major order of the output.
+The row reads zero bytes of linear memory beyond the descriptor.
+A device with a vector engine runs the fill on that engine.
+A guest builds a ramp of positions or a constant tensor with a single row.
+
+\subsection{Instruction Completion}\label{sec:oi-fill-completion}
+
+Upon completion of this instruction, the Machine writes the status word.
+Register 0 of the integer file holds that word, as Section~\ref{sec:ds-status-word} defines.
+Figure~\ref{fig:oi-fill-status} defines the status values specific to this instruction.
+
+\begin{specvalues}{Fill – Instruction Specific Status Values}\label{fig:oi-fill-status}
+
+2 & \textbf{Operation Out of Reach:} a reserved Form word.
+An output encoding beyond the reach of the answering body takes this status as well.
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+A status of 0 places the result in each operand with a writing role.
+Figure~\ref{fig:oi-fill-written} defines those operands upon completion.
+
+\begin{spectable}{Fill – Written Operands}{|L{100bp}|D{346.48bp}|}{\spechd{Operand} & \spechd{Contents}}\label{fig:oi-fill-written}
+
+Output & Each element holds the narrowed value of the Form for the position of that element.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+The Operation Out of Reach status stands before the first write of the row.
+Each operand then keeps every byte, and the guest reads the status word to learn the outcome.
+The Fill instruction reads zero input operands, and the row writes the output alone.
+
+% ---------------------------------------------------------------------------
+\section{Attend instruction}\label{sec:oi-attend}
+
+The Attend instruction computes scaled dot-product attention over a key and value cache.
+Each query takes a term for each key, the dot product of the query and the key.
+The output then holds the weighted sum of the value rows.
+
+This instruction uses operand slots 0 to 7 and attribute words 0 to 3 of the descriptor.
+Figure~\ref{fig:oi-attend-slots} defines the operand slots.
+The attribute words follow in Figure~\ref{fig:oi-attend-attributes}.
+
+\begin{spectable}{Attend – Operand Slots}{|C{35.4bp}|C{70bp}|D{330.28bp}|}{\spechd{Slot} & \spechd{Role} & \spechd{Description}}\label{fig:oi-attend-slots}
+
+0 & Read & \textbf{Queries:} the query lanes of each head.
+The axes hold the images, the query positions, H heads, and D lanes.
+\tabularnewline\cline{1-3}
+1 & Read & \textbf{Keys:} the key lanes of each key head.
+The axes hold the images, the cached positions, G key heads, and D lanes.
+\tabularnewline\cline{1-3}
+2 & Read & \textbf{Values:} the value lanes of each key head.
+The axes hold the images, the cached positions, G key heads, and E lanes.
+\tabularnewline\cline{1-3}
+3 & Write & \textbf{Output:} the attended lanes of each head.
+The axes hold the images, the query positions, H heads, and E lanes.
+\tabularnewline\cline{1-3}
+4 & Read & \textbf{Mask:} a mask element for each key of each query.
+A mask of truth values hides each key at a mask element of 0 from the query.
+A mask of a remaining encoding adds the mask element to the term.
+An Idle Slot role names zero mask terms.
+\tabularnewline\cline{1-3}
+5 & Read & \textbf{Sinks:} a single sink term for each query head.
+An Idle Slot role names zero sink terms.
+\tabularnewline\cline{1-3}
+6 & Read & \textbf{Positions:} the position of each query within the cached keys.
+The operand holds an integer position for each query position of each image.
+\tabularnewline\cline{1-3}
+7 & Read & \textbf{Lengths:} the count of cached keys of each image in an integer encoding.
+An Idle Slot role names every cached position.
+\tabularnewline\cline{1-3}
+\end{spectable}
+
+\begin{spectable}{Attend – Attribute Words}{|C{35.4bp}|D{411.08bp}|}{\spechd{Word} & \spechd{Description}}\label{fig:oi-attend-attributes}
+
+0 & \textbf{Scale:} a Float of 64 Bits that scales each term.
+The row reads the word 0 as the scale 1 for each term.
+\tabularnewline\cline{1-2}
+1 & \textbf{Soft Cap:} a Float of 64 Bits that bounds each scaled term.
+A Soft Cap of 0 keeps each term.
+\tabularnewline\cline{1-2}
+2 & \textbf{Window:} the count of key positions that a query reads up to the query position.
+The word 0 names every key position.
+\tabularnewline\cline{1-2}
+3 & \textbf{Causal:} the value 1 hides each key after the position of the query.
+The value 0 reads every key up to the length.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+\subsection{Key Visibility requirements}\label{sec:oi-attend-visibility}
+
+Each key head serves H over G query heads.
+Query head $q$ reads key head $\lfloor q G / H \rfloor$ of the cache.
+The row scales each term by the Scale, bounds the term by the Soft Cap, and applies the mask.
+The weights of the terms follow the Normalized Exponential instruction, with a sink for each head.
+The output then holds the sum of the value rows, each value row times the weight of the key.
+
+Slot 7 names the count of cached keys of each image.
+Slot 6 names the position $p$ of each query within the cached keys.
+An idle Positions slot places the queries at the end of the cached keys.
+With a Causal word of 1, a query reads the keys at positions up to $p$ in the cache.
+A Window word keeps the keys within that count of positions up to $p$ in the cache.
+A query with zero visible keys and zero sinks writes 0 to every output lane.
+Each sum computes in single precision, or in double precision for an output of 64-bit floats.
+A device with a tensor engine runs the attention on that engine.
+
+\subsection{Instruction Completion}\label{sec:oi-attend-completion}
+
+Upon completion of this instruction, the Machine writes the status word.
+Register 0 of the integer file holds that word, as Section~\ref{sec:ds-status-word} defines.
+Figure~\ref{fig:oi-attend-status} defines the status values specific to this instruction.
+
+\begin{specvalues}{Attend – Instruction Specific Status Values}\label{fig:oi-attend-status}
+
+2 & \textbf{Operation Out of Reach:} an encoding beyond the body.
+The answering body writes zero values of the output encoding.
+\tabularnewline\cline{1-2}
+3 & \textbf{Extent Conflict:} an operand of slots 0 to 3 whose rank differs from the 4 axes of the layout.
+Key heads that divide the query heads with a rest take this status.
+Differing depths or output extents take this status as well.
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+A status of 0 places the result in each operand with a writing role.
+Figure~\ref{fig:oi-attend-written} defines those operands upon completion.
+
+\begin{spectable}{Attend – Written Operands}{|L{100bp}|D{346.48bp}|}{\spechd{Operand} & \spechd{Contents}}\label{fig:oi-attend-written}
+
+Output & Each lane holds the narrowed weighted sum of the value lanes for the query and the head of that lane.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+The Extent Conflict status stands before the first write of the row.
+Each operand then keeps every byte, and the guest reads the status word to learn the outcome.
+
+% ---------------------------------------------------------------------------
+\section{Quantize instruction}\label{sec:oi-quantize}
+
+The Quantize instruction narrows the input into a quantized encoding under block scales.
+Each block of the input shares a scale, and each block with a zero point shares that point as well.
+The row reads the scales of the descriptor or computes the scale of each block.
+
+This instruction uses operand slots 0 to 3 and attribute words 0 to 3 of the descriptor.
+Slot 4 holds the block scales that slot 0 names.
+Figure~\ref{fig:oi-quantize-slots} defines the operand slots.
+The attribute words follow in Figure~\ref{fig:oi-quantize-attributes}.
+
+\begin{spectable}{Quantize – Operand Slots}{|C{35.4bp}|C{70bp}|D{330.28bp}|}{\spechd{Slot} & \spechd{Role} & \spechd{Description}}\label{fig:oi-quantize-slots}
+
+0 & Read & \textbf{Input:} the elements to quantize.
+\tabularnewline\cline{1-3}
+1 & Write & \textbf{Codes:} the quantized elements, with the extents of the input.
+\tabularnewline\cline{1-3}
+2 & Read or Write & \textbf{Scales:} the scale of each block.
+\tabularnewline\cline{1-3}
+3 & Read or Write & \textbf{Zero Points:} the zero point of each block, with the extents of the scales.
+An Idle Slot role names a zero point of 0 for every block.
+\tabularnewline\cline{1-3}
+4 & Read & \textbf{Block Scales:} the scale operand of the input slot.
+\tabularnewline\cline{1-3}
+\end{spectable}
+
+\begin{spectable}{Quantize – Attribute Words}{|C{35.4bp}|D{411.08bp}|}{\spechd{Word} & \spechd{Description}}\label{fig:oi-quantize-attributes}
+
+0 & \textbf{Scaling:} the scale of a computed block.
+In the codes below, $m$ names the largest absolute value of the block, and $q$ names the Upper Bound.
+\begin{specsubvalues}[Scaling]
+0 & \textbf{Largest Absolute Value:} the value $m / q$ of the block.
+\tabularnewline\cline{1-2}
+1 & \textbf{Range:} the span from $\min(0, x)$ to $\max(0, x)$ over the elements $x$ of the block.
+The row divides that span by the bound span and writes a zero point.
+\tabularnewline\cline{1-2}
+2 & \textbf{Shared Exponent:} the value $2^{\lfloor \log_{2} m \rfloor - \lfloor \log_{2} q \rfloor}$ of the block.
+\tabularnewline\cline{1-2}
+3 and higher & Reserved
+\tabularnewline\cline{1-2}
+\end{specsubvalues}
+\tabularnewline\cline{1-2}
+1 & \textbf{Upper Bound:} a Float of 64 Bits that bounds each code from over the range.
+The word 0 names the largest code of the encoding.
+The bits of $-0.0$ name a bound of 0 for the codes.
+\tabularnewline\cline{1-2}
+2 & \textbf{Least Scale:} a Float of 64 Bits that bounds each computed scale from below.
+\tabularnewline\cline{1-2}
+3 & \textbf{Lower Bound:} a Float of 64 Bits that bounds each code from below.
+The word 0 names the smallest code of the encoding.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+\subsection{Block Scale requirements}\label{sec:oi-quantize-block}
+
+The block size on each axis equals the input extent divided by the scale extent, rounded up.
+Slot 2 with the Read role states the scales of every block.
+With the Write role, the row computes the scale of each block.
+The Scaling word names the scale of a computed block.
+The Least Scale word bounds each computed scale from below.
+The row writes each computed scale into slot 2 first and reads that scale back.
+The quantized codes and the stored scales thus decode together.
+
+An integer code holds the input over the scale, at the nearest integer, plus the zero point.
+A float code holds the input over the scale plus the zero point, with a single narrowing.
+Each code saturates at the bounds of the encoding.
+The Range scaling writes a zero point for each block into slot 3 of the descriptor.
+The Shared Exponent scaling writes a power of 2 for each block into slot 2 of the descriptor.
+A device with a vector engine runs the quantization on that engine.
+
+\subsection{Instruction Completion}\label{sec:oi-quantize-completion}
+
+Upon completion of this instruction, the Machine writes the status word.
+Register 0 of the integer file holds that word, as Section~\ref{sec:ds-status-word} defines.
+Figure~\ref{fig:oi-quantize-status} defines the status values specific to this instruction.
+
+\begin{specvalues}{Quantize – Instruction Specific Status Values}\label{fig:oi-quantize-status}
+
+2 & \textbf{Operation Out of Reach:} a reserved Scaling word.
+An encoding beyond the reach of the answering body takes this status as well.
+\tabularnewline\cline{1-2}
+3 & \textbf{Extent Conflict:} the code extents differ from the input extents.
+A scale rank over the input rank takes this status.
+Zero point extents that differ from the scale extents take this status as well.
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+A status of 0 places the result in each operand with a writing role.
+Figure~\ref{fig:oi-quantize-written} defines those operands upon completion.
+
+\begin{spectable}{Quantize – Written Operands}{|L{100bp}|D{346.48bp}|}{\spechd{Operand} & \spechd{Contents}}\label{fig:oi-quantize-written}
+
+Codes & Each element holds the saturated code of the input element at the same position.
+\tabularnewline\cline{1-2}
+Scales & With the Write role, each element holds the computed scale of a block.
+\tabularnewline\cline{1-2}
+Zero Points & With the Write role, each element holds the computed zero point of a block.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+The Extent Conflict status stands before the first write of the row.
+Each operand then keeps every byte, and the guest reads the status word to learn the outcome.
+
+% ---------------------------------------------------------------------------
+\section{Compact instruction}\label{sec:oi-compact}
+
+The Compact instruction packs the elements that a mask selects, in row-major order, and counts them.
+A mask element that differs from 0 selects the element at the position of that mask element.
+The Selection word names the result for each selected element.
+
+This instruction uses operand slots 0 to 3 and attribute word 0 of the descriptor.
+Attribute word 1 stays reserved.
+Figure~\ref{fig:oi-compact-slots} defines the operand slots.
+The selection codes follow in Figure~\ref{fig:oi-compact-codes}.
+
+\begin{spectable}{Compact – Operand Slots}{|C{35.4bp}|C{70bp}|D{330.28bp}|}{\spechd{Slot} & \spechd{Role} & \spechd{Description}}\label{fig:oi-compact-slots}
+
+0 & Read & \textbf{Values:} the elements that Selection code 0 copies.
+Selection codes 1 and 2 hold an Idle Slot role in this slot.
+\tabularnewline\cline{1-3}
+1 & Read & \textbf{Mask:} the elements that select.
+\tabularnewline\cline{1-3}
+2 & Write & \textbf{Output:} the packed results.
+\tabularnewline\cline{1-3}
+3 & Write & \textbf{Count:} the count of selected elements in an integer encoding.
+An Idle Slot role writes zero counts.
+\tabularnewline\cline{1-3}
+\end{spectable}
+
+\begin{specvalues}{Compact – Selection Codes}[Selection]\label{fig:oi-compact-codes}
+
+0 & \textbf{Values:} the selected value, in an output with a single axis.
+\tabularnewline\cline{1-2}
+1 & \textbf{Coordinates:} the coordinates, in an output of 2 axes with a column for each walk axis.
+\tabularnewline\cline{1-2}
+2 & \textbf{Positions:} the row-major position, in an output with a single axis.
+\tabularnewline\cline{1-2}
+3 and higher & Reserved
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+\subsection{Selection requirements}\label{sec:oi-compact-selection}
+
+Selection code 0 writes each selected value.
+Code 1 writes the coordinates of each selected element, a row for each element.
+Code 2 writes the row-major position of each selected element.
+Attribute word 0 holds the Selection code of Figure~\ref{fig:oi-compact-codes}.
+
+The walk spans the input extents where the mask broadcasts onto the input.
+Each remaining walk spans the mask extents.
+The output receives the selected elements from the first output element up to the outermost extent.
+The Count operand receives the count of every selected element.
+The count thus exceeds the outermost output extent for a mask with more selected elements.
+A guest sizes the output from the full walk of the mask.
+A device with a vector engine runs the selection on that engine.
+
+\subsection{Instruction Completion}\label{sec:oi-compact-completion}
+
+Upon completion of this instruction, the Machine writes the status word.
+Register 0 of the integer file holds that word, as Section~\ref{sec:ds-status-word} defines.
+Figure~\ref{fig:oi-compact-status} defines the status values specific to this instruction.
+
+\begin{specvalues}{Compact – Instruction Specific Status Values}\label{fig:oi-compact-status}
+
+2 & \textbf{Operation Out of Reach:} a reserved Selection code.
+An output encoding beyond the reach of the answering body takes this status as well.
+\tabularnewline\cline{1-2}
+3 & \textbf{Extent Conflict:} an output rank differing from the rank of the Selection.
+Under Selection code 0, an input that broadcasts in zero directions with the mask takes this status.
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+A status of 0 places the result in each operand with a writing role.
+Figure~\ref{fig:oi-compact-written} defines those operands upon completion.
+
+\begin{spectable}{Compact – Written Operands}{|L{100bp}|D{346.48bp}|}{\spechd{Operand} & \spechd{Contents}}\label{fig:oi-compact-written}
+
+Output & Each element holds the result for a selected element in walk order, up to the outermost extent.
+\tabularnewline\cline{1-2}
+Count & The single element holds the count of every selected element.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+The Extent Conflict status stands before the first write of the row.
+Each operand then keeps every byte, and the guest reads the status word to learn the outcome.
+
+% ---------------------------------------------------------------------------
+\section{Portable Bodies}\label{sec:oi-portable}
+
+A portable body holds the answer of an operator row as a record of the image.
+The compiler emits each operator row together with the record of the portable body of that row.
+The Portable Body Record field of the instruction names that record.
+The image thus carries the portable body of every operator row that the image spells.
+
+A portable body answers a single descriptor.
+The record takes the descriptor address in register 0 of the integer file.
+At the end of the record, the same register holds the status word.
+A Machine answers each operator row in either of 2 forms.
+In the engine form, an engine of the Machine answers the descriptor.
+In the record form, the Machine enters the portable body record with the descriptor address.
+
+\subsection{Portable Body Record}\label{sec:oi-portable-record}
+
+The Portable Body Record field names the record by the ordinal of the record.
+Section~\ref{sec:ds-record-operands} defines that ordinal.
+A Machine enters the record as the Call with 1 Argument instruction enters a record.
+Section~\ref{sec:bi-control} defines that instruction.
+The descriptor address travels as the first argument, and the status word returns as the first answer.
+
+The record reads the descriptor and every operand through linear memory.
+Each portable body computes the arithmetic of the row by the rules of this paragraph.
+A row with an output of 64-bit floats computes in double precision.
+Every remaining row computes in single precision and narrows each result once into the output encoding.
+Every narrowed write into a float encoding follows the Rounding field of the encoding word.
+Each sum runs in ascending index order.
+Each scalar attribute word holds the bits of a Float of 64 Bits.
+
+\subsection{Machine Answers}\label{sec:oi-portable-engines}
+
+A Machine with an engine for an operator row answers the descriptor with that engine.
+The tensor engines, the vector engines, and the transfer engines of an accelerator answer such rows.
+A general processor answers such rows with matrix kernels of that processor.
+An interpreter answers such rows with a reading of the descriptor in the interpreter.
+A Machine with zero engines for an operator row enters the portable body record.
+Every answer writes the same status word and the same operand bytes as the portable body.
+Figure~\ref{fig:oi-portable-forms} lists the 2 answer forms of an operator row.
+
+\begin{spectable}{Operator Answer Forms}{|L{100bp}|D{346.48bp}|}{\spechd{Answer} & \spechd{Description}}\label{fig:oi-portable-forms}
+
+Engine Answer & An engine of the Machine reads the descriptor.
+The engine writes the status word together with the operands.
+\tabularnewline\cline{1-2}
+Record Answer & The Machine enters the portable body record.
+Register 0 of the integer file holds the descriptor address.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+Figure~\ref{fig:oi-portable-flow} shows a ladder diagram of the answer of an operator instruction.
+The guest issues the instruction, and the Machine reads the descriptor words from linear memory.
+Either answer form then answers the descriptor.
+The Machine writes the operands and returns the status word in register 0 of the integer file.
+
+\def\oidrawflow{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0, 0) rectangle (468, 201.81);
+  \draw[speclife] (129.13, 0.76) -- (129.13, 200.67);
+  \draw[speclife] (315.80, 0.76) -- (315.80, 200.67);
+  \filldraw[fill=specfamilygray, draw=specbrace, line width=1bp] (129.13, 103.66) rectangle (315.79, 126.49);
+  \draw[specmsg] (129.13, 20.74) -- (315.80, 26.45);
+  \draw[specmsg] (315.80, 39.92) -- (129.59, 45.00);
+  \draw[specmsg] (129.13, 68.47) -- (315.80, 74.18);
+  \draw[specmsg] (315.58, 145.18) -- (129.38, 150.25);
+  \draw[specmsg] (315.58, 169.52) -- (129.38, 174.60);
+  \begin{scope}[nodes={inner sep=0pt, anchor=base, font=\speccalibrifont\fontsize{8.98bp}{10.8bp}\selectfont}]
+    \node at (222.47, 118.10) {Engine Answer or Record Answer};
+  \end{scope}
+  \begin{scope}[nodes={speclabel, anchor=base}]
+    \node at (222.47, 16.98) {Operator Instruction};
+    \node at (222.47, 35.85) {Descriptor Read};
+    \node at (222.47, 64.72) {Descriptor Words};
+    \node at (222.47, 141.10) {Operand Writes};
+    \node at (222.47, 165.44) {Status Word};
+  \end{scope}
+  \begin{scope}[nodes={inner sep=0pt, anchor=base west, font=\speccalibrifont\fontsize{9.73bp}{11.7bp}\selectfont}]
+    \node at (50.42, 161.96) {Register 0 holds};
+    \node at (45.89, 173.97) {the status word};
+  \end{scope}
+  \begin{scope}[nodes={inner sep=0pt, anchor=base west, font=\speccalibrifont\bfseries\fontsize{9.73bp}{11.7bp}\selectfont}]
+    \node at (98.18, 193.61) {Guest};
+    \node at (323.04, 193.61) {Machine};
+  \end{scope}
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Operator Instruction Answer Flow\label{fig:oi-portable-flow}}
+\oidrawflow%
+\end{specdrawing}
+
+\subsection{Byte Runs of a Descriptor}\label{sec:oi-portable-runs}
+
+Each descriptor names a byte run for the descriptor words, plus a byte run for each present operand.
+The run of the descriptor spans the head word, the operand records, and the attribute words.
+The run of an operand spans the bytes from the lowest element offset to the highest element offset.
+A signed stride below 0 moves the lowest offset below the Address field.
+A Machine reads the runs in slot order, with the run of the descriptor first.
+The Role field of each operand names the direction of the run of that operand.
+
+The bounds of the guest, the placement of the row, and the transfers of a device read the same runs.
+Each reader thus names the bytes that the row touches.
+A run that leaves the lent memory takes the Memory Bounds Exceeded status before the answer reads a byte.
+Section~\ref{sec:ds-status} defines that status.

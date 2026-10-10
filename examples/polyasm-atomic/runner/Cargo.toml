@@ -16,16 +16,21 @@ version = { workspace = true }
 [lints]
 workspace = true
 
-[features]
-default = []
-tracing = [
-    "wasm-direct-core/clap",
-    "wasm-direct-core/edma-blocking",
-    "wasm-direct-core/opentelemetry",
-    "wasm-direct-core/tracing",
-]
-
 [dependencies]
-clap = { workspace = true, features = ["derive", "env", "error-context", "help", "std", "usage"] }
-wasm-direct-core = { workspace = true }
-wasm-direct-example-polyasm-atomic-guest = { workspace = true, features = ["std"] }
+clap = { workspace = true, features = [
+    "derive",
+    "env",
+    "error-context",
+    "help",
+    "std",
+    "usage",
+] }
+wasm-direct-core = { workspace = true, features = [
+    "clap",
+    "edma-blocking",
+    "opentelemetry",
+    "tracing",
+] }
+wasm-direct-example-polyasm-atomic-guest = { workspace = true, features = [
+    "std",
+] }

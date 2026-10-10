@@ -27,10 +27,9 @@
 //! | 65596 | `console_len` u32 | guest appends, backend resets to 0 |
 //! | 65600 | `console` [u8; 4096] | guest |
 //!
-//! Bytes `[564, 65596)` hold exactly the `RUN/frame` image (sequence,
-//! gametic, palette, indices), and bytes `[44, 560)` hold exactly the
-//! `RUN/input` image (write count, ring), so the CPU work moves both files
-//! with one copy each.
+//! Bytes `[564, 65596)` hold exactly the frame image of a link message
+//! (sequence, gametic, palette, indices), so the CPU work sends a frame and
+//! a presenter takes one with one copy each.
 
 use alloc::{
     alloc::{alloc_zeroed, handle_alloc_error},
@@ -44,12 +43,10 @@ use wasm_direct_core::primitive::{
 
 pub use crate::consts::mailbox::{
     CONSOLE_BYTES, INPUT_MOUSE, INPUT_SLOTS, LAYOUT, MAGIC, MAILBOX_BYTES,
-    OFF_FRAME_SEQ, OFF_INPUT_WRITE, STATUS_BOOT_FAILURE, STATUS_QUIT,
-    STATUS_RUNNING, STATUS_TIC_LIMIT,
+    OFF_FRAME_SEQ, STATUS_BOOT_FAILURE, STATUS_QUIT, STATUS_RUNNING,
+    STATUS_TIC_LIMIT,
 };
-use crate::protocol::{
-    FRAME_BYTES, INPUT_BYTES, INPUT_RING, PALETTE_BYTES, SCREEN_PIXELS,
-};
+use crate::protocol::{FRAME_BYTES, INPUT_RING, PALETTE_BYTES, SCREEN_PIXELS};
 
 /// The shared block. Field order and widths follow the table above.
 #[repr(C, align(64))]
@@ -114,16 +111,17 @@ impl Mailbox {
         unsafe { ::core::slice::from_raw_parts_mut(data, MAILBOX_BYTES) }
     }
 
-    /// The `RUN/frame` image: sequence, gametic, palette, indices.
+    /// The frame image of a link message: sequence, gametic, palette,
+    /// indices.
     #[inline]
     pub fn frame_image(&self) -> &[u8] {
         &self.bytes()[OFF_FRAME_SEQ..OFF_FRAME_SEQ + FRAME_BYTES]
     }
 
-    /// The `RUN/input` image: write count, then the ring.
+    /// The frame image of a link message, for a presenter to fill.
     #[inline]
-    pub fn input_image_mut(&mut self) -> &mut [u8] {
-        &mut self.bytes_mut()[OFF_INPUT_WRITE..OFF_INPUT_WRITE + INPUT_BYTES]
+    pub fn frame_image_mut(&mut self) -> &mut [u8] {
+        &mut self.bytes_mut()[OFF_FRAME_SEQ..OFF_FRAME_SEQ + FRAME_BYTES]
     }
 
     /// The console text the guest appended since the backend last drained it.

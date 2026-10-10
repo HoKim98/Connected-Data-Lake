@@ -2,13 +2,13 @@
 
 Gateway prefill attention은 attention leaf의 tensor unit 경로([ATTENTION_TENSOR_UNIT.md](ATTENTION_TENSOR_UNIT.md))에서 실행된다. prefix 0으로 attention leaf에 들어간 stage의 stage description이 key `dense_attention`을 둔다. 경로의 workspace 16 MiB는 leaf lowering의 linear memory 상수다. RoPE row group은 vector unit에서 회전한다([NATIVE_STREAM.md](NATIVE_STREAM.md)). Q·K·V 합본 행과 마지막 행 stage는 [GATEWAY_STAGE_ROWS.md](GATEWAY_STAGE_ROWS.md)에 있다.
 
-| 항목 (`benchmarks/rngd-qwen-gateway-*`) | gateway                                                            | own-fxb | 공식                        |
-| --------------------------------------- | ------------------------------------------------------------------ | ------- | --------------------------- |
-| 입력 48 / 80 / 110·출력 16 token 요청   | 123.62 / 138.73 / 150.93 ms                                        |         | 158.73 / 160.14 / 159.51 ms |
-| gateway/공식 48 / 80 / 110              | 0.779 [0.766, 0.794] / 0.867 [0.851, 0.883] / 0.947 [0.932, 0.963] |         |                             |
-| 공식과 같은 token id, 길이마다          | 92/92                                                              |         |                             |
-| prefill stage 85 token: mid / attention | 1246 / 223 µs                                                      |         |                             |
-| decode attention A 49..64 / 86..101     | 72.0 / 105.1 µs                                                    |         |                             |
+| 항목 (`benchmarks/rngd-qwen-gateway-*`) | gateway                                                            | 공식                        |
+| --------------------------------------- | ------------------------------------------------------------------ | --------------------------- |
+| 입력 48 / 80 / 110·출력 16 token 요청   | 123.62 / 138.73 / 150.93 ms                                        | 158.73 / 160.14 / 159.51 ms |
+| gateway/공식 48 / 80 / 110              | 0.779 [0.766, 0.794] / 0.867 [0.851, 0.883] / 0.947 [0.932, 0.963] |                             |
+| 공식과 같은 token id, 길이마다          | 92/92                                                              |                             |
+| prefill stage 85 token: mid / attention | 1246 / 223 µs                                                      |                             |
+| decode attention A 49..64 / 86..101     | 72.0 / 105.1 µs                                                    |                             |
 
 Gateway의 PE 밖 시간은 요청당 5.1–5.4 ms다. core lane row 경로의 prefill PE는 48 token 55.78 ms, 61 token 76.18 ms다.
 
@@ -19,7 +19,7 @@ Gateway의 PE 밖 시간은 요청당 5.1–5.4 ms다. core lane row 경로의 p
 - QK 곱(M = 14·T row, N 256, K 64) row copy의 WAIT는 lead slot transfer에 걸린다. 마지막 pass는 사본당 row 1개를 lead PE부터 두어 모든 transfer의 lead slot을 채운다([STATIONARY_PANEL.md](STATIONARY_PANEL.md) row copy).
 - key stage는 위치 A..A'에 +0 row를 둔다. 잔여 byte의 무한·NaN score는 그 token 확률 전체를 가져간다([ATTENTION_TENSOR_UNIT.md](ATTENTION_TENSOR_UNIT.md)).
 
-9개 길이(48–123 token)는 요청 5회마다 같은 log probability를 내고, 85 token 첫 token은 own-fxb·공식과 같다(`benchmarks/rngd-qwen-gateway-lengths-*`).
+9개 길이(48–123 token)는 요청 5회마다 같은 log probability를 내고, 85 token 첫 token은 공식과 같다(`benchmarks/rngd-qwen-gateway-lengths-*`).
 
 ## model dense 경로와 class stage
 

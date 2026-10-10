@@ -1,8 +1,8 @@
 //! Serves CDLB block I/O over WebSocket against a dedicated file image.
 
 use std::{
-    fs::OpenOptions,
-    io,
+    fs::{File, OpenOptions},
+    io::{self, Read, Seek, SeekFrom, Write},
     net::{SocketAddr, TcpListener, TcpStream},
     os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
@@ -10,11 +10,12 @@ use std::{
 };
 
 use clap::Parser;
+use wasm_direct_core::result::Result;
 use wasm_direct_example_web::{
     Request, asset, receive, respond, send, workspace,
 };
 use wasm_direct_example_web_block_websocket_guest::{
-    BLOCK, MAX_MESSAGE, execute,
+    BLOCK, MAX_MESSAGE, Storage, execute,
 };
 
 use crate::consts::IMAGE_BYTES;
@@ -38,13 +39,37 @@ struct Args {
     /// directory stands in when it is absent.
     #[arg(long, env = "EXAMPLE_DATA_ROOT")]
     data_root: Option<PathBuf>,
+
+    /// Log level and export of every event the server records.
+    #[cfg(feature = "tracing")]
+    #[command(flatten)]
+    runtime: ::wasm_direct_core::RuntimeBuilder,
+}
+
+/// The file image the guest protocol stores its blocks in.
+struct Disk(File);
+
+impl Storage for Disk {
+    fn read_blocks(&mut self, offset: u64, dst: &mut [u8]) -> Result<()> {
+        self.0.seek(SeekFrom::Start(offset))?;
+        Ok(self.0.read_exact(dst)?)
+    }
+
+    fn write_blocks(&mut self, offset: u64, src: &[u8]) -> Result<()> {
+        self.0.seek(SeekFrom::Start(offset))?;
+        Ok(self.0.write_all(src)?)
+    }
+
+    fn flush_blocks(&mut self) -> Result<()> {
+        Ok(self.0.sync_all()?)
+    }
 }
 
 /// Answers one connection: a block WebSocket on `/blocks`, else a static
 /// asset.
 fn serve(
     mut stream: TcpStream,
-    disk: &Mutex<std::fs::File>,
+    disk: &Mutex<Disk>,
     capacity: u64,
 ) -> io::Result<()> {
     let request = Request::read(&mut stream)?;
@@ -91,16 +116,18 @@ fn serve(
     )? {
         return Ok(());
     }
-    respond(&mut stream, 404, "text/plain", b"not found")
+    respond(&mut stream, 404, "text/plain", b"unknown route")
 }
 
 /// Opens the image, reports the server URL and serves each connection on
 /// its own thread.
-fn main() -> Result<(), Box<dyn std::error::Error>> {
-    // Print every event to the terminal
-    ::wasm_direct_example_web::init();
-
+fn main() -> ::core::result::Result<(), Box<dyn std::error::Error>> {
     let args = Args::parse();
+
+    // Print every event to the terminal
+    #[cfg(feature = "tracing")]
+    ::wasm_direct_core::edma::EDMABuilder::observe(args.runtime.edma.openark);
+
     if !args.listen.ip().is_loopback() {
         return Err("loopback address required".into());
     }
@@ -132,7 +159,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         );
     }
     let capacity = meta.len() / block;
-    let disk = Arc::new(Mutex::new(disk));
+    let disk = Arc::new(Mutex::new(Disk(disk)));
     let listener = TcpListener::bind(args.listen)?;
     ::wasm_direct_core::tracing::info!(
         url = %format_args!("http://{}", listener.local_addr()?),

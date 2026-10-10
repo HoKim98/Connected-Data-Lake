@@ -29,33 +29,33 @@ use crate::native::{
     NativeIndirectStub, NativeStub, NativeStubRelocation, NativeStubTarget,
 };
 
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 struct RegisterCopy {
     destination: Register,
     source: Register,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 struct RegisterImmediate {
     destination: Register,
     value: u32,
 }
 
 #[cfg(target_arch = "x86_64")]
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 struct GuestRegisterLoad {
     destination: Register,
     source: GuestRegister,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 struct GuestRegisterStore {
     destination: GuestRegister,
     source: Register,
 }
 
 #[cfg(target_arch = "x86_64")]
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 struct RegisterFieldLoad {
     base: Register,
     destination: Register,
@@ -64,7 +64,7 @@ struct RegisterFieldLoad {
 }
 
 #[cfg(target_arch = "x86_64")]
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 struct RegisterFieldStore {
     base: Register,
     displacement: i8,
@@ -72,7 +72,7 @@ struct RegisterFieldStore {
 }
 
 #[cfg(target_arch = "x86_64")]
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 struct ResolvedAddress {
     base: Register,
     destination: Register,
@@ -80,26 +80,26 @@ struct ResolvedAddress {
 }
 
 #[cfg(target_arch = "x86_64")]
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 struct RegisterComparison {
     register: Register,
     value: u32,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 struct SymbolAddress {
     destination: Register,
     target: NativeStubTarget,
 }
 
 #[cfg(target_arch = "x86_64")]
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 struct FileSlotStore {
     slot: u32,
     source: Register,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 struct IndexedEntryLoad {
     base: Register,
     destination: Register,
@@ -107,7 +107,7 @@ struct IndexedEntryLoad {
     index: Register,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 struct TransferLanding {
     field_offset: u64,
     target_offset: u64,
@@ -518,15 +518,17 @@ impl StubEmission {
             .push(Primary::PopRegister.folded(Folded { register }));
     }
 
+    /// Sets the flags from `register` against itself: zero flag on a zero
+    /// word.
     #[inline]
-    fn test(&mut self, register: Register) {
+    fn flag_zero(&mut self, register: Register) {
         self.prefix(Rex {
             size: OperandSize::Quadword,
             register: register.extended(),
             index: Extended::Low,
             base: register.extended(),
         });
-        self.code.push(Primary::TestRegisterAgainstMemory.byte());
+        self.code.push(Primary::FlagAndRegisterAgainstMemory.byte());
         self.operands(ModRm {
             mode: Mode::Direct,
             register: register.field(),
@@ -1246,7 +1248,7 @@ impl Emission<'_> {
                         source: second_scratch,
                     });
                 }
-                stub.test(scratch());
+                stub.flag_zero(scratch());
                 stub.resolve(ResolvedAddress {
                     base: linear_memory(),
                     destination: first_scratch,
@@ -1276,7 +1278,7 @@ impl Emission<'_> {
                     source: GuestRegister::R0,
                 });
                 stub.clear(scratch());
-                stub.test(second_scratch);
+                stub.flag_zero(second_scratch);
                 stub.set_if_unequal(scratch());
                 stub.compare(RegisterComparison {
                     register: first_scratch,

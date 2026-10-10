@@ -28,7 +28,7 @@ use ::polyasm_format::{
 };
 
 use ::polyasm::object::{
-    Data, Function, FunctionContract, Object, Relocation, RelocationTarget,
+    Data, Function, FunctionSignature, Object, Relocation, RelocationTarget,
     domain::CallRequest, merge,
 };
 
@@ -40,7 +40,7 @@ use crate::interchange::{
 
 /// What a final link publishes.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub enum Product {
+pub(crate) enum Product {
     /// A library of callable roots, with an optional program entry.
     Cdylib,
     /// A program, entered at the compiler-selected entry symbol.
@@ -49,13 +49,13 @@ pub enum Product {
 
 /// One final link: every object of a crate graph and what it becomes.
 #[derive(Clone, Debug)]
-pub struct Linking {
+pub(crate) struct Linking {
     /// Every object, the local one first.
-    pub objects: Vec<Object>,
+    pub(crate) objects: Vec<Object>,
     /// What the link publishes.
-    pub product: Product,
+    pub(crate) product: Product,
     /// The pointer width the target fixes.
-    pub width: PointerWidth,
+    pub(crate) width: PointerWidth,
 }
 
 /// Merges every local and dependency object and emits one closed public
@@ -63,17 +63,17 @@ pub struct Linking {
 ///
 /// # Errors
 ///
-/// Answers `Err` with the reason the image stops: a symbol no object
-/// defines, two definitions that disagree, a body that stops at framing, or a
+/// Answers `Err` with the reason the image stops: a symbol every object leaves
+/// undefined, two definitions that disagree, a body that stops at framing, or a
 /// table that stops at encoding.
-pub fn link(linking: Linking) -> Result<Vec<u8>, String> {
+pub(crate) fn link(linking: Linking) -> Result<Vec<u8>, String> {
     let Linking {
         mut objects,
         product,
         width,
     } = linking;
     let Some(local) = objects.first() else {
-        return Err("PolyASM final linkage received no objects".to_owned());
+        return Err("PolyASM final linkage received zero objects".to_owned());
     };
     let entry = local.entry.clone();
     let mut root_functions = local
@@ -105,7 +105,7 @@ pub fn link(linking: Linking) -> Result<Vec<u8>, String> {
         root_functions.insert(entry.clone());
     }
 
-    // Cargo can feature-unify a dependency's direct-image Work into its
+    // Cargo feature-unifies a dependency's direct-image Work into its
     // rlib. The local direct image owns an exact matching lifecycle; only
     // that dependency copy goes, ahead of ordinary symbol conflict checks.
     for object in objects.iter_mut().skip(1) {
@@ -147,7 +147,7 @@ pub fn link(linking: Linking) -> Result<Vec<u8>, String> {
                 };
                 let Some(prefix) = local.alloc.strip_suffix("::alloc") else {
                     return Err(
-                        "local Work alloc symbol has no canonical role suffix"
+                        "local Work alloc symbol lacks a canonical role suffix"
                             .to_owned(),
                     );
                 };
@@ -160,7 +160,7 @@ pub fn link(linking: Linking) -> Result<Vec<u8>, String> {
                     || components.next().is_some()
                 {
                     return Err(
-                        "local Work alloc symbol has no canonical guest prefix"
+                        "local Work alloc symbol lacks a canonical guest prefix"
                             .to_owned(),
                     );
                 }
@@ -170,7 +170,7 @@ pub fn link(linking: Linking) -> Result<Vec<u8>, String> {
                     || local.start != format!("{prefix}::start")
                 {
                     return Err(
-                        "local Work symbols do not form one canonical lifecycle"
+                        "local Work symbols form more than one canonical lifecycle"
                             .to_owned(),
                     );
                 }
@@ -349,11 +349,11 @@ pub fn link(linking: Linking) -> Result<Vec<u8>, String> {
     let linker_data_boundaries = define_linker_data_boundaries(&mut data);
     let data_order = data.keys().cloned().collect::<Vec<_>>();
 
-    // A bodyless record owns no guest code and therefore no address, and a
-    // defined one is reached by address and never by syscall id. This set
-    // decides both: an ordinary relocation naming a host call, through a
-    // reified function pointer or a vtable entry, stops the link, and so does
-    // a host-call relocation naming a defined record.
+    // A bodyless record owns zero guest code and therefore zero addresses, and
+    // a defined one is reached by address rather than by syscall id. This
+    // set decides both: an ordinary relocation naming a host call, through
+    // a reified function pointer or a vtable entry, stops the link, and so
+    // does a host-call relocation naming a defined record.
     let addressless = functions
         .iter()
         .filter(|(_, function)| function.code.is_none())
@@ -373,14 +373,15 @@ pub fn link(linking: Linking) -> Result<Vec<u8>, String> {
         &data_order,
         !linker_data_boundaries.is_empty(),
     )?;
-    // What the header states is what this image occupies, and nothing about
-    // a heap. The heap is the loader's: it lends the memory and therefore
-    // says how far it reaches, and a figure written here would be the image
-    // fixing a runtime geometry on every thread that runs it. Byte zero still
-    // belongs to every image as the null-address reservation. In particular,
-    // release optimization can remove every data object from an otherwise
-    // executable crate, and encoding that state as zero would produce the
-    // no-memory sentinel every public decoder stops on.
+    // What the header states is what this image occupies, and stays silent
+    // about a heap. The heap is the loader's: it lends the memory and
+    // therefore says how far it reaches, and a figure written here would be
+    // the image fixing a runtime geometry on every thread that runs it.
+    // Byte zero still belongs to every image as the null-address
+    // reservation. In particular, release optimization removes every data
+    // object from an otherwise executable crate, and encoding that state as
+    // zero would produce the zero-memory sentinel every public decoder
+    // stops on.
     let memory_bytes = initialized_bytes.max(1);
     // A cdylib publishes its callable roots with an optional program entry.
     // The wire format spells a library's absent entry with this sentinel.
@@ -388,20 +389,21 @@ pub fn link(linking: Linking) -> Result<Vec<u8>, String> {
         Some(entry_name) => {
             function_indices.get(&entry_name).copied().ok_or_else(|| {
                 format!(
-                    "PolyASM executable entry `{entry_name}` has no linked interchange definition"
+                    "PolyASM executable entry `{entry_name}` lacks a linked interchange definition"
                 )
             })?
         }
         None if product == Product::Cdylib || !works.is_empty() => NO_ENTRY,
         None => {
             return Err(
-                "PolyASM final executable has no compiler-selected entry symbol"
+                "PolyASM final executable lacks a compiler-selected entry symbol"
                     .to_owned(),
             );
         }
     };
-    let mut wire_image = WireImage::empty((entry != NO_ENTRY).then_some(entry));
-    let mut contracts = Vec::with_capacity(functions.len());
+    let mut wire_image =
+        WireImage::empty_at((entry != NO_ENTRY).then_some(entry), width);
+    let mut signatures = Vec::with_capacity(functions.len());
     let mut native_calls = BTreeMap::<String, Vec<(String, u32, u32)>>::new();
     let closing = Closing {
         addressless: &addressless,
@@ -411,7 +413,7 @@ pub fn link(linking: Linking) -> Result<Vec<u8>, String> {
     };
 
     for function in functions.into_values() {
-        contracts.push(FunctionContract {
+        signatures.push(FunctionSignature {
             callable_kind: function.callable_kind,
             name: function.name.clone(),
             params: function.params.clone(),
@@ -426,7 +428,7 @@ pub fn link(linking: Linking) -> Result<Vec<u8>, String> {
             })
             .map_err(|error| {
                 format!(
-                    "PolyASM function `{}` holds an interchange buffer that is not one instruction stream: {error}",
+                    "PolyASM function `{}` holds an interchange buffer other than one instruction stream: {error}",
                     function.name
                 )
             })?;
@@ -487,7 +489,7 @@ pub fn link(linking: Linking) -> Result<Vec<u8>, String> {
                     .wire_offset(relocation.offset, relocation.kind)
                     .ok_or_else(|| {
                         format!(
-                            "PolyASM relocation in `{}` at offset {} names no framed instruction operand",
+                            "PolyASM relocation in `{}` at offset {} names zero framed instruction operands",
                             function.name, relocation.offset
                         )
                     })?;
@@ -537,14 +539,15 @@ pub fn link(linking: Linking) -> Result<Vec<u8>, String> {
         };
         let mut relocations = Vec::new();
         for relocation in &object.relocations {
-            // A data fixup is written where it is stated, and nothing
-            // reframes an initializer, so its two offsets coincide.
+            // A data fixup is written where it is stated, and every
+            // initializer keeps its frame, so its two offsets coincide.
             relocations
                 .push(closing.relocation(relocation, relocation.offset)?);
         }
-        // A boundary record carries no storage, so it asks for no alignment:
-        // the address it stands for is the loader's to choose and rounding it
-        // here would be this linker answering for the loader after all.
+        // A boundary record carries zero storage, so it asks for zero
+        // alignment: the address it stands for is the loader's to
+        // choose and rounding it here would be this linker answering
+        // for the loader after all.
         let alignment = match linker_data_boundaries.contains(&object.name) {
             true => None,
             false => Some(object.alignment),
@@ -561,11 +564,11 @@ pub fn link(linking: Linking) -> Result<Vec<u8>, String> {
     }
 
     let mut sections = Vec::new();
-    if let Some(work) = work::finish(width, &contracts, works)? {
+    if let Some(work) = work::finish(width, &signatures, works)? {
         sections.push(work);
     }
     domain::finish(Finishing {
-        contracts: &contracts,
+        signatures: &signatures,
         data_starts: &data_starts,
         entry,
         executable: |_semantic| {
@@ -591,8 +594,8 @@ pub fn link(linking: Linking) -> Result<Vec<u8>, String> {
 /// A host call is the one undefined symbol this image takes, so it is the
 /// one that still imports here: the compiler issues every other linkage for
 /// a body it expects, a closed compiler helper is declared local, and a
-/// proof marker stops where the image is built. A dropped definition is
-/// named as one, ahead of any syscall-table lookup.
+/// marker the guest relies on stops where the image is built. A dropped
+/// definition is named as one, ahead of any syscall-table lookup.
 fn import(
     function: Function,
     aliases: &BTreeMap<String, String>,
@@ -600,7 +603,7 @@ fn import(
 ) -> Result<WireFunction, String> {
     if function.linkage != Linkage::Import {
         return Err(format!(
-            "PolyASM function `{}` is declared as a definition but no object supplies its body",
+            "PolyASM function `{}` is declared as a definition and every object leaves its body out",
             function.name
         ));
     }
@@ -608,34 +611,37 @@ fn import(
     // the compiler reads that same map to encode a call site as one, so it
     // decides first and alone: a declaration it names is a host import
     // whatever the record's ABI spells, and one it leaves unnamed is an
-    // ordinary import no object defined.
+    // ordinary import every object left undefined.
     let Some(syscall_name) = aliases.get(&function.name) else {
         // An `f16` or `f128` in the ABI is the one missing definition this
         // target creates by construction. The target publishes both widths
-        // as unreliable, so the sysroot builds `compiler_builtins` without
-        // `f16_enabled` and `f128_enabled` and it defines no helper of either
-        // width. Whether such a helper is reached is a whole-program question,
-        // and a crate object may carry an import that pruning drops, so this
-        // is the first place able to decide. Only the ABI the record kept is
-        // readable here: an `i128` or `f128` return moves into a
-        // struct-return pointer on this architecture, so a helper whose sole
-        // wide float was its return spells the width nowhere and is named
-        // below as the missing definition it is.
+        // as unreliable, so the sysroot builds `compiler_builtins` with
+        // `f16_enabled` and `f128_enabled` off and it defines zero helpers of
+        // either width. Whether such a helper is reached is a
+        // whole-program question, and a crate object carries an import
+        // that pruning drops at times, so this is the first place able
+        // to decide. Only the ABI the record kept is readable here: an
+        // `i128` or `f128` return moves into a struct-return pointer on
+        // this architecture, so a helper whose sole wide float was its
+        // return spells the width in zero places and is named below as
+        // the missing definition it is.
         if names_unsupplied_float(&function.params, &function.returns) {
             return Err(format!(
-                "PolyASM function `{}` names `f16` or `f128` in its ABI and no object supplies its body; this target publishes both widths as unreliable, so no compiler helper is built for either",
+                "PolyASM function `{}` names `f16` or `f128` in its ABI and every object leaves its body out; this target publishes both widths as unreliable, so the compiler helpers of both widths stay unbuilt",
                 function.name
             ));
         }
         return Err(format!(
-            "PolyASM function `{}` imports no host module and no object supplies its body",
+            "PolyASM function `{}` imports zero host modules and every object leaves its body out",
             function.name
         ));
     };
     if let Some(opcode) = runtime::operation(syscall_name) {
-        if !runtime::matches(opcode, &function.params, &function.returns) {
+        if !runtime::matches(opcode, &function.params, &function.returns, width)
+        {
             return Err(format!(
-                "invalid dedicated runtime ABI for `{syscall_name}`"
+                "PolyASM import `{}` has ABI {:?} -> {:?}, which the dedicated runtime operation `{syscall_name}` names otherwise at a {width:?} pointer",
+                function.name, function.params, function.returns
             ));
         }
         // Keep the declaration's index for the semantic call graph. Its
@@ -659,7 +665,7 @@ fn import(
     }
     let Some(descriptor) = syscall::compiler_by_name(syscall_name) else {
         return Err(format!(
-            "PolyASM host import `{}` names `{syscall_name}`, which is not in the closed syscall table",
+            "PolyASM host import `{}` names `{syscall_name}`, which lies outside the closed syscall table",
             function.name
         ));
     };
@@ -726,7 +732,7 @@ fn indexed<'a>(
 }
 
 /// Answers whether one relocation names a dedicated instruction the reframe
-/// already spelled, so it carries no fixup into the image.
+/// already spelled, so it carries zero fixups into the image.
 const fn is_instruction(target: &RelocationTarget) -> bool {
     target.packet().is_some()
         || matches!(
@@ -760,7 +766,7 @@ fn place_call_requests(
             .collect::<Vec<_>>();
         let [pc] = native_matches.as_slice() else {
             return Err(format!(
-                "PolyASM offload call-site relocation has no unique executable call in `{}` for `{}`",
+                "PolyASM offload call-site relocation lacks a unique executable call in `{}` for `{}`",
                 call.caller, call.callee,
             ));
         };
@@ -789,20 +795,20 @@ fn reject_linker_data_definitions(
     for name in [HEAP_BASE_SYMBOL, HEAP_END_SYMBOL] {
         if data.get(name).is_some_and(|object| object.bytes.is_some()) {
             return Err(format!(
-                "PolyASM linker boundary `{name}` must not be defined by an input object"
+                "PolyASM linker boundary `{name}` belongs to the linker, and an input object defines it"
             ));
         }
     }
     Ok(())
 }
 
-/// Gives the linker boundary declarations a body of no bytes, so that they
+/// Gives the linker boundary declarations a body of zero bytes, so that they
 /// travel as ordinary data records.
 ///
 /// The two name addresses in the guest's heap, and the heap is the host's: it
 /// ends at the length `mmap` answered on the thread that mapped, which exists
 /// once a mapping stands, after an image is linked. So this linker declares
-/// rather than answers. A record carrying no bytes takes no room in the
+/// rather than answers. A record carrying zero bytes takes zero room in the
 /// initialized image and reaches the loader by name, and the loader, which
 /// holds the reservation, is what places it.
 ///
@@ -887,7 +893,7 @@ fn reachable_symbols(
                 }
                 let Some(function) = functions.get(&name) else {
                     return Err(format!(
-                        "reachable PolyASM function `{name}` has no declaration"
+                        "reachable PolyASM function `{name}` lacks a declaration"
                     ));
                 };
                 function.relocations.as_slice()
@@ -898,7 +904,7 @@ fn reachable_symbols(
                 }
                 let Some(object) = data.get(&name) else {
                     return Err(format!(
-                        "reachable PolyASM data `{name}` has no declaration"
+                        "reachable PolyASM data `{name}` lacks a declaration"
                     ));
                 };
                 object.relocations.as_slice()
@@ -907,7 +913,7 @@ fn reachable_symbols(
         for relocation in relocations {
             match &relocation.target {
                 // An instruction reaches its portable body where it names
-                // one, and is a row of its own where it names none.
+                // one, and is a row of its own where it names zero bodies.
                 RelocationTarget::Function(name) => {
                     match library::instruction(name) {
                         Some((_, Some(record))) => {
@@ -921,7 +927,7 @@ fn reachable_symbols(
                     pending.push(Pending::Data(name.clone()));
                 }
                 // A dedicated instruction, an offset into the record itself
-                // and a compiler-internal name each reach no other symbol.
+                // and a compiler-internal name each reach themselves alone.
                 _ => {}
             }
         }
@@ -981,12 +987,12 @@ fn merge_function(
             ) {
                 if !same_definition {
                     return Err(format!(
-                        "conflicting interchange function definitions for `{}`; unrelated local symbols cannot be silently rebound across PolyASM objects",
+                        "conflicting interchange function definitions for `{}`; unrelated local symbols keep their own binding across PolyASM objects",
                         next.name,
                     ));
                 }
                 return Err(format!(
-                    "duplicate strong cross-crate interchange function definition for `{}`; only compiler-identical local/hidden instances, identical private definitions, or exact definitions involving preemptible linkage may be coalesced",
+                    "duplicate strong cross-crate interchange function definition for `{}`; the link coalesces compiler-identical local/hidden instances, identical private definitions, and exact definitions involving preemptible linkage alone",
                     next.name,
                 ));
             }
@@ -1018,7 +1024,7 @@ fn merge_data(
         data.insert(next.name.clone(), next);
         return Ok(());
     };
-    // Imported declarations have no storage and establish no mutability or
+    // Imported declarations have zero storage and establish zero mutability or
     // TLS. The definition supplies both, as in the codegen-unit merge.
     let both_defined = existing.bytes.is_some() && next.bytes.is_some();
     if both_defined
@@ -1047,7 +1053,7 @@ fn merge_data(
                 false,
             ) {
                 return Err(format!(
-                    "duplicate strong cross-crate interchange data definition for `{}`; only identical local/hidden definitions or definitions involving preemptible linkage may be coalesced",
+                    "duplicate strong cross-crate interchange data definition for `{}`; the link coalesces identical local/hidden definitions and definitions involving preemptible linkage alone",
                     next.name
                 ));
             }
@@ -1093,7 +1099,7 @@ impl Closing<'_> {
             RelocationTarget::Function(name)
                 if kind == RelocationKind::HostCall8 =>
             {
-                // A host call is dispatched by syscall id and never by
+                // A host call is dispatched by syscall id rather than by
                 // address, so its target is the bodyless record final
                 // linkage emits as a syscall. A defined record answered here
                 // would silently discard the body some object supplied, so
@@ -1102,18 +1108,18 @@ impl Closing<'_> {
                 // names a bodyless one.
                 if !self.addressless.contains(name) {
                     return Err(format!(
-                        "PolyASM function `{name}` has a body, so a host-call relocation cannot name it"
+                        "PolyASM function `{name}` has a body, so a host-call relocation stays clear of it"
                     ));
                 }
                 let Some(syscall_name) = self.aliases.get(name) else {
                     return Err(format!(
-                        "host call `{name}` imports no host module"
+                        "host call `{name}` imports zero host modules"
                     ));
                 };
                 let Some(descriptor) = syscall::compiler_by_name(syscall_name)
                 else {
                     return Err(format!(
-                        "host call `{name}` names `{syscall_name}`, which is not in the closed syscall table"
+                        "host call `{name}` names `{syscall_name}`, which lies outside the closed syscall table"
                     ));
                 };
                 (
@@ -1126,7 +1132,7 @@ impl Closing<'_> {
             RelocationTarget::Function(name) => {
                 if self.addressless.contains(name) {
                     return Err(format!(
-                        "PolyASM function `{name}` has no body and so no guest address; a {kind:?} relocation cannot name it"
+                        "PolyASM function `{name}` lacks a body and so a guest address; a {kind:?} relocation names a function with a body"
                     ));
                 }
                 let Some(&index) = self.functions.get(name) else {

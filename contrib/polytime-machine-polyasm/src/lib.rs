@@ -1,3 +1,6 @@
+//! PolyASM machine: is the target `polyasm`, under the Machine impl of
+//! [`PolyasmMachine`].
+//!
 //! The machine PolyASM is, which is the one that writes the file.
 //!
 //! Every other `polytime-machine-*` crate translates PolyASM into something
@@ -52,40 +55,43 @@
 //!
 //! Errors are `wasm_direct_core`'s, raised through its `error!` and `bail!`.
 //! Every span goes through [`::wasm_direct_core::tracing`], which the
-//! `tracing` feature switches on.
+//! `tracing` feature of `wasm-direct-core` switches on.
 
+#![expect(
+    internal_features,
+    reason = "`rustc_attrs` gives the declarative macros of this crate the \
+              mixed-site hygiene that keeps the names of their items at the \
+              call site"
+)]
 #![feature(const_trait_impl)]
+#![feature(decl_macro)]
 #![feature(macro_attr)]
+#![feature(rustc_attrs)]
 #![no_std]
 
 extern crate alloc;
 extern crate std;
 
-pub mod consts;
+mod consts;
 
-pub mod body;
-pub mod emit;
-pub mod identity;
+mod body;
+mod emit;
+mod identity;
 pub mod image;
-pub mod options;
+mod options;
 pub(crate) mod rows;
-pub mod select;
+mod select;
 
-pub use ::polytime_core::{
-    Result,
-    capability::Capabilities,
-    environment::Environment,
-    machine::{Emitter, Machine},
-};
+use ::polytime_core::Result;
+
+// `polytime-frontend-llvm` and `polytime-frontend-cranelift` write a record's
+// PolyASM body through these rows and frames, and `polytime-machine-npu`
+// outlines a region through the body: each reads them here.
+pub use ::polytime_core::machine::Emitter;
 
 pub use self::{
     body::{Body, Emitted, FrameWord, PacketRow, RegisterRow, Retracted},
-    consts::{
-        ENTRY_RECORD, MEMORY_BYTES, OPERAND_OFFSET, RECORD_ALIGNMENT,
-        RECORD_NAME_BYTES, SCRATCH,
-    },
-    emit::{Called, Fixup, Frame, Opened, PolyasmMachine},
-    identity::{identity, passes_through},
-    image::{envelope, record_name},
+    consts::{OPERAND_OFFSET, SCRATCH},
+    emit::PolyasmMachine,
     options::PolyasmMachineOptions,
 };

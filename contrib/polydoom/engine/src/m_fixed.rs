@@ -8,9 +8,9 @@ use core::ops::{
 ///
 /// Addition, subtraction and negation work on two `Fixed` values, and scaling
 /// by a plain integer uses `*` and `/`. Multiplying or dividing two `Fixed`
-/// values is deliberately NOT an operator: use [`fixed_mul`] / [`fixed_div`],
-/// so the shift is always visible at the call site.
-#[derive(Clone, Copy, Debug, Default, Eq, Ord, PartialEq, PartialOrd)]
+/// values deliberately goes through [`fixed_mul`] / [`fixed_div`] in place of
+/// an operator, so the shift is always visible at the call site.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 #[repr(transparent)]
 pub struct Fixed(pub i32);
 
@@ -139,8 +139,7 @@ impl DivAssign<i32> for Fixed {
     }
 }
 
-/// Truncating integer quotient of two fixed-point values (a plain number, not a
-/// `Fixed`).
+/// Truncating integer quotient of two fixed-point values, as a plain `i32`.
 impl Div for Fixed {
     type Output = i32;
 

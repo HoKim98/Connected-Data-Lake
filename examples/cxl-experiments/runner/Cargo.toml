@@ -2,7 +2,7 @@
 name = "wasm-direct-example-cxl-experiments"
 
 authors = { workspace = true }
-description = "ePipe-over-CXL experiment harness: intra-node statistical suite + distributed (Ethernet/RDMA) CXL-emulation experiments. Emits result data to target/experiments/."
+description = "ePipe-over-CXL experiments: round-trip, bandwidth and fold tools, and the primary, auxiliary and capability campaigns of the guest ePipe arm"
 documentation = { workspace = true }
 edition = { workspace = true }
 include = { workspace = true }
@@ -13,10 +13,9 @@ repository = { workspace = true }
 rust-version = { workspace = true }
 version = { workspace = true }
 
-# Rust micro-benchmarks used by the statistical suite (built with the workspace
-# `production` profile = release + fat LTO, per the experiment methodology).
-# Standalone std-only binaries; libc only where a raw shared mmap is
-# unavoidable (regionpoke: Device-DAX has no write(2) path).
+# Every tool and campaign is a standalone std binary the entrypoint builds in
+# release mode; libc serves the raw shared mappings (regionpoke maps Device-DAX
+# through mmap(2)) and the process groups of the campaigns.
 autobins = false
 default-run = "wasm-direct-example-cxl-experiments"
 publish = false
@@ -81,9 +80,10 @@ name = "wasm-direct-example-cxl-experiments"
 path = "src/main.rs"
 
 [features]
-default = []
+default = ["tracing"]
 std = ["libc/std"]
 tracing = [
+    "wasm-direct-core/clap",
     "wasm-direct-core/edma-blocking",
     "wasm-direct-core/opentelemetry",
     "wasm-direct-core/tracing",

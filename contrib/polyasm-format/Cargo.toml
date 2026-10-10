@@ -22,21 +22,18 @@ workspace = true
 [features]
 default = []
 # `clap` is a dependency gate: the derive needs `std`, and this crate also
-# compiles for the PolyASM guest target, which has none.
+# compiles for the PolyASM guest target, which carries `core` and `alloc`
+# alone.
 clap = ["dep:clap", "std"]
 # `serde` carries the format's own vocabulary into whatever a stage above
 # serialises: `polytime-core` puts `PointerWidth` on its capability record.
 # It is a dependency gate, and the crate's behaviour stays the same with it.
 serde = ["dep:serde"]
-# `std`, `tracing` and `tracing-debug` gate nothing of this crate's own: every
-# module reads `core` and `alloc` only, and the crate sits below
-# `wasm-direct-core` (`dlmalloc` reads its heap boundaries on the PolyASM
-# target), so its spans come from the stages that call it. The three names
-# keep one feature vocabulary across the tree for the crates that forward
-# them.
+# Every module reads `core` and `alloc` alone, and `std` keeps one feature
+# vocabulary across the tree for the crates that forward it. The crate sits
+# below `wasm-direct-core` (`dlmalloc` reads its heap boundaries on the
+# PolyASM target), so its spans come from the stages that call it.
 std = []
-tracing = []
-tracing-debug = ["tracing"]
 
 [dependencies]
 bitflags = { workspace = true }

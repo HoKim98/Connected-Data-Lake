@@ -11,7 +11,7 @@ use crate::{
     AlwaysScope, AlwaysScopeKind, DebugLocation, DebugProjection, DebugRange,
     DebugScope, DebugVariable, Definition, Function, Hint, HintKind,
     INSTRUCTION_SIZE, Instruction, Module, Opcode, Register, Source,
-    SourceLanguage, ValueType,
+    SourceLanguage, ValueType, check,
     error::{Error, ErrorKind},
     format::{
         ALWAYS_SCOPE_SIZE, CONTAINER_HEADER_SIZE, DEBUG_PROJECTION_SIZE,
@@ -19,7 +19,6 @@ use crate::{
         HINT_SIZE, LOCATION_SIZE, sized,
     },
     result::Result,
-    verify,
 };
 
 /// A strict `.poly` bytecode decoder.
@@ -30,7 +29,7 @@ pub struct Decoder<'a> {
 }
 
 impl Decoder<'_> {
-    /// Decodes and verifies the module.
+    /// Decodes and checks the module.
     #[cfg_attr(feature = "tracing", ::wasm_direct_core::tracing::instrument(
         name = "decode_module",
         level = Level::INFO,
@@ -39,14 +38,14 @@ impl Decoder<'_> {
     ))]
     pub fn decode(self) -> Result<Module> {
         let module = self.decode_structural()?;
-        verify(&module)?;
+        check(&module)?;
         Ok(module)
     }
 
     /// Decodes every source record, function record, and canonical section
-    /// table through the declared payload end. Semantic verification is a
-    /// separate pass so an executable consumer can validate its own image
-    /// even when its source-domain verifier uses another executable revision.
+    /// table through the declared payload end. Semantic checking is a
+    /// separate pass so an executable consumer checks its own image even when
+    /// its source-domain checker uses another executable revision.
     pub fn decode_structural(self) -> Result<Module> {
         let container = decode_container(self.bytes)?;
         let header = container.header();
@@ -104,7 +103,7 @@ impl Decoder<'_> {
     }
 }
 
-/// Decodes and verifies one complete `.poly` container.
+/// Decodes and checks one complete `.poly` container.
 #[inline]
 pub fn decode(bytes: &[u8]) -> Result<Module> {
     Decoder { bytes }.decode()
@@ -121,7 +120,7 @@ pub fn decode_structural(bytes: &[u8]) -> Result<Module> {
 /// Every count is read before anything is allocated for it, and the reserved
 /// byte after the result type must be zero: a container that sets it is from a
 /// newer format whose fields this decoder would misread, so the decoder stops
-/// on it. [`NO_RESULT_TYPE`] is the encoding for "no result",
+/// on it. [`NO_RESULT_TYPE`] is the encoding for "zero results",
 /// which is why it is checked before the type table is consulted.
 fn decode_function(cursor: &mut Cursor<'_>) -> Result<Function> {
     let name_len = usize::from(cursor.u16()?);
@@ -195,9 +194,9 @@ fn decode_function(cursor: &mut Cursor<'_>) -> Result<Function> {
     function.set_source(source);
     for _ in 0..always_scope_count {
         let kind = AlwaysScopeKind::from_byte(cursor.byte()?)
-            .ok_or_else(|| cursor.error(ErrorKind::InvalidProof))?;
+            .ok_or_else(|| cursor.error(ErrorKind::InvalidProperty))?;
         if cursor.take(3)? != [0; 3] {
-            return Err(cursor.error(ErrorKind::InvalidProof));
+            return Err(cursor.error(ErrorKind::InvalidProperty));
         }
         let block = cursor.optional(NO_SCOPE_SITE)?;
         let instruction = cursor.optional(NO_SCOPE_SITE)?;
@@ -291,7 +290,7 @@ fn decode_function(cursor: &mut Cursor<'_>) -> Result<Function> {
 /// and value combinations its variant uses, a `Deref` carrying a field number,
 /// for instance, stops the decode instead of dropping the extra value. That
 /// strictness is what makes the encoding round-trip: if two byte sequences
-/// decoded to the same projection, re-encoding would not reproduce the input
+/// decoded to the same projection, re-encoding would emit a third sequence
 /// and a container's bytes would stop being its identity.
 fn decode_debug_projection(cursor: &mut Cursor<'_>) -> Result<DebugProjection> {
     let tag = cursor.byte()?;
@@ -325,11 +324,11 @@ fn decode_debug_projection(cursor: &mut Cursor<'_>) -> Result<DebugProjection> {
     Ok(projection)
 }
 
-/// Reads `count` value types, and stops on any byte that names none.
+/// Reads `count` value types, and stops on any byte outside the type table.
 ///
 /// `with_capacity` is safe here only because the caller checks `count`
-/// against the format's limits; this function is never handed a count
-/// straight out of the container.
+/// against the format's limits; every count this function receives has
+/// passed that check.
 fn decode_types(
     cursor: &mut Cursor<'_>,
     count: usize,
@@ -348,10 +347,10 @@ little_endian_cursor! {
     /// The little-endian reader every field of the container is read through.
     ///
     /// Declared through the shared macro rather than written out, so the
-    /// decoders in this crate and in `polyasm-format` cannot disagree about
-    /// byte order or about how a short read is reported. The accessor list is
-    /// exactly the widths this decoder uses, naming one it does not use would
-    /// compile a reader that nothing checks.
+    /// decoders in this crate and in `polyasm-format` agree about byte order
+    /// and about how a short read is reported. The accessor list is exactly the
+    /// widths this decoder uses, since naming an unused one would compile a
+    /// reader that zero checks reach.
     #[derive(Copy, Clone, Debug)]
     struct Cursor {
         byte,

@@ -8,26 +8,27 @@
 //!
 //! # Why every body stands in this one file
 //!
-//! Not a preference. An `impl` block is one item, a trait method's body may
-//! stand nowhere but inside it, and `include!` stops the build in impl-item
+//! A deliberate shape. An `impl` block is one item, a trait method's body
+//! stands inside it alone, and `include!` stops the build in impl-item
 //! position — the compiler says so by name. So a trait with five hundred and
 //! fifty methods is one file of five hundred and fifty bodies, or it is a
 //! file of five hundred and fifty bodies that each forward to a function next
-//! door, and the second is the delegation this tree removed: a row answered
-//! by a call to something shared is a row that did not answer.
+//! door, and the second is the delegation this tree removes: a row answered
+//! by a call to something shared is a row left unanswered.
 //!
 //! The file therefore grows with the registry, and that is the whole cost.
 //! Nothing here is generated: a row is read as written, a row appears exactly
 //! once, and a row nobody wrote is named by the compiler at this `impl`
 //! rather than answered by a default that would have compiled.
 //!
-//! # What this emitter is not
+//! # What this emitter leaves to others
 //!
-//! It is not a runner. [`::polytime_core::environment::Environment`] is
-//! [`Emitter`]'s supertrait because a machine that steps a guest and a machine
-//! that compiles one are the same trait, and this half compiles: it writes
-//! bytes into what a caller lent it and never enters them. The two methods
-//! that would run a guest say so where they stand.
+//! It compiles and leaves running to a runner.
+//! [`::polytime_core::environment::Environment`] is [`Emitter`]'s supertrait
+//! because a machine that steps a guest and a machine that compiles one are
+//! the same trait, and this half compiles: it writes bytes into what a caller
+//! lent it and leaves entering them to others. The two methods that would run
+//! a guest say so where they stand.
 
 use ::core::mem;
 
@@ -49,6 +50,7 @@ use ::polytime_core::{
         Bounding, Called, Emitter, Finishing, Forwarding, Labeled, Leaving,
         Machine, Reader, Selecting, Trapped,
     },
+    vector::{Fill, Lane, SimdShlScalar, SimdShrScalar, Width},
 };
 use ::wasm_direct_core::{
     error::{bail, error},
@@ -84,11 +86,11 @@ use crate::{
 
 /// The record standing open, and where its bytes began.
 ///
-/// One value and not two slots on the emitter, because "a record is open" and
-/// "it began at byte n" are the same fact: an emitter between records has
+/// One value in place of two slots on the emitter, because "a record is open"
+/// and "it began at byte n" are the same fact: an emitter between records has
 /// neither, and an emitter that carried the byte alone would answer a length
 /// for a record nobody opened.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Opened {
     /// The record being written, as the program numbers its bodies.
     pub(crate) record: u32,
@@ -100,19 +102,18 @@ pub(crate) struct Opened {
 /// This processor's emitter, writing into the bytes a caller lent it.
 ///
 /// [`Self::create`] accepts one [`NativeMachineInput`], so every borrowed slice
-/// is named at the call and none of the similarly typed buffers can trade
-/// places silently.
+/// is named at the call and the similarly typed buffers keep their places.
 ///
 /// The room for what emission records — where a step landed, which jumps are
-/// waiting on a landing, which entries have no address yet — is lent and never
-/// allocated, because a machine may be hardware and hardware has no heap. Each
-/// cell holds [`Option`] and not a filled value: room that has been lent and
-/// not yet written into holds *absence*, and a record genuinely landing at
-/// byte zero is a real answer that a zero-filled cell could not be told from.
+/// waiting on a landing, which entries have no address yet — is lent, apart
+/// from any allocation, because a machine is hardware at times and hardware
+/// has no heap. Each cell holds [`Option`] in place of a filled value: room
+/// lent and still unwritten holds *absence*, and a record genuinely landing at
+/// byte zero is a real answer a zero-filled cell would hide.
 #[derive(Debug)]
 pub struct Emission<'lent> {
     pub(crate) packet: Option<crate::executable::packet::Bound>,
-    pub(crate) window: Option<&'lent crate::executable::window::Proof>,
+    pub(crate) window: Option<&'lent crate::executable::window::Admission>,
     pub(super) private: crate::private::Layout,
     /// The bytes this emitter writes into, and how many it has spent.
     pub(crate) assembler: Assembler<'lent>,
@@ -123,7 +124,7 @@ pub struct Emission<'lent> {
         &'lent [::polytime_core::portable::link::DataPlacement],
     function_placements: &'lent [(u32, u32)],
 
-    /// What this machine can do, as whoever assembled it answers.
+    /// What this machine does, as whoever assembled it answers.
     pub(crate) capabilities: Capabilities,
 
     /// The guest's linear memory.
@@ -159,7 +160,7 @@ pub struct Emission<'lent> {
     ///
     /// Absent until one step has been directed, because a machine that has
     /// been directed none has no such counter and the first counter of a
-    /// record is a number a step can carry.
+    /// record is a number a step carries.
     ///
     /// It is what tells one step directed twice from two steps that write the
     /// same row: the rows are identical bytes either way, and the counter is
@@ -487,7 +488,7 @@ impl<'lent> Emission<'lent> {
 }
 
 impl Environment for Emission<'_> {
-    /// Answers what whoever assembled this emitter said it can do.
+    /// Answers what whoever assembled this emitter said it does.
     #[inline]
     fn capabilities(&self) -> Capabilities {
         self.capabilities
@@ -506,7 +507,7 @@ impl Environment for Emission<'_> {
     }
 
     /// Answers `Unsupported`, because this half of the machine compiles and
-    /// never runs.
+    /// leaves running to a runner.
     ///
     /// Entering a record means transferring to bytes and letting the
     /// processor read them, and the bytes this holds are the ones it is
@@ -517,8 +518,8 @@ impl Environment for Emission<'_> {
     fn enter(&mut self, record: u32) -> Result<u32> {
         bail!(
             Unsupported,
-            "record {record} is being written and cannot be entered while it \
-             is"
+            "record {record} is being written and stays closed to entry while \
+             it is"
         )
     }
 
@@ -540,21 +541,120 @@ impl Environment for Emission<'_> {
 
 /// Answers every operator row through its operator host entry; expanded
 /// over `polyasm_format::operator_table`.
-macro_rules! host_operators {
+macro host_operators {
     ($($method:ident => $row:ident;)+) => {$(
         #[doc = concat!("Answers `", stringify!($row), "` through its operator host entry.")]
         #[inline]
         fn $method(&mut self, operands: &carried::$row<'_>) -> Result<()> {
             self.operator(Opcode::$row, operands.argument0.register)
         }
-    )+};
+    )+},
+}
+
+/// One lane-wise shift of a whole guest vector register by the count one
+/// guest integer register holds.
+///
+/// The opcode names the lane width and the fill at once, because this
+/// processor spells each pair as its own packed shift.
+#[derive(Copy, Clone, Debug)]
+struct LaneShift {
+    /// The vector register the shifted lanes go to.
+    into: GuestRegister,
+    /// The vector register whose lanes are shifted.
+    lhs: GuestRegister,
+    /// The integer register holding the one count every lane shifts by.
+    count: GuestRegister,
+    /// The packed shift that answers the lane width and the fill.
+    opcode: Escaped,
+}
+
+impl Emission<'_> {
+    /// Writes one lane-wise shift of a whole guest vector register.
+    ///
+    /// The register is read, the count goes into the low quadword of the
+    /// register this machine forms masks in, which is where every packed
+    /// shift of this processor reads its count, the packed shift runs once
+    /// and the answer is written back. A count at or past the lane width
+    /// answers zero for a logical shift and the sign for an arithmetic one,
+    /// the answer the processor gives.
+    fn lane_shift(&mut self, shift: LaneShift) -> Result<()> {
+        let LaneShift {
+            into,
+            lhs,
+            count,
+            opcode,
+        } = shift;
+        self.assembler.rex(Rex {
+            size: OperandSize::Doubleword,
+            register: vector_operand().extended(),
+            index: Extended::Low,
+            base: register_file().extended(),
+        })?;
+        self.assembler.escape()?;
+        self.assembler.byte(Byte {
+            value: Escaped::VectorLoadUnaligned.byte(),
+        })?;
+        self.assembler.address(Address {
+            register: vector_operand().field(),
+            memory: vector_slot(VectorSlot { guest: lhs })?,
+        })?;
+        self.assembler.byte(Byte {
+            value: Selector::PackedDouble.byte(),
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Quadword,
+            register: vector_mask().extended(),
+            index: Extended::Low,
+            base: register_file().extended(),
+        })?;
+        self.assembler.escape()?;
+        self.assembler.byte(Byte {
+            value: Escaped::VectorLoadDoubleword.byte(),
+        })?;
+        self.assembler.address(Address {
+            register: vector_mask().field(),
+            memory: slot(Slot { guest: count })?,
+        })?;
+        self.assembler.byte(Byte {
+            value: Selector::PackedDouble.byte(),
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Doubleword,
+            register: vector_operand().extended(),
+            index: Extended::Low,
+            base: vector_mask().extended(),
+        })?;
+        self.assembler.escape()?;
+        self.assembler.byte(Byte {
+            value: opcode.byte(),
+        })?;
+        self.assembler.modrm(ModRm {
+            mode: Mode::Direct,
+            register: vector_operand().field(),
+            memory: vector_mask().field(),
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Doubleword,
+            register: vector_operand().extended(),
+            index: Extended::Low,
+            base: register_file().extended(),
+        })?;
+        self.assembler.escape()?;
+        self.assembler.byte(Byte {
+            value: Escaped::VectorStoreUnaligned.byte(),
+        })?;
+        self.assembler.address(Address {
+            register: vector_operand().field(),
+            memory: vector_slot(VectorSlot { guest: into })?,
+        })
+    }
 }
 
 impl Emitter for Emission<'_> {
     /// Nothing, because this machine has one road and it is the byte road.
     ///
     /// A selection is a value a machine puts a step into so that a later walk
-    /// can weigh it and write it out. Every spelling this machine has is a
+    /// weighs it and writes it out. Every spelling this machine has is a
     /// body below, each writing bytes through `&mut self`, and a second
     /// spelling that produced a value instead would be five hundred and fifty
     /// encodings stated twice.
@@ -562,8 +662,8 @@ impl Emitter for Emission<'_> {
 
     /// The width of the guest register file, as the specification states it.
     ///
-    /// Read off `polyasm-format` and never written beside it, so a file the
-    /// format widens is a file this follows.
+    /// Read off `polyasm-format` and stated once, so a file the format widens
+    /// is a file this follows.
     const REGISTERS: usize = ::polyasm_format::executable::REGISTER_SET_WIDTH;
 
     ::polyasm_format::operator_table!(host_operators);
@@ -657,7 +757,7 @@ impl Emitter for Emission<'_> {
             base: scratch().extended(),
         })?;
         self.assembler.byte(Byte {
-            value: Primary::TestRegisterAgainstMemory.byte(),
+            value: Primary::FlagAndRegisterAgainstMemory.byte(),
         })?;
         self.assembler.modrm(ModRm {
             mode: Mode::Direct,
@@ -721,8 +821,8 @@ impl Emitter for Emission<'_> {
         let Selecting { opcode, .. } = selecting;
         bail!(
             Unsupported,
-            "{:?} at {:?} is written into bytes as it is directed and is not \
-             selected ahead of being written",
+            "{:?} at {:?} is written into bytes as it is directed, with no \
+             selection ahead of the writing",
             opcode.opcode(),
             self.pc
         )
@@ -730,7 +830,7 @@ impl Emitter for Emission<'_> {
 
     /// Takes the counter the walk names for the step being directed.
     ///
-    /// Kept and never acted on, because what it is for is telling two
+    /// Kept for errors alone, because what it is for is telling two
     /// spellings apart that are the same bytes: one step directed twice
     /// writes a row twice, and two steps that happen to write the same row
     /// write it twice as well, and no byte this machine emits separates the
@@ -744,8 +844,9 @@ impl Emitter for Emission<'_> {
     /// Takes the permission to read a cell out of the register this emitter
     /// left it in, and counts the step.
     ///
-    /// Written into a field and nowhere else, because the reading of it is
-    /// not a row's. A body asks [`super::slot`] for an operand and spells one
+    /// Written into a field and nowhere else, because the reading of it
+    /// belongs to the address and to no row. A body asks [`super::slot`] for
+    /// an operand and spells one
     /// instruction around the answer; the question of whether that operand is
     /// already in a register is asked once, by [`Assembler::address`], where
     /// the address is turned into bytes — so every body is exactly the
@@ -755,9 +856,9 @@ impl Emitter for Emission<'_> {
     /// given at every step, so the absence of a permission arrives as often
     /// as one does and overwrites the last answer either way. That is also
     /// why the count of steps is kept here rather than beside the counter:
-    /// this is the one thing said at every step whether or not it carries
-    /// anything, and the distance between the step that wrote a cell and the
-    /// step reading it back is what tells the contract's two arms apart.
+    /// this is the one thing said at every step whether it carries anything
+    /// or nothing, and the distance between the step that wrote a cell and the
+    /// step reading it back is what tells the permission's two arms apart.
     ///
     /// The permission arrives as one value carrying both the cell and how far
     /// the permission reaches, so there is nowhere here for a second answer
@@ -793,19 +894,19 @@ impl Emitter for Emission<'_> {
     ///
     /// A record that begins part way into one of this processor's fetch
     /// windows shares that window with whatever was written before it, so how
-    /// much of the record's opening the front end can hold becomes a fact
-    /// about the record's neighbour. Two spellings were each emitted padded
-    /// and unpadded and timed against their own twin; the padded arm won both
-    /// and the numbers stand at [`fetch_window`].
+    /// much of the record's opening the front end holds becomes a fact about
+    /// the record's neighbour. Two spellings, each emitted padded and unpadded
+    /// and timed against its own twin, both favour the padded arm, and the
+    /// numbers stand at [`fetch_window`].
     ///
-    /// # What this is not
+    /// # What this leaves open
     ///
-    /// It is not a way back to the reading the certified image holds. That
-    /// image carries six hundred seventy-nine thousand and sixty-seven more
+    /// The reading the certified image holds lies elsewhere. That image
+    /// carries six hundred seventy-nine thousand and sixty-seven more
     /// instructions than this tree emits over the same guest, and an arm that
-    /// matched it fold for fold and padding for padding still read three
+    /// matches it fold for fold and padding for padding still reads three
     /// hundred twenty-six nanoseconds against its two hundred twenty-one. The
-    /// distance is somewhere the addressing and the boundary are not.
+    /// distance lies outside the addressing and the boundary.
     ///
     /// The bytes spent are no-operations and nothing runs them: a record is
     /// entered at the byte this remembers, which is the first byte after
@@ -863,10 +964,10 @@ impl Emitter for Emission<'_> {
     ///
     /// The offer arrives as a list, worth first, and each entry says whether
     /// the record ever writes the register. Both facts are the walk's and
-    /// neither can be recovered from a bit set: reading bits in register
-    /// order seats the register with the higher *number* rather than the one
-    /// with the higher count, and nothing in a set says which cells never
-    /// change. The seating below still reads the set, so the two are folded
+    /// neither survives a bit set: reading bits in register order seats the
+    /// register with the higher *number* rather than the one with the higher
+    /// count, and nothing in a set names the cells that stay unchanged. The
+    /// seating below still reads the set, so the two are folded
     /// here and the list stands ready for the reading that takes them from
     /// the front.
     #[inline]
@@ -901,7 +1002,7 @@ impl Emitter for Emission<'_> {
     /// Closes the open record, fills in every jump inside it, and answers how
     /// many bytes it occupies.
     ///
-    /// This is the first point at which a jump's displacement can be written:
+    /// This is the first point at which a jump's displacement is known:
     /// a jump is emitted before the step it reaches is, so what it reaches is
     /// a step number until the record's last byte is placed. A jump waiting
     /// on a step nothing landed on stops with a named error here rather than
@@ -909,13 +1010,13 @@ impl Emitter for Emission<'_> {
     /// carrying the empty bytes it was written with, because those bytes are
     /// a reachable displacement of zero and a body would run into itself.
     ///
-    /// Both records of the record are emptied here and not at the next
+    /// Both records of the record are emptied here, ahead of the next
     /// opening. A landing and a jump are facts about *this* record, and a
     /// record that left either standing would let the next one's jump reach
     /// into a body that has already been written.
     ///
-    /// The byte this record's code began at is kept, because the opening may
-    /// have spent bytes reaching a fetch window and a caller that measured
+    /// The byte this record's code began at is kept, because the opening
+    /// spends bytes reaching a fetch window at times and a caller that measured
     /// the emitter before directing the body would name those bytes as the
     /// record's first.
     #[inline]
@@ -1009,7 +1110,7 @@ impl Emitter for Emission<'_> {
     /// machine is entered through a handshake with whatever owns both of
     /// them, and this host has been assembled into no such set: there is no
     /// second machine here to hand a record to, so a relative call written at
-    /// this site would name a body in this image that is not the one asked
+    /// this site would name a body in this image other than the one asked
     /// for.
     #[inline]
     fn emit_call_foreign(&mut self, called: Called) -> Result<()> {
@@ -1021,32 +1122,32 @@ impl Emitter for Emission<'_> {
         )
     }
 
-    /// Stops the guest where one guard decided a site cannot be reached.
+    /// Stops the guest where one guard decided a site is unreachable.
     ///
-    /// # Why this does not return
+    /// # Why this stops for good
     ///
-    /// It did, and that was the defect. A stopped site wrote a status into
-    /// [`answer`] and returned, which is the shape the *outermost* body has
-    /// and no other: a body entered from another body returns to guest code,
-    /// and no guest caller in this tree was written to read a status out of
-    /// that register. So a site that could not be reached handed its caller
-    /// the instruction after the call and every value the call was to have
-    /// produced still unproduced. An image opened with a caller reading back
-    /// a null pointer several frames later, and the frame that made it null
-    /// had already returned cleanly.
+    /// A stopped site that wrote a status into [`answer`] and returned has
+    /// the shape the *outermost* body has and no other: a body entered from
+    /// another body returns to guest code, and no guest caller in this tree
+    /// reads a status out of that register. So an unreachable site that
+    /// returns hands its caller the instruction after the call and every
+    /// value the call was to have produced still unproduced, and a caller
+    /// reads back a null pointer several frames later, after the frame that
+    /// made it null returned cleanly.
     ///
     /// The invalid-opcode instruction has no such shape. Nothing after it is
-    /// reached, so no caller of a stopped body can be handed an answer it was
-    /// never given, and the register still carries the reason at the byte the
+    /// reached, so every caller of a stopped body stays away from an answer
+    /// it lacks, and the register still carries the reason at the byte the
     /// processor stops on.
     ///
-    /// # Why the reason is asked for and not spelled
+    /// # Why the reason is asked for in place of a spelling
     ///
     /// The guard that closed the site already decided it: [`Trapped`] carries
-    /// a [`::polyasm_format::fault::Reason`] and not a number, so the reason
-    /// reaches this body named, and the code the guest is shown is that
-    /// name's own answer. This machine therefore picks nothing: a status a
-    /// build chose is a number no reader of the format holds to anything.
+    /// a [`::polyasm_format::fault::Reason`] in place of a number, so the
+    /// reason reaches this body named, and the code the guest is shown is
+    /// that name's own answer. This machine therefore picks nothing: a
+    /// status a build chose is a number no reader of the format holds to
+    /// anything.
     #[inline]
     fn emit_trap(&mut self, trapped: Trapped) -> Result<()> {
         let Trapped { reason, .. } = trapped;
@@ -1100,10 +1201,10 @@ impl Emitter for Emission<'_> {
     /// Two facts and both of them stated elsewhere. What a returned body
     /// answers is [`NativeMachineOptions::status_returned`], so a build that
     /// spells it differently spells it once; and the register a caller reads
-    /// that answer out of is [`answer`], which is the platform's and not this
-    /// machine's.
+    /// that answer out of is [`answer`], which belongs to the platform, apart
+    /// from this machine.
     ///
-    /// The immediate is written at the doubleword spelling and not at the
+    /// The immediate is written at the doubleword spelling, below the
     /// quadword one. A status is a number a caller compares, the wide
     /// spelling costs four bytes more in every body this tree compiles, and a
     /// status past the narrow one stops here with a named error rather than
@@ -1221,7 +1322,7 @@ impl Emitter for Emission<'_> {
 
     /// Enters another record of the same image, which reads one argument.
     ///
-    /// The argument does not reach the bytes. A guest register is a cell of
+    /// The argument stays out of the bytes. A guest register is a cell of
     /// the register file, the file is one allocation both records address
     /// through [`super::register_file`], and the callee reads the cell the
     /// caller wrote: there is nothing to move and no instruction to write for
@@ -1330,8 +1431,8 @@ impl Emitter for Emission<'_> {
 
     /// Enters another record of the same image, which reads two arguments.
     ///
-    /// The arguments do not reach the bytes, for the reason
-    /// [`Self::emit_Call1`]'s does not.
+    /// The arguments stay out of the bytes, for the reason
+    /// [`Self::emit_Call1`]'s does.
     #[inline]
     fn emit_Call2(&mut self, operands: &carried::Call2<'_>) -> Result<()> {
         let carried::Call2 {
@@ -1467,8 +1568,8 @@ impl Emitter for Emission<'_> {
 
     /// Enters another record of the same image, which reads three arguments.
     ///
-    /// The arguments do not reach the bytes, for the reason
-    /// [`Self::emit_Call1`]'s does not.
+    /// The arguments stay out of the bytes, for the reason
+    /// [`Self::emit_Call1`]'s does.
     #[inline]
     fn emit_Call3(&mut self, operands: &carried::Call3<'_>) -> Result<()> {
         let carried::Call3 {
@@ -1635,8 +1736,8 @@ impl Emitter for Emission<'_> {
 
     /// Leaves for another step of this same record, whatever stands between.
     ///
-    /// The step it reaches has not been written yet, and on this processor
-    /// what a relative jump carries is a byte count and not a step number. So
+    /// The step it reaches is still unwritten, and on this processor what a
+    /// relative jump carries is a byte count in place of a step number. So
     /// the four bytes are left empty, what they are waiting for is recorded,
     /// and [`Self::close`] fills them once every step of the record is a
     /// byte — which is the first moment the count exists.
@@ -1669,8 +1770,8 @@ impl Emitter for Emission<'_> {
 
     /// Enters another record of the same image, which reads four arguments.
     ///
-    /// The arguments do not reach the bytes, for the reason
-    /// [`Self::emit_Call1`]'s does not.
+    /// The arguments stay out of the bytes, for the reason
+    /// [`Self::emit_Call1`]'s does.
     #[inline]
     fn emit_Call4(&mut self, operands: &carried::Call4<'_>) -> Result<()> {
         let carried::Call4 {
@@ -1866,8 +1967,8 @@ impl Emitter for Emission<'_> {
         self.assembler.returns()
     }
 
-    /// Copies a counted run of the guest's memory the row promises does not
-    /// overlap.
+    /// Copies a counted run of the guest's memory the row promises stays
+    /// disjoint from the run it reads.
     ///
     /// One instruction does the run. The processor's repeated byte copy reads
     /// through [`string_source`], writes through [`string_destination`] and
@@ -1889,8 +1990,8 @@ impl Emitter for Emission<'_> {
     /// reachable, and the destination is formed last because forming it is
     /// what takes the file's register away.
     ///
-    /// This row asks no direction. The guest promised the runs do not
-    /// overlap, so the copy is told to step towards the high end and there is
+    /// This row asks no direction. The guest promises disjoint runs, so the
+    /// copy is told to step towards the high end and there is
     /// nothing here to decide.
     #[inline]
     fn emit_MemoryCopy(
@@ -2287,8 +2388,8 @@ impl Emitter for Emission<'_> {
         })
     }
 
-    /// Copies a counted run of the guest's memory that may overlap the run it
-    /// reads.
+    /// Copies a counted run of the guest's memory that overlaps the run it
+    /// reads at times.
     ///
     /// The one row whose answer depends on which end the copy starts from,
     /// and the whole of what separates it from [`Self::emit_MemoryCopy`]: the
@@ -2297,14 +2398,14 @@ impl Emitter for Emission<'_> {
     /// where the destination stands above the source — so no byte is read
     /// after it has been written over.
     ///
-    /// The direction is decided by the processor and not by this emitter. A
+    /// The direction is decided by the processor, apart from this emitter. A
     /// body is written once and run with whatever addresses the guest holds
     /// at the time, so the comparison and both spellings of the copy are
     /// written into the bytes and the chip takes one of them. The jump over
     /// the descending spelling reaches a byte of this row's own writing, so
     /// its displacement is filled here rather than at the record's close:
-    /// what it waits for is a byte this body is about to write and not a step
-    /// the record has yet to reach.
+    /// what it waits for is a byte this body is about to write, apart from
+    /// any step the record has yet to reach.
     ///
     /// The low-end spelling starts both addresses at the last byte of the
     /// run, which is the count added and one byte taken back — one byte
@@ -2612,10 +2713,10 @@ impl Emitter for Emission<'_> {
 
     /// Fills a counted run of the guest's memory with one byte.
     ///
-    /// The second register is the byte written and not an address, which is
-    /// the whole difference between this row and the two copies at the same
-    /// three operands. Only the row says which it is, so only this body may
-    /// say it: the value is loaded and left in the accumulator, which is
+    /// The second register is the byte written, apart from any address, which
+    /// is the whole difference between this row and the two copies at the
+    /// same three operands. Only the row says which it is, so only this body
+    /// says it: the value is loaded and left in the accumulator, which is
     /// where the repeated store reads what it writes.
     ///
     /// The memory base keeps its register here. The store reads no source, so
@@ -2753,7 +2854,7 @@ impl Emitter for Emission<'_> {
     /// comparison stops at the first pair that differ, which is what makes
     /// the run it walks the shorter of the count and the difference.
     ///
-    /// What it answers is a sign and never the difference of the two bytes.
+    /// What it answers is a sign, apart from the difference of the two bytes.
     /// The format states the sign and states nothing about the magnitude, so
     /// the flags the comparison left are read twice — once for above and once
     /// for below — and the two answers are subtracted. That is one of three
@@ -2763,7 +2864,7 @@ impl Emitter for Emission<'_> {
     /// The flags are set before the comparison runs as well as by it. A run
     /// of no bytes leaves the repeated comparison untouched, and the flags it
     /// would then be read at are whatever the address arithmetic above left
-    /// behind; the count is tested against itself first, which says equal for
+    /// behind; the count is checked against itself first, which says equal for
     /// a count of nothing and is overwritten by the comparison for every
     /// other count.
     #[inline]
@@ -2932,7 +3033,7 @@ impl Emitter for Emission<'_> {
             base: string_count().extended(),
         })?;
         self.assembler.byte(Byte {
-            value: Primary::TestRegisterAgainstMemory.byte(),
+            value: Primary::FlagAndRegisterAgainstMemory.byte(),
         })?;
         self.assembler.modrm(ModRm {
             mode: Mode::Direct,
@@ -3163,12 +3264,12 @@ impl Emitter for Emission<'_> {
     /// Leaves for another step of this record where a guest register holds
     /// anything at all.
     ///
-    /// The whole register is read and not its low half. What the row asks is
+    /// The whole register is read, beyond its low half. What the row asks is
     /// whether the register is other than nothing, and a guest that put its
     /// answer above the low thirty-two bits would be read as nothing by a
-    /// narrow test.
+    /// narrow check.
     ///
-    /// The register is tested against itself rather than compared with a
+    /// The register is checked against itself rather than compared with a
     /// literal nothing: the two say the same thing about the flags and the
     /// first spells no immediate at all.
     #[inline]
@@ -3200,7 +3301,7 @@ impl Emitter for Emission<'_> {
             base: scratch().extended(),
         })?;
         self.assembler.byte(Byte {
-            value: Primary::TestRegisterAgainstMemory.byte(),
+            value: Primary::FlagAndRegisterAgainstMemory.byte(),
         })?;
         self.assembler.modrm(ModRm {
             mode: Mode::Direct,
@@ -3265,7 +3366,7 @@ impl Emitter for Emission<'_> {
             base: scratch().extended(),
         })?;
         self.assembler.byte(Byte {
-            value: Primary::TestRegisterAgainstMemory.byte(),
+            value: Primary::FlagAndRegisterAgainstMemory.byte(),
         })?;
         self.assembler.modrm(ModRm {
             mode: Mode::Direct,
@@ -3754,7 +3855,7 @@ impl Emitter for Emission<'_> {
     /// both read as signed thirty-two-bit numbers.
     ///
     /// The row [`Self::emit_BrIfXslt32`] is with its two sources exchanged,
-    /// which is not the row it is negated to: `BrIfXslt32` negates to
+    /// which differs from the row it is negated to: `BrIfXslt32` negates to
     /// `BrIfXsgteq32` and reverses to this one, and the two are different
     /// rows that answer differently wherever the sources are equal.
     #[inline]
@@ -4827,7 +4928,7 @@ impl Emitter for Emission<'_> {
     /// The comparison reads the slot where it lies rather than loading it
     /// first, because this processor compares memory against an immediate in
     /// one instruction and a load before it would spend a register to say
-    /// the same thing. The immediate is written one byte wide and not four:
+    /// the same thing. The immediate is written one byte wide in place of four:
     /// this group has a byte-wide spelling that widens what it carries by its
     /// own sign, the row names its operand signed, so the widening the
     /// encoding performs and the widening the row means are the same
@@ -4889,7 +4990,7 @@ impl Emitter for Emission<'_> {
     /// The operand arrives unsigned and the immediate this instruction
     /// carries is signed, and at four bytes against four bytes the two are
     /// the same thirty-two bits — so the bits travel across rather than a
-    /// number being converted into a width it would not fit.
+    /// number being converted into a width too narrow for it.
     #[inline]
     fn emit_BrIfXeq32I32(
         &mut self,
@@ -5051,14 +5152,14 @@ impl Emitter for Emission<'_> {
     /// leaves for another step where what it became differs from a second
     /// doubleword.
     ///
-    /// # Why the comparison names a register and not the slot
+    /// # Why the comparison names a register in place of the slot
     ///
     /// The two rows this one replaces wrote the sum into the slot and then
     /// read the slot back to compare it, and a read of an address a store is
     /// still standing on waits for that store to reach the forwarding path
-    /// before the branch can be decided. The sum is already in the register
+    /// before the branch is decided. The sum is already in the register
     /// the row formed it in, so the comparison reads it there and the branch
-    /// no longer sits behind the store.
+    /// stands clear of the store.
     ///
     /// The store still happens, because the slot is what every later row
     /// reads the register out of. It is written wide for the reason every
@@ -5473,7 +5574,7 @@ impl Emitter for Emission<'_> {
     }
 
     /// Leaves for another step where a guest register's low thirty-two bits
-    /// do not rise above a byte read as signed, both read as signed.
+    /// stay at or below a byte read as signed, both read as signed.
     #[inline]
     fn emit_BrIfXslteq32I8(
         &mut self,
@@ -5526,7 +5627,7 @@ impl Emitter for Emission<'_> {
     }
 
     /// Leaves for another step where a guest register's low thirty-two bits
-    /// do not rise above a doubleword, both read as signed.
+    /// stay at or below a doubleword, both read as signed.
     #[inline]
     fn emit_BrIfXslteq32I32(
         &mut self,
@@ -5579,7 +5680,7 @@ impl Emitter for Emission<'_> {
     }
 
     /// Leaves for another step where a guest register's low thirty-two bits
-    /// do not fall below a byte read as signed, both read as signed.
+    /// stay at or above a byte read as signed, both read as signed.
     #[inline]
     fn emit_BrIfXsgteq32I8(
         &mut self,
@@ -5632,7 +5733,7 @@ impl Emitter for Emission<'_> {
     }
 
     /// Leaves for another step where a guest register's low thirty-two bits
-    /// do not fall below a doubleword, both read as signed.
+    /// stay at or above a doubleword, both read as signed.
     #[inline]
     fn emit_BrIfXsgteq32I32(
         &mut self,
@@ -5687,7 +5788,7 @@ impl Emitter for Emission<'_> {
     /// Leaves for another step where a guest register's low thirty-two bits
     /// sit below a byte, both read as unsigned.
     ///
-    /// The byte widens by zero and not by its sign, which is the whole of
+    /// The byte widens by zero in place of its sign, which is the whole of
     /// what separates this row from the signed one beside it: a byte read as
     /// unsigned names a number between nothing and two hundred and
     /// fifty-five, and every one of those fits an immediate that is written
@@ -5797,7 +5898,7 @@ impl Emitter for Emission<'_> {
     }
 
     /// Leaves for another step where a guest register's low thirty-two bits
-    /// do not rise above a byte, both read as unsigned.
+    /// stay at or below a byte, both read as unsigned.
     #[inline]
     fn emit_BrIfXulteq32U8(
         &mut self,
@@ -5850,7 +5951,7 @@ impl Emitter for Emission<'_> {
     }
 
     /// Leaves for another step where a guest register's low thirty-two bits
-    /// do not rise above a doubleword, both read as unsigned.
+    /// stay at or below a doubleword, both read as unsigned.
     #[inline]
     fn emit_BrIfXulteq32U32(
         &mut self,
@@ -6009,7 +6110,7 @@ impl Emitter for Emission<'_> {
     }
 
     /// Leaves for another step where a guest register's low thirty-two bits
-    /// do not fall below a byte, both read as unsigned.
+    /// stay at or above a byte, both read as unsigned.
     #[inline]
     fn emit_BrIfXugteq32U8(
         &mut self,
@@ -6062,7 +6163,7 @@ impl Emitter for Emission<'_> {
     }
 
     /// Leaves for another step where a guest register's low thirty-two bits
-    /// do not fall below a doubleword, both read as unsigned.
+    /// stay at or above a doubleword, both read as unsigned.
     #[inline]
     fn emit_BrIfXugteq32U32(
         &mut self,
@@ -6544,8 +6645,8 @@ impl Emitter for Emission<'_> {
         Ok(())
     }
 
-    /// Leaves for another step where a whole guest register does not rise
-    /// above a byte read as signed, both read as signed.
+    /// Leaves for another step where a whole guest register stays at or below
+    /// a byte read as signed, both read as signed.
     #[inline]
     fn emit_BrIfXslteq64I8(
         &mut self,
@@ -6597,8 +6698,8 @@ impl Emitter for Emission<'_> {
         Ok(())
     }
 
-    /// Leaves for another step where a whole guest register does not rise
-    /// above a doubleword, both read as signed.
+    /// Leaves for another step where a whole guest register stays at or below
+    /// a doubleword, both read as signed.
     #[inline]
     fn emit_BrIfXslteq64I32(
         &mut self,
@@ -6650,8 +6751,8 @@ impl Emitter for Emission<'_> {
         Ok(())
     }
 
-    /// Leaves for another step where a whole guest register does not fall
-    /// below a byte read as signed, both read as signed.
+    /// Leaves for another step where a whole guest register stays at or above
+    /// a byte read as signed, both read as signed.
     #[inline]
     fn emit_BrIfXsgteq64I8(
         &mut self,
@@ -6703,8 +6804,8 @@ impl Emitter for Emission<'_> {
         Ok(())
     }
 
-    /// Leaves for another step where a whole guest register does not fall
-    /// below a doubleword, both read as signed.
+    /// Leaves for another step where a whole guest register stays at or above
+    /// a doubleword, both read as signed.
     #[inline]
     fn emit_BrIfXsgteq64I32(
         &mut self,
@@ -6820,11 +6921,12 @@ impl Emitter for Emission<'_> {
     /// The immediate is formed in a register first, and that is the row's
     /// own sentence rather than a step around one. An eight-byte comparison
     /// against a four-byte immediate widens that immediate by its sign, and a
-    /// doubleword read as unsigned may name a number whose high bit is set —
-    /// which sign-widening would turn into a negative eight-byte number the
-    /// guest never wrote. A four-byte write into a register fills the upper
-    /// half with zeroes on this processor, so the number reaches eight bytes
-    /// as itself, and the comparison then has two eight-byte operands.
+    /// doubleword read as unsigned names a number with its high bit set at
+    /// times — which sign-widening would turn into a negative eight-byte
+    /// number foreign to the guest. A four-byte write into a register fills
+    /// the upper half with zeroes on this processor, so the number reaches
+    /// eight bytes as itself, and the comparison then has two eight-byte
+    /// operands.
     #[inline]
     fn emit_BrIfXult64U32(
         &mut self,
@@ -6887,8 +6989,8 @@ impl Emitter for Emission<'_> {
         Ok(())
     }
 
-    /// Leaves for another step where a whole guest register does not rise
-    /// above a byte, both read as unsigned.
+    /// Leaves for another step where a whole guest register stays at or below
+    /// a byte, both read as unsigned.
     #[inline]
     fn emit_BrIfXulteq64U8(
         &mut self,
@@ -6940,8 +7042,8 @@ impl Emitter for Emission<'_> {
         Ok(())
     }
 
-    /// Leaves for another step where a whole guest register does not rise
-    /// above a doubleword, both read as unsigned.
+    /// Leaves for another step where a whole guest register stays at or below
+    /// a doubleword, both read as unsigned.
     #[inline]
     fn emit_BrIfXulteq64U32(
         &mut self,
@@ -7121,8 +7223,8 @@ impl Emitter for Emission<'_> {
         Ok(())
     }
 
-    /// Leaves for another step where a whole guest register does not fall
-    /// below a byte, both read as unsigned.
+    /// Leaves for another step where a whole guest register stays at or above
+    /// a byte, both read as unsigned.
     #[inline]
     fn emit_BrIfXugteq64U8(
         &mut self,
@@ -7174,8 +7276,8 @@ impl Emitter for Emission<'_> {
         Ok(())
     }
 
-    /// Leaves for another step where a whole guest register does not fall
-    /// below a doubleword, both read as unsigned.
+    /// Leaves for another step where a whole guest register stays at or above
+    /// a doubleword, both read as unsigned.
     #[inline]
     fn emit_BrIfXugteq64U32(
         &mut self,
@@ -7243,7 +7345,7 @@ impl Emitter for Emission<'_> {
     /// The table is spelled as the comparisons it means, one arm at a time,
     /// and there is no table of addresses anywhere in the bytes. An address
     /// table would have to be placed among the instructions, reached by an
-    /// address this record does not know until it is placed, and jumped
+    /// address this record learns only once it is placed, and jumped
     /// through indirectly — three facts none of which the record holds while
     /// it is being written. A comparison per arm holds none of them: each arm
     /// is a jump waiting on a step, which is the one kind of unfinished thing
@@ -7320,7 +7422,7 @@ impl Emitter for Emission<'_> {
 
     /// Copies one guest register into another, whole.
     ///
-    /// Sixty-four bits and not thirty-two. The row states no width, so what
+    /// Sixty-four bits, beyond thirty-two. The row states no width, so what
     /// it moves is the register, and a narrow copy would leave the upper half
     /// of the destination holding whatever it held before.
     #[inline]
@@ -7370,7 +7472,7 @@ impl Emitter for Emission<'_> {
 
     /// Writes nothing at all into one guest register.
     ///
-    /// The whole slot is written and not its low half, because the row
+    /// The whole slot is written, beyond its low half, because the row
     /// defines every bit of the register it names. The immediate the store
     /// carries is four bytes and the store is eight wide, which is the
     /// spelling that fills the upper half with the immediate's own sign — and
@@ -7520,7 +7622,7 @@ impl Emitter for Emission<'_> {
     ///
     /// The number reaches the slot through a register, which is the row
     /// beside [`Self::emit_Xconst32`] answering a wider number than that
-    /// row's store can carry: this processor writes eight bytes of immediate
+    /// row's store carries: this processor writes eight bytes of immediate
     /// into a register and four into memory, so a number needing all eight is
     /// formed where eight fit and then stored.
     #[inline]
@@ -7862,7 +7964,7 @@ impl Emitter for Emission<'_> {
     ///
     /// [`Self::emit_Xacc32U32`]'s row where the cell is a whole machine word,
     /// and it is two instructions rather than one for a reason that is in the
-    /// operand and not in the work: what this processor adds to memory in one
+    /// operand, apart from the work: what this processor adds to memory in one
     /// instruction is a *signed* doubleword widened to the whole width, and
     /// the word this row carries is unsigned. Every value from two to the
     /// thirty-first upward would be added as its negative.
@@ -7872,8 +7974,8 @@ impl Emitter for Emission<'_> {
     /// row wants, spelled by the processor itself — and that register is what
     /// is added to the cell. Two instructions and twelve bytes against the
     /// three and sixteen of walking the cell out and back, and the choice
-    /// between the two spellings is not made here: this row is always the
-    /// wider one, so there is no value of the word it answers wrongly.
+    /// between the two spellings is made elsewhere: this row is always the
+    /// wider one, so every value of the word gets the right answer.
     #[inline]
     fn emit_Xacc64U32(
         &mut self,
@@ -7938,9 +8040,8 @@ impl Emitter for Emission<'_> {
     /// The reasoning about the half above is that row's, unchanged: this
     /// writes four bytes of an eight byte cell and leaves the four above them
     /// as they stood, which is right exactly while a cell holding a
-    /// thirty-two bit value has zero in its upper half. Masking cannot put a
-    /// bit there that was not there, so a cell that arrived clear leaves
-    /// clear.
+    /// thirty-two bit value has zero in its upper half. Masking puts no bit
+    /// there that was absent, so a cell that arrived clear leaves clear.
     #[inline]
     fn emit_Xand32U32(
         &mut self,
@@ -7988,7 +8089,7 @@ impl Emitter for Emission<'_> {
     /// one instruction is a *signed* doubleword widened to the whole width,
     /// so the half above bit thirty-one arrives as copies of the word's top
     /// bit. An unsigned mask says that half is zero. Sign extension therefore
-    /// answers wrongly for **every** word this row can carry and not only for
+    /// answers wrongly for **every** word this row carries, beyond
     /// the ones from two to the thirty-first upward: a small mask would leave
     /// the upper half standing where the row says to clear it.
     ///
@@ -8194,7 +8295,7 @@ impl Emitter for Emission<'_> {
     /// carried as the addition's own immediate, and that ordering is the
     /// row's sentence. An eight-byte addition against a four-byte immediate
     /// widens that immediate by its sign, and a doubleword read as unsigned
-    /// may name a number whose high bit is set; a four-byte write into a
+    /// names a number with its high bit set at times; a four-byte write into a
     /// register fills the upper half with zeroes instead, so the number
     /// reaches eight bytes as the one the guest wrote. The register then
     /// holds one addend and the slot holds the other, which is why the
@@ -8743,7 +8844,7 @@ impl Emitter for Emission<'_> {
     ///
     /// The number is formed in a register, negated there, and added — three
     /// steps where the row beside this one takes two, and each of them is
-    /// forced. A doubleword read as unsigned may set its high bit, so it
+    /// forced. A doubleword read as unsigned sets its high bit at times, so it
     /// reaches eight bytes by a four-byte write that fills the upper half
     /// with zeroes rather than as a sign-widened immediate. That leaves the
     /// number where the subtraction would want its *right* operand and the
@@ -8897,7 +8998,7 @@ impl Emitter for Emission<'_> {
     /// One instruction reads the slot, multiplies and names where the answer
     /// goes, so nothing is loaded first: this processor's multiplication by
     /// an immediate takes its other operand from memory and writes a register
-    /// that need not be either of them.
+    /// that is free to be a third register.
     #[inline]
     fn emit_Xmul32S8(
         &mut self,
@@ -9137,13 +9238,13 @@ impl Emitter for Emission<'_> {
     /// Counts the zero bits below the lowest set bit of a guest register's
     /// low thirty-two bits.
     ///
-    /// The counting spelling and not the scanning one, which is the whole of
-    /// what this body has to get right. This processor's older instruction
-    /// *searches* for the lowest set bit and says nothing about a word that
-    /// has none; the row asks a question that a word of nothing answers —
-    /// thirty-two, every bit of it a zero below no set bit at all — and the
-    /// counting spelling is the one that answers it. [`counting`] is what
-    /// tells the two apart.
+    /// The counting spelling in place of the scanning one, which is the whole
+    /// of what this body has to get right. This processor's older
+    /// instruction *searches* for the lowest set bit and says nothing about
+    /// a word that has none; the row asks a question that a word of nothing
+    /// answers — thirty-two, every bit of it a zero below no set bit at all
+    /// — and the counting spelling is the one that answers it. [`counting`]
+    /// is what tells the two apart.
     ///
     /// It reads the slot where it lies and writes the answer straight into a
     /// register, so the row is one instruction and the store that keeps it.
@@ -9386,21 +9487,22 @@ impl Emitter for Emission<'_> {
     /// Writes the low bits of a guest register's low thirty-two and zeroes
     /// what stands above them.
     ///
-    /// # Why a conjunction and not the instruction named for this
+    /// # Why a conjunction in place of the instruction named for this
     ///
     /// This processor has one: `BZHI`, which zeroes every bit at and above an
-    /// index. It is not what this row is spelled with, and the reason is the
+    /// index. This row is spelled with something else, and the reason is the
     /// operand rather than the processor — `BZHI` reads its index out of a
     /// *register*, and this row carries its count in the instruction. Spelled
     /// with it the row would be a load, a count placed in a register, the
     /// zeroing and a store; spelled as a conjunction it is a load, the
     /// conjunction and a store. The named instruction is longer here, and it
-    /// also asks for an extension of this architecture that a mask does not.
+    /// also asks for an extension of this architecture that a mask leaves
+    /// alone.
     ///
-    /// # Why the mask is formed and not the shifts
+    /// # Why the mask is formed in place of the shifts
     ///
     /// A left shift and a right shift by the same amount say the same thing,
-    /// and that pair is what the guest arrives spelling. It cannot be written
+    /// and that pair is what the guest arrives spelling. It stays unwritten
     /// here: the amount both shifts would carry is the width less the count,
     /// which is the whole width when the count is nothing, and a shift by a
     /// whole width is a shift by nothing on this processor. The mask has no
@@ -9485,10 +9587,10 @@ impl Emitter for Emission<'_> {
     /// is spelled with a mask for the same two reasons. The mask itself takes
     /// a register rather than travelling in the conjunction, because the
     /// immediate this processor's conjunction carries is four bytes widened
-    /// by its own sign and a mask of forty low bits is not such a number.
+    /// by its own sign and a mask of forty low bits lies outside that range.
     /// [`address_scratch`] is where it is put: it is the register a row forms
-    /// what it cannot hold in the accumulator in, this row holds a value and
-    /// a mask at once, and this platform lets a body destroy it.
+    /// its overflow from the accumulator in, this row holds a value and a mask
+    /// at once, and this platform lets a body destroy it.
     #[inline]
     fn emit_Xlowbits64U6(
         &mut self,
@@ -10915,7 +11017,7 @@ impl Emitter for Emission<'_> {
     /// Answers what one guest register leaves over another at thirty-two
     /// bits, both read as unsigned.
     ///
-    /// The high half of the dividend is cleared and not filled with a sign,
+    /// The high half of the dividend is cleared, in place of a sign fill,
     /// for the reason [`Self::emit_XDiv32U`] clears it.
     #[inline]
     fn emit_XRem32U(&mut self, operands: &carried::XRem32U<'_>) -> Result<()> {
@@ -11116,7 +11218,7 @@ impl Emitter for Emission<'_> {
     /// Conjoins a byte read as signed into a guest register at thirty-two
     /// bits.
     ///
-    /// The immediate is written as one byte and not as four. This processor
+    /// The immediate is written as one byte in place of four. This processor
     /// carries a second spelling of the whole arithmetic group whose
     /// immediate is a single byte widened by its own sign, the row carries
     /// exactly such a byte, and the wide spelling would spend three bytes per
@@ -12456,7 +12558,7 @@ impl Emitter for Emission<'_> {
     /// The condition is read as unsigned because the row is. The same two
     /// registers under the signed reading are a different answer wherever one
     /// of them has its high bit set, which is why this row and the one below
-    /// it are two rows and not one with a flag.
+    /// it are two rows in place of one with a flag.
     #[inline]
     fn emit_Xmin32U(&mut self, operands: &carried::Xmin32U<'_>) -> Result<()> {
         let carried::Xmin32U { into, lhs, rhs } = *operands;
@@ -13023,9 +13125,9 @@ impl Emitter for Emission<'_> {
     ///
     /// The candidate that loses is the one loaded, and the one that wins is
     /// moved in over it where the flags allow. That order is what makes the
-    /// row jump-free: a move reads the flags and does not write them, so the
-    /// load standing between the test and the conditional move disturbs
-    /// nothing the test decided.
+    /// row jump-free: a move reads the flags and leaves them unwritten, so the
+    /// load standing between the comparison and the conditional move disturbs
+    /// nothing the comparison decided.
     #[inline]
     fn emit_XSelect32(
         &mut self,
@@ -13059,7 +13161,7 @@ impl Emitter for Emission<'_> {
             base: scratch().extended(),
         })?;
         self.assembler.byte(Byte {
-            value: Primary::TestRegisterAgainstMemory.byte(),
+            value: Primary::FlagAndRegisterAgainstMemory.byte(),
         })?;
         self.assembler.modrm(ModRm {
             mode: Mode::Direct,
@@ -13151,7 +13253,7 @@ impl Emitter for Emission<'_> {
             base: scratch().extended(),
         })?;
         self.assembler.byte(Byte {
-            value: Primary::TestRegisterAgainstMemory.byte(),
+            value: Primary::FlagAndRegisterAgainstMemory.byte(),
         })?;
         self.assembler.modrm(ModRm {
             mode: Mode::Direct,
@@ -13210,7 +13312,7 @@ impl Emitter for Emission<'_> {
 
     /// Stops the body where the guest placed a trap.
     ///
-    /// The row a guest writes to say a place is not to be reached, and it
+    /// The row a guest writes to say a place stays unreached, and it
     /// stops the way [`Self::emit_trap`] stops and for the reason written
     /// there: a trap spelled as a return is handed back to a guest caller
     /// that has no instruction reading it, and the call goes on having
@@ -13229,7 +13331,7 @@ impl Emitter for Emission<'_> {
     /// whose whole meaning is to stop stops with a named error below rather
     /// than being filled in with a number.
     ///
-    /// The site the row carries is not written into the bytes. What a caller
+    /// The site the row carries stays out of the bytes. What a caller
     /// learns is that the body stopped and why; where in the guest's own
     /// numbering it stopped is a fact about the image the caller already
     /// holds, and a body that carried it would spend bytes at every stop
@@ -13377,7 +13479,7 @@ impl Emitter for Emission<'_> {
 
     /// Writes into one guest register the address a relocation resolved.
     ///
-    /// This row is a constant and not a transfer. What its address field
+    /// This row is a constant in place of a transfer. What its address field
     /// holds by the time a body is written is the number the linker put
     /// there — a record's entry, or a datum a table names — so the row places
     /// that number in a register exactly as [`Self::emit_Xconst32`] places
@@ -13455,11 +13557,11 @@ impl Emitter for Emission<'_> {
     /// and no rule anywhere states that this row comes only after a frame is
     /// open, nor how far into it the address sits. A body reaching a fixed
     /// distance from the frame would be stating that rule here, in the one
-    /// place a machine may not state it, and would answer whatever the stack
-    /// happened to hold in every record that opened differently.
+    /// place a machine has no standing to state it, and would answer whatever
+    /// the stack happened to hold in every record that opened differently.
     ///
     /// It stops with a named error, because a register quietly filled with
-    /// the wrong address is the failure this tree cannot see afterwards.
+    /// the wrong address is the failure this tree misses afterwards.
     #[inline]
     fn emit_XmovLr(&mut self, operands: &carried::XmovLr<'_>) -> Result<()> {
         let carried::XmovLr { into } = *operands;
@@ -13946,21 +14048,21 @@ impl Emitter for Emission<'_> {
     /// The registry declares two integer registers and a width and says no
     /// more, so a mask spread from the lowest bit, from the highest, or from
     /// whether the register holds anything at all are three readings. The
-    /// reading is not this machine's to invent: the registry this tree carries
+    /// reading comes from outside this machine: the registry this tree carries
     /// is the one `pulley` names row for row — `Xmov`, `XmovFp`, `XmovLr`,
     /// `Xpcadd`, `Xselect`, `Xzero` and `Xone` are that alphabet — and its
     /// declaration of this row reads `low32(dst) = if low32(src) == 0 { 0 }
-    /// else { -1 }`, which its own runner spells as a zero test and a
+    /// else { -1 }`, which its own runner spells as a zero check and a
     /// negative one. That is the third reading, said by the tree the names
     /// came from rather than by the machine that had to answer it.
     ///
     /// Four instructions, and the middle two are the whole row. A negation
-    /// leaves the borrow flag set exactly when what it negated was not zero,
-    /// and a subtraction with borrow of a register from itself leaves that
-    /// flag's negation: nothing minus nothing minus the borrow is zero when
-    /// the borrow is clear and every bit when it is set. So the test and the
-    /// spread cost one instruction each, and neither needs a landing, a
-    /// conditional set, or a second register to hold a byte in.
+    /// leaves the borrow flag set exactly when what it negated was other than
+    /// zero, and a subtraction with borrow of a register from itself leaves
+    /// that flag's negation: nothing minus nothing minus the borrow is zero
+    /// when the borrow is clear and every bit when it is set. So the check
+    /// and the spread cost one instruction each, and neither needs a
+    /// landing, a conditional set, or a second register to hold a byte in.
     ///
     /// The two halves are read and written at the widths [`Self::emit_Xneg32`]
     /// reads and writes them at: the arithmetic is doubleword-wide, which
@@ -14038,7 +14140,7 @@ impl Emitter for Emission<'_> {
     /// The wide half of what [`Self::emit_Xbmask32`] is the narrow half of,
     /// declared there as `dst = if src == 0 { 0 } else { -1 }`, and the same
     /// four instructions at the one width. Every operand is quadword-wide
-    /// here, so the negation tests all sixty-four bits and the spread fills
+    /// here, so the negation reads all sixty-four bits and the spread fills
     /// all sixty-four, and the store carries a slot that was already whole.
     #[inline]
     fn emit_Xbmask64(
@@ -14117,9 +14219,10 @@ impl Emitter for Emission<'_> {
     ///
     /// This processor reads two bytes low byte first and the row asks for the
     /// other order. Its one byte-reversing instruction reverses four bytes or
-    /// eight and never two, so the pair is turned by rotating the word half
-    /// its own width — which is the same thing said in one instruction, and
-    /// the width is read off the byte rather than written beside it.
+    /// eight and leaves pairs alone, so the pair is turned by rotating the word
+    /// half its own width — which is the same thing said in one
+    /// instruction, and the width is read off the byte rather than written
+    /// beside it.
     ///
     /// The rotation touches the low word alone, so the zeroes the widening
     /// put above it stay where they are and the whole slot is stored.
@@ -14441,10 +14544,10 @@ impl Emitter for Emission<'_> {
     /// thirty-two-bit address.
     ///
     /// The address is read narrow and the value wide, which is the one place
-    /// this row's two widths are not the same number: how far the guest
-    /// addresses and how much it reads there are two facts, and a row that
-    /// took the address at the value's width would read four bytes of the
-    /// slot that are not part of the address.
+    /// this row's two widths differ: how far the guest addresses and how much
+    /// it reads there are two facts, and a row that took the address at the
+    /// value's width would read four bytes of the slot that lie outside the
+    /// address.
     #[inline]
     fn emit_XLoad64BeO32(
         &mut self,
@@ -15775,16 +15878,16 @@ impl Emitter for Emission<'_> {
     }
 
     /// Reads four bytes of the guest's memory, low byte first, at a
-    /// thirty-two-bit address that may be nothing, into a guest floating
+    /// thirty-two-bit address that is nothing at times, into a guest floating
     /// register.
     ///
-    /// What this family names is the fault and not a missing register: the
-    /// base is read and tested against itself, and a base holding nothing
+    /// What this family names is the fault, apart from a missing register: the
+    /// base is read and checked against itself, and a base holding nothing
     /// stops before the memory base is ever added to it — because after
     /// the addition every base is some address, and the guest's own nothing
     /// would have become the first byte of its memory.
     ///
-    /// The register is tested against itself rather than compared with a
+    /// The register is checked against itself rather than compared with a
     /// literal nothing, which says the same thing about the flags and spells
     /// no immediate at all.
     #[inline]
@@ -15828,7 +15931,7 @@ impl Emitter for Emission<'_> {
             base: scratch().extended(),
         })?;
         self.assembler.byte(Byte {
-            value: Primary::TestRegisterAgainstMemory.byte(),
+            value: Primary::FlagAndRegisterAgainstMemory.byte(),
         })?;
         self.assembler.modrm(ModRm {
             mode: Mode::Direct,
@@ -15907,7 +16010,7 @@ impl Emitter for Emission<'_> {
     }
 
     /// Reads eight bytes of the guest's memory, low byte first, at a
-    /// thirty-two-bit address that may be nothing, into a guest floating
+    /// thirty-two-bit address that is nothing at times, into a guest floating
     /// register.
     #[inline]
     fn emit_Fload64LeZ(
@@ -15950,7 +16053,7 @@ impl Emitter for Emission<'_> {
             base: scratch().extended(),
         })?;
         self.assembler.byte(Byte {
-            value: Primary::TestRegisterAgainstMemory.byte(),
+            value: Primary::FlagAndRegisterAgainstMemory.byte(),
         })?;
         self.assembler.modrm(ModRm {
             mode: Mode::Direct,
@@ -16029,8 +16132,8 @@ impl Emitter for Emission<'_> {
     }
 
     /// Writes four bytes of a guest floating register into the guest's
-    /// memory, low byte first, at a thirty-two-bit address that may be
-    /// nothing.
+    /// memory, low byte first, at a thirty-two-bit address that is nothing at
+    /// times.
     ///
     /// The stop is written before the address register is taken, so a row
     /// that stops has formed nothing on the way there.
@@ -16075,7 +16178,7 @@ impl Emitter for Emission<'_> {
             base: scratch().extended(),
         })?;
         self.assembler.byte(Byte {
-            value: Primary::TestRegisterAgainstMemory.byte(),
+            value: Primary::FlagAndRegisterAgainstMemory.byte(),
         })?;
         self.assembler.modrm(ModRm {
             mode: Mode::Direct,
@@ -16169,7 +16272,7 @@ impl Emitter for Emission<'_> {
     }
 
     /// Writes a whole guest floating register into the guest's memory, low
-    /// byte first, at a thirty-two-bit address that may be nothing.
+    /// byte first, at a thirty-two-bit address that is nothing at times.
     #[inline]
     fn emit_Fstore64LeZ(
         &mut self,
@@ -16211,7 +16314,7 @@ impl Emitter for Emission<'_> {
             base: scratch().extended(),
         })?;
         self.assembler.byte(Byte {
-            value: Primary::TestRegisterAgainstMemory.byte(),
+            value: Primary::FlagAndRegisterAgainstMemory.byte(),
         })?;
         self.assembler.modrm(ModRm {
             mode: Mode::Direct,
@@ -16874,7 +16977,7 @@ impl Emitter for Emission<'_> {
     ///
     /// Both moves are the unaligned spelling. The guest's own memory is
     /// wherever a caller put it and the bank is a run of the file a caller
-    /// lent, which is aligned to a machine word and not to a whole vector, so
+    /// lent, which is aligned to a machine word, below a whole vector, so
     /// the aligned spelling would fault on an address this row is entitled to
     /// be handed.
     #[inline]
@@ -16956,7 +17059,7 @@ impl Emitter for Emission<'_> {
     ///
     /// No second address register is taken here, unlike the stores that move
     /// a scalar: the value travels in a vector register and the address in
-    /// [`scratch`], so the two never want the same one.
+    /// [`scratch`], so the two always want different ones.
     #[inline]
     fn emit_Vstore128LeO32(
         &mut self,
@@ -17032,7 +17135,7 @@ impl Emitter for Emission<'_> {
     }
 
     /// Reads sixteen bytes of the guest's memory at a thirty-two-bit address
-    /// that may be nothing into a guest vector register.
+    /// that is nothing at times into a guest vector register.
     #[inline]
     fn emit_VLoad128Z(
         &mut self,
@@ -17074,7 +17177,7 @@ impl Emitter for Emission<'_> {
             base: scratch().extended(),
         })?;
         self.assembler.byte(Byte {
-            value: Primary::TestRegisterAgainstMemory.byte(),
+            value: Primary::FlagAndRegisterAgainstMemory.byte(),
         })?;
         self.assembler.modrm(ModRm {
             mode: Mode::Direct,
@@ -17155,7 +17258,7 @@ impl Emitter for Emission<'_> {
     }
 
     /// Writes a guest vector register into sixteen bytes of the guest's
-    /// memory at a thirty-two-bit address that may be nothing.
+    /// memory at a thirty-two-bit address that is nothing at times.
     #[inline]
     fn emit_Vstore128LeZ(
         &mut self,
@@ -17197,7 +17300,7 @@ impl Emitter for Emission<'_> {
             base: scratch().extended(),
         })?;
         self.assembler.byte(Byte {
-            value: Primary::TestRegisterAgainstMemory.byte(),
+            value: Primary::FlagAndRegisterAgainstMemory.byte(),
         })?;
         self.assembler.modrm(ModRm {
             mode: Mode::Direct,
@@ -17870,8 +17973,8 @@ impl Emitter for Emission<'_> {
     ///
     /// Eight bytes of immediate, which is the one spelling of this processor
     /// that carries a whole word: every other immediate here is four bytes
-    /// with its sign spread across the rest, and a float's encoding is not a
-    /// number whose sign may be spread.
+    /// with its sign spread across the rest, and a float's encoding is a bit
+    /// pattern whose sign stays put.
     #[inline]
     fn emit_FConst64(
         &mut self,
@@ -17911,19 +18014,18 @@ impl Emitter for Emission<'_> {
     /// Answers whether two guest floating registers hold the same
     /// single-precision number.
     ///
-    /// Spelled as a comparison that answers *bits* and not flags. The
+    /// Spelled as a comparison that answers *bits* in place of flags. The
     /// flag-setting comparison this processor also has says three things at
     /// once — below, equal, and unordered — and a row reading it for equality
     /// has to read two of the three and put them together, which is two
     /// instructions and a second register. The predicate spelling asks one
     /// question, answers a field of ones where it holds, and carries the
-    /// reading of a value that is not a number inside the predicate itself:
-    /// nothing is equal to such a value, and the ordered predicate says so
-    /// without a second test.
+    /// reading of a NaN inside the predicate itself: nothing is equal to such
+    /// a value, and the ordered predicate says so without a second check.
     ///
     /// The field is brought back into this machine's own register and cut
     /// down to the one bit the row writes, because a guest asking whether two
-    /// numbers agree is answered with one or with nothing and not with a
+    /// numbers agree is answered with one or with nothing, apart from a
     /// register full of ones.
     #[inline]
     fn emit_Feq32(&mut self, operands: &carried::Feq32<'_>) -> Result<()> {
@@ -18024,9 +18126,8 @@ impl Emitter for Emission<'_> {
     /// single-precision numbers.
     ///
     /// The unordered predicate, which is the one the row means: everything
-    /// differs from a value that is not a number, including that value
-    /// itself, and the ordered spelling would answer that such a value is not
-    /// different from itself.
+    /// differs from a NaN, including that value itself, and the ordered
+    /// spelling would answer that such a value equals itself.
     #[inline]
     fn emit_Fneq32(&mut self, operands: &carried::Fneq32<'_>) -> Result<()> {
         let carried::Fneq32 { into, lhs, rhs } = *operands;
@@ -18714,12 +18815,12 @@ impl Emitter for Emission<'_> {
     /// No branch and no vector instruction. The condition is read whole —
     /// what the row asks is whether the register is other than nothing, and a
     /// guest that put its answer above the low four bytes would be read as
-    /// nothing by a narrow test — and the two candidates are moved through
+    /// nothing by a narrow check — and the two candidates are moved through
     /// this machine's own register, because a choice between two words reads
     /// neither of them as a number.
     ///
-    /// The candidate that is not taken is fetched first and the other is
-    /// moved over it on the condition, so the flags the test set are still
+    /// The candidate left behind is fetched first and the other is
+    /// moved over it on the condition, so the flags the check set are still
     /// standing when the choice is made: a plain move leaves them as it found
     /// them.
     #[inline]
@@ -18755,7 +18856,7 @@ impl Emitter for Emission<'_> {
             base: scratch().extended(),
         })?;
         self.assembler.byte(Byte {
-            value: Primary::TestRegisterAgainstMemory.byte(),
+            value: Primary::FlagAndRegisterAgainstMemory.byte(),
         })?;
         self.assembler.modrm(ModRm {
             mode: Mode::Direct,
@@ -18847,7 +18948,7 @@ impl Emitter for Emission<'_> {
             base: scratch().extended(),
         })?;
         self.assembler.byte(Byte {
-            value: Primary::TestRegisterAgainstMemory.byte(),
+            value: Primary::FlagAndRegisterAgainstMemory.byte(),
         })?;
         self.assembler.modrm(ModRm {
             mode: Mode::Direct,
@@ -19044,7 +19145,7 @@ impl Emitter for Emission<'_> {
     /// The conversion reads its whole number out of memory at the width the
     /// prefix asks for, so a narrow instruction over the cell is the row: the
     /// four bytes the guest wrote are read as four and the rest of the slot
-    /// is not looked at.
+    /// stays unread.
     #[inline]
     fn emit_F32FromX32S(
         &mut self,
@@ -19265,7 +19366,7 @@ impl Emitter for Emission<'_> {
     /// which is odd wherever the original was odd. Rounding that and doubling
     /// the answer gives exactly what rounding the original would have given:
     /// the low bit kept is what tells a value exactly between two neighbours
-    /// apart from one that is not, and doubling a float is exact. Every value
+    /// apart from every other value, and doubling a float is exact. Every value
     /// whose highest bit is clear is converted where it stands, because for
     /// those the signed reading and the unsigned one are the same number.
     #[inline]
@@ -19296,7 +19397,7 @@ impl Emitter for Emission<'_> {
             base: scratch().extended(),
         })?;
         self.assembler.byte(Byte {
-            value: Primary::TestRegisterAgainstMemory.byte(),
+            value: Primary::FlagAndRegisterAgainstMemory.byte(),
         })?;
         self.assembler.modrm(ModRm {
             mode: Mode::Direct,
@@ -19712,7 +19813,7 @@ impl Emitter for Emission<'_> {
             base: scratch().extended(),
         })?;
         self.assembler.byte(Byte {
-            value: Primary::TestRegisterAgainstMemory.byte(),
+            value: Primary::FlagAndRegisterAgainstMemory.byte(),
         })?;
         self.assembler.modrm(ModRm {
             mode: Mode::Direct,
@@ -19896,13 +19997,13 @@ impl Emitter for Emission<'_> {
     /// The conversion is spelled *wide* and the answer is then held to four
     /// bytes, which is what makes the stop exact and free. This processor
     /// answers one number — the one whose only bit is the highest — for every
-    /// float its destination cannot hold, and at eight bytes that number is
-    /// reachable by no float this row is entitled to accept: a float whose
+    /// float outside its destination's range, and at eight bytes that number
+    /// is reachable by no float this row is entitled to accept: a float whose
     /// whole number really is the lowest of eight bytes is one this row would
-    /// stop on anyway. So a wide answer that does not survive being narrowed
-    /// and widened again is exactly the set of floats the row stops on, and
-    /// the overflow, the values past four bytes and the values that are not
-    /// numbers are all caught by one comparison.
+    /// stop on anyway. So a wide answer that changes on being narrowed and
+    /// widened again is exactly the set of floats the row stops on, and the
+    /// overflow, the values past four bytes and the NaNs are all caught by one
+    /// comparison.
     ///
     /// The answer is put back four bytes wide and stored whole, which is how
     /// every thirty-two-bit row here leaves a slot.
@@ -20031,7 +20132,7 @@ impl Emitter for Emission<'_> {
     /// the same one: an answer that survives being cut to four bytes and
     /// *zero*-filled back is an answer four unsigned bytes hold, and every
     /// other float — the negative ones below minus one, the ones past four
-    /// bytes, and the ones that are not numbers — leaves something above the
+    /// bytes, and the NaNs — leaves something above the
     /// cut.
     #[inline]
     fn emit_X32FromF32U(
@@ -20368,17 +20469,17 @@ impl Emitter for Emission<'_> {
     ///
     /// There is no wider register to check against here, so the check is the
     /// other one this processor allows: the answer is compared with the
-    /// number this chip gives for every float its destination cannot hold,
+    /// number this chip gives for every float outside its destination's range,
     /// and where it is that number the float is compared with the one value
     /// that genuinely converts to it. That value is the lowest whole number
     /// of eight bytes, which both precisions hold exactly, so the comparison
     /// is against a float this row builds rather than one it reads from
     /// anywhere.
     ///
-    /// Two jumps come out of that comparison and not one, because a value
-    /// that is not a number leaves the flags saying "neither" and the
-    /// equality alone would read that as "not equal" and stop for the right
-    /// reason by accident. The parity jump names it.
+    /// Two jumps come out of that comparison in place of one, because a NaN
+    /// leaves the flags saying "neither" and the equality alone would read
+    /// that as "unequal" and stop for the right reason by accident. The
+    /// parity jump names it.
     #[inline]
     fn emit_X64FromF32S(
         &mut self,
@@ -20564,8 +20665,8 @@ impl Emitter for Emission<'_> {
     ///
     /// Eight unsigned bytes reach past every whole number this processor's
     /// conversion answers, so the range is walked in two halves. A float
-    /// below the first number the signed reading cannot hold converts where
-    /// it stands and answers something that is not negative; every other
+    /// below the first number past the signed reading's range converts where
+    /// it stands and answers something non-negative; every other
     /// float is moved down by that number, converted there, and the bit the
     /// move took off is put back at the top.
     ///
@@ -20576,7 +20677,7 @@ impl Emitter for Emission<'_> {
     ///
     /// A float that is still negative after the move is one the row stops on:
     /// the values below minus one, the values past eight unsigned bytes, and
-    /// the values that are not numbers all land there and nowhere else.
+    /// the NaNs all land there and nowhere else.
     #[inline]
     fn emit_X64FromF32U(
         &mut self,
@@ -20636,7 +20737,7 @@ impl Emitter for Emission<'_> {
             base: scratch().extended(),
         })?;
         self.assembler.byte(Byte {
-            value: Primary::TestRegisterAgainstMemory.byte(),
+            value: Primary::FlagAndRegisterAgainstMemory.byte(),
         })?;
         self.assembler.modrm(ModRm {
             mode: Mode::Direct,
@@ -20724,7 +20825,7 @@ impl Emitter for Emission<'_> {
             base: scratch().extended(),
         })?;
         self.assembler.byte(Byte {
-            value: Primary::TestRegisterAgainstMemory.byte(),
+            value: Primary::FlagAndRegisterAgainstMemory.byte(),
         })?;
         self.assembler.modrm(ModRm {
             mode: Mode::Direct,
@@ -21083,7 +21184,7 @@ impl Emitter for Emission<'_> {
             base: scratch().extended(),
         })?;
         self.assembler.byte(Byte {
-            value: Primary::TestRegisterAgainstMemory.byte(),
+            value: Primary::FlagAndRegisterAgainstMemory.byte(),
         })?;
         self.assembler.modrm(ModRm {
             mode: Mode::Direct,
@@ -21171,7 +21272,7 @@ impl Emitter for Emission<'_> {
             base: scratch().extended(),
         })?;
         self.assembler.byte(Byte {
-            value: Primary::TestRegisterAgainstMemory.byte(),
+            value: Primary::FlagAndRegisterAgainstMemory.byte(),
         })?;
         self.assembler.modrm(ModRm {
             mode: Mode::Direct,
@@ -21286,9 +21387,9 @@ impl Emitter for Emission<'_> {
 
     /// Answers the whole number toward zero of a single-precision float, at
     /// four signed bytes, holding a float past either end to that end and
-    /// answering nothing for a float that is not a number.
+    /// answering nothing for a NaN.
     ///
-    /// The two ends are the registry's and not this machine's:
+    /// The two ends belong to the registry, apart from this machine:
     /// [`::polyasm_format::convert::converted`] is asked what this row's
     /// destination holds, so a machine and the judge that checks it read one
     /// statement. Nothing about the range is written here.
@@ -21296,13 +21397,13 @@ impl Emitter for Emission<'_> {
     /// The float is held down to the high end *before* it is converted and
     /// the answer is held to both ends after. The order is the whole of why
     /// this is exact: a float above every whole number of eight bytes would
-    /// convert to the one number this chip gives for a float it cannot hold,
+    /// convert to the one number this chip gives for a float out of range,
     /// which is the *lowest* of eight bytes, and an answer clamped after that
     /// would come out at the low end of a row that overflowed at the high
     /// one. Holding the float first leaves nothing above eight bytes to
     /// convert, and the clamp afterwards finishes the four.
     ///
-    /// A float that is not a number survives that as the high end, so the
+    /// A NaN survives that as the high end, so the
     /// original is kept and compared with itself at the end: only such a
     /// value is unequal to itself, and the answer is turned to nothing there.
     #[inline]
@@ -21593,11 +21694,11 @@ impl Emitter for Emission<'_> {
 
     /// Answers the whole number toward zero of a single-precision float, at
     /// four unsigned bytes, holding a float past either end to that end and
-    /// answering nothing for a float that is not a number.
+    /// answering nothing for a NaN.
     ///
     /// The low end is nothing, so the register that carries the ends is
     /// emptied against itself rather than filled with a figure, and the same
-    /// emptied register serves the value that is not a number.
+    /// emptied register serves the NaN.
     #[inline]
     fn emit_X32FromF32USat(
         &mut self,
@@ -21852,7 +21953,7 @@ impl Emitter for Emission<'_> {
 
     /// Answers the whole number toward zero of a double-precision float, at
     /// four signed bytes, holding a float past either end to that end and
-    /// answering nothing for a float that is not a number.
+    /// answering nothing for a NaN.
     #[inline]
     fn emit_X32FromF64SSat(
         &mut self,
@@ -22144,7 +22245,7 @@ impl Emitter for Emission<'_> {
 
     /// Answers the whole number toward zero of a double-precision float, at
     /// four unsigned bytes, holding a float past either end to that end and
-    /// answering nothing for a float that is not a number.
+    /// answering nothing for a NaN.
     #[inline]
     fn emit_X32FromF64USat(
         &mut self,
@@ -22402,12 +22503,12 @@ impl Emitter for Emission<'_> {
 
     /// Answers the whole number toward zero of a single-precision float, at
     /// eight signed bytes, holding a float past either end to that end and
-    /// answering nothing for a float that is not a number.
+    /// answering nothing for a NaN.
     ///
     /// Nothing is held down before the conversion here, because there is no
     /// wider conversion to hold it into: eight bytes is as wide as this
     /// processor reads. So the answer is read instead. Every float this
-    /// destination does not hold converts to one number, and that number is
+    /// destination leaves out converts to one number, and that number is
     /// the low end of this very destination — so an answer that is anything
     /// else is the row's own answer and is written out, and an answer that is
     /// the low end is the one case worth a second look.
@@ -22416,7 +22517,7 @@ impl Emitter for Emission<'_> {
     /// built out of the same number the ends were read as. It comes back
     /// equal for the one float that genuinely converts there, above for every
     /// float past the high end, below for every float past the low one, and
-    /// neither for a value that is not a number — which is four answers from
+    /// neither for a NaN — which is four answers from
     /// one comparison and no branch after it.
     #[inline]
     fn emit_X64FromF32SSat(
@@ -22652,7 +22753,7 @@ impl Emitter for Emission<'_> {
 
     /// Answers the whole number toward zero of a single-precision float, at
     /// eight unsigned bytes, holding a float past either end to that end and
-    /// answering nothing for a float that is not a number.
+    /// answering nothing for a NaN.
     ///
     /// The range is walked in two halves the way
     /// [`Self::emit_X64FromF32U`] walks it, and where that row stops this
@@ -22727,7 +22828,7 @@ impl Emitter for Emission<'_> {
             base: scratch().extended(),
         })?;
         self.assembler.byte(Byte {
-            value: Primary::TestRegisterAgainstMemory.byte(),
+            value: Primary::FlagAndRegisterAgainstMemory.byte(),
         })?;
         self.assembler.modrm(ModRm {
             mode: Mode::Direct,
@@ -22833,7 +22934,7 @@ impl Emitter for Emission<'_> {
             base: scratch().extended(),
         })?;
         self.assembler.byte(Byte {
-            value: Primary::TestRegisterAgainstMemory.byte(),
+            value: Primary::FlagAndRegisterAgainstMemory.byte(),
         })?;
         self.assembler.modrm(ModRm {
             mode: Mode::Direct,
@@ -23010,7 +23111,7 @@ impl Emitter for Emission<'_> {
 
     /// Answers the whole number toward zero of a double-precision float, at
     /// eight signed bytes, holding a float past either end to that end and
-    /// answering nothing for a float that is not a number.
+    /// answering nothing for a NaN.
     #[inline]
     fn emit_X64FromF64SSat(
         &mut self,
@@ -23251,7 +23352,7 @@ impl Emitter for Emission<'_> {
 
     /// Answers the whole number toward zero of a double-precision float, at
     /// eight unsigned bytes, holding a float past either end to that end and
-    /// answering nothing for a float that is not a number.
+    /// answering nothing for a NaN.
     #[inline]
     fn emit_X64FromF64USat(
         &mut self,
@@ -23320,7 +23421,7 @@ impl Emitter for Emission<'_> {
             base: scratch().extended(),
         })?;
         self.assembler.byte(Byte {
-            value: Primary::TestRegisterAgainstMemory.byte(),
+            value: Primary::FlagAndRegisterAgainstMemory.byte(),
         })?;
         self.assembler.modrm(ModRm {
             mode: Mode::Direct,
@@ -23426,7 +23527,7 @@ impl Emitter for Emission<'_> {
             base: scratch().extended(),
         })?;
         self.assembler.byte(Byte {
-            value: Primary::TestRegisterAgainstMemory.byte(),
+            value: Primary::FlagAndRegisterAgainstMemory.byte(),
         })?;
         self.assembler.modrm(ModRm {
             mode: Mode::Direct,
@@ -23607,10 +23708,10 @@ impl Emitter for Emission<'_> {
     /// Answers one guest floating register's single-precision magnitude
     /// carrying another's sign.
     ///
-    /// Over the bits and never over the value, which is what the row means:
+    /// Over the bits, apart from the value, which is what the row means:
     /// the sign of a float is one bit and this row moves that bit and nothing
     /// else, so every value the format holds — the zeroes, the infinities and
-    /// the shapes that are not numbers — answers by that reading and by no
+    /// the NaN shapes — answers by that reading and by no
     /// arithmetic.
     ///
     /// No mask is written down. The magnitude is made by shifting the sign
@@ -24204,7 +24305,7 @@ impl Emitter for Emission<'_> {
     /// precision.
     ///
     /// This chip's own greater-of-two, which answers the right operand
-    /// wherever the two cannot be ordered — a value that is not a number on
+    /// wherever the two are unordered — a NaN on
     /// either side, and the two zeroes that differ only in sign. The registry
     /// states nothing about those cases for this row, so what is written here
     /// is what the instruction does and nothing invented beside it.
@@ -24374,8 +24475,8 @@ impl Emitter for Emission<'_> {
     /// One instruction. This chip rounds a scalar float whichever of the four
     /// ways a byte after the operands names, and dropping what lies past the
     /// point is the way named [`RoundingMode::Zero`]. The flag a value that
-    /// was not already whole would raise is silenced, because the row asks
-    /// for a whole number and not for a report that its operand was not one.
+    /// was fractional would raise is silenced, because the row asks for a
+    /// whole number, apart from a report that its operand was fractional.
     #[inline]
     fn emit_Ftrunc32(
         &mut self,
@@ -24773,7 +24874,7 @@ impl Emitter for Emission<'_> {
             &mut self.assembler,
             &[
                 0x66, 0x48, 0x0f, 0x7e, 0xc8, // movq rax, xmm1
-                0x48, 0x85, 0xc0, // test rax, rax
+                0x48, 0x85, 0xc0, // flags of rax AND rax
                 0x0f, 0x89, // jns
             ],
         )?;
@@ -24988,8 +25089,8 @@ impl Emitter for Emission<'_> {
     /// precision.
     ///
     /// Two shifts and no mask, for the reason the wide row spells it so: a
-    /// word carrying nothing but the bits below the highest one cannot be
-    /// written as an immediate this processor reaches, and this machine keeps
+    /// word carrying nothing but the bits below the highest one lies outside
+    /// every immediate this processor reaches, and this machine keeps
     /// no run of constants beside a body to read one out of. Shifting the
     /// four bytes up by a bit spends the sign off the top and shifting them
     /// back down fills the top with nothing, which is the mask applied rather
@@ -25923,7 +26024,7 @@ impl Emitter for Emission<'_> {
     /// held, and a row that stored the register without widening would
     /// answer a number with rubbish in its high bytes. The widening is
     /// written at the narrow spelling, which clears the upper half of the
-    /// register on its own, so the whole slot may then be stored.
+    /// register on its own, so the whole slot is then stored.
     #[inline]
     fn emit_Xeq64(&mut self, operands: &carried::Xeq64<'_>) -> Result<()> {
         let carried::Xeq64 { into, lhs, rhs } = *operands;
@@ -26173,7 +26274,7 @@ impl Emitter for Emission<'_> {
         })
     }
 
-    /// Answers whether one whole guest register does not rise above another,
+    /// Answers whether one whole guest register stays at or below another,
     /// both read as signed.
     #[inline]
     fn emit_Xslteq64(
@@ -26344,7 +26445,7 @@ impl Emitter for Emission<'_> {
         })
     }
 
-    /// Answers whether one whole guest register does not rise above another,
+    /// Answers whether one whole guest register stays at or below another,
     /// both read as unsigned.
     #[inline]
     fn emit_Xulteq64(
@@ -26434,7 +26535,7 @@ impl Emitter for Emission<'_> {
     /// Answers whether one whole guest register rises above another, both
     /// read as signed.
     ///
-    /// The same test [`Self::emit_Xslt64`] spells, with the two sources
+    /// The same comparison [`Self::emit_Xslt64`] spells, with the two sources
     /// exchanged.
     #[inline]
     fn emit_Xsgt64(&mut self, operands: &carried::Xsgt64<'_>) -> Result<()> {
@@ -26518,10 +26619,10 @@ impl Emitter for Emission<'_> {
         })
     }
 
-    /// Answers whether one whole guest register does not sit below another,
+    /// Answers whether one whole guest register stays at or above another,
     /// both read as signed.
     ///
-    /// The same test [`Self::emit_Xslteq64`] spells, with the two sources
+    /// The same comparison [`Self::emit_Xslteq64`] spells, with the two sources
     /// exchanged.
     #[inline]
     fn emit_Xsgteq64(
@@ -26611,7 +26712,7 @@ impl Emitter for Emission<'_> {
     /// Answers whether one whole guest register rises above another, both
     /// read as unsigned.
     ///
-    /// The same test [`Self::emit_Xult64`] spells, with the two sources
+    /// The same comparison [`Self::emit_Xult64`] spells, with the two sources
     /// exchanged.
     #[inline]
     fn emit_Xugt64(&mut self, operands: &carried::Xugt64<'_>) -> Result<()> {
@@ -26695,10 +26796,10 @@ impl Emitter for Emission<'_> {
         })
     }
 
-    /// Answers whether one whole guest register does not sit below another,
+    /// Answers whether one whole guest register stays at or above another,
     /// both read as unsigned.
     ///
-    /// The same test [`Self::emit_Xulteq64`] spells, with the two sources
+    /// The same comparison [`Self::emit_Xulteq64`] spells, with the two sources
     /// exchanged.
     #[inline]
     fn emit_Xugteq64(
@@ -27041,8 +27142,8 @@ impl Emitter for Emission<'_> {
         })
     }
 
-    /// Answers whether one guest register's low thirty-two bits do not rise
-    /// above another's, both read as signed.
+    /// Answers whether one guest register's low thirty-two bits stay at or
+    /// below another's, both read as signed.
     #[inline]
     fn emit_Xslteq32(
         &mut self,
@@ -27212,8 +27313,8 @@ impl Emitter for Emission<'_> {
         })
     }
 
-    /// Answers whether one guest register's low thirty-two bits do not rise
-    /// above another's, both read as unsigned.
+    /// Answers whether one guest register's low thirty-two bits stay at or
+    /// below another's, both read as unsigned.
     #[inline]
     fn emit_Xulteq32(
         &mut self,
@@ -27302,8 +27403,8 @@ impl Emitter for Emission<'_> {
     /// Answers whether one guest register's low thirty-two bits rise above
     /// another's, both read as signed.
     ///
-    /// The same test [`Self::emit_Xslt32`] spells, with the two sources
-    /// exchanged. The exchange is this row's identity and not a field it
+    /// The same comparison [`Self::emit_Xslt32`] spells, with the two sources
+    /// exchanged. The exchange is this row's identity, apart from any field it
     /// carries, and it is worth a row because the source that is *loaded* is
     /// the one named first: a program holding the other source in this
     /// machine's register writes this row and keeps the load already spelled,
@@ -27390,13 +27491,13 @@ impl Emitter for Emission<'_> {
         })
     }
 
-    /// Answers whether one guest register's low thirty-two bits do not sit
-    /// below another's, both read as signed.
+    /// Answers whether one guest register's low thirty-two bits stay at or
+    /// above another's, both read as signed.
     ///
-    /// The same test [`Self::emit_Xslteq32`] spells, with the two sources
-    /// exchanged. It is not the negation of anything: the row that branches
-    /// exactly where `Xslteq32` does not is `Xsgt32`, and that one is a
-    /// different row from this.
+    /// The same comparison [`Self::emit_Xslteq32`] spells, with the two sources
+    /// exchanged. It negates nothing: the row that branches exactly where
+    /// `Xslteq32` falls through is `Xsgt32`, and that one is a different row
+    /// from this.
     #[inline]
     fn emit_Xsgteq32(
         &mut self,
@@ -27485,7 +27586,7 @@ impl Emitter for Emission<'_> {
     /// Answers whether one guest register's low thirty-two bits rise above
     /// another's, both read as unsigned.
     ///
-    /// The same test [`Self::emit_Xult32`] spells, with the two sources
+    /// The same comparison [`Self::emit_Xult32`] spells, with the two sources
     /// exchanged.
     #[inline]
     fn emit_Xugt32(&mut self, operands: &carried::Xugt32<'_>) -> Result<()> {
@@ -27569,10 +27670,10 @@ impl Emitter for Emission<'_> {
         })
     }
 
-    /// Answers whether one guest register's low thirty-two bits do not sit
-    /// below another's, both read as unsigned.
+    /// Answers whether one guest register's low thirty-two bits stay at or
+    /// above another's, both read as unsigned.
     ///
-    /// The same test [`Self::emit_Xulteq32`] spells, with the two sources
+    /// The same comparison [`Self::emit_Xulteq32`] spells, with the two sources
     /// exchanged.
     #[inline]
     fn emit_Xugteq32(
@@ -27667,7 +27768,7 @@ impl Emitter for Emission<'_> {
     /// addresses are four bytes keeps its address in the low half of a slot,
     /// and this processor's narrow load fills the upper half of the register
     /// with zeroes — so the address reaches eight bytes as a number that
-    /// cannot point below the memory base, without a widening instruction of
+    /// stays at or above the memory base, without a widening instruction of
     /// its own. The host's memory base is then added to it, because the guest
     /// counts from nothing and this machine counts from where the memory was
     /// lent.
@@ -28477,10 +28578,10 @@ impl Emitter for Emission<'_> {
     }
 
     /// Reads one byte of the guest's memory at a thirty-two-bit address that
-    /// may be nothing, and fills the rest of the register with nothing.
+    /// is nothing at times, and fills the rest of the register with nothing.
     ///
-    /// What this family names is the fault and not a missing register. The
-    /// base is read and tested against itself, and a base holding nothing
+    /// What this family names is the fault, apart from a missing register. The
+    /// base is read and checked against itself, and a base holding nothing
     /// stops **before** the memory base is added to it — because after the
     /// addition every base is some address, and the guest's own nothing would
     /// have become the first byte of its memory.
@@ -28490,7 +28591,7 @@ impl Emitter for Emission<'_> {
     /// what carries a four-byte guest address into eight bytes without a
     /// widening instruction of its own.
     ///
-    /// The register is tested against itself rather than compared with a
+    /// The register is checked against itself rather than compared with a
     /// literal nothing, which says the same thing about the flags and spells
     /// no immediate at all.
     #[inline]
@@ -28534,7 +28635,7 @@ impl Emitter for Emission<'_> {
             base: scratch().extended(),
         })?;
         self.assembler.byte(Byte {
-            value: Primary::TestRegisterAgainstMemory.byte(),
+            value: Primary::FlagAndRegisterAgainstMemory.byte(),
         })?;
         self.assembler.modrm(ModRm {
             mode: Mode::Direct,
@@ -28614,7 +28715,7 @@ impl Emitter for Emission<'_> {
     }
 
     /// Reads one byte of the guest's memory at a thirty-two-bit address that
-    /// may be nothing, and fills the rest of the register with that byte's
+    /// is nothing at times, and fills the rest of the register with that byte's
     /// sign.
     #[inline]
     fn emit_XLoad8S32Z(
@@ -28657,7 +28758,7 @@ impl Emitter for Emission<'_> {
             base: scratch().extended(),
         })?;
         self.assembler.byte(Byte {
-            value: Primary::TestRegisterAgainstMemory.byte(),
+            value: Primary::FlagAndRegisterAgainstMemory.byte(),
         })?;
         self.assembler.modrm(ModRm {
             mode: Mode::Direct,
@@ -28737,8 +28838,8 @@ impl Emitter for Emission<'_> {
     }
 
     /// Reads two bytes of the guest's memory, low byte first, at a
-    /// thirty-two-bit address that may be nothing, and fills the rest of the
-    /// register with nothing.
+    /// thirty-two-bit address that is nothing at times, and fills the rest of
+    /// the register with nothing.
     #[inline]
     fn emit_XLoad16LeU32Z(
         &mut self,
@@ -28780,7 +28881,7 @@ impl Emitter for Emission<'_> {
             base: scratch().extended(),
         })?;
         self.assembler.byte(Byte {
-            value: Primary::TestRegisterAgainstMemory.byte(),
+            value: Primary::FlagAndRegisterAgainstMemory.byte(),
         })?;
         self.assembler.modrm(ModRm {
             mode: Mode::Direct,
@@ -28860,8 +28961,8 @@ impl Emitter for Emission<'_> {
     }
 
     /// Reads two bytes of the guest's memory, low byte first, at a
-    /// thirty-two-bit address that may be nothing, and fills the rest of the
-    /// register with that word's sign.
+    /// thirty-two-bit address that is nothing at times, and fills the rest of
+    /// the register with that word's sign.
     #[inline]
     fn emit_XLoad16LeS32Z(
         &mut self,
@@ -28903,7 +29004,7 @@ impl Emitter for Emission<'_> {
             base: scratch().extended(),
         })?;
         self.assembler.byte(Byte {
-            value: Primary::TestRegisterAgainstMemory.byte(),
+            value: Primary::FlagAndRegisterAgainstMemory.byte(),
         })?;
         self.assembler.modrm(ModRm {
             mode: Mode::Direct,
@@ -28983,7 +29084,7 @@ impl Emitter for Emission<'_> {
     }
 
     /// Reads four bytes of the guest's memory, low byte first, at a
-    /// thirty-two-bit address that may be nothing.
+    /// thirty-two-bit address that is nothing at times.
     #[inline]
     fn emit_XLoad32LeZ(
         &mut self,
@@ -29025,7 +29126,7 @@ impl Emitter for Emission<'_> {
             base: scratch().extended(),
         })?;
         self.assembler.byte(Byte {
-            value: Primary::TestRegisterAgainstMemory.byte(),
+            value: Primary::FlagAndRegisterAgainstMemory.byte(),
         })?;
         self.assembler.modrm(ModRm {
             mode: Mode::Direct,
@@ -29104,7 +29205,7 @@ impl Emitter for Emission<'_> {
     }
 
     /// Reads eight bytes of the guest's memory, low byte first, at a
-    /// thirty-two-bit address that may be nothing.
+    /// thirty-two-bit address that is nothing at times.
     ///
     /// The one row of this family where the load and the store are the same
     /// width, because the row names the whole register and the register is
@@ -29152,7 +29253,7 @@ impl Emitter for Emission<'_> {
             base: scratch().extended(),
         })?;
         self.assembler.byte(Byte {
-            value: Primary::TestRegisterAgainstMemory.byte(),
+            value: Primary::FlagAndRegisterAgainstMemory.byte(),
         })?;
         self.assembler.modrm(ModRm {
             mode: Mode::Direct,
@@ -29231,7 +29332,7 @@ impl Emitter for Emission<'_> {
     }
 
     /// Writes one byte into the guest's memory at a thirty-two-bit address
-    /// that may be nothing.
+    /// that is nothing at times.
     ///
     /// The stop is written before the address register is taken, so a row
     /// that stops has formed nothing on the way there. After it, the row holds
@@ -29279,7 +29380,7 @@ impl Emitter for Emission<'_> {
             base: scratch().extended(),
         })?;
         self.assembler.byte(Byte {
-            value: Primary::TestRegisterAgainstMemory.byte(),
+            value: Primary::FlagAndRegisterAgainstMemory.byte(),
         })?;
         self.assembler.modrm(ModRm {
             mode: Mode::Direct,
@@ -29373,7 +29474,7 @@ impl Emitter for Emission<'_> {
     }
 
     /// Writes two bytes into the guest's memory, low byte first, at a
-    /// thirty-two-bit address that may be nothing.
+    /// thirty-two-bit address that is nothing at times.
     #[inline]
     fn emit_XStore16LeZ(
         &mut self,
@@ -29415,7 +29516,7 @@ impl Emitter for Emission<'_> {
             base: scratch().extended(),
         })?;
         self.assembler.byte(Byte {
-            value: Primary::TestRegisterAgainstMemory.byte(),
+            value: Primary::FlagAndRegisterAgainstMemory.byte(),
         })?;
         self.assembler.modrm(ModRm {
             mode: Mode::Direct,
@@ -29512,7 +29613,7 @@ impl Emitter for Emission<'_> {
     }
 
     /// Writes four bytes into the guest's memory, low byte first, at a
-    /// thirty-two-bit address that may be nothing.
+    /// thirty-two-bit address that is nothing at times.
     #[inline]
     fn emit_XStore32LeZ(
         &mut self,
@@ -29554,7 +29655,7 @@ impl Emitter for Emission<'_> {
             base: scratch().extended(),
         })?;
         self.assembler.byte(Byte {
-            value: Primary::TestRegisterAgainstMemory.byte(),
+            value: Primary::FlagAndRegisterAgainstMemory.byte(),
         })?;
         self.assembler.modrm(ModRm {
             mode: Mode::Direct,
@@ -29648,7 +29749,7 @@ impl Emitter for Emission<'_> {
     }
 
     /// Writes eight bytes into the guest's memory, low byte first, at a
-    /// thirty-two-bit address that may be nothing.
+    /// thirty-two-bit address that is nothing at times.
     #[inline]
     fn emit_XStore64LeZ(
         &mut self,
@@ -29690,7 +29791,7 @@ impl Emitter for Emission<'_> {
             base: scratch().extended(),
         })?;
         self.assembler.byte(Byte {
-            value: Primary::TestRegisterAgainstMemory.byte(),
+            value: Primary::FlagAndRegisterAgainstMemory.byte(),
         })?;
         self.assembler.modrm(ModRm {
             mode: Mode::Direct,
@@ -31234,7 +31335,7 @@ impl Emitter for Emission<'_> {
                     Unsupported,
                     "a guarded access carries {displacement} where this \
                      family spells two byte-wide displacements, and the \
-                     access displacement does not fit a byte"
+                     access displacement overflows a byte"
                 )
             },
         )?;
@@ -31246,7 +31347,7 @@ impl Emitter for Emission<'_> {
                 Unsupported,
                 "a guarded access carries {displacement} where this family \
                  spells two byte-wide displacements, and the bound \
-                 displacement does not fit a byte"
+                 displacement overflows a byte"
             )
         })?;
         let bound_displacement = i32::from(lower);
@@ -31415,7 +31516,7 @@ impl Emitter for Emission<'_> {
                     Unsupported,
                     "a guarded access carries {displacement} where this \
                      family spells two byte-wide displacements, and the \
-                     access displacement does not fit a byte"
+                     access displacement overflows a byte"
                 )
             },
         )?;
@@ -31427,7 +31528,7 @@ impl Emitter for Emission<'_> {
                 Unsupported,
                 "a guarded access carries {displacement} where this family \
                  spells two byte-wide displacements, and the bound \
-                 displacement does not fit a byte"
+                 displacement overflows a byte"
             )
         })?;
         let bound_displacement = i32::from(lower);
@@ -31596,7 +31697,7 @@ impl Emitter for Emission<'_> {
                     Unsupported,
                     "a guarded access carries {displacement} where this \
                      family spells two byte-wide displacements, and the \
-                     access displacement does not fit a byte"
+                     access displacement overflows a byte"
                 )
             },
         )?;
@@ -31608,7 +31709,7 @@ impl Emitter for Emission<'_> {
                 Unsupported,
                 "a guarded access carries {displacement} where this family \
                  spells two byte-wide displacements, and the bound \
-                 displacement does not fit a byte"
+                 displacement overflows a byte"
             )
         })?;
         let bound_displacement = i32::from(lower);
@@ -31777,7 +31878,7 @@ impl Emitter for Emission<'_> {
                     Unsupported,
                     "a guarded access carries {displacement} where this \
                      family spells two byte-wide displacements, and the \
-                     access displacement does not fit a byte"
+                     access displacement overflows a byte"
                 )
             },
         )?;
@@ -31789,7 +31890,7 @@ impl Emitter for Emission<'_> {
                 Unsupported,
                 "a guarded access carries {displacement} where this family \
                  spells two byte-wide displacements, and the bound \
-                 displacement does not fit a byte"
+                 displacement overflows a byte"
             )
         })?;
         let bound_displacement = i32::from(lower);
@@ -31957,7 +32058,7 @@ impl Emitter for Emission<'_> {
                     Unsupported,
                     "a guarded access carries {displacement} where this \
                      family spells two byte-wide displacements, and the \
-                     access displacement does not fit a byte"
+                     access displacement overflows a byte"
                 )
             },
         )?;
@@ -31969,7 +32070,7 @@ impl Emitter for Emission<'_> {
                 Unsupported,
                 "a guarded access carries {displacement} where this family \
                  spells two byte-wide displacements, and the bound \
-                 displacement does not fit a byte"
+                 displacement overflows a byte"
             )
         })?;
         let bound_displacement = i32::from(lower);
@@ -32136,7 +32237,7 @@ impl Emitter for Emission<'_> {
                     Unsupported,
                     "a guarded access carries {displacement} where this \
                      family spells two byte-wide displacements, and the \
-                     access displacement does not fit a byte"
+                     access displacement overflows a byte"
                 )
             },
         )?;
@@ -32148,7 +32249,7 @@ impl Emitter for Emission<'_> {
                 Unsupported,
                 "a guarded access carries {displacement} where this family \
                  spells two byte-wide displacements, and the bound \
-                 displacement does not fit a byte"
+                 displacement overflows a byte"
             )
         })?;
         let bound_displacement = i32::from(lower);
@@ -32320,7 +32421,7 @@ impl Emitter for Emission<'_> {
                     Unsupported,
                     "a guarded access carries {displacement} where this \
                      family spells two byte-wide displacements, and the \
-                     access displacement does not fit a byte"
+                     access displacement overflows a byte"
                 )
             },
         )?;
@@ -32332,7 +32433,7 @@ impl Emitter for Emission<'_> {
                 Unsupported,
                 "a guarded access carries {displacement} where this family \
                  spells two byte-wide displacements, and the bound \
-                 displacement does not fit a byte"
+                 displacement overflows a byte"
             )
         })?;
         let bound_displacement = i32::from(lower);
@@ -32500,7 +32601,7 @@ impl Emitter for Emission<'_> {
                     Unsupported,
                     "a guarded access carries {displacement} where this \
                      family spells two byte-wide displacements, and the \
-                     access displacement does not fit a byte"
+                     access displacement overflows a byte"
                 )
             },
         )?;
@@ -32512,7 +32613,7 @@ impl Emitter for Emission<'_> {
                 Unsupported,
                 "a guarded access carries {displacement} where this family \
                  spells two byte-wide displacements, and the bound \
-                 displacement does not fit a byte"
+                 displacement overflows a byte"
             )
         })?;
         let bound_displacement = i32::from(lower);
@@ -32683,7 +32784,7 @@ impl Emitter for Emission<'_> {
                     Unsupported,
                     "a guarded access carries {displacement} where this \
                      family spells two byte-wide displacements, and the \
-                     access displacement does not fit a byte"
+                     access displacement overflows a byte"
                 )
             },
         )?;
@@ -32695,7 +32796,7 @@ impl Emitter for Emission<'_> {
                 Unsupported,
                 "a guarded access carries {displacement} where this family \
                  spells two byte-wide displacements, and the bound \
-                 displacement does not fit a byte"
+                 displacement overflows a byte"
             )
         })?;
         let bound_displacement = i32::from(lower);
@@ -32863,7 +32964,7 @@ impl Emitter for Emission<'_> {
                     Unsupported,
                     "a guarded access carries {displacement} where this \
                      family spells two byte-wide displacements, and the \
-                     access displacement does not fit a byte"
+                     access displacement overflows a byte"
                 )
             },
         )?;
@@ -32875,7 +32976,7 @@ impl Emitter for Emission<'_> {
                 Unsupported,
                 "a guarded access carries {displacement} where this family \
                  spells two byte-wide displacements, and the bound \
-                 displacement does not fit a byte"
+                 displacement overflows a byte"
             )
         })?;
         let bound_displacement = i32::from(lower);
@@ -33118,7 +33219,7 @@ impl Emitter for Emission<'_> {
     /// instruction. The mask names **guest** registers, and this emitter
     /// keeps every guest register in a slot of the file
     /// [`crate::arch::x86_64::register_file`] points at: no host register
-    /// carries one between rows, so a call cannot destroy one, and the
+    /// carries one between rows, so a call leaves every one intact, and the
     /// register file is memory the callee and the caller both read.
     ///
     /// So that mask corresponds to no host register on this machine: the
@@ -33141,7 +33242,7 @@ impl Emitter for Emission<'_> {
             bail!(
                 InvalidInput,
                 "a frame promises to preserve {preserved:#x}, which names a \
-                 register no body may preserve"
+                 register no body preserves"
             )
         }
         self.assembler.rex(Rex {
@@ -33179,7 +33280,7 @@ impl Emitter for Emission<'_> {
                 bail!(
                     InvalidInput,
                     "a frame promises bit {bit}, which names no register a \
-                     body may preserve"
+                     body preserves"
                 )
             };
             let Some(displacement) =
@@ -33270,7 +33371,7 @@ impl Emitter for Emission<'_> {
             bail!(
                 InvalidInput,
                 "a frame promises to restore {preserved:#x}, which names a \
-                 register no body may preserve"
+                 register no body preserves"
             )
         }
         for extent in extent.as_slice() {
@@ -33324,7 +33425,7 @@ impl Emitter for Emission<'_> {
                 bail!(
                     InvalidInput,
                     "a frame restores bit {bit}, which names no register a \
-                     body may preserve"
+                     body preserves"
                 )
             };
             let Some(displacement) =
@@ -33609,7 +33710,7 @@ impl Emitter for Emission<'_> {
     /// Keeps the low byte of a guest register and fills the rest with that
     /// byte's sign.
     ///
-    /// The widening is written wide and not narrow, which is what separates
+    /// The widening is written wide in place of narrow, which is what separates
     /// this row from [`Self::emit_Zext8`] beyond the direction of the fill: a
     /// sign has to reach every bit of the register the row names, and a
     /// narrow widening would carry it only as far as the halfway mark and
@@ -33691,7 +33792,7 @@ impl Emitter for Emission<'_> {
     /// Keeps the low four bytes of a guest register and fills the rest with
     /// that doubleword's sign.
     ///
-    /// A one-byte opcode of its own and not the two-byte widening the two
+    /// A one-byte opcode of its own in place of the two-byte widening the two
     /// rows above use, because this processor spells the four-to-eight
     /// widening separately from the byte and word ones.
     #[inline]
@@ -33735,7 +33836,7 @@ impl Emitter for Emission<'_> {
     /// Three instructions and no jump. The value is negated, and the
     /// conditional move takes the original back where the negation came out
     /// negative — which is exactly the case where the original was positive,
-    /// so what remains is whichever of the two does not sit below nothing.
+    /// so what remains is whichever of the two stays at or above nothing.
     /// A row spelled with a jump would put a branch the processor has to
     /// guess at into a row that has no question in it.
     ///
@@ -33882,8 +33983,8 @@ impl Emitter for Emission<'_> {
     /// signed.
     ///
     /// The dividend is twice the width of the operands, which is why the
-    /// widening in the middle is there and why it is not the same instruction
-    /// as the widenings the rows above spell: this processor's division reads
+    /// widening in the middle is there and why it differs from the widenings
+    /// the rows above spell: this processor's division reads
     /// its dividend out of two registers at once, the low half from
     /// [`quotient`] and the high half from
     /// [`crate::arch::x86_64::remainder`], and the widening
@@ -34069,19 +34170,19 @@ impl Emitter for Emission<'_> {
 
     /// Answers a guest floating register with its sign turned over.
     ///
-    /// Spelled over the bits and not over the value, which is what the row
+    /// Spelled over the bits, apart from the value, which is what the row
     /// means: turning the sign over is a floating operation only in name, it
     /// is the highest bit of the word read the other way round, and every
-    /// value the format holds — the zeroes, the infinities, and the shapes
-    /// that are not numbers at all — answers by that reading and by no
+    /// value the format holds — the zeroes, the infinities, and the NaN
+    /// shapes — answers by that reading and by no
     /// arithmetic. So the word is fetched into this machine's own register
     /// and the one bit is turned there.
     ///
     /// The bit is brought down to where a byte-wide immediate reaches it and
     /// put back afterwards. This processor's exclusive disjunction against an
     /// immediate carries at most a doubleword and spreads its sign across the
-    /// rest, so the highest bit of a whole word cannot be named by an
-    /// immediate at all; a rotation names it by moving it, and moves it back
+    /// rest, so no immediate names the highest bit of a whole word at all; a
+    /// rotation names it by moving it, and moves it back
     /// leaving every other bit where the guest wrote it.
     #[inline]
     fn emit_Fneg64(&mut self, operands: &carried::Fneg64<'_>) -> Result<()> {
@@ -34171,10 +34272,10 @@ impl Emitter for Emission<'_> {
     /// Over the bits, for the reason turning the sign over is: the row asks
     /// for the highest bit of the word cleared and asks nothing of the rest,
     /// and that is an answer every value the format holds has, including the
-    /// ones no arithmetic could give.
+    /// ones no arithmetic gives.
     ///
     /// Two shifts and no mask. A word carrying nothing but the bits below the
-    /// highest one cannot be written as an immediate this processor reaches —
+    /// highest one lies outside every immediate this processor reaches —
     /// an immediate is a doubleword whose sign fills the word above it — and
     /// this machine keeps no run of constants beside a body to read one out
     /// of. Shifting the word up by a bit spends the sign off the top and
@@ -34250,14 +34351,14 @@ impl Emitter for Emission<'_> {
     /// Writes sixteen named bytes into one guest vector register.
     ///
     /// The bank is memory on this machine, so the row is four stores of an
-    /// immediate apiece and names no vector register at all. Four and not
+    /// immediate apiece and names no vector register at all. Four in place of
     /// two, because the widest immediate this processor's store carries is a
     /// doubleword whose sign fills the eight bytes above it, and the upper
-    /// half of a vector constant is bits and not a sign.
+    /// half of a vector constant is bits, apart from any sign.
     ///
     /// The bytes are taken in the guest's own order and put back together at
     /// the width the store writes, so the sixteen that land are the sixteen
-    /// the row named and no byte crosses a quarter it did not belong to.
+    /// the row named and every byte stays in its own quarter.
     #[inline]
     fn emit_Vconst128(
         &mut self,
@@ -34413,12 +34514,12 @@ impl Emitter for Emission<'_> {
         })
     }
 
-    /// Reads eight bytes of the guest's memory at an address that may be
-    /// nothing into eight signed lanes of a guest vector register.
+    /// Reads eight bytes of the guest's memory at an address that is
+    /// nothing at times into eight signed lanes of a guest vector register.
     ///
-    /// The fetch is eight bytes and never sixteen: the address a guest hands
+    /// The fetch is eight bytes, below sixteen: the address a guest hands
     /// over covers what the row named and nothing past it, and a sixteen-byte
-    /// move would read eight bytes the guest never asked for. The move that
+    /// move would read eight bytes outside the guest's request. The move that
     /// reads eight fills the upper half of the working register with nothing,
     /// which the widening below leaves untouched.
     ///
@@ -34468,7 +34569,7 @@ impl Emitter for Emission<'_> {
             base: scratch().extended(),
         })?;
         self.assembler.byte(Byte {
-            value: Primary::TestRegisterAgainstMemory.byte(),
+            value: Primary::FlagAndRegisterAgainstMemory.byte(),
         })?;
         self.assembler.modrm(ModRm {
             mode: Mode::Direct,
@@ -34605,8 +34706,8 @@ impl Emitter for Emission<'_> {
         })
     }
 
-    /// Reads eight bytes of the guest's memory at an address that may be
-    /// nothing into eight unsigned lanes of a guest vector register.
+    /// Reads eight bytes of the guest's memory at an address that is
+    /// nothing at times into eight unsigned lanes of a guest vector register.
     ///
     /// The row beside [`Self::emit_VLoad8x8SZ`] with the comparison gone.
     /// Nothing is what fills the half above each byte here, and nothing is
@@ -34653,7 +34754,7 @@ impl Emitter for Emission<'_> {
             base: scratch().extended(),
         })?;
         self.assembler.byte(Byte {
-            value: Primary::TestRegisterAgainstMemory.byte(),
+            value: Primary::FlagAndRegisterAgainstMemory.byte(),
         })?;
         self.assembler.modrm(ModRm {
             mode: Mode::Direct,
@@ -34772,8 +34873,8 @@ impl Emitter for Emission<'_> {
         })
     }
 
-    /// Reads four words of the guest's memory at an address that may be
-    /// nothing into four signed lanes of a guest vector register.
+    /// Reads four words of the guest's memory at an address that is
+    /// nothing at times into four signed lanes of a guest vector register.
     ///
     /// # Why this row names no vector register
     ///
@@ -34894,7 +34995,7 @@ impl Emitter for Emission<'_> {
             base: address_scratch().extended(),
         })?;
         self.assembler.byte(Byte {
-            value: Primary::TestRegisterAgainstMemory.byte(),
+            value: Primary::FlagAndRegisterAgainstMemory.byte(),
         })?;
         self.assembler.modrm(ModRm {
             mode: Mode::Direct,
@@ -35073,8 +35174,8 @@ impl Emitter for Emission<'_> {
         })
     }
 
-    /// Reads four words of the guest's memory at an address that may be
-    /// nothing into four unsigned lanes of a guest vector register.
+    /// Reads four words of the guest's memory at an address that is
+    /// nothing at times into four unsigned lanes of a guest vector register.
     ///
     /// Nothing fills the half above each word, and nothing is what the
     /// cleared working register holds, so interleaving the words against it
@@ -35121,7 +35222,7 @@ impl Emitter for Emission<'_> {
             base: scratch().extended(),
         })?;
         self.assembler.byte(Byte {
-            value: Primary::TestRegisterAgainstMemory.byte(),
+            value: Primary::FlagAndRegisterAgainstMemory.byte(),
         })?;
         self.assembler.modrm(ModRm {
             mode: Mode::Direct,
@@ -35240,12 +35341,12 @@ impl Emitter for Emission<'_> {
         })
     }
 
-    /// Reads two doublewords of the guest's memory at an address that may be
-    /// nothing into two signed lanes of a guest vector register.
+    /// Reads two doublewords of the guest's memory at an address that is
+    /// nothing at times into two signed lanes of a guest vector register.
     ///
     /// Said where the destination is, for the reason
     /// [`Self::emit_VLoad16x4LeSZ`] is: the comparison that spreads a sign
-    /// across a doubleword is not in this processor's alphabet here, and the
+    /// across a doubleword lies outside this processor's alphabet here, and the
     /// load that carries a doubleword's sign into eight bytes is. Two of
     /// those and two stores is the row.
     #[inline]
@@ -35324,7 +35425,7 @@ impl Emitter for Emission<'_> {
             base: address_scratch().extended(),
         })?;
         self.assembler.byte(Byte {
-            value: Primary::TestRegisterAgainstMemory.byte(),
+            value: Primary::FlagAndRegisterAgainstMemory.byte(),
         })?;
         self.assembler.modrm(ModRm {
             mode: Mode::Direct,
@@ -35435,8 +35536,8 @@ impl Emitter for Emission<'_> {
         })
     }
 
-    /// Reads two doublewords of the guest's memory at an address that may be
-    /// nothing into two unsigned lanes of a guest vector register.
+    /// Reads two doublewords of the guest's memory at an address that is
+    /// nothing at times into two unsigned lanes of a guest vector register.
     ///
     /// Nothing fills the half above each doubleword, and nothing is what the
     /// cleared working register holds, so interleaving against it is the
@@ -35482,7 +35583,7 @@ impl Emitter for Emission<'_> {
             base: scratch().extended(),
         })?;
         self.assembler.byte(Byte {
-            value: Primary::TestRegisterAgainstMemory.byte(),
+            value: Primary::FlagAndRegisterAgainstMemory.byte(),
         })?;
         self.assembler.modrm(ModRm {
             mode: Mode::Direct,
@@ -35614,7 +35715,7 @@ impl Emitter for Emission<'_> {
     /// fetches it is the ordinary widening load this processor has had
     /// forever.
     ///
-    /// A lane the register does not hold stops rather than being fetched,
+    /// A lane outside the register stops rather than being fetched,
     /// because the address it would form names the register next door.
     #[inline]
     fn emit_XExtractV8x16(
@@ -35911,7 +36012,7 @@ impl Emitter for Emission<'_> {
     /// Reads one doubleword lane of a guest vector register into a guest
     /// floating register.
     ///
-    /// Not a conversion. The four bytes cross as they stand and the slot they
+    /// A plain copy. The four bytes cross as they stand and the slot they
     /// land in is a whole word, so the store is eight bytes wide over a fetch
     /// of four — which is how every single-precision value reaches a slot
     /// here, and what leaves nothing of the value that stood there before.
@@ -36181,7 +36282,7 @@ impl Emitter for Emission<'_> {
     /// The other inserts land their lane with an ordinary store, and a store
     /// of two bytes is the one width this processor spells with a prefix that
     /// stands in the alphabet under a floating name. Rather than say that
-    /// byte where it does not mean what it is called, the word is put in by
+    /// byte where its name misleads, the word is put in by
     /// the instruction whose whole purpose is a word lane, which takes the
     /// lane's number as the byte it ends with. The register goes through a
     /// working register on its way, so the row is a fetch, an insert and a
@@ -36482,7 +36583,7 @@ impl Emitter for Emission<'_> {
     /// Writes a guest floating register into one doubleword lane of a guest
     /// vector register, leaving every other lane as another register held it.
     ///
-    /// Not a conversion. The four bytes of the single-precision slot cross as
+    /// A plain copy. The four bytes of the single-precision slot cross as
     /// they stand, which is why the fetch is a plain narrow load and no
     /// floating instruction is named.
     #[inline]
@@ -36701,7 +36802,7 @@ impl Emitter for Emission<'_> {
     /// The mask names thirty-two places across two registers and this
     /// processor's shuffle reads one register by a four-bit index, so the row
     /// is two shuffles joined by a disjunction. Each shuffle is handed the
-    /// whole mask with every place that is not its own turned into a byte
+    /// whole mask with every place outside its own turned into a byte
     /// whose highest bit stands, because that is the bit this processor's
     /// shuffle writes zero for; so each answers only where its own register
     /// was named, nothing where the other's was, and the disjunction of the
@@ -36717,7 +36818,7 @@ impl Emitter for Emission<'_> {
     /// by the same step: a place below the count rises by the count and comes
     /// back to itself, and a place at or above it falls below and carries
     /// under. Neither reads a byte to decide what to do with it, which is
-    /// what keeps the row's own bytes free of a test.
+    /// what keeps the row's own bytes free of a branch.
     ///
     /// The lane count is the mask's own length, since the mask carries one
     /// place per lane, so the number is read off the operand and is nowhere
@@ -36733,7 +36834,7 @@ impl Emitter for Emission<'_> {
     /// register unaligned.
     ///
     /// The answer's slot is what holds them because it is the one slot of the
-    /// bank this row may spend, and both operands are read into registers
+    /// bank this row spends, and both operands are read into registers
     /// before the first byte of it is written: a row whose answer is also one
     /// of its operands still reads what it was handed.
     #[inline]
@@ -37163,15 +37264,14 @@ impl Emitter for Emission<'_> {
     ///
     /// # Why the low half goes on the stack
     ///
-    /// Nothing says the two registers this writes are not two of the four it
+    /// The two registers this writes are free to be two of the four it
     /// reads. A body that stored the low sum where the row names it and then
     /// read the high halves would read whichever of them the store had just
     /// overwritten. So the low sum waits on the stack while the high half is
     /// formed, every operand is read before either answer is written, and the
     /// row is right whatever registers it was handed. The stack is what holds
-    /// it because a push and a pop leave the flags as they found them, which
-    /// a second register would not be needed to do and no second register is
-    /// free to do.
+    /// it because a push and a pop leave the flags as they found them, and no
+    /// second register is free to hold it.
     #[inline]
     fn emit_Xadd128(&mut self, operands: &carried::Xadd128<'_>) -> Result<()> {
         let carried::Xadd128 {
@@ -37651,8 +37751,8 @@ impl Emitter for Emission<'_> {
     ///
     /// A read of one byte this processor performs is indivisible on its own —
     /// no other processor sees half of it — so what the row asks for is
-    /// already what a plain load does, and a lock prefix on a load is not
-    /// even a spelling this encoding has. What the prefix would buy is an
+    /// already what a plain load does, and this encoding has no spelling for
+    /// a lock prefix on a load. What the prefix would buy is an
     /// *ordering*, and the registry states orderings in a row of their own
     /// ([`Self::emit_AtomicFence`]), so a guest that wants one asks for it
     /// and a guest that wants only the indivisible read pays for nothing
@@ -37812,8 +37912,8 @@ impl Emitter for Emission<'_> {
     /// and fills the rest of the register with nothing.
     ///
     /// This processor reads the low byte first and has no other spelling, so
-    /// the row reads the two bytes the one way it can and then turns them
-    /// round. The turn is a rotation of the low word by one byte and not a
+    /// the row reads the two bytes the one way it has and then turns them
+    /// round. The turn is a rotation of the low word by one byte, apart from a
     /// whole-register reversal: a reversal would carry the two bytes to the
     /// top of the register and a shift would have to bring them back, and the
     /// rotation leaves everything above the word alone — which the widening
@@ -38252,7 +38352,7 @@ impl Emitter for Emission<'_> {
     /// a write of one byte this processor performs is indivisible on its own,
     /// no lock prefix is spelled on a plain store, and the *ordering* a lock
     /// would buy is a row of its own ([`Self::emit_AtomicFence`]). An
-    /// exchange would be the other spelling and it is not this row — the
+    /// exchange would be the other spelling and it belongs elsewhere — the
     /// registry says this one only writes, and [`Self::emit_AtomicExchangeI8`]
     /// is where a row that also reads stands.
     ///
@@ -38411,11 +38511,11 @@ impl Emitter for Emission<'_> {
 
     /// Writes two bytes into the guest's memory indivisibly, high byte first.
     ///
-    /// The turn stands before the store and not after it, which is the whole
+    /// The turn stands before the store, which is the whole
     /// difference between a big-endian write and a big-endian read: the value
     /// is turned round in the register the row already holds it in, and the
     /// one store this processor spells then lays the two bytes down the only
-    /// way it can.
+    /// way it has.
     #[inline]
     fn emit_AtomicStoreI16Big(
         &mut self,
@@ -38854,7 +38954,7 @@ impl Emitter for Emission<'_> {
     /// which is the only reading three registers leave, and it is the reading
     /// every other lane of this tree performs.
     ///
-    /// # Why the accumulator is not a choice
+    /// # Why the accumulator is fixed
     ///
     /// This instruction names one register in its operand byte and reads the
     /// other out of the accumulator; nothing in the encoding says which
@@ -38862,7 +38962,7 @@ impl Emitter for Emission<'_> {
     /// [`scratch`] whatever the guest register it came from was, the
     /// replacement into [`second_scratch`], and what the instruction leaves in
     /// [`scratch`] is the observed byte the row answers with — written back
-    /// whether the exchange took or not, because a guest reading it learns
+    /// whether the exchange took or left, because a guest reading it learns
     /// which happened by comparing it with what it expected.
     ///
     /// The expected value is widened on the way in rather than masked: the
@@ -39146,7 +39246,7 @@ impl Emitter for Emission<'_> {
     /// where it holds what was expected, answering the two bytes that were
     /// there either way.
     ///
-    /// # Why three turns and not two
+    /// # Why three turns in place of two
     ///
     /// The guest states its expected value and its replacement the way it
     /// holds them, and the memory holds its bytes the other way round, so both
@@ -39157,7 +39257,7 @@ impl Emitter for Emission<'_> {
     /// by whoever wrote them and the guest reads its answer the way it reads
     /// everything else.
     ///
-    /// The turn is a rotation of one byte over the low word and not a
+    /// The turn is a rotation of one byte over the low word, apart from a
     /// reversal: reversing works on a whole register and would have to carry
     /// the two bytes up to the top and back, while a rotation leaves untouched
     /// the nothing the widening put above them, which is what the answer
@@ -39987,9 +40087,9 @@ impl Emitter for Emission<'_> {
     /// instruction runs, and what stands in [`scratch`] afterwards is the
     /// answer the row names. A row that read, added and wrote back would be
     /// three accesses where the guest asked for one, and another processor
-    /// could write between any two of them.
+    /// writes between any two of them at will.
     ///
-    /// The widening after it is not decoration. The addend was read at the
+    /// The widening after it is load-bearing. The addend was read at the
     /// whole width of a slot, so the bytes above the one that was exchanged
     /// still hold it; the answer is one byte and the slot is whole, so the
     /// rest is filled with zero before the store.
@@ -40213,10 +40313,10 @@ impl Emitter for Emission<'_> {
     /// Adds a guest register into two bytes of the guest's memory
     /// indivisibly, high byte first, answering the two bytes that were there.
     ///
-    /// # Why the exchange-and-add is not reached for here
+    /// # Why the exchange-and-add stays out of reach here
     ///
     /// [`Self::emit_AtomicAddI16Little`] is one instruction because the
-    /// processor's exchange-and-add is exactly the row. It is not this row.
+    /// processor's exchange-and-add is exactly the row. This row differs.
     /// Addition carries from a value's low end to its high end, and these
     /// bytes lie the other way round in memory, so an exchange-and-add over
     /// them would carry out of the byte the guest calls high and into the one
@@ -40227,18 +40327,18 @@ impl Emitter for Emission<'_> {
     /// sum where the guest would have formed it, and put it back only if
     /// nothing else moved it meanwhile. The compare-and-exchange is what says
     /// "only if", and the jump back is what happens when something did. The
-    /// loop is not a spelling choice — it is what an indivisible fold this
-    /// processor has no single instruction for costs.
+    /// loop is what an indivisible fold costs on a processor with no single
+    /// instruction for it.
     ///
     /// The value is turned twice inside the loop and once after it, for the
     /// three reasons [`Self::emit_AtomicCompareAndSwapI16Big`] gives: the sum
     /// is formed the guest's way round, stored the memory's way round, and
     /// answered the guest's way round.
     ///
-    /// The observed value is widened from two bytes once, before the loop, and
-    /// never again: what the exchange writes back into [`scratch`] on a failed
-    /// attempt is two bytes, and the nothing standing above them was put there
-    /// by that first widening and is never disturbed.
+    /// The observed value is widened from two bytes once, before the loop:
+    /// what the exchange writes back into [`scratch`] on a failed attempt is
+    /// two bytes, and the nothing standing above them was put there by that
+    /// first widening and stays undisturbed.
     #[inline]
     fn emit_AtomicAddI16Big(
         &mut self,
@@ -40568,7 +40668,7 @@ impl Emitter for Emission<'_> {
     /// indivisibly, high byte first, answering the four bytes that were there.
     ///
     /// The loop of [`Self::emit_AtomicAddI16Big`] at four bytes, and
-    /// everything that one says about why an exchange-and-add cannot spell a
+    /// everything that one says about why an exchange-and-add falls short of a
     /// big-endian sum holds here. The turn is the reversal this processor
     /// spells over a whole narrow register rather than a rotation, for the
     /// reason [`Self::emit_AtomicCompareAndSwapI32Big`] gives, and no widening
@@ -41063,10 +41163,10 @@ impl Emitter for Emission<'_> {
     /// # Why a subtraction is spelled as an addition
     ///
     /// This processor has no exchange-and-subtract, and the row is one
-    /// indivisible access, so the alternative is not a second instruction but
-    /// a read and a write with a gap between them. Negating the operand
+    /// indivisible access, so the alternative to a single instruction is a
+    /// read and a write with a gap between them. Negating the operand
     /// first turns the row into the exchange-and-add this processor does
-    /// have, and the answer is the same for every value the guest can hold:
+    /// have, and the answer is the same for every value the guest holds:
     /// what the memory receives is the two's complement sum, which is what a
     /// subtraction is.
     ///
@@ -41321,14 +41421,14 @@ impl Emitter for Emission<'_> {
     /// Subtracts a guest register from two bytes of the guest's memory
     /// indivisibly, high byte first, answering the two bytes that were there.
     ///
-    /// # Why the negation trick is not reached for here
+    /// # Why the negation trick stays out of reach here
     ///
     /// [`Self::emit_AtomicSubI16Little`] negates its operand and adds, because
     /// this processor has an exchange-and-add and no exchange-and-subtract.
-    /// That trade is not available to a big-endian row: the exchange-and-add
+    /// A big-endian row lacks that trade: the exchange-and-add
     /// is what it turns the subtraction into, and
-    /// [`Self::emit_AtomicAddI16Big`] says why an exchange-and-add cannot
-    /// spell a fold over bytes that lie high end first. So the row is the loop
+    /// [`Self::emit_AtomicAddI16Big`] says why an exchange-and-add falls short
+    /// of a fold over bytes that lie high end first. So the row is the loop
     /// instead, and inside it the subtraction is written as the subtraction it
     /// is — there is no reason to negate anything once a whole instruction is
     /// forming the value.
@@ -42171,14 +42271,14 @@ impl Emitter for Emission<'_> {
     /// Conjoins a guest register into one byte of the guest's memory
     /// indivisibly, answering the byte that was there.
     ///
-    /// # Why every conjunction is a loop and the addition beside it is not
+    /// # Why every conjunction is a loop and the addition beside it is one instruction
     ///
     /// This processor has exactly two indivisible read-modify-writes that
     /// answer what they found: the exchange-and-add and the exchange. A
     /// conjunction is neither. What it has instead is the compare-and-exchange
     /// — write this value, but only if what is there is still what I read —
     /// and that one instruction plus a jump back is every fold this
-    /// instruction set does not name.
+    /// instruction set leaves unnamed.
     ///
     /// So the row reads the byte once, forms the conjunction beside it, and
     /// offers the answer back. If nothing moved the byte meanwhile the
@@ -42193,9 +42293,9 @@ impl Emitter for Emission<'_> {
     /// against and a row that folded the two would destroy the comparison it
     /// depends on.
     ///
-    /// The observed byte is widened once, before the loop, and never again:
-    /// what a failed exchange writes back is one byte, and the nothing above
-    /// it that the first widening put there is never disturbed.
+    /// The observed byte is widened once, before the loop: what a failed
+    /// exchange writes back is one byte, and the nothing above it that the
+    /// first widening put there stays undisturbed.
     #[inline]
     fn emit_AtomicAndI8(
         &mut self,
@@ -42524,12 +42624,12 @@ impl Emitter for Emission<'_> {
     ///
     /// # Why a conjunction is turned at all
     ///
-    /// A conjunction does not carry between bytes, so a row could fold the two
-    /// bytes where they lie and answer the same memory. It could not answer
-    /// the same *register*: the guest reads its answer the way it reads every
+    /// A conjunction carries nothing between bytes, so a fold of the two
+    /// bytes where they lie answers the same memory. It answers a different
+    /// *register*: the guest reads its answer the way it reads every
     /// other value, and what the memory holds is the two bytes the other way
     /// round. So the value would have to be turned on the way out even if it
-    /// were not turned on the way in, and turning it in both places is what
+    /// stayed unturned on the way in, and turning it in both places is what
     /// makes this row read like every other big-endian row rather than like an
     /// exception a reader has to hold in mind.
     ///
@@ -43485,10 +43585,10 @@ impl Emitter for Emission<'_> {
     ///
     /// This is the loop of [`Self::emit_AtomicAndI8`] with one instruction
     /// more, and where that instruction stands is the row. The complement is
-    /// taken of the conjunction and not of either side of it — the operation
-    /// the registry names is the negation of a conjunction and not the
+    /// taken of the conjunction, apart from either side of it — the operation
+    /// the registry names is the negation of a conjunction, apart from the
     /// conjunction of two negations, and the two are different values for
-    /// every pair of bits that do not agree. So it is written after the
+    /// every pair of bits that disagree. So it is written after the
     /// conjunction and before the offer, inside the loop, where the value
     /// being offered is finished.
     ///
@@ -43672,12 +43772,12 @@ impl Emitter for Emission<'_> {
     ///
     /// The loop of [`Self::emit_AtomicNandI8`] at two bytes.
     ///
-    /// The complement is written at that width and not wider, which is the
+    /// The complement is written at that width and no wider, which is the
     /// whole of what the prefix ahead of it buys: a complement taken over the
     /// register would set every bit above the two bytes, the exchange would
-    /// not see them, and the answer would still be right — but the value
-    /// offered would no longer be the value the row says it offers, and a
-    /// later reader would have to prove that before trusting it.
+    /// skip them, and the answer would still be right — but the value
+    /// offered would differ from the value the row says it offers, and a
+    /// later reader would have to establish that before trusting it.
     #[inline]
     fn emit_AtomicNandI16Little(
         &mut self,
@@ -44885,7 +44985,7 @@ impl Emitter for Emission<'_> {
     ///
     /// The loop of [`Self::emit_AtomicAndI8`] with the disjunction in the
     /// conjunction's place, and everything that row says about why a fold this
-    /// instruction set does not name costs a compare-and-exchange and a jump
+    /// instruction set leaves unnamed costs a compare-and-exchange and a jump
     /// back holds here word for word.
     #[inline]
     fn emit_AtomicOrI8(
@@ -45214,7 +45314,7 @@ impl Emitter for Emission<'_> {
     ///
     /// The loop of [`Self::emit_AtomicOrI16Little`] turned the way
     /// [`Self::emit_AtomicAndI16Big`] turns, and for the reason that row
-    /// gives: the fold itself does not care which way the bytes lie, and the
+    /// gives: the fold itself ignores which way the bytes lie, and the
     /// answer does.
     #[inline]
     fn emit_AtomicOrI16Big(
@@ -47437,10 +47537,10 @@ impl Emitter for Emission<'_> {
     /// # Why no lock prefix stands here
     ///
     /// An exchange whose operand byte names memory is indivisible on this
-    /// processor whether a lock prefix is written or not — the processor
+    /// processor whether a lock prefix is written or left out — the processor
     /// asserts the lock itself, and it is the one instruction of this
     /// encoding that does. So the prefix would be two bytes of nothing, and
-    /// its absence is not an omission but the encoding's own statement that
+    /// its absence is the encoding's own statement that
     /// the row is already what it asks to be.
     #[inline]
     fn emit_AtomicExchangeI8(
@@ -48234,7 +48334,7 @@ impl Emitter for Emission<'_> {
     /// Keeps the smaller read as signed of one byte of the guest's memory and
     /// a guest register indivisibly, answering the byte that was there.
     ///
-    /// # Why this loop chooses with a jump and the wider ones do not
+    /// # Why this loop chooses with a jump and the wider ones without
     ///
     /// The loop is the one [`Self::emit_AtomicAndI8`] states, with a choice
     /// where the conjunction stood. This processor makes such a choice without
@@ -48242,15 +48342,15 @@ impl Emitter for Emission<'_> {
     /// that move has no one-byte spelling. There is no prefix that narrows it,
     /// so a row choosing between two bytes either writes both outcomes into
     /// the bytes and lets the processor pick one, or reaches for a wider move
-    /// and writes bytes the row was never asked about.
+    /// and writes bytes outside the row's request.
     ///
     /// So the choice is written as the two outcomes: the operand is put in
     /// [`second_scratch`] first, and the observed value replaces it only where
     /// the ordering says the observed value is the smaller. The jump goes
     /// *over* the replacement, so the operand standing is the other outcome
     /// and no third instruction is needed to say so. Its landing is measured
-    /// by this assembler rather than written down, which is why the row can be
-    /// read without counting bytes.
+    /// by this assembler rather than written down, which is why the row reads
+    /// without counting bytes.
     ///
     /// The ordering is read as signed, and that reading lives entirely in
     /// which condition the jump carries: the comparison is the same
@@ -48450,7 +48550,7 @@ impl Emitter for Emission<'_> {
     /// all. The observed value goes into [`second_scratch`] first here and the
     /// operand replaces it where the ordering says so, which is the other way
     /// round from [`Self::emit_AtomicSignedMinI8`]: a conditional move reads
-    /// its source from memory, and the source that can stay in memory is the
+    /// its source from memory, and the source that stays in memory is the
     /// operand's slot in the file rather than the observation, which is in a
     /// register and is going to be needed there.
     ///
@@ -48644,15 +48744,15 @@ impl Emitter for Emission<'_> {
     /// a guest register indivisibly, high byte first, answering the two bytes
     /// that were there.
     ///
-    /// # Why an ordering has to be turned and a conjunction did not have to be
+    /// # Why an ordering has to be turned where a conjunction stays as it is
     ///
-    /// [`Self::emit_AtomicAndI16Big`] says a bitwise fold could have been
-    /// performed over the bytes where they lie. An ordering could not. Which
+    /// [`Self::emit_AtomicAndI16Big`] says a bitwise fold works over the bytes
+    /// where they lie. An ordering fails there. Which
     /// of two values is the smaller is decided by the high end of both, and
     /// the high end of what memory holds is the *low* byte of what a register
     /// reads there — so a comparison made without turning would order the two
-    /// by whichever byte the guest calls least significant. The turn is not
-    /// tidiness here; it is the row.
+    /// by whichever byte the guest calls least significant. The turn is the
+    /// row itself, beyond tidiness.
     #[inline]
     fn emit_AtomicSignedMinI16Big(
         &mut self,
@@ -53958,10 +54058,10 @@ impl Emitter for Emission<'_> {
     ///
     /// The row every other atomic leans on. The loads and the stores of this
     /// family ask only to be indivisible, which this processor's own accesses
-    /// already are, and what they do *not* answer is the order two of them
+    /// already are, and what they leave open is the order two of them
     /// are seen in by another processor. That is this row, stated once, so a
     /// guest that wants the ordering asks for it and a guest that wants only
-    /// the indivisible access is not charged for one.
+    /// the indivisible access pays for none.
     ///
     /// It names no operand and the operand byte still carries a memory field,
     /// which is why [`FenceOperand`] stands beside [`FenceExtension`]: the
@@ -54126,7 +54226,7 @@ impl Emitter for Emission<'_> {
     /// addresses is reached through a pointer a caller lent, which is as
     /// wide as a machine word and no wider, so a vector-aligned move against
     /// it would fault on a file that happened to begin at an odd word — and
-    /// nothing here can promise it does not.
+    /// nothing here rules that out.
     #[inline]
     fn emit_VectorLoadX128(
         &mut self,
@@ -54830,10 +54930,10 @@ impl Emitter for Emission<'_> {
     ///
     /// The widening fills with zero, so each word holds a byte and nothing
     /// above it. A shift towards the high end then carries bits out of the
-    /// byte and into the seven above it, which the narrowing must not see:
-    /// [`Escaped::PackedPackUnsignedWordToByte`] holds a word above two
+    /// byte and into the seven above it, which the narrowing must stay blind
+    /// to: [`Escaped::PackedPackUnsignedWordToByte`] holds a word above two
     /// hundred and fifty-five at two hundred and fifty-five rather than
-    /// dropping what a byte does not hold. So each half is shifted the width
+    /// dropping what overflows a byte. So each half is shifted the width
     /// of a byte towards the high end and back again, which leaves each word
     /// holding the low byte of its own answer and nothing else, and the
     /// narrowing then holds nothing.
@@ -55322,7 +55422,7 @@ impl Emitter for Emission<'_> {
     /// the sign then leaves the word holding that byte read as signed, with
     /// the copy that was in the low half shifted away. The count is applied
     /// to those sign-extended words, so the sign fills from the top of the
-    /// byte and not from the top of the word.
+    /// byte, below the top of the word.
     ///
     /// Because the widening is exact, every answer lies within what a byte
     /// reads as signed, and
@@ -55546,12 +55646,78 @@ impl Emitter for Emission<'_> {
         })
     }
 
+    /// Shifts every word, doubleword or quadword lane of a guest vector
+    /// register towards its high end by the count a guest integer register
+    /// carries, through the packed shift of that lane width.
+    ///
+    /// Byte lanes and the registers wider than a hundred and twenty-eight
+    /// bits go to the default, which answers them through the registry's
+    /// rows.
+    #[inline]
+    fn emit_SimdShlScalar(&mut self, operands: &SimdShlScalar) -> Result<()> {
+        let opcode = match (operands.shape.width, operands.shape.lane) {
+            (Width::X128, Lane::Word) => Escaped::PackedShiftLeftLogicalWord,
+            (Width::X128, Lane::Doubleword) => {
+                Escaped::PackedShiftLeftLogicalDoubleword
+            }
+            (Width::X128, Lane::Quadword) => {
+                Escaped::PackedShiftLeftLogicalQuadword
+            }
+            _ => return ::polytime_core::vector::shl_scalar(self, operands),
+        };
+        self.lane_shift(LaneShift {
+            into: operands.into.register,
+            lhs: operands.lhs.register,
+            count: operands.bits.register,
+            opcode,
+        })
+    }
+
+    /// Shifts every word, doubleword or quadword lane of a guest vector
+    /// register towards its low end by the count a guest integer register
+    /// carries, filling as the operands name, through the packed shift of
+    /// that lane width and fill.
+    ///
+    /// Byte lanes, a signed quadword lane and the registers wider than a
+    /// hundred and twenty-eight bits go to the default, which answers them
+    /// through the registry's rows.
+    #[inline]
+    fn emit_SimdShrScalar(&mut self, operands: &SimdShrScalar) -> Result<()> {
+        let opcode =
+            match (operands.shape.width, operands.shape.lane, operands.fill) {
+                (Width::X128, Lane::Word, Fill::Zero) => {
+                    Escaped::PackedShiftRightLogicalWord
+                }
+                (Width::X128, Lane::Doubleword, Fill::Zero) => {
+                    Escaped::PackedShiftRightLogicalDoubleword
+                }
+                (Width::X128, Lane::Quadword, Fill::Zero) => {
+                    Escaped::PackedShiftRightLogicalQuadword
+                }
+                (Width::X128, Lane::Word, Fill::Sign) => {
+                    Escaped::PackedShiftRightArithmeticWord
+                }
+                (Width::X128, Lane::Doubleword, Fill::Sign) => {
+                    Escaped::PackedShiftRightArithmeticDoubleword
+                }
+                _ => {
+                    return ::polytime_core::vector::shr_scalar(self, operands);
+                }
+            };
+        self.lane_shift(LaneShift {
+            into: operands.into.register,
+            lhs: operands.lhs.register,
+            count: operands.bits.register,
+            opcode,
+        })
+    }
+
     /// Rearranges the bytes of two guest vector registers by a mask the row
     /// carries.
     ///
     /// The mask is a hundred and twenty-eight bits and the widest immediate
-    /// this processor carries is sixty-four, so the mask cannot be written
-    /// into the instruction; it would have to be laid down as sixteen bytes
+    /// this processor carries is sixty-four, so the mask stays out of the
+    /// instruction; it would have to be laid down as sixteen bytes
     /// the record reads, and a record here is a run of instructions with no
     /// place in it for anything else.
     #[inline]
@@ -56001,7 +56167,7 @@ impl Emitter for Emission<'_> {
     }
 
     /// Answers, byte by byte, where the first guest vector register's byte
-    /// does not rise above the second's, both read as signed.
+    /// stays at or below the second's, both read as signed.
     ///
     /// The processor answers where the first rises above the second, and the
     /// row wants everywhere else, so the answer is turned over. The vector
@@ -56125,7 +56291,7 @@ impl Emitter for Emission<'_> {
     /// This processor has no unsigned byte comparison and it does have the
     /// smaller of two unsigned bytes, which is the same fact said the other
     /// way: the smaller of the two is the second exactly where the first
-    /// does not fall below it. So the smaller is taken, held against the
+    /// stays at or above it. So the smaller is taken, held against the
     /// second, and the answer turned over — and the turning is against a
     /// vector of ones made by comparing a register with itself, for the
     /// reason the signed row above makes one.
@@ -56258,10 +56424,10 @@ impl Emitter for Emission<'_> {
     }
 
     /// Answers, byte by byte, where the first guest vector register's byte
-    /// does not rise above the second's, both read as unsigned.
+    /// stays at or below the second's, both read as unsigned.
     ///
-    /// The smaller of the two is the first exactly where the first does not
-    /// rise above the second, so this row is the comparison the row above it
+    /// The smaller of the two is the first exactly where the first stays at
+    /// or below the second, so this row is the comparison the row above it
     /// turns over, without the turning. The first is kept in a third
     /// register before the smaller is taken, because taking it writes over
     /// the register it is taken into.
@@ -56393,7 +56559,7 @@ impl Emitter for Emission<'_> {
             Unsupported,
             "filling vector register {} from integer register {} across two \
              hundred and fifty-six bits needs the wide prefix, which this \
-             alphabet does not spell",
+             alphabet leaves unspelled",
             into.register.number(),
             from.register.number()
         )
@@ -56418,7 +56584,7 @@ impl Emitter for Emission<'_> {
             Unsupported,
             "reading thirty-two bytes into vector register {} at integer \
              register {} plus {displacement} needs the wide prefix, which \
-             this alphabet does not spell",
+             this alphabet leaves unspelled",
             value.register.number(),
             base.register.number()
         )
@@ -56440,7 +56606,7 @@ impl Emitter for Emission<'_> {
             Unsupported,
             "writing thirty-two bytes from vector register {} at integer \
              register {} plus {displacement} needs the wide prefix, which \
-             this alphabet does not spell",
+             this alphabet leaves unspelled",
             value.register.number(),
             base.register.number()
         )
@@ -56458,7 +56624,7 @@ impl Emitter for Emission<'_> {
             Unsupported,
             "comparing vector registers {} and {} into vector register {} \
              across two hundred and fifty-six bits needs the wide prefix, \
-             which this alphabet does not spell",
+             which this alphabet leaves unspelled",
             lhs.register.number(),
             rhs.register.number(),
             into.register.number()
@@ -56477,7 +56643,7 @@ impl Emitter for Emission<'_> {
             Unsupported,
             "the conjunction of vector registers {} and {} into vector \
              register {} across two hundred and fifty-six bits needs the \
-             wide prefix, which this alphabet does not spell",
+             wide prefix, which this alphabet leaves unspelled",
             lhs.register.number(),
             rhs.register.number(),
             into.register.number()
@@ -56496,7 +56662,7 @@ impl Emitter for Emission<'_> {
             Unsupported,
             "the disjunction of vector registers {} and {} into vector \
              register {} across two hundred and fifty-six bits needs the \
-             wide prefix, which this alphabet does not spell",
+             wide prefix, which this alphabet leaves unspelled",
             lhs.register.number(),
             rhs.register.number(),
             into.register.number()
@@ -56514,8 +56680,8 @@ impl Emitter for Emission<'_> {
         bail!(
             Unsupported,
             "gathering thirty-two bytes of vector register {} into integer \
-             register {} needs the wide prefix, which this alphabet does not \
-             spell",
+             register {} needs the wide prefix, which this alphabet leaves \
+             unspelled",
             from.register.number(),
             into.register.number()
         )
@@ -56644,7 +56810,7 @@ impl Emitter for Emission<'_> {
             Unsupported,
             "filling vector register {} from integer register {} across five \
              hundred and twelve bits needs the masked prefix, which this \
-             alphabet does not spell",
+             alphabet leaves unspelled",
             into.register.number(),
             from.register.number()
         )
@@ -56666,7 +56832,7 @@ impl Emitter for Emission<'_> {
             Unsupported,
             "reading sixty-four bytes into vector register {} at integer \
              register {} plus {displacement} needs the masked prefix, which \
-             this alphabet does not spell",
+             this alphabet leaves unspelled",
             value.register.number(),
             base.register.number()
         )
@@ -56688,7 +56854,7 @@ impl Emitter for Emission<'_> {
             Unsupported,
             "writing sixty-four bytes from vector register {} at integer \
              register {} plus {displacement} needs the masked prefix, which \
-             this alphabet does not spell",
+             this alphabet leaves unspelled",
             value.register.number(),
             base.register.number()
         )
@@ -56706,7 +56872,7 @@ impl Emitter for Emission<'_> {
             Unsupported,
             "comparing vector registers {} and {} into vector register {} \
              across five hundred and twelve bits needs the masked prefix, \
-             which this alphabet does not spell",
+             which this alphabet leaves unspelled",
             lhs.register.number(),
             rhs.register.number(),
             into.register.number()
@@ -56725,7 +56891,7 @@ impl Emitter for Emission<'_> {
             Unsupported,
             "the conjunction of vector registers {} and {} into vector \
              register {} across five hundred and twelve bits needs the \
-             masked prefix, which this alphabet does not spell",
+             masked prefix, which this alphabet leaves unspelled",
             lhs.register.number(),
             rhs.register.number(),
             into.register.number()
@@ -56744,7 +56910,7 @@ impl Emitter for Emission<'_> {
             Unsupported,
             "the disjunction of vector registers {} and {} into vector \
              register {} across five hundred and twelve bits needs the \
-             masked prefix, which this alphabet does not spell",
+             masked prefix, which this alphabet leaves unspelled",
             lhs.register.number(),
             rhs.register.number(),
             into.register.number()
@@ -56762,8 +56928,8 @@ impl Emitter for Emission<'_> {
         bail!(
             Unsupported,
             "gathering sixty-four bytes of vector register {} into integer \
-             register {} needs the masked prefix, which this alphabet does \
-             not spell",
+             register {} needs the masked prefix, which this alphabet leaves \
+             unspelled",
             from.register.number(),
             into.register.number()
         )
@@ -56781,7 +56947,7 @@ impl Emitter for Emission<'_> {
             Unsupported,
             "rearranging vector register {} by vector register {} into \
              vector register {} across five hundred and twelve bits needs \
-             the masked prefix, which this alphabet does not spell",
+             the masked prefix, which this alphabet leaves unspelled",
             lhs.register.number(),
             rhs.register.number(),
             into.register.number()
@@ -56800,7 +56966,7 @@ impl Emitter for Emission<'_> {
             Unsupported,
             "shifting each byte of vector register {} by integer register {} \
              into vector register {} across five hundred and twelve bits \
-             needs the masked prefix, which this alphabet does not spell",
+             needs the masked prefix, which this alphabet leaves unspelled",
             lhs.register.number(),
             rhs.register.number(),
             into.register.number()
@@ -56890,12 +57056,14 @@ impl Emitter for Emission<'_> {
             base,
             displacement,
         } = *operands;
-        let packet_read = self.window.is_some_and(|proof| {
+        let packet_read = self.window.is_some_and(|admitted| {
             self.opened.zip(self.pc).is_some_and(|(opened, pc)| {
-                proof.reads.contains(&crate::executable::window::Location {
-                    record: opened.record,
-                    pc,
-                })
+                admitted
+                    .reads
+                    .contains(&crate::executable::window::Location {
+                        record: opened.record,
+                        pc,
+                    })
             })
         });
         if packet_read {
@@ -57084,12 +57252,14 @@ impl Emitter for Emission<'_> {
             base,
             displacement,
         } = *operands;
-        let packet_read = self.window.is_some_and(|proof| {
+        let packet_read = self.window.is_some_and(|admitted| {
             self.opened.zip(self.pc).is_some_and(|(opened, pc)| {
-                proof.reads.contains(&crate::executable::window::Location {
-                    record: opened.record,
-                    pc,
-                })
+                admitted
+                    .reads
+                    .contains(&crate::executable::window::Location {
+                        record: opened.record,
+                        pc,
+                    })
             })
         });
         if packet_read {
@@ -57273,12 +57443,14 @@ impl Emitter for Emission<'_> {
             base,
             displacement,
         } = *operands;
-        let packet_read = self.window.is_some_and(|proof| {
+        let packet_read = self.window.is_some_and(|admitted| {
             self.opened.zip(self.pc).is_some_and(|(opened, pc)| {
-                proof.reads.contains(&crate::executable::window::Location {
-                    record: opened.record,
-                    pc,
-                })
+                admitted
+                    .reads
+                    .contains(&crate::executable::window::Location {
+                        record: opened.record,
+                        pc,
+                    })
             })
         });
         if packet_read {
@@ -57384,12 +57556,14 @@ impl Emitter for Emission<'_> {
             base,
             displacement,
         } = *operands;
-        let packet_read = self.window.is_some_and(|proof| {
+        let packet_read = self.window.is_some_and(|admitted| {
             self.opened.zip(self.pc).is_some_and(|(opened, pc)| {
-                proof.reads.contains(&crate::executable::window::Location {
-                    record: opened.record,
-                    pc,
-                })
+                admitted
+                    .reads
+                    .contains(&crate::executable::window::Location {
+                        record: opened.record,
+                        pc,
+                    })
             })
         });
         if packet_read {
@@ -57487,9 +57661,9 @@ impl Emitter for Emission<'_> {
     /// in [`scratch`]. This platform lets a body destroy both of those, so
     /// the row writes the two and writes nothing beside them.
     ///
-    /// One byte and not four: no prefix narrows a store to a single byte, so
-    /// the row spells the byte-wide opcode, and the accumulator's low byte is
-    /// named without a prefix because it is the accumulator.
+    /// One byte in place of four: no prefix narrows a store to a single byte,
+    /// so the row spells the byte-wide opcode, and the accumulator's low
+    /// byte is named without a prefix because it is the accumulator.
     #[inline]
     fn emit_XStore8O64(
         &mut self,
@@ -57839,9 +58013,9 @@ impl Emitter for Emission<'_> {
     ///
     /// The stop is written where it is decided, between the comparison and
     /// the access, and the access is reached by a jump over it. That costs an
-    /// access in bounds one taken jump and never the stop, and the stop
-    /// answers what a stopped body answers, in the register a caller reads it
-    /// out of.
+    /// access in bounds one taken jump and leaves the stop unreached, and the
+    /// stop answers what a stopped body answers, in the register a caller
+    /// reads it out of.
     #[inline]
     fn emit_XLoad8U32G64(
         &mut self,
@@ -58646,9 +58820,9 @@ impl Emitter for Emission<'_> {
     /// sixty-four-bit address held to a bound.
     ///
     /// The comparison and the stop stand ahead of everything else, and
-    /// that ordering is the row's and not a preference: the stop leaves
+    /// that ordering is the row's own: the stop leaves
     /// the body, so a stop written after the address was formed would have
-    /// spent instructions on a store that never happened.
+    /// spent instructions on a store that stays unperformed.
     #[inline]
     fn emit_XStore8G64(
         &mut self,
@@ -59323,17 +59497,17 @@ impl Emitter for Emission<'_> {
     }
 
     /// Reads four bytes of the guest's memory at a thirty-two-bit address
-    /// that may be nothing, and fills the whole register with the
+    /// that is nothing at times, and fills the whole register with the
     /// doubleword's sign.
     ///
     /// The row beside [`Self::emit_XLoad32LeS64O32`] and one instruction
-    /// more. What the family names is the fault and not a missing register:
-    /// the base is read, tested against itself, and a base holding nothing
+    /// more. What the family names is the fault, apart from a missing register:
+    /// the base is read, checked against itself, and a base holding nothing
     /// stops before the memory base is ever added to it — because after the
     /// addition every base is some address, and the guest's own nothing would
     /// have become the first byte of its memory.
     ///
-    /// The register is tested against itself rather than compared with a
+    /// The register is checked against itself rather than compared with a
     /// literal nothing, which says the same thing about the flags and spells
     /// no immediate at all.
     #[inline]
@@ -59377,7 +59551,7 @@ impl Emitter for Emission<'_> {
             base: scratch().extended(),
         })?;
         self.assembler.byte(Byte {
-            value: Primary::TestRegisterAgainstMemory.byte(),
+            value: Primary::FlagAndRegisterAgainstMemory.byte(),
         })?;
         self.assembler.modrm(ModRm {
             mode: Mode::Direct,
@@ -59981,8 +60155,8 @@ impl Emitter for Emission<'_> {
     /// This processor reads a doubleword low byte first and the row asks for
     /// the other order, so the four bytes are read as they lie and then
     /// reversed in the register — one instruction, and the one this chip
-    /// keeps for exactly that. The sign is taken after the reversal and not
-    /// before: the high bit of a big-endian doubleword is in the byte read
+    /// keeps for exactly that. The sign is taken after the reversal: the high
+    /// bit of a big-endian doubleword is in the byte read
     /// first, and widening the bytes in the order they arrived would carry
     /// the wrong bit upward.
     #[inline]
@@ -60173,9 +60347,8 @@ impl Emitter for Emission<'_> {
     /// access; this row hands both to the one instruction, because this
     /// processor's address already carries a base, an index and a shift, and
     /// the shift the row states is the shift the byte after the operand byte
-    /// holds. A scale this processor cannot spell stops with a named error
-    /// where it
-    /// arrives rather than folded into one it can.
+    /// holds. A scale outside this processor's spellings stops with a named
+    /// error where it arrives rather than folded into one it spells.
     ///
     /// Two registers are held at once — where the memory begins and how far
     /// into it the index reaches — so the address stands in
@@ -63404,7 +63577,7 @@ impl Emitter for Emission<'_> {
     ///
     /// The target is read before the call and placed directly in the first C
     /// argument register. The relocation names only the abort operation, so
-    /// neither a numeric dispatcher nor another runtime role can be selected
+    /// neither a numeric dispatcher nor another runtime role is selectable
     /// at this site.
     #[inline]
     fn emit_RuntimeWorkAbort(
@@ -63516,9 +63689,9 @@ impl Emitter for Emission<'_> {
 
     /// Wakes exactly the runtime work its target operand names.
     ///
-    /// This is an independent native entry and not an abort operation with a
-    /// mode. Its one target is placed directly in the first C argument
-    /// register, and its relocation can resolve only to the wake role.
+    /// This is an independent native entry, apart from any abort operation
+    /// with a mode. Its one target is placed directly in the first C argument
+    /// register, and its relocation resolves only to the wake role.
     #[inline]
     fn emit_RuntimeWorkWake(
         &mut self,
@@ -63631,7 +63804,7 @@ impl Emitter for Emission<'_> {
     ///
     /// The entry takes no target and the row carries none. Its relocation is
     /// consequently distinct from [`Entered::RuntimeWorkWake`], so no binder
-    /// can make this zero-operand role borrow the targeted one's entry.
+    /// makes this zero-operand role borrow the targeted one's entry.
     #[inline]
     fn emit_RuntimeWorkWakeCurrent(
         &mut self,
@@ -64099,14 +64272,14 @@ impl<P: Program + ?Sized> Machine<P> for Emission<'_> {
     /// spells are decided by the row that spells it, and the room those bytes
     /// go into is the caller's own — [`Assembler::byte`] stops at the edge of
     /// what it was lent, by name and with the count, so the byte budget is
-    /// answered where the byte is written and never guessed here.
+    /// answered where the byte is written, with zero guessing here.
     ///
-    /// It is a bound and not a count. Every body in this file writes through
-    /// `&mut self` and [`Emitter::select`] answers an error, so a record
-    /// directed at
+    /// It is a bound, apart from a count. Every body in this file writes
+    /// through `&mut self` and [`Emitter::select`] answers an error, so a
+    /// record directed at
     /// this machine produces no selection at all and comes in under this; a
     /// selection that went over it would be a machine that answered wrongly,
-    /// and no record can carry more steps than it has.
+    /// and every record carries at most the steps it has.
     #[inline]
     fn upper_bound(&self, bounding: Bounding<'_, P>) -> usize {
         let Bounding { program, record } = bounding;

@@ -16,20 +16,24 @@ extern crate alloc;
 
 mod consts;
 
-use alloc::{boxed::Box, format, string::String};
+use alloc::{boxed::Box, format, string::String, vec::Vec};
 use core::{cell::UnsafeCell, ptr};
 
 use byte_unit::Byte;
 use serde::Deserialize;
+use spin::Once;
 use wasm_direct_core::{
     buf::{Buf, BufDyn, DMABuf},
+    builtins,
     epipe::{
         EPipeBuf, EPipeBufQueue, EPipeInterpreter, ElementResult, ElementState,
         LazyGraph, LazyNode, StaticElement, spawn_unchecked, static_element,
     },
-    error::ErrorKind,
+    error::{ErrorKind, bail},
+    fd::AsRawFd,
     future::requeue,
     primitive::{SplitPrimitive, U64Primitive},
+    print::STDIN,
     result::Result,
     ring::{GuestRing, RawGuestRing},
     sys::device::nvme,
@@ -40,17 +44,50 @@ use wasm_direct_core::{
 };
 
 use crate::consts::{
-    BUFFER_CHUNK_SIZE, BUFFER_QUEUE_SIZE, DMA_BUFFER_SIZE,
+    BUFFER_CHUNK_SIZE, BUFFER_QUEUE_SIZE, CONTROLLER_CHUNK, DMA_BUFFER_SIZE,
     ELEMENT_QUEUE_BUFFER_SIZE, ELEMENT_QUEUE_SIZE, NVME_READ_ADDRESS,
 };
 
+/// The PCI address of the NVMe controller this instance drives.
+static CONTROLLER: Once<String> = Once::new();
+
+/// The PCI address of the NVMe controller the scenario drives: the next
+/// line of standard input, read at the first call of each instance, so every
+/// instance a run loads takes a line of its own (`yes <address>` feeds all
+/// of them).
+async fn controller() -> Result<&'static str> {
+    if let Some(address) = CONTROLLER.get() {
+        return Ok(address);
+    }
+    let mut bytes = Vec::new();
+    while bytes.last() != Some(&b'\n')
+        && builtins::pipe::read(
+            STDIN.as_raw_fd(),
+            &mut bytes,
+            CONTROLLER_CHUNK,
+            false,
+        )
+        .await?
+            > 0
+    {}
+    let text = String::from_utf8(bytes).map_err(|_| ErrorKind::InvalidInput)?;
+    let address = text.trim();
+    if address.is_empty() {
+        bail!(
+            InvalidInput,
+            "standard input names the PCI address of the NVMe controller"
+        );
+    }
+    Ok(CONTROLLER.call_once(|| String::from(address)))
+}
+
 /// The pipeline that runs the submission entries of `buf` on the NVMe
-/// device between the two guest elements.
-fn build_command(buf: &DMABuf) -> String {
+/// controller at `address` between the two guest elements.
+fn build_command(buf: &DMABuf, address: &str) -> String {
     let base = buf.as_ptr().expose_provenance();
     let len = buf.len();
     format!(
-        "call id=0 ! nvmecmd pci-addr=\"0000:ca:00.0\" base={base} len={len} ! call id=1"
+        "call id=0 ! nvmecmd pci-addr=\"{address}\" base={base} len={len} ! call id=1"
     )
 }
 
@@ -62,7 +99,7 @@ struct NvmeReadSrcTemplate {}
 /// A source that emits one chunk of NVMe read submission entries.
 #[static_element]
 struct NvmeReadSrc {
-    /// Whether the chunk has been emitted.
+    /// Whether the chunk stands emitted.
     fused: bool,
 }
 
@@ -238,7 +275,7 @@ impl StaticElement for NvmeReadSink {
 
         // convert
         let cqes = <[nvme::cqueue::Entry]>::ref_from_bytes(src.as_slice())
-            .expect("invalid nvme completion entries");
+            .expect("the chunk holds whole NVMe completion entries");
 
         // report
         ::wasm_direct_core::tracing::debug!(
@@ -258,6 +295,9 @@ impl StaticElement for NvmeReadSink {
     name = "bench-epipe-with-nvme-cmd"
 )]
 async fn bench_epipe_with_nvme_cmd() -> Result<()> {
+    // find the controller
+    let address = controller().await?;
+
     // create a DMA buffer
     let buf: DMABuf = cfg_select! {
         target_family = "wasm" => {
@@ -344,7 +384,7 @@ async fn bench_epipe_with_nvme_cmd() -> Result<()> {
     let wq = LocalWorkTable::with_capacity(wq, capacity);
 
     // spawn
-    let command = build_command(&buf);
+    let command = build_command(&buf, address);
     // SAFETY: the host graph outlives the guest graph
     let graph_guest = unsafe { graph_host.to_guest() };
     // SAFETY: the buffers, graphs and queues outlive the epipe

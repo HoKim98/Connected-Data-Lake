@@ -2,9 +2,9 @@
 //!
 //! A row hands [`run`] a count of independent tasks and one closure; the
 //! calling thread and every worker claim tasks from one counter until none
-//! is left, and `run` returns once every task completed, so the closure may
-//! borrow the caller's stack. Between rows, which a decode step issues back
-//! to back, a worker spins briefly, then yields its core to any runnable
+//! is left, and `run` returns once every task completed, so the closure is
+//! free to borrow the caller's stack. Between rows, which a decode step issues
+//! back to back, a worker spins briefly, then yields its core to any runnable
 //! thread (the one issuing the rows first of all), and sleeps once the rows
 //! stop. A row entered while another row holds the workers, or from inside a
 //! task, runs its tasks on its own thread.
@@ -47,18 +47,20 @@ thread_local! {
 static THREADS: OnceLock<usize> = OnceLock::new();
 static POOL: OnceLock<&'static Shared> = OnceLock::new();
 
-/// How many threads a row spreads over: `POLYTIME_KERNEL_THREADS`, or every
-/// hardware thread of the host.
+/// Fixes how many threads a row spreads over, ahead of the first row.
+///
+/// Answers whether the count took hold: the first row fixes the count it
+/// reads, and every later call keeps that one.
+pub(crate) fn set_threads(count: ::core::num::NonZeroUsize) -> bool {
+    THREADS.set(count.get()).is_ok()
+}
+
+/// How many threads a row spreads over: the count [`set_threads`] fixed, or
+/// every hardware thread of the host.
 pub(crate) fn threads() -> usize {
     *THREADS.get_or_init(|| {
-        ::std::env::var("POLYTIME_KERNEL_THREADS")
-            .ok()
-            .and_then(|text| text.trim().parse::<usize>().ok())
-            .filter(|count| *count > 0)
-            .unwrap_or_else(|| {
-                ::std::thread::available_parallelism()
-                    .map_or(1, ::core::num::NonZero::get)
-            })
+        ::std::thread::available_parallelism()
+            .map_or(1, ::core::num::NonZero::get)
     })
 }
 

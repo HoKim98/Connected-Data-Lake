@@ -16,7 +16,7 @@ use zerocopy::{Immutable, IntoBytes, KnownLayout, TryFromBytes};
 /// neither `tracing` nor `std`, and such a build holds nothing that can
 /// carry an [`fmt::Arguments`] anywhere. Naming that branch keeps the fact
 /// where the reader looks for it: the message is not dropped by accident at
-/// the call site, it is refused a printer by the configuration, and the two
+/// the call site, the configuration gives it zero printers, and the two
 /// branches above are the ones that do print. A `let _ =` in this place says
 /// neither, and said neither for every `bail!` in the tree.
 #[cfg(all(not(feature = "tracing"), not(feature = "std")))]
@@ -28,7 +28,7 @@ fn unsaid(_msg: fmt::Arguments<'_>) {}
 /// Every `From` impl here writes the source error through `tracing` and holds
 /// no second printer, so a build without that feature owns a value with
 /// nowhere to go. Taking it by name says which value ends where: the
-/// configuration refuses it a writer, and the branch above is the one that
+/// configuration gives it zero writers, and the branch above is the one that
 /// prints. The value drops at the end of this call, the same place the
 /// conversion drops it.
 ///
@@ -141,7 +141,7 @@ macro_rules! define_error_kind {
             #[doc = concat!("Creates a new `", stringify!($kind), "` [`Error`].")]
             ///
             /// The value keeps a category and the words go to the log, so the
-            /// place that refused travels with them: `#[track_caller]` reads
+            /// place that raised it travels with them: `#[track_caller]` reads
             /// the site the caller wrote rather than this one line every kind
             /// shares.
             $(#[$meta])*
@@ -150,13 +150,13 @@ macro_rules! define_error_kind {
                 cfg_select! {
                     feature = "tracing" => {
                         ::tracing::warn!(
-                            "{msg}, refused at {}",
+                            "{msg}, raised at {}",
                             __core::panic::Location::caller(),
                         );
                     },
                     all(not(feature = "tracing"), feature = "std") => {
                         std::eprintln!(
-                            "{msg}, refused at {}",
+                            "{msg}, raised at {}",
                             __core::panic::Location::caller(),
                         );
                     },
@@ -171,7 +171,7 @@ macro_rules! define_error_kind {
 
 define_error_kind! {
     builtins: {
-        /// A socket address refuses a bind because the address is in use
+        /// A socket address takes zero binds because the address is in use
         /// elsewhere.
         ///
         AddrInUse = EADDRINUSE == 98,
@@ -200,7 +200,7 @@ define_error_kind! {
         ///
         ConnectionAborted = ECONNABORTED == 103,
 
-        /// The connection is refused by the remote server.
+        /// The remote server turns the connection away.
         ///
         ConnectionRefused = ECONNREFUSED == 111,
 
@@ -578,7 +578,7 @@ impl From<::core::alloc::LayoutError> for Error {
     fn from(_: ::core::alloc::LayoutError) -> Self {
         #[cfg(feature = "tracing")]
         ::tracing::warn!(
-            "invalid memory layout, refused at {}",
+            "invalid memory layout, raised at {}",
             ::core::panic::Location::caller(),
         );
 
@@ -592,7 +592,7 @@ impl From<::core::ffi::FromBytesWithNulError> for Error {
     fn from(error: ::core::ffi::FromBytesWithNulError) -> Self {
         #[cfg(feature = "tracing")]
         ::tracing::warn!(
-            "{error}, refused at {}",
+            "{error}, raised at {}",
             ::core::panic::Location::caller(),
         );
         #[cfg(not(feature = "tracing"))]
@@ -608,7 +608,7 @@ impl From<::core::net::AddrParseError> for Error {
     fn from(error: ::core::net::AddrParseError) -> Self {
         #[cfg(feature = "tracing")]
         ::tracing::warn!(
-            "{error}, refused at {}",
+            "{error}, raised at {}",
             ::core::panic::Location::caller(),
         );
         #[cfg(not(feature = "tracing"))]
@@ -624,7 +624,7 @@ impl From<::core::str::Utf8Error> for Error {
     fn from(error: ::core::str::Utf8Error) -> Self {
         #[cfg(feature = "tracing")]
         ::tracing::warn!(
-            "{error}, refused at {}",
+            "{error}, raised at {}",
             ::core::panic::Location::caller(),
         );
         #[cfg(not(feature = "tracing"))]
@@ -640,7 +640,7 @@ impl From<::jiff::Error> for Error {
     fn from(error: ::jiff::Error) -> Self {
         #[cfg(feature = "tracing")]
         ::tracing::warn!(
-            "{error}, refused at {}",
+            "{error}, raised at {}",
             ::core::panic::Location::caller(),
         );
         #[cfg(not(feature = "tracing"))]
@@ -657,7 +657,7 @@ impl From<__alloc::ffi::NulError> for Error {
     fn from(error: __alloc::ffi::NulError) -> Self {
         #[cfg(feature = "tracing")]
         ::tracing::warn!(
-            "{error}, refused at {}",
+            "{error}, raised at {}",
             ::core::panic::Location::caller(),
         );
         #[cfg(not(feature = "tracing"))]
@@ -674,7 +674,7 @@ impl From<__alloc::string::FromUtf8Error> for Error {
     fn from(error: __alloc::string::FromUtf8Error) -> Self {
         #[cfg(feature = "tracing")]
         ::tracing::warn!(
-            "{error}, refused at {}",
+            "{error}, raised at {}",
             ::core::panic::Location::caller(),
         );
         #[cfg(not(feature = "tracing"))]
@@ -691,7 +691,7 @@ impl From<::anyhow::Error> for Error {
     fn from(error: ::anyhow::Error) -> Self {
         #[cfg(feature = "tracing")]
         ::tracing::warn!(
-            "{error}, refused at {}",
+            "{error}, raised at {}",
             ::core::panic::Location::caller(),
         );
         #[cfg(not(feature = "tracing"))]
@@ -708,7 +708,7 @@ impl From<::object::Error> for Error {
     fn from(error: ::object::Error) -> Self {
         #[cfg(feature = "tracing")]
         ::tracing::warn!(
-            "{error}, refused at {}",
+            "{error}, raised at {}",
             ::core::panic::Location::caller(),
         );
         #[cfg(not(feature = "tracing"))]
@@ -725,7 +725,7 @@ impl From<::regex::Error> for Error {
     fn from(error: ::regex::Error) -> Self {
         #[cfg(feature = "tracing")]
         ::tracing::warn!(
-            "{error}, refused at {}",
+            "{error}, raised at {}",
             ::core::panic::Location::caller(),
         );
         #[cfg(not(feature = "tracing"))]
@@ -743,10 +743,12 @@ impl From<::serde_json::Error> for Error {
 
         use serde_json::error::Category;
         let kind = match error.classify() {
-            Category::Io => cfg_select! {
-                feature = "std" => error.io_error_kind().unwrap().into(),
-                _ => unreachable!(), // infallible
-            },
+            Category::Io => {
+                cfg_select! {
+                    feature = "std" => error.io_error_kind().unwrap().into(),
+                    _ => unreachable!(), // infallible
+                }
+            }
             Category::Data | Category::Syntax => ErrorKind::InvalidData,
             Category::Eof => ErrorKind::UnexpectedEof,
         };
@@ -762,7 +764,7 @@ impl From<::serde_urlencoded::de::Error> for Error {
     fn from(error: ::serde_urlencoded::de::Error) -> Self {
         #[cfg(feature = "tracing")]
         ::tracing::warn!(
-            "{error}, refused at {}",
+            "{error}, raised at {}",
             ::core::panic::Location::caller(),
         );
         #[cfg(not(feature = "tracing"))]
@@ -779,7 +781,7 @@ impl From<::serde_urlencoded::ser::Error> for Error {
     fn from(error: ::serde_urlencoded::ser::Error) -> Self {
         #[cfg(feature = "tracing")]
         ::tracing::warn!(
-            "{error}, refused at {}",
+            "{error}, raised at {}",
             ::core::panic::Location::caller(),
         );
         #[cfg(not(feature = "tracing"))]
@@ -848,7 +850,7 @@ impl From<&std::io::Error> for Error {
     fn from(error: &std::io::Error) -> Self {
         #[cfg(feature = "tracing")]
         ::tracing::warn!(
-            "{error}, refused at {}",
+            "{error}, raised at {}",
             ::core::panic::Location::caller(),
         );
 
@@ -863,7 +865,7 @@ impl From<::wamr::RuntimeError> for Error {
     fn from(error: ::wamr::RuntimeError) -> Self {
         #[cfg(feature = "tracing")]
         ::tracing::warn!(
-            "{error}, refused at {}",
+            "{error}, raised at {}",
             ::core::panic::Location::caller(),
         );
         #[cfg(not(feature = "tracing"))]
@@ -880,7 +882,7 @@ impl From<::wasmer::ExportError> for Error {
     fn from(error: ::wasmer::ExportError) -> Self {
         #[cfg(feature = "tracing")]
         ::tracing::warn!(
-            "{error}, refused at {}",
+            "{error}, raised at {}",
             ::core::panic::Location::caller(),
         );
         #[cfg(not(feature = "tracing"))]
@@ -897,7 +899,7 @@ impl From<::wasmer::InstantiationError> for Error {
     fn from(error: ::wasmer::InstantiationError) -> Self {
         #[cfg(feature = "tracing")]
         ::tracing::warn!(
-            "{error}, refused at {}",
+            "{error}, raised at {}",
             ::core::panic::Location::caller(),
         );
         #[cfg(not(feature = "tracing"))]
@@ -914,7 +916,7 @@ impl From<::wasmer::IoCompileError> for Error {
     fn from(error: ::wasmer::IoCompileError) -> Self {
         #[cfg(feature = "tracing")]
         ::tracing::warn!(
-            "{error}, refused at {}",
+            "{error}, raised at {}",
             ::core::panic::Location::caller(),
         );
         #[cfg(not(feature = "tracing"))]
@@ -931,7 +933,7 @@ impl From<::wasmer::MemoryError> for Error {
     fn from(error: ::wasmer::MemoryError) -> Self {
         #[cfg(feature = "tracing")]
         ::tracing::warn!(
-            "{error}, refused at {}",
+            "{error}, raised at {}",
             ::core::panic::Location::caller(),
         );
         #[cfg(not(feature = "tracing"))]
@@ -948,7 +950,7 @@ impl From<::wasmer::RuntimeError> for Error {
     fn from(error: ::wasmer::RuntimeError) -> Self {
         #[cfg(feature = "tracing")]
         ::tracing::warn!(
-            "{error}, refused at {}",
+            "{error}, raised at {}",
             ::core::panic::Location::caller(),
         );
         #[cfg(not(feature = "tracing"))]
@@ -965,7 +967,7 @@ impl From<::wasmtime::Error> for Error {
     fn from(error: ::wasmtime::Error) -> Self {
         #[cfg(feature = "tracing")]
         ::tracing::warn!(
-            "{error}, refused at {}",
+            "{error}, raised at {}",
             ::core::panic::Location::caller(),
         );
         #[cfg(not(feature = "tracing"))]
@@ -982,7 +984,7 @@ impl From<::tokio::task::JoinError> for Error {
     fn from(error: ::tokio::task::JoinError) -> Self {
         #[cfg(feature = "tracing")]
         ::tracing::warn!(
-            "{error}, refused at {}",
+            "{error}, raised at {}",
             ::core::panic::Location::caller(),
         );
         #[cfg(not(feature = "tracing"))]

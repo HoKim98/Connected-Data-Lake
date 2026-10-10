@@ -14,10 +14,10 @@
 //! which cost no instruction after register allocation because the value sits
 //! where the successor wants it.
 //!
-//! The same walk answers a second question the caller may ask: which cells a
-//! call has live across it. That one needs liveness at an instruction and not
-//! at a block, and the block answer is what makes it a single backward pass
-//! per block rather than a fixpoint of its own.
+//! The same walk answers a second question the caller asks: which cells a
+//! call has live across it. That one needs liveness at an instruction rather
+//! than at a block, and the block answer is what makes it a single backward
+//! pass per block rather than a fixpoint of its own.
 
 use cranelift_codegen::entity::EntityRef;
 use cranelift_codegen::ir::{Block, Function, Inst};
@@ -35,7 +35,7 @@ pub(crate) struct Liveness {
     pub(crate) peak: usize,
 }
 
-/// The blocks each block can branch to, indexed by block index.
+/// The blocks each block branches to, indexed by block index.
 fn successors(func: &Function) -> Vec<Vec<Block>> {
     let mut rows = vec![Vec::new(); func.dfg.num_blocks()];
     for block in func.layout.blocks() {
@@ -116,7 +116,7 @@ pub(crate) fn analyse(func: &Function, plan: &Plan) -> Liveness {
 /// A cell is live across a call when a load after the call reads it and no
 /// store between the two answers that load, which is exactly the condition
 /// under which promotion makes the call carry the cell: a frame cell is where
-/// the callee cannot reach it already, and a value is not.
+/// the callee's reach ends already, and a value stands within that reach.
 ///
 /// The walk is [`analyse`]'s backward one, run one block at a time from that
 /// block's live-out, so the fixpoint the block-level answer already reached is

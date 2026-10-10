@@ -1,53 +1,33 @@
-//! The [`Frontend`] this crate answers, and the pipeline behind it.
+//! The textual half of the [`Frontend`] of [`CraneliftFrontend`]: one source
+//! unit, raised through Cranelift into the container one program is.
+//!
+//! [`Frontend`]: ::polytime_core::frontend::Frontend
 
 use ::alloc::vec::Vec;
 use ::polyasm_format::{
-    SectionKind,
+    Header,
+    container::Container,
+    encode_container,
     executable::{
-        AbiParam, CallingConvention, DefinedFunction, Function, Image,
+        self, AbiParam, CallingConvention, DefinedFunction, Function, Image,
         InstructionStream, Linkage, Relocation, ScalarType,
     },
 };
-use ::polytime_core::{
-    Result,
-    frontend::Frontend,
-    ir::{Image as ProgramImage, LinkedBytes},
-};
-use ::polytime_machine_polyasm::image::envelope;
+use ::polytime_core::Result;
 use ::wasm_direct_core::{
     error::bail,
     primitive::{Primitive, ShortPrimitive},
 };
 
-pub use crate::consts::polysrc::{DEFAULT_REGISTERS, LANGUAGE};
 use crate::{
-    build, lower, lower::wire, options::Options, shape::Shape, source::Record,
+    CraneliftFrontend, build,
+    consts::polysrc::{DEFAULT_REGISTERS, NO_SOURCES},
+    lower,
+    lower::wire,
+    source::Record,
 };
 
-/// A frontend that raises one source unit through Cranelift and answers
-/// PolyASM.
-///
-/// `REGISTERS` is the width of the file a record may name, held as a
-/// parameter so the allocator's pool is a fixed array, in the same shape
-/// [`::polytime_core::machine::Machine`] holds it.
-#[derive(Clone, Debug, Default)]
-pub struct CraneliftFrontend<const REGISTERS: usize = DEFAULT_REGISTERS> {
-    options: Options,
-}
-
-impl<const REGISTERS: usize> CraneliftFrontend<REGISTERS> {
-    /// Answers a frontend that translates under the given choices.
-    #[inline]
-    pub fn new(options: Options) -> Self {
-        Self { options }
-    }
-
-    /// Answers the choices this frontend translates under.
-    #[inline]
-    pub const fn options(&self) -> &Options {
-        &self.options
-    }
-
+impl CraneliftFrontend {
     /// Raises, optimizes and lowers one source unit into a PolyASM image.
     #[::wasm_direct_core::tracing::instrument(
         name = "clif_compile",
@@ -55,7 +35,7 @@ impl<const REGISTERS: usize> CraneliftFrontend<REGISTERS> {
         skip(self, source),
         err(Display),
     )]
-    pub fn compile(&self, source: &[u8]) -> Result<Image> {
+    fn compile(&self, source: &[u8]) -> Result<Image> {
         let unit = crate::source::read(source)?;
         let isa = build::target(&self.options)?;
         let mut order: Vec<usize> = (0..unit.records().len()).collect();
@@ -63,14 +43,17 @@ impl<const REGISTERS: usize> CraneliftFrontend<REGISTERS> {
         let mut placed = ::alloc::vec![0_usize; order.len()];
         for (slot, index) in order.iter().enumerate() {
             let Some(held) = placed.get_mut(*index) else {
-                bail!(InvalidData, "a record is ordered into no slot")
+                bail!(InvalidData, "a record is ordered into zero slots")
             };
             *held = slot;
         }
         let mut image = Image::empty(Some(self.options.entry_record));
         for index in &order {
             let Some(record) = unit.records().get(*index) else {
-                bail!(InvalidData, "a record is ordered that is not there")
+                bail!(
+                    InvalidData,
+                    "a record is ordered past the unit's records"
+                )
             };
             let function = build::raise(
                 &unit,
@@ -79,21 +62,23 @@ impl<const REGISTERS: usize> CraneliftFrontend<REGISTERS> {
                 &self.options,
                 isa.as_ref(),
             )?;
-            let answer = lower::lower::<REGISTERS>(&function, &self.options)?;
+            let answer =
+                lower::lower::<DEFAULT_REGISTERS>(&function, &self.options)?;
             let mut relocations = Vec::with_capacity(answer.relocations.len());
             for relocation in &answer.relocations {
-                let target =
-                    match placed.get(relocation.target_index.to_usize()) {
-                        Some(target) => *target,
-                        None => bail!(
-                            InvalidData,
-                            "a call names a record the unit never declared"
-                        ),
-                    };
+                let target = match placed
+                    .get(relocation.target_index.to_usize())
+                {
+                    Some(target) => *target,
+                    None => bail!(
+                        InvalidData,
+                        "a call names a record outside the unit's declarations"
+                    ),
+                };
                 let Some(target) = u32::try_from_usize(target) else {
                     bail!(
                         InvalidData,
-                        "a unit names more records than an ordinal can count"
+                        "a unit names more records than an ordinal counts"
                     )
                 };
                 relocations.push(Relocation {
@@ -122,66 +107,71 @@ impl<const REGISTERS: usize> CraneliftFrontend<REGISTERS> {
         Ok(image)
     }
 
-    /// Reads what every record of one source unit is.
-    #[inline]
-    pub fn shapes(&self, source: &[u8], shapes: &mut [Shape]) -> Result<usize> {
-        crate::shape::read(&self.compile(source)?, shapes)
-    }
-
-    /// Reads what one whole source unit is.
-    #[inline]
-    pub fn shape(&self, source: &[u8]) -> Result<Shape> {
-        crate::shape::total(&self.compile(source)?)
-    }
-
-    /// Names the section kind an answered image is carried in.
-    #[inline]
-    pub const fn section_kind(&self) -> SectionKind {
-        SectionKind::PolytimeExecutable
-    }
-}
-
-impl<const REGISTERS: usize> Frontend for CraneliftFrontend<REGISTERS> {
-    /// The container this frontend already produces, read as a program.
+    /// Raises one source unit into the container it spells, beside the
+    /// extent its heap boundary records are placed against.
     ///
-    /// Lowering ends with bytes because it lays out the frame and allocates
-    /// the register set itself, so the cheapest shape to answer in is the one
-    /// it already built. The type is `polytime-core`'s rather than this
-    /// crate's: the LLVM frontend ends the same way, and two readings of one
-    /// container format would drift apart.
-    type Output = ProgramImage;
-
-    #[inline]
-    fn language(&self) -> Option<&str> {
-        Some(LANGUAGE)
-    }
-
-    /// Answers the PolyASM program one source unit means.
-    ///
-    /// The executable section is wrapped in a container before it is read back,
-    /// because a section alone carries no entry, no record count and no page
-    /// declaration, and [`ProgramImage`] links what it is given, which needs
-    /// all three. Wrapping here, and leaving nothing to a caller, is what
-    /// makes the answer a whole program: a fragment that becomes one only if
-    /// someone remembers to finish it never leaves this function.
+    /// The executable section is wrapped in a container before it is read
+    /// back, because a section alone carries zero entries, zero record counts
+    /// and zero page declaration, and the program links what it is given,
+    /// which needs all three. Wrapping here, and leaving zero work to a
+    /// caller, is what makes the answer a whole program.
     ///
     /// # Errors
     ///
-    /// Answers `Err` where the source does not parse, where a record names a
-    /// call the unit never declared, or where the emitted image does not
-    /// encode or link.
+    /// Answers `Err` where the source fails to parse, where a record names a
+    /// call outside the unit's declarations, or where the emitted image fails
+    /// to encode.
     #[::wasm_direct_core::tracing::instrument(
         name = "clif_translate",
         level = Level::INFO,
         skip(self, source),
         err(Display),
     )]
-    fn translate(&self, source: &[u8]) -> Result<Self::Output> {
+    pub(crate) fn raised(
+        &self,
+        source: &[u8],
+    ) -> Result<(Vec<u8>, Option<u64>)> {
         let compiled = self.compile(source)?;
-        let bytes = envelope(&compiled, self.options.memory_bytes)?;
-        ProgramImage::try_linked(LinkedBytes {
-            bytes,
-            heap_end: Some(self.options.memory_bytes),
-        })
+        let bytes = self.envelope(&compiled)?;
+        Ok((bytes, Some(self.options.memory_bytes)))
+    }
+
+    /// Wraps one compiled executable image in the container a `.poly` file
+    /// is.
+    ///
+    /// The entry and the function count are read off the image, so the
+    /// header and the section it wraps agree by construction; the memory is
+    /// the linear memory this frontend declares, and the source table stays
+    /// empty because the records carry zero source units.
+    fn envelope(&self, compiled: &Image) -> Result<Vec<u8>> {
+        let section = match executable::encode(compiled) {
+            Err(error) => {
+                bail!(InvalidData, "the emitted image fails its check: {error}")
+            }
+            Ok(section) => section,
+        };
+        let Some(function_count) =
+            u32::try_from_usize(compiled.functions().len())
+        else {
+            bail!(
+                OutOfMemory,
+                "an image carries more records than a container"
+            )
+        };
+        match encode_container(Container {
+            domain: &[],
+            header: Header {
+                entry: compiled.entry(),
+                function_count,
+                memory_bytes: self.options.memory_bytes,
+                source_count: NO_SOURCES,
+            },
+            sections: &[section],
+        }) {
+            Err(error) => {
+                bail!(InvalidData, "the container encoding stops: {error}")
+            }
+            Ok(bytes) => Ok(bytes),
+        }
     }
 }

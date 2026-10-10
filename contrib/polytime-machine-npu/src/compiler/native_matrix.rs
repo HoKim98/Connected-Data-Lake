@@ -7,7 +7,7 @@ use crate::compiler::{
     native_matmul::{copy_halfwords, zero_halfwords},
 };
 use crate::consts::compiler::isa::DC_CVAC;
-pub use crate::consts::compiler::native_matrix::STACK_BYTES;
+pub(crate) use crate::consts::compiler::native_matrix::STACK_BYTES;
 use crate::consts::compiler::native_matrix::{
     BIAS_VALUES_BYTES, BIAS_WORKSPACE_BYTES, FRAME_BYTES,
 };
@@ -16,30 +16,30 @@ use crate::consts::compiler::native_matrix::{
 /// The deployment gives each read-only input its own block and marks host
 /// writes.
 #[derive(Copy, Clone, Debug)]
-pub struct ReadOnlyInput {
-    pub invocation_word: u64,
-    pub bytes: u64,
+pub(crate) struct ReadOnlyInput {
+    pub(crate) invocation_word: u64,
+    pub(crate) bytes: u64,
 }
 
 /// Guest integer-register slots selected by matrix instruction lowering.
 #[derive(Copy, Clone, Debug)]
-pub struct MatrixArguments {
-    pub input: u32,
-    pub weights: u32,
-    pub bias: u32,
-    pub output: u32,
-    pub rows: u32,
-    pub columns: u32,
+pub(crate) struct MatrixArguments {
+    pub(crate) input: u32,
+    pub(crate) weights: u32,
+    pub(crate) bias: u32,
+    pub(crate) output: u32,
+    pub(crate) rows: u32,
+    pub(crate) columns: u32,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub enum MatrixOutput {
+pub(crate) enum MatrixOutput {
     Bf16,
     F32,
 }
 
 /// Workspace follows the model's own scratch allocation in linear memory.
-pub fn workspace_bytes(columns: &[u64]) -> Result<u64, String> {
+pub(crate) fn workspace_bytes(columns: &[u64]) -> Result<u64, String> {
     columns
         .iter()
         .map(|&columns| {
@@ -55,25 +55,7 @@ pub fn workspace_bytes(columns: &[u64]) -> Result<u64, String> {
         .ok_or_else(|| "matrix lowering needs an input width".into())
 }
 
-/// X19 is the guest register file and X20 the guest memory base. The source
-/// function's six arguments remain in the slots chosen by instruction lowering.
-/// Dimensions choose a compiled tile schedule; each tile computes 128 rows.
-pub fn emit_callable(
-    arguments: MatrixArguments,
-    columns: &[u64],
-    workspace: u64,
-    read_only: &[ReadOnlyInput],
-) -> Result<NativeDeviceTask, String> {
-    emit_callable_output(
-        arguments,
-        columns,
-        workspace,
-        read_only,
-        MatrixOutput::Bf16,
-    )
-}
-
-pub fn emit_callable_output(
+pub(crate) fn emit_callable_output(
     arguments: MatrixArguments,
     columns: &[u64],
     workspace: u64,
@@ -256,7 +238,8 @@ pub fn emit_callable_output(
             a.cmp_imm64(2, 0)?;
             a.b_cond(Condition::Ne, weights_published)?;
         }
-        // A direct source matrix may live in the caller's Normal WB frame.
+        // A direct source matrix lives in the caller's Normal WB frame or past
+        // it.
         a.load(Width::Dword, 9, 31, 168)?;
         a.mov_imm64(10, columns * 2)?;
         a.mul_reg64(9, 9, 10)?;

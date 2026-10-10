@@ -1,11 +1,11 @@
+mod consts;
+
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap},
-    ffi::CString,
-    fs::{File, OpenOptions, read_to_string},
+    collections::{BTreeMap, BTreeSet},
+    fs::{File, read_to_string},
     io::{self, BufRead, BufReader, Write},
     mem::{self, size_of},
     net::{IpAddr, SocketAddr, TcpStream},
-    os::unix::ffi::OsStrExt,
     path::{Component, Path, PathBuf},
     sync::{
         Arc, Mutex,
@@ -36,25 +36,31 @@ use iceberg::{
     Runtime, TableIdent,
     arrow::{ArrowReaderBuilder, schema_to_arrow_schema},
     expr::Reference,
-    io::{FileIO, FileIOBuilder},
+    io::{
+        FileIO, FileIOBuilder, S3_ACCESS_KEY_ID, S3_ENDPOINT,
+        S3_PATH_STYLE_ACCESS, S3_REGION, S3_SECRET_ACCESS_KEY,
+    },
     scan::FileScanTask,
     spec::{DataFileFormat, Datum, Schema},
     table::{StaticTable, Table},
 };
 use iceberg_storage_opendal::OpenDalStorageFactory;
+use lakehouse_q6_dossier::{
+    PodArgs,
+    consts::{
+        CLIENT_OBSERVATION_SCHEMA, DOSSIER_CONFIG_SCHEMA, FLOW_GUARD_SCHEMA,
+        PREFREEZE_ORACLE_SCHEMA, Q6_SCAN_COLUMNS, TRACE_ROOT,
+    },
+    shared::{
+        AllowedPeer, ClockBracket, FlowGuard, ObservedFlow,
+        PacketClassification, PacketCountBreakdown, Plan, PrefreezeOracle,
+        RangeEntry, atomic_publish_new, clock_ns, monotonic_ns, proc_address,
+        q6_query_parameters, timespec_ns,
+    },
+};
 use serde::{Deserialize, Serialize};
 
-const Q6: &str = "
-SELECT SUM(l_extendedprice * l_discount) AS revenue
-FROM lineitem
-WHERE l_shipdate >= DATE '1994-01-01'
-  AND l_shipdate < DATE '1995-01-01'
-  AND l_discount BETWEEN 0.05 AND 0.07
-  AND l_quantity < 24
-";
-const CANONICAL_SCALE: i8 = 4;
-const MAX_CLOCK_ALIGNMENT_SPAN_NS: u64 = 5_000_000;
-const ORACLE_RESULT_RETURN_DEPTH: u32 = 8;
+use self::consts::{CANONICAL_SCALE, ORACLE_RESULT_RETURN_DEPTH, Q6};
 
 #[derive(Copy, Clone, Debug, Serialize, ValueEnum)]
 enum ExecutionPath {
@@ -91,12 +97,12 @@ impl ExecutionPath {
 
 #[derive(Debug, Parser)]
 struct Args {
-    /// Produce the immutable pre-freeze plan/scalar oracle without consuming
-    /// an existing frozen config or expected-plan file.
+    /// Produce the immutable pre-freeze plan/scalar oracle ahead of any
+    /// frozen config or expected-plan file.
     #[arg(long)]
     oracle: bool,
 
-    /// Literal client PodIP used to verify the server-observed oracle peer.
+    /// Literal client PodIP used to confirm the server-observed oracle peer.
     #[arg(long, required_if_eq("oracle", "true"))]
     oracle_client_ip: Option<IpAddr>,
 
@@ -122,7 +128,7 @@ struct Args {
     expected_plan: Option<PathBuf>,
 
     #[arg(long, required_unless_present = "oracle")]
-    evidence_config: Option<PathBuf>,
+    dossier_config: Option<PathBuf>,
 
     #[arg(long)]
     endpoint: String,
@@ -134,21 +140,25 @@ struct Args {
     peer_probe_endpoint: SocketAddr,
 
     /// Directory in which the Result Return guest writes its out-of-band
-    /// trace artifact. The guest can read neither the environment nor a file
-    /// of its own, so this value travels with the request; the server admits
-    /// it only when it repeats the root registered there, which is why both
-    /// programs read the same `LAKEHOUSE_TRACE_ROOT` name.
+    /// trace artifact. The value travels with the request, the guest takes it
+    /// from there, and the server admits it when it repeats the root
+    /// registered there; both programs read the same `LAKEHOUSE_TRACE_ROOT`
+    /// name for that reason.
     #[arg(
         long,
         env = "LAKEHOUSE_TRACE_ROOT",
-        default_value = "/tmp/lakehouse-trace",
+        default_value = TRACE_ROOT,
         value_name = "DIR"
     )]
     trace_root: String,
 
+    /// S3 prefix of the planned files; the path of each file below it is
+    /// its table name.
     #[arg(long)]
     storage_uri_prefix: String,
 
+    /// wasm-direct-fs table root of the Result Return server that holds the
+    /// planned files under their table names.
     #[arg(long)]
     storage_path_prefix: PathBuf,
 
@@ -175,22 +185,14 @@ struct Args {
     #[arg(long)]
     sync_dir: Option<PathBuf>,
 
-    /// Measurement phase this process runs: `warmup` or `timed`. The evidence
+    /// Measurement phase this process runs: `warmup` or `timed`. The dossier
     /// runner passes it on every invocation outside oracle mode.
     #[arg(long, env = "LAKEHOUSE_PHASE")]
     phase: Option<String>,
 
-    /// Node this client runs on, from the Kubernetes downward API.
-    #[arg(long, env = "NODE_NAME")]
-    node_name: Option<String>,
-
-    /// Host name of the pod this client runs in.
-    #[arg(long, env = "HOSTNAME")]
-    hostname: Option<String>,
-
-    /// UID of the pod this client runs in, from the Kubernetes downward API.
-    #[arg(long, env = "POD_UID")]
-    pod_uid: Option<String>,
+    /// The pod this client runs in.
+    #[command(flatten)]
+    pod: PodArgs,
 }
 
 #[derive(Copy, Clone, Debug, Serialize, Deserialize)]
@@ -199,15 +201,6 @@ struct CounterTuple {
     rx_bytes: u64,
     tx_bytes: u64,
     monotonic_ns: u64,
-}
-
-#[derive(Copy, Clone, Debug, Serialize)]
-struct ClockBracket {
-    monotonic_before_ns: u64,
-    realtime_before_ns: u64,
-    boundary_monotonic_ns: u64,
-    realtime_after_ns: u64,
-    monotonic_after_ns: u64,
 }
 
 #[derive(Copy, Clone, Debug)]
@@ -232,25 +225,12 @@ struct CanonicalScalar {
     scale: i8,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-struct RangeEntry {
-    ordinal: u64,
-    file: String,
-    offset_bytes: u64,
-    length_bytes: u64,
-}
-
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct FrozenPlan {
     #[serde(default)]
-    verified: bool,
-    snapshot_id: String,
-    schema_id: i32,
-    partition_spec_id: i32,
-    planned_files: Vec<String>,
-    projected_columns: Vec<String>,
-    query_parameters: ::serde_json::Value,
-    expected_storage_input_sequence: Vec<RangeEntry>,
+    confirmed: bool,
+    #[serde(flatten)]
+    scan: Plan,
 }
 
 #[derive(Debug, Deserialize)]
@@ -268,7 +248,7 @@ struct FrozenEngine {
 }
 
 #[derive(Debug, Deserialize)]
-struct EvidenceConfig {
+struct DossierConfig {
     schema_version: String,
     expected_canonical_scaled_integer: String,
     network: FrozenNetwork,
@@ -276,17 +256,13 @@ struct EvidenceConfig {
     plan: FrozenPlan,
 }
 
+/// The request the guest's `/q6` route reads: the record, the wasm-direct-fs
+/// table root and the table name of each planned file.
 #[derive(Debug, Serialize)]
-struct RequestFile {
-    file: String,
-    path: String,
-}
-
-#[derive(Debug, Serialize)]
-struct ResultReturnRequest {
-    schema_version: &'static str,
-    record_id: String,
-    files: Vec<RequestFile>,
+struct ResultReturnRequest<'a> {
+    record_id: &'a str,
+    root: &'a str,
+    files: Vec<&'a str>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -330,7 +306,7 @@ struct Record {
     max_in_flight_depth: Option<u32>,
     process_instance_id: String,
     planning_started_monotonic_ns: u64,
-    plan_verification_completed_monotonic_ns: u64,
+    plan_confirmation_completed_monotonic_ns: u64,
     action_started_monotonic_ns: u64,
     plan: FrozenPlan,
     metadata: String,
@@ -367,52 +343,7 @@ struct Record {
     sync_bytes_written: Option<u64>,
 }
 
-#[derive(Debug, Serialize)]
-struct OraclePlan {
-    snapshot_id: String,
-    schema_id: i32,
-    partition_spec_id: i32,
-    planned_files: Vec<String>,
-    projected_columns: Vec<String>,
-    query_parameters: ::serde_json::Value,
-    expected_storage_input_sequence: Vec<RangeEntry>,
-}
-
-#[derive(Debug, Serialize)]
-struct OracleRecord {
-    schema_version: &'static str,
-    complete: bool,
-    admitted: bool,
-    admission_failures: Vec<String>,
-    record_id: String,
-    phase: &'static str,
-    started_monotonic_ns: u64,
-    completed_monotonic_ns: u64,
-    client_node: String,
-    client_pod_name: String,
-    client_pod_uid: String,
-    client_pod_ip: String,
-    storage_pod_ip: String,
-    s3_endpoint: String,
-    result_return_endpoint: String,
-    counter_interface: String,
-    counter_ifindex: u32,
-    datafusion_partitions: usize,
-    iceberg_scan_task_granularity: &'static str,
-    result_return_depth: u32,
-    result_return_scalar_only: bool,
-    trace_collected_out_of_bound: bool,
-    af_packet_capture_ready: bool,
-    flow_guard: FlowGuard,
-    whole_data_file_plan_verified: bool,
-    direct_client_peer_verified: bool,
-    direct_server_peer_verified: bool,
-    scalar_equality_verified: bool,
-    expected_canonical_scaled_integer: String,
-    plan: OraclePlan,
-}
-
-struct ValidatedPlan {
+struct VettedPlan {
     files: Vec<String>,
     request_body: Vec<u8>,
     tasks: Vec<FileScanTask>,
@@ -444,8 +375,8 @@ enum RawActionResult {
 struct CompletedAction {
     result: RawActionResult,
     // Retain every execution resource through the measurement boundary and
-    // packet-capture seal. Dropping the final object-store or Result Return
-    // client earlier can place TCP teardown inside the end clock bracket.
+    // packet-capture seal: the final object-store and Result Return clients
+    // live until then, so TCP teardown lands outside the end clock bracket.
     _resources: PreparedAction,
 }
 
@@ -457,87 +388,17 @@ struct ActionObservation {
     completion_order: Vec<u64>,
 }
 
-#[derive(Clone, Debug, Serialize)]
-struct ObservedFlow {
-    transport: String,
-    peer_ip: String,
-    peer_port: u16,
-    packet_count: u64,
-    first_realtime_ns: u64,
-    last_realtime_ns: u64,
-}
-
 #[derive(Clone, Debug)]
 struct AllowedEndpoint {
     role: &'static str,
     socket: SocketAddr,
 }
 
-#[derive(Debug, Serialize)]
-struct AllowedPeer {
-    role: &'static str,
-    peer_ip: String,
-    peer_port: u16,
-}
-
-#[derive(Debug, Serialize)]
-struct PacketKindCount {
-    kind: String,
-    count: u64,
-}
-
-#[derive(Debug, Serialize)]
-struct PacketClassification {
-    allowed_ipv4_tcp_transport_packets: u64,
-    non_application_control_packets: u64,
-    rejected_packets: u64,
-    non_application_control_by_type: Vec<PacketKindCount>,
-    rejected_by_reason: Vec<PacketKindCount>,
-}
-
-#[derive(Debug, Serialize)]
-struct FlowGuard {
-    schema_version: &'static str,
-    record_id: String,
-    phase: String,
-    interface: String,
-    ifindex: u32,
-    start_monotonic_ns: u64,
-    end_monotonic_ns: u64,
-    timestamp_clock: &'static str,
-    start_clock_bracket: ClockBracket,
-    end_clock_bracket: ClockBracket,
-    allowed_peers: Vec<AllowedPeer>,
-    observed_flows: Vec<ObservedFlow>,
-    capture_source: &'static str,
-    capture_complete: bool,
-    capture_drops: u64,
-    captured_packets: u64,
-    processed_packets: u64,
-    packet_statistics_snapshots: u64,
-    in_window_packets: u64,
-    pre_window_packets: u64,
-    post_window_packets: u64,
-    ambiguous_window_packets: u64,
-    timestamp_error_packets: u64,
-    timestamp_missing_packets: u64,
-    timestamp_duplicate_packets: u64,
-    timestamp_malformed_packets: u64,
-    control_truncated_packets: u64,
-    clock_alignment_valid: bool,
-    packet_classification: PacketClassification,
-    no_unrelated_flow: bool,
-    complete: bool,
-    admitted: bool,
-    admission_failures: Vec<String>,
-}
-
 #[derive(Default)]
 struct FlowGuardState {
-    observed: BTreeMap<(String, IpAddr, u16), (u64, u64, u64)>,
+    observed: BTreeMap<(&'static str, IpAddr, u16), (u64, u64, u64)>,
     allowed_ipv4_tcp_transport_packets: u64,
-    non_application_control_by_type: BTreeMap<String, u64>,
-    rejected_by_reason: BTreeMap<String, u64>,
+    rejected_by_reason: BTreeMap<&'static str, u64>,
     capture_drops: u64,
     captured_packets: u64,
     processed_packets: u64,
@@ -605,8 +466,8 @@ impl FlowGuardMonitor {
 
         // Rebinding away from ETH_P_ALL unregisters the packet tap and passes
         // through synchronize_net in AF_PACKET.  That is the userspace-visible
-        // barrier which completes packet_rcv invocations that could have read
-        // the old filter before the reject-all replacement.
+        // barrier that completes every packet_rcv invocation reading the old
+        // filter ahead of the reject-all replacement.
         let sealed_address = ::libc::sockaddr_ll {
             sll_family: ::libc::AF_PACKET as u16,
             sll_protocol: (::libc::ETH_P_IP as u16).to_be(),
@@ -709,46 +570,35 @@ impl PartitionStream for FrozenIcebergPartition {
     }
 }
 
-fn monotonic_ns() -> io::Result<u64> {
-    clock_ns(::libc::CLOCK_MONOTONIC)
-}
-
 fn realtime_ns() -> io::Result<u64> {
     clock_ns(::libc::CLOCK_REALTIME)
 }
 
-fn clock_ns(clock: ::libc::clockid_t) -> io::Result<u64> {
-    let mut value = ::libc::timespec {
-        tv_sec: 0,
-        tv_nsec: 0,
-    };
-    let status = unsafe { ::libc::clock_gettime(clock, &mut value) };
-    if status != 0 {
-        return Err(io::Error::last_os_error());
-    }
-    let seconds = u64::try_from(value.tv_sec)
-        .map_err(|_| io::Error::other("negative monotonic time"))?;
-    let nanoseconds = u64::try_from(value.tv_nsec)
-        .map_err(|_| io::Error::other("negative monotonic time"))?;
-    seconds
-        .checked_mul(1_000_000_000)
-        .and_then(|v| v.checked_add(nanoseconds))
-        .ok_or_else(|| io::Error::other("monotonic time overflow"))
-}
-
-fn clock_bracket() -> io::Result<ClockBracket> {
+/// Runs `read` inside one realtime/monotonic clock bracket, its boundary
+/// taken right after `read`.
+fn bracketed<T>(
+    read: impl FnOnce() -> io::Result<T>,
+) -> io::Result<(T, ClockBracket)> {
     let monotonic_before_ns = monotonic_ns()?;
     let realtime_before_ns = realtime_ns()?;
+    let value = read()?;
     let boundary_monotonic_ns = monotonic_ns()?;
     let realtime_after_ns = realtime_ns()?;
     let monotonic_after_ns = monotonic_ns()?;
-    Ok(ClockBracket {
-        monotonic_before_ns,
-        realtime_before_ns,
-        boundary_monotonic_ns,
-        realtime_after_ns,
-        monotonic_after_ns,
-    })
+    Ok((
+        value,
+        ClockBracket {
+            monotonic_before_ns,
+            realtime_before_ns,
+            boundary_monotonic_ns,
+            realtime_after_ns,
+            monotonic_after_ns,
+        },
+    ))
+}
+
+fn clock_bracket() -> io::Result<ClockBracket> {
+    bracketed(|| Ok(())).map(|((), bracket)| bracket)
 }
 
 fn read_counter(interface: &str, name: &str) -> io::Result<u64> {
@@ -775,68 +625,30 @@ fn counter_tuple_with_clock(
     interface: &str,
     sequence: u64,
 ) -> io::Result<(CounterTuple, ClockBracket)> {
-    let monotonic_before_ns = monotonic_ns()?;
-    let realtime_before_ns = realtime_ns()?;
-    let rx_bytes = read_counter(interface, "rx_bytes")?;
-    let tx_bytes = read_counter(interface, "tx_bytes")?;
-    let boundary_monotonic_ns = monotonic_ns()?;
-    let realtime_after_ns = realtime_ns()?;
-    let monotonic_after_ns = monotonic_ns()?;
+    let ((rx_bytes, tx_bytes), bracket) = bracketed(|| {
+        Ok((
+            read_counter(interface, "rx_bytes")?,
+            read_counter(interface, "tx_bytes")?,
+        ))
+    })?;
     Ok((
         CounterTuple {
             sequence,
             rx_bytes,
             tx_bytes,
-            monotonic_ns: boundary_monotonic_ns,
+            monotonic_ns: bracket.boundary_monotonic_ns,
         },
-        ClockBracket {
-            monotonic_before_ns,
-            realtime_before_ns,
-            boundary_monotonic_ns,
-            realtime_after_ns,
-            monotonic_after_ns,
-        },
+        bracket,
     ))
 }
 
 fn clock_alignment_valid(window: CaptureWindow) -> bool {
-    let brackets = [window.start, window.end];
-    if !brackets.iter().all(|bracket| {
-        bracket.monotonic_before_ns <= bracket.boundary_monotonic_ns
-            && bracket.boundary_monotonic_ns <= bracket.monotonic_after_ns
-            && bracket.realtime_before_ns <= bracket.realtime_after_ns
-            && bracket
-                .monotonic_after_ns
-                .saturating_sub(bracket.monotonic_before_ns)
-                <= MAX_CLOCK_ALIGNMENT_SPAN_NS
-            && bracket
-                .realtime_after_ns
-                .saturating_sub(bracket.realtime_before_ns)
-                <= MAX_CLOCK_ALIGNMENT_SPAN_NS
-    }) || window.start.boundary_monotonic_ns
-        >= window.end.boundary_monotonic_ns
-        || window.start.realtime_after_ns >= window.end.realtime_before_ns
-    {
-        return false;
-    }
-
-    // Each MONOTONIC, REALTIME, ..., REALTIME, MONOTONIC sequence bounds the
-    // common realtime-minus-monotonic offset.  The start and end intervals
-    // must overlap; a CLOCK_REALTIME step makes them disjoint.
-    let lower_bounds = [
-        i128::from(window.start.realtime_after_ns)
-            - i128::from(window.start.monotonic_after_ns),
-        i128::from(window.end.realtime_after_ns)
-            - i128::from(window.end.monotonic_after_ns),
-    ];
-    let upper_bounds = [
-        i128::from(window.start.realtime_before_ns)
-            - i128::from(window.start.monotonic_before_ns),
-        i128::from(window.end.realtime_before_ns)
-            - i128::from(window.end.monotonic_before_ns),
-    ];
-    lower_bounds.iter().copied().max().unwrap_or_default()
-        <= upper_bounds.iter().copied().min().unwrap_or_default()
+    let CaptureWindow { start, end } = window;
+    start.is_tight()
+        && end.is_tight()
+        && start.boundary_monotonic_ns < end.boundary_monotonic_ns
+        && start.realtime_after_ns < end.realtime_before_ns
+        && start.offset_overlaps(&end)
 }
 
 fn counter_deltas(
@@ -861,7 +673,7 @@ fn read_ifindex(interface: &str) -> Result<u32> {
         .with_context(|| format!("read interface index {path}"))?
         .trim()
         .parse::<u32>()
-        .context("interface index is not an unsigned integer")?;
+        .context("interface index takes an unsigned integer")?;
     if ifindex == 0 {
         bail!("interface index must be positive");
     }
@@ -895,14 +707,26 @@ fn start_sampler(
     })
 }
 
-fn s3_properties(args: &Args) -> HashMap<String, String> {
-    HashMap::from([
-        ("s3.endpoint".into(), args.endpoint.clone()),
-        ("s3.access-key-id".into(), args.access_key.clone()),
-        ("s3.secret-access-key".into(), args.secret_key.clone()),
-        ("s3.region".into(), args.region.clone()),
-        ("s3.path-style-access".into(), "true".into()),
+/// Opens the `tpch.lineitem` table at `args.metadata` through the S3
+/// endpoint and credentials of `args`.
+async fn lineitem_table(args: &Args) -> Result<Table> {
+    let file_io = FileIOBuilder::new(Arc::new(OpenDalStorageFactory::S3 {
+        customized_credential_load: None,
+    }))
+    .with_props([
+        (S3_ENDPOINT, args.endpoint.as_str()),
+        (S3_ACCESS_KEY_ID, args.access_key.as_str()),
+        (S3_SECRET_ACCESS_KEY, args.secret_key.as_str()),
+        (S3_REGION, args.region.as_str()),
+        (S3_PATH_STYLE_ACCESS, "true"),
     ])
+    .build();
+    let identifier = TableIdent::from_strs(["tpch", "lineitem"])?;
+    Ok(
+        StaticTable::from_metadata_file(&args.metadata, identifier, file_io)
+            .await?
+            .into_table(),
+    )
 }
 
 fn q6_predicate() -> Result<::iceberg::expr::Predicate> {
@@ -923,6 +747,38 @@ fn q6_predicate() -> Result<::iceberg::expr::Predicate> {
         ))
 }
 
+/// Plans the Q6 scan of `table`: its tasks, each one a whole Parquet data
+/// file free of deletes, in data-file order, and their data files.
+async fn q6_tasks(table: &Table) -> Result<(Vec<FileScanTask>, Vec<String>)> {
+    let scan = table
+        .scan()
+        .select(Q6_SCAN_COLUMNS)
+        .with_filter(q6_predicate()?)
+        .build()?;
+    let mut tasks: Vec<_> = scan.plan_files().await?.try_collect().await?;
+    if tasks.is_empty() {
+        bail!("Iceberg Q6 plan contains no data files");
+    }
+    for task in &tasks {
+        if task.data_file_format != DataFileFormat::Parquet
+            || task.start != 0
+            || task.length != task.file_size_in_bytes
+            || !task.deletes.is_empty()
+        {
+            bail!("Iceberg Q6 plan takes whole-file Parquet free of deletes");
+        }
+    }
+    tasks.sort_by(|left, right| left.data_file_path.cmp(&right.data_file_path));
+    let files: Vec<_> = tasks
+        .iter()
+        .map(|task| task.data_file_path.clone())
+        .collect();
+    if !files.windows(2).all(|pair| pair[0] < pair[1]) {
+        bail!("Iceberg Q6 plan contains duplicate or unordered files");
+    }
+    Ok((tasks, files))
+}
+
 fn expected_files(path: &Path) -> Result<Vec<String>> {
     let text = read_to_string(path)
         .with_context(|| format!("read expected plan {}", path.display()))?;
@@ -936,60 +792,43 @@ fn expected_files(path: &Path) -> Result<Vec<String>> {
         bail!("expected plan is empty");
     }
     if !files.windows(2).all(|pair| pair[0] < pair[1]) {
-        bail!("expected plan is not strictly ordered");
+        bail!("expected plan runs in strict order");
     }
     Ok(files)
 }
 
-fn fixed_query_parameters() -> ::serde_json::Value {
-    ::serde_json::json!({
-        "shipdate_lower_inclusive": "1994-01-01",
-        "shipdate_upper_exclusive": "1995-01-01",
-        "discount_lower_inclusive": "0.05",
-        "discount_upper_inclusive": "0.07",
-        "quantity_upper_exclusive": "24"
-    })
-}
-
 fn endpoint_socket(endpoint: &str) -> Result<SocketAddr> {
-    let authority = endpoint
-        .strip_prefix("http://")
-        .or_else(|| endpoint.strip_prefix("https://"))
-        .unwrap_or(endpoint)
-        .split('/')
-        .next()
-        .context("endpoint has no authority")?;
-    authority.parse().with_context(|| {
-        format!("endpoint {endpoint:?} is not literal IP:port")
-    })
+    ::lakehouse_q6_dossier::shared::endpoint_socket(endpoint).with_context(
+        || format!("endpoint {endpoint:?} takes a literal IP:port"),
+    )
 }
 
-fn load_evidence_config(args: &Args) -> Result<EvidenceConfig> {
+fn load_dossier_config(args: &Args) -> Result<DossierConfig> {
     let path = args
-        .evidence_config
+        .dossier_config
         .as_ref()
-        .context("--evidence-config is required outside oracle mode")?;
+        .context("--dossier-config is required outside oracle mode")?;
     let file = File::open(path)
-        .with_context(|| format!("open evidence config {}", path.display()))?;
-    let config: EvidenceConfig =
-        ::serde_json::from_reader(file).context("parse evidence config")?;
-    if config.schema_version != "lakehouse.evidence-config.v1" {
-        bail!("unsupported evidence config schema");
+        .with_context(|| format!("open dossier config {}", path.display()))?;
+    let config: DossierConfig =
+        ::serde_json::from_reader(file).context("parse dossier config")?;
+    if config.schema_version != DOSSIER_CONFIG_SCHEMA {
+        bail!("unsupported dossier config schema");
     }
     config
         .expected_canonical_scaled_integer
         .parse::<i64>()
-        .context("expected scalar is not a signed scale-4 integer")?;
+        .context("expected scalar takes a signed scale-4 integer")?;
     let client_ip: IpAddr = config
         .network
         .client_pod_ip
         .parse()
-        .context("client PodIP is not a literal IP")?;
+        .context("client PodIP takes a literal IP")?;
     let storage_ip: IpAddr = config
         .network
         .storage_pod_ip
         .parse()
-        .context("storage PodIP is not a literal IP")?;
+        .context("storage PodIP takes a literal IP")?;
     if client_ip == storage_ip
         || endpoint_socket(&config.network.s3_endpoint)?.ip() != storage_ip
         || endpoint_socket(&config.network.result_return_endpoint)?.ip()
@@ -1000,15 +839,14 @@ fn load_evidence_config(args: &Args) -> Result<EvidenceConfig> {
             != config.network.result_return_endpoint.trim_end_matches('/')
         || args.peer_probe_endpoint.ip() != storage_ip
     {
-        bail!("evidence config and direct endpoints disagree");
+        bail!("dossier config and direct endpoints disagree");
     }
-    if config.plan.projected_columns
-        != ["l_shipdate", "l_discount", "l_quantity", "l_extendedprice"]
-        || config.plan.query_parameters != fixed_query_parameters()
-        || config.plan.planned_files.is_empty()
-        || config.plan.expected_storage_input_sequence.is_empty()
+    if config.plan.scan.projected_columns != Q6_SCAN_COLUMNS
+        || config.plan.scan.query_parameters != q6_query_parameters()
+        || config.plan.scan.planned_files.is_empty()
+        || config.plan.scan.expected_storage_input_sequence.is_empty()
     {
-        bail!("evidence config does not describe the fixed operation");
+        bail!("dossier config describes the fixed operation");
     }
     if config.engine.datafusion_partitions != 16
         || args.partitions != config.engine.datafusion_partitions
@@ -1018,16 +856,17 @@ fn load_evidence_config(args: &Args) -> Result<EvidenceConfig> {
     }
     for (index, range) in config
         .plan
+        .scan
         .expected_storage_input_sequence
         .iter()
         .enumerate()
     {
         if range.ordinal != u64::try_from(index)?
             || range.length_bytes == 0
-            || !config.plan.planned_files.contains(&range.file)
+            || !config.plan.scan.planned_files.contains(&range.file)
             || range.offset_bytes.checked_add(range.length_bytes).is_none()
         {
-            bail!("evidence config contains an invalid storage-input range");
+            bail!("dossier config contains an invalid storage-input range");
         }
     }
     Ok(config)
@@ -1096,7 +935,7 @@ fn end_server_observation(
     }
     let peer: IpAddr = fields[1]
         .parse()
-        .context("server active-flow peer is not a literal IP")?;
+        .context("server active-flow peer takes a literal IP")?;
     if peer != expected_client_ip {
         bail!("server active-flow peer differs from client PodIP");
     }
@@ -1161,53 +1000,24 @@ impl Drop for ServerObservationSession<'_> {
     }
 }
 
-fn proc_address(value: &str) -> Result<SocketAddr> {
-    let (address, port) = value
-        .split_once(':')
-        .context("proc socket address has no port")?;
-    let port =
-        u16::from_str_radix(port, 16).context("invalid proc socket port")?;
-    let mut bytes = Vec::with_capacity(address.len() / 2);
-    for pair in address.as_bytes().as_chunks::<2>().0 {
-        let pair = ::std::str::from_utf8(pair)?;
-        bytes.push(
-            u8::from_str_radix(pair, 16)
-                .context("invalid proc socket address byte")?,
-        );
-    }
-    let ip = match bytes.len() {
-        4 => {
-            bytes.reverse();
-            IpAddr::from(<[u8; 4]>::try_from(bytes.as_slice())?)
-        }
-        16 => {
-            for word in bytes.as_chunks_mut::<4>().0 {
-                word.reverse();
-            }
-            IpAddr::from(<[u8; 16]>::try_from(bytes.as_slice())?)
-        }
-        _ => bail!("unsupported proc socket address width"),
-    };
-    Ok(SocketAddr::new(ip, port))
-}
-
 fn scan_proc_flows(
     path: &str,
-    transport: &str,
+    transport: &'static str,
     now: u64,
     state: &mut FlowGuardState,
 ) -> Result<()> {
     let table = read_to_string(path).with_context(|| format!("read {path}"))?;
     for line in table.lines().skip(1) {
-        let fields: Vec<_> = line.split_ascii_whitespace().collect();
-        if fields.len() < 4 {
+        let mut fields = line.split_ascii_whitespace().skip(2);
+        let (Some(remote), Some(tcp_state)) = (fields.next(), fields.next())
+        else {
             bail!("malformed proc network row");
-        }
-        let tcp_state = fields[3];
+        };
         if transport == "tcp" && matches!(tcp_state, "06" | "07" | "0A") {
             continue;
         }
-        let remote = proc_address(fields[2])?;
+        let remote =
+            proc_address(remote).context("malformed proc socket address")?;
         if remote.port() == 0
             || remote.ip().is_unspecified()
             || remote.ip().is_loopback()
@@ -1216,7 +1026,7 @@ fn scan_proc_flows(
         }
         state
             .observed
-            .entry((transport.to_owned(), remote.ip(), remote.port()))
+            .entry((transport, remote.ip(), remote.port()))
             .and_modify(|(_, last, _)| *last = now)
             .or_insert((now, now, 0));
     }
@@ -1250,7 +1060,7 @@ fn wait_for_network_quiescence(allowed: &[AllowedEndpoint]) -> Result<()> {
         scan_network_flows(&mut state);
         let only_allowed = state.capture_drops == 0
             && state.observed.keys().all(|(transport, ip, port)| {
-                transport == "tcp"
+                *transport == "tcp"
                     && allowed.iter().any(|endpoint| {
                         *ip == endpoint.socket.ip()
                             && *port == endpoint.socket.port()
@@ -1260,7 +1070,7 @@ fn wait_for_network_quiescence(allowed: &[AllowedEndpoint]) -> Result<()> {
             return Ok(());
         }
         if Instant::now() >= deadline {
-            bail!("client network namespace did not become quiescent");
+            bail!("client network namespace stays busy");
         }
         thread::sleep(Duration::from_millis(10));
     }
@@ -1418,7 +1228,7 @@ fn record_in_window_packet(
         PacketDisposition::Rejected(reason) => {
             state
                 .rejected_by_reason
-                .entry(reason.to_owned())
+                .entry(reason)
                 .and_modify(|count| *count = count.saturating_add(1))
                 .or_insert(1);
             return;
@@ -1428,7 +1238,7 @@ fn record_in_window_packet(
         state.allowed_ipv4_tcp_transport_packets.saturating_add(1);
     state
         .observed
-        .entry(("tcp".to_owned(), peer_ip, peer_port))
+        .entry(("tcp", peer_ip, peer_port))
         .and_modify(|(_, last, count)| {
             *last = realtime_ns;
             *count = count.saturating_add(1);
@@ -1540,19 +1350,8 @@ fn parse_timestamp(
                     ::libc::CMSG_DATA(cursor).cast::<::libc::timespec>(),
                 )
             };
-            let seconds = u64::try_from(value.tv_sec)
-                .map_err(|_| TimestampFailure::Malformed)?;
-            let nanoseconds = u64::try_from(value.tv_nsec)
-                .map_err(|_| TimestampFailure::Malformed)?;
-            if nanoseconds >= 1_000_000_000 {
-                return Err(TimestampFailure::Malformed);
-            }
-            timestamp = seconds
-                .checked_mul(1_000_000_000)
-                .and_then(|seconds| seconds.checked_add(nanoseconds));
-            if timestamp.is_none() {
-                return Err(TimestampFailure::Malformed);
-            }
+            timestamp =
+                Some(timespec_ns(value).ok_or(TimestampFailure::Malformed)?);
         }
         let aligned = header_len
             .checked_add(size_of::<usize>() - 1)
@@ -1698,11 +1497,11 @@ fn start_flow_guard(
     let join = thread::spawn(move || {
         // The capture thread is the sole writer until join.  Retain compact
         // timestamp/classification events until both clock brackets are fixed,
-        // then publish one final state without a per-frame mutex.
+        // then publish one final state through one lock at the end.
         // Real-time capture priority guards the accounting invariant against
         // scheduler starvation while the measured workload saturates every
-        // processor; capture correctness may cost the workload, never the
-        // reverse. Best-effort: without cap_sys_nice the sched call is a no-op.
+        // processor; capture correctness takes priority over the workload.
+        // Best-effort: the sched call takes effect under cap_sys_nice alone.
         let realtime = ::libc::sched_param { sched_priority: 1 };
         unsafe {
             ::libc::pthread_setschedparam(
@@ -1741,7 +1540,7 @@ fn start_flow_guard(
         // PACKET_STATISTICS resets on every read.  Accumulate snapshots and
         // reconcile every kernel-counted frame with one recvmsg observation.
         // The rebind barrier completed before stop became visible, so the two
-        // final zero snapshots cannot race an old ETH_P_ALL packet callback.
+        // final zero snapshots follow every old ETH_P_ALL packet callback.
         let drain_deadline = Instant::now() + Duration::from_secs(15);
         let mut consecutive_zero_snapshots = 0_u8;
         while consecutive_zero_snapshots < 2 {
@@ -1874,7 +1673,7 @@ fn finish_flow_guard(
                 (first_ns, last_ns, packet_count),
             )| {
                 ObservedFlow {
-                    transport,
+                    transport: transport.to_owned(),
                     peer_ip: peer_ip.to_string(),
                     peer_port,
                     packet_count,
@@ -1893,12 +1692,6 @@ fn finish_flow_guard(
                 .map(|ip| SocketAddr::new(ip, flow.peer_port))
         })
         .collect();
-    let non_application_control_packets = state
-        .non_application_control_by_type
-        .values()
-        .copied()
-        .try_fold(0_u64, u64::checked_add)
-        .context("non-application control packet count overflow")?;
     let rejected_packets = state
         .rejected_by_reason
         .values()
@@ -1907,8 +1700,7 @@ fn finish_flow_guard(
         .context("rejected packet count overflow")?;
     let classified_packets = state
         .allowed_ipv4_tcp_transport_packets
-        .checked_add(non_application_control_packets)
-        .and_then(|total| total.checked_add(rejected_packets))
+        .checked_add(rejected_packets)
         .context("classified packet count overflow")?;
     let observed_allowed_packets = observed_flows
         .iter()
@@ -1960,40 +1752,39 @@ fn finish_flow_guard(
     let packet_classification = PacketClassification {
         allowed_ipv4_tcp_transport_packets: state
             .allowed_ipv4_tcp_transport_packets,
-        non_application_control_packets,
+        non_application_control_packets: 0,
         rejected_packets,
-        non_application_control_by_type: state
-            .non_application_control_by_type
-            .into_iter()
-            .map(|(kind, count)| PacketKindCount { kind, count })
-            .collect(),
+        non_application_control_by_type: Vec::new(),
         rejected_by_reason: state
             .rejected_by_reason
             .into_iter()
-            .map(|(kind, count)| PacketKindCount { kind, count })
+            .map(|(kind, count)| PacketCountBreakdown {
+                kind: kind.to_owned(),
+                count,
+            })
             .collect(),
     };
     Ok(FlowGuard {
-        schema_version: "lakehouse.flow-guard.v4",
+        schema_version: FLOW_GUARD_SCHEMA.to_owned(),
         record_id,
         phase,
         interface,
         ifindex,
         start_monotonic_ns: start_clock_bracket.boundary_monotonic_ns,
         end_monotonic_ns: end_clock_bracket.boundary_monotonic_ns,
-        timestamp_clock: "CLOCK_REALTIME",
+        timestamp_clock: "CLOCK_REALTIME".to_owned(),
         start_clock_bracket,
         end_clock_bracket,
         allowed_peers: allowed
             .iter()
             .map(|endpoint| AllowedPeer {
-                role: endpoint.role,
+                role: endpoint.role.to_owned(),
                 peer_ip: endpoint.socket.ip().to_string(),
                 peer_port: endpoint.socket.port(),
             })
             .collect(),
         observed_flows,
-        capture_source: "linux-af-packet-sock-raw-eth0",
+        capture_source: "linux-af-packet-sock-raw-eth0".to_owned(),
         capture_complete: state.capture_drops == 0
             && exact_packet_accounting
             && state.packet_statistics_snapshots >= 3
@@ -2039,7 +1830,7 @@ fn admit_oracle_flow_guard(
     let published_allowed: BTreeSet<_> = flow_guard
         .allowed_peers
         .iter()
-        .map(|peer| (peer.role, peer.peer_ip.clone(), peer.peer_port))
+        .map(|peer| (peer.role.as_str(), peer.peer_ip.clone(), peer.peer_port))
         .collect();
     let observed_endpoints: BTreeSet<_> = flow_guard
         .observed_flows
@@ -2124,7 +1915,7 @@ fn admit_oracle_flow_guard(
             .packet_classification
             .rejected_by_reason
             .is_empty();
-    let valid_identity = flow_guard.schema_version == "lakehouse.flow-guard.v4"
+    let valid_identity = flow_guard.schema_version == FLOW_GUARD_SCHEMA
         && flow_guard.phase == "oracle"
         && !flow_guard.record_id.trim().is_empty()
         && flow_guard.interface == "eth0"
@@ -2190,106 +1981,78 @@ fn admit_oracle_flow_guard(
     Ok(flow_guard)
 }
 
-fn local_path(args: &Args, file: &str) -> Result<String> {
-    let relative = file.strip_prefix(&args.storage_uri_prefix).with_context(
-        || {
-            format!(
-                "planned file {file:?} does not begin with storage URI prefix"
-            )
-        },
-    )?;
+/// Answers the table name of the planned file `file`: its path below the
+/// storage URI prefix, plain components alone.
+fn table_name<'a>(args: &Args, file: &'a str) -> Result<&'a str> {
+    let relative =
+        file.strip_prefix(&args.storage_uri_prefix)
+            .with_context(|| {
+                format!(
+                    "planned file {file:?} begins with the storage URI prefix"
+                )
+            })?;
     let relative = relative.strip_prefix('/').unwrap_or(relative);
-    let relative_path = Path::new(relative);
     if relative.is_empty()
-        || relative_path
+        || Path::new(relative)
             .components()
             .any(|component| !matches!(component, Component::Normal(_)))
     {
-        bail!("planned file cannot be mapped to a safe POSIX path");
+        bail!("planned file maps to a plain table name");
     }
-    let mapped = args.storage_path_prefix.join(relative_path);
-    let mapped = mapped
-        .to_str()
-        .context("mapped POSIX path is not valid UTF-8")?;
-    if mapped.contains(['\n', '\r']) {
-        bail!("mapped POSIX path contains a line delimiter");
-    }
-    Ok(mapped.to_owned())
+    Ok(relative)
 }
 
-async fn validate_plan(
+/// Answers the Result Return request body of `files`: the table root
+/// `--storage-path-prefix` names and the table name of each file.
+fn result_return_body(args: &Args, files: &[String]) -> Result<Vec<u8>> {
+    let root = args
+        .storage_path_prefix
+        .to_str()
+        .context("storage path prefix takes valid UTF-8")?;
+    let files = files
+        .iter()
+        .map(|file| table_name(args, file))
+        .collect::<Result<Vec<_>>>()?;
+    ::serde_json::to_vec(&ResultReturnRequest {
+        record_id: &args.record_id,
+        root,
+        files,
+    })
+    .context("serialize Result Return request")
+}
+
+async fn vet_plan(
     table: &Table,
     args: &Args,
-    config: &EvidenceConfig,
-) -> Result<ValidatedPlan> {
+    config: &DossierConfig,
+) -> Result<VettedPlan> {
     let metadata = table.metadata();
     let snapshot_id = metadata
         .current_snapshot_id()
         .context("Iceberg table has no current snapshot")?
         .to_string();
-    if snapshot_id != config.plan.snapshot_id
-        || metadata.current_schema_id() != config.plan.schema_id
-        || metadata.default_partition_spec_id() != config.plan.partition_spec_id
+    if snapshot_id != config.plan.scan.snapshot_id
+        || metadata.current_schema_id() != config.plan.scan.schema_id
+        || metadata.default_partition_spec_id()
+            != config.plan.scan.partition_spec_id
     {
         bail!("Iceberg snapshot, schema, or partition specification changed");
     }
-    let scan = table
-        .scan()
-        .select(["l_shipdate", "l_discount", "l_quantity", "l_extendedprice"])
-        .with_filter(q6_predicate()?)
-        .build()?;
-    let mut tasks: Vec<_> = scan.plan_files().await?.try_collect().await?;
-    if tasks.is_empty() {
-        bail!("Iceberg Q6 plan contains no data files");
-    }
-    for task in &tasks {
-        if task.data_file_format != DataFileFormat::Parquet {
-            bail!("Iceberg Q6 plan contains a non-Parquet data file");
-        }
-        if task.start != 0 || task.length != task.file_size_in_bytes {
-            bail!("Iceberg Q6 plan contains a partial data-file task");
-        }
-        if !task.deletes.is_empty() {
-            bail!("Iceberg Q6 plan contains delete-file tasks");
-        }
-    }
-
-    tasks.sort_by(|left, right| left.data_file_path.cmp(&right.data_file_path));
-    let files: Vec<_> = tasks
-        .iter()
-        .map(|task| task.data_file_path.clone())
-        .collect();
-    if !files.windows(2).all(|pair| pair[0] < pair[1]) {
-        bail!("Iceberg Q6 plan contains a duplicate data file");
-    }
+    let (tasks, files) = q6_tasks(table).await?;
     let expected = expected_files(
         args.expected_plan
             .as_deref()
             .context("--expected-plan is required outside oracle mode")?,
     )?;
-    if files != expected || files != config.plan.planned_files {
-        bail!("Iceberg Q6 planned-file order does not match expected plan");
+    if files != expected || files != config.plan.scan.planned_files {
+        bail!("Iceberg Q6 planned-file order matches the expected plan");
     }
 
-    let request_files = files
-        .iter()
-        .map(|file| {
-            Ok(RequestFile {
-                file: file.clone(),
-                path: local_path(args, file)?,
-            })
-        })
-        .collect::<Result<Vec<_>>>()?;
-    let request_body = ::serde_json::to_vec(&ResultReturnRequest {
-        schema_version: "lakehouse.result-return-request.v1",
-        record_id: args.record_id.clone(),
-        files: request_files,
-    })
-    .context("serialize Result Return request")?;
+    let request_body = result_return_body(args, &files)?;
 
     let mut frozen = config.plan.clone();
-    frozen.verified = true;
-    Ok(ValidatedPlan {
+    frozen.confirmed = true;
+    Ok(VettedPlan {
         files,
         request_body,
         tasks,
@@ -2322,15 +2085,15 @@ fn projected_arrow_schema(tasks: &[FileScanTask]) -> Result<ArrowSchemaRef> {
 async fn prepare_action(
     table: &Table,
     args: &Args,
-    validated: &ValidatedPlan,
+    vetted: &VettedPlan,
 ) -> Result<(PreparedAction, Option<u64>, Option<u64>)> {
     match args.path {
         ExecutionPath::ComputePullsData => {
-            let schema = projected_arrow_schema(&validated.tasks)?;
+            let schema = projected_arrow_schema(&vetted.tasks)?;
             let partition = FrozenIcebergPartition {
                 schema: Arc::clone(&schema),
                 file_io: table.file_io().clone(),
-                tasks: validated.tasks.clone(),
+                tasks: vetted.tasks.clone(),
                 concurrency: args.partitions,
             };
             let provider =
@@ -2356,7 +2119,7 @@ async fn prepare_action(
             ::std::fs::create_dir_all(sync_dir)?;
             let file_io = table.file_io().clone();
             let written: Vec<u64> =
-                stream::iter(validated.files.iter().cloned().map(|uri| {
+                stream::iter(vetted.files.iter().cloned().map(|uri| {
                     let file_io = file_io.clone();
                     let sync_dir = sync_dir.clone();
                     async move {
@@ -2384,7 +2147,7 @@ async fn prepare_action(
                     "lineitem",
                     sync_dir
                         .to_str()
-                        .context("sync directory path is not valid text")?,
+                        .context("sync directory path takes valid text")?,
                     ::datafusion::execution::options::ParquetReadOptions::default(
                     ),
                 )
@@ -2411,18 +2174,19 @@ async fn prepare_action(
     }
 }
 
-async fn validate_plan_and_prepare(
+async fn vet_plan_and_prepare(
     table: &Table,
     args: &Args,
-    config: &EvidenceConfig,
-) -> Result<(ValidatedPlan, PreparedAction, Option<u64>, Option<u64>)> {
-    let validated = validate_plan(table, args, config).await?;
-    // Binding the validated tasks into path A's DataFusion physical plan is
-    // the last part of validation. Execution cannot invoke Iceberg planning.
+    config: &DossierConfig,
+) -> Result<(VettedPlan, PreparedAction, Option<u64>, Option<u64>)> {
+    let vetted = vet_plan(table, args, config).await?;
+    // Binding the vetted tasks into path A's DataFusion physical plan is
+    // the last part of vetting. Execution runs on the bound plan alone, apart
+    // from Iceberg planning.
     let (action, sync_completed_monotonic_ns, sync_bytes_written) =
-        prepare_action(table, args, &validated).await?;
+        prepare_action(table, args, &vetted).await?;
     Ok((
-        validated,
+        vetted,
         action,
         sync_completed_monotonic_ns,
         sync_bytes_written,
@@ -2433,31 +2197,60 @@ fn datafusion_scalar(
     batches: &[::datafusion::arrow::record_batch::RecordBatch],
 ) -> Result<i64> {
     if batches.len() != 1 {
-        bail!("Q6 did not return exactly one record batch");
+        bail!("Q6 returns exactly one record batch");
     }
     let batch = &batches[0];
     if batch.num_rows() != 1 || batch.num_columns() != 1 {
-        bail!("Q6 did not return one scalar");
+        bail!("Q6 returns one scalar");
     }
     let column = batch.column(0);
     match column.data_type() {
         DataType::Decimal128(_, scale) if *scale == CANONICAL_SCALE => {}
-        _ => bail!("Q6 result is not DECIMAL with scale 4"),
+        _ => bail!("Q6 result takes DECIMAL with scale 4"),
     }
     let decimal = column
         .as_any()
         .downcast_ref::<Decimal128Array>()
-        .context("Q6 result is not Decimal128")?;
+        .context("Q6 result takes Decimal128")?;
     if decimal.is_null(0) {
         bail!("Q6 result is null");
     }
     i64::try_from(decimal.value(0)).context("Q6 result exceeds signed i64")
 }
 
+/// The scalar of one Result Return answer to `record_id`: a successful JSON
+/// answer whose record header and response body name that record.
+fn result_return_scalar(
+    status: ::reqwest::StatusCode,
+    content_type: Option<&str>,
+    record_id_header: Option<&str>,
+    body: &[u8],
+    record_id: &str,
+) -> Result<i64> {
+    if !status.is_success()
+        || !content_type
+            .is_some_and(|value| value.starts_with("application/json"))
+        || record_id_header != Some(record_id)
+    {
+        bail!("Result Return status or identity headers are invalid");
+    }
+    let response: ResultReturnResponse = ::serde_json::from_slice(body)
+        .context("parse Result Return response")?;
+    if response.schema_version != "lakehouse.result-return.v1"
+        || response.record_id != record_id
+    {
+        bail!("Result Return response changed the registered operation");
+    }
+    response
+        .canonical_scaled_integer
+        .parse::<i64>()
+        .context("Result Return scalar takes a signed scale-4 integer")
+}
+
 fn scalar_at_arrival(
     result: &RawActionResult,
     args: &Args,
-    config: &EvidenceConfig,
+    config: &DossierConfig,
 ) -> Result<i64> {
     let scalar = match result {
         RawActionResult::DataFusion(batches) => datafusion_scalar(batches)?,
@@ -2467,28 +2260,13 @@ fn scalar_at_arrival(
             record_id_header,
             body,
             ..
-        } => {
-            if !status.is_success()
-                || !content_type
-                    .as_deref()
-                    .is_some_and(|value| value.starts_with("application/json"))
-                || record_id_header.as_deref() != Some(args.record_id.as_str())
-            {
-                bail!("Result Return status or identity headers are invalid");
-            }
-            let response: ResultReturnResponse = ::serde_json::from_slice(body)
-                .context("parse Result Return response at scalar arrival")?;
-            if response.schema_version != "lakehouse.result-return.v1"
-                || response.record_id != args.record_id
-            {
-                bail!(
-                    "Result Return response changed the registered operation"
-                );
-            }
-            response.canonical_scaled_integer.parse::<i64>().context(
-                "Result Return scalar is not a signed scale-4 integer",
-            )?
-        }
+        } => result_return_scalar(
+            *status,
+            content_type.as_deref(),
+            record_id_header.as_deref(),
+            body,
+            &args.record_id,
+        )?,
     };
     if scalar.to_string() != config.expected_canonical_scaled_integer {
         bail!("scalar at measured arrival differs from frozen oracle");
@@ -2559,19 +2337,19 @@ async fn run_action(
 fn interpret_action(
     result: RawActionResult,
     args: &Args,
-    config: &EvidenceConfig,
+    config: &DossierConfig,
     server_observed_peer_ip: String,
     trace: Option<TraceArtifact>,
 ) -> Result<ActionObservation> {
     let expected_scalar = config
         .expected_canonical_scaled_integer
         .parse::<i64>()
-        .context("expected scalar is not a signed scale-4 integer")?;
+        .context("expected scalar takes a signed scale-4 integer")?;
     let storage_ip: IpAddr = config
         .network
         .storage_pod_ip
         .parse()
-        .context("storage PodIP is not a literal IP")?;
+        .context("storage PodIP takes a literal IP")?;
     let observation = match result {
         RawActionResult::DataFusion(batches) => {
             if trace.is_some() {
@@ -2593,28 +2371,17 @@ fn interpret_action(
             body,
             ..
         } => {
-            if !status.is_success()
-                || !content_type
-                    .as_deref()
-                    .is_some_and(|value| value.starts_with("application/json"))
-                || record_id_header.as_deref() != Some(args.record_id.as_str())
-            {
-                bail!("Result Return status or identity headers are invalid");
-            }
-            let response: ResultReturnResponse =
-                ::serde_json::from_slice(&body)
-                    .context("parse Result Return response")?;
-            if response.schema_version != "lakehouse.result-return.v1"
-                || response.record_id != args.record_id
-            {
-                bail!(
-                    "Result Return response changed the registered operation"
-                );
-            }
+            let scalar = result_return_scalar(
+                status,
+                content_type.as_deref(),
+                record_id_header.as_deref(),
+                &body,
+                &args.record_id,
+            )?;
             let trace =
                 trace.context("missing out-of-bound Result Return trace")?;
             if trace.submission_sequence
-                != config.plan.expected_storage_input_sequence
+                != config.plan.scan.expected_storage_input_sequence
             {
                 bail!("Result Return trace changed the registered operation");
             }
@@ -2629,12 +2396,8 @@ fn interpret_action(
                 || completed.len() != trace.completion_order.len()
                 || submitted != completed
             {
-                bail!("Result Return completion order is not a permutation");
+                bail!("Result Return completion order is a permutation");
             }
-            let scalar =
-                response.canonical_scaled_integer.parse::<i64>().context(
-                    "Result Return scalar is not a signed scale-4 integer",
-                )?;
             ActionObservation {
                 scalar,
                 client_socket_peer_ip: peer_ip,
@@ -2654,9 +2417,9 @@ fn interpret_action(
     Ok(observation)
 }
 
-fn validate_identity(args: &Args) -> Result<()> {
+fn vet_identity(args: &Args) -> Result<()> {
     if args.record_id.trim().is_empty() {
-        bail!("record-id must not be empty");
+        bail!("record-id takes a nonempty value");
     }
     if !matches!(args.experiment.as_str(), "core" | "practical") {
         bail!("experiment must be core or practical");
@@ -2673,7 +2436,7 @@ fn validate_identity(args: &Args) -> Result<()> {
     Ok(())
 }
 
-fn validate_oracle_trace(
+fn vet_oracle_trace(
     trace: &TraceArtifact,
     planned_files: &[String],
 ) -> Result<()> {
@@ -2701,7 +2464,7 @@ fn validate_oracle_trace(
         || completed.len() != trace.completion_order.len()
         || completed != submitted
     {
-        bail!("oracle Result Return completion order is not a permutation");
+        bail!("oracle Result Return completion order is a permutation");
     }
     Ok(())
 }
@@ -2709,7 +2472,7 @@ fn validate_oracle_trace(
 async fn build_oracle_plan(
     table: &Table,
     args: &Args,
-) -> Result<(OraclePlan, Vec<FileScanTask>, Vec<u8>)> {
+) -> Result<(Plan, Vec<FileScanTask>, Vec<u8>)> {
     let metadata = table.metadata();
     let snapshot_id = metadata
         .current_snapshot_id()
@@ -2721,62 +2484,15 @@ async fn build_oracle_plan(
         bail!("Iceberg schema or partition specification ID is negative");
     }
 
-    let scan = table
-        .scan()
-        .select(["l_shipdate", "l_discount", "l_quantity", "l_extendedprice"])
-        .with_filter(q6_predicate()?)
-        .build()?;
-    let mut tasks: Vec<_> = scan.plan_files().await?.try_collect().await?;
-    if tasks.is_empty() {
-        bail!("Iceberg Q6 oracle plan contains no data files");
-    }
-    for task in &tasks {
-        if task.data_file_format != DataFileFormat::Parquet
-            || task.start != 0
-            || task.length != task.file_size_in_bytes
-            || !task.deletes.is_empty()
-        {
-            bail!(
-                "Iceberg Q6 oracle plan is not whole-file Parquet without deletes"
-            );
-        }
-    }
-    tasks.sort_by(|left, right| left.data_file_path.cmp(&right.data_file_path));
-    let files: Vec<_> = tasks
-        .iter()
-        .map(|task| task.data_file_path.clone())
-        .collect();
-    if !files.windows(2).all(|pair| pair[0] < pair[1]) {
-        bail!("Iceberg Q6 oracle plan contains duplicate or unordered files");
-    }
-
-    let request_files = files
-        .iter()
-        .map(|file| {
-            Ok(RequestFile {
-                file: file.clone(),
-                path: local_path(args, file)?,
-            })
-        })
-        .collect::<Result<Vec<_>>>()?;
-    let request_body = ::serde_json::to_vec(&ResultReturnRequest {
-        schema_version: "lakehouse.result-return-request.v1",
-        record_id: args.record_id.clone(),
-        files: request_files,
-    })
-    .context("serialize oracle Result Return request")?;
-    let plan = OraclePlan {
+    let (tasks, files) = q6_tasks(table).await?;
+    let request_body = result_return_body(args, &files)?;
+    let plan = Plan {
         snapshot_id,
         schema_id,
         partition_spec_id,
         planned_files: files,
-        projected_columns: vec![
-            "l_shipdate".to_owned(),
-            "l_discount".to_owned(),
-            "l_quantity".to_owned(),
-            "l_extendedprice".to_owned(),
-        ],
-        query_parameters: fixed_query_parameters(),
+        projected_columns: Q6_SCAN_COLUMNS.map(str::to_owned).into(),
+        query_parameters: q6_query_parameters(),
         expected_storage_input_sequence: Vec::new(),
     };
     Ok((plan, tasks, request_body))
@@ -2827,7 +2543,7 @@ async fn run_oracle_result_return(
     .await
 }
 
-fn validate_oracle_result_return(
+fn vet_oracle_result_return(
     args: &Args,
     client_ip: IpAddr,
     storage_ip: IpAddr,
@@ -2849,34 +2565,23 @@ fn validate_oracle_result_return(
     else {
         bail!("oracle Result Return produced a non-offload response");
     };
-    if !status.is_success()
-        || !content_type
-            .as_deref()
-            .is_some_and(|value| value.starts_with("application/json"))
-        || record_id_header.as_deref() != Some(args.record_id.as_str())
-        || peer_ip.parse::<IpAddr>().ok() != Some(storage_ip)
+    if peer_ip.parse::<IpAddr>().ok() != Some(storage_ip)
         || server.peer_ip.parse::<IpAddr>().ok() != Some(client_ip)
     {
-        bail!(
-            "oracle Result Return status, identity, or direct peer is invalid"
-        );
+        bail!("oracle Result Return direct peer is invalid");
     }
-    let response: ResultReturnResponse = ::serde_json::from_slice(&body)
-        .context("parse oracle Result Return response")?;
-    if response.schema_version != "lakehouse.result-return.v1"
-        || response.record_id != args.record_id
-    {
-        bail!("oracle Result Return response identity is invalid");
-    }
-    validate_oracle_trace(&trace, planned_files)?;
-    let scalar = response
-        .canonical_scaled_integer
-        .parse::<i64>()
-        .context("oracle scalar is not a signed scale-4 integer")?;
+    let scalar = result_return_scalar(
+        status,
+        content_type.as_deref(),
+        record_id_header.as_deref(),
+        &body,
+        &args.record_id,
+    )?;
+    vet_oracle_trace(&trace, planned_files)?;
     Ok((scalar, trace.submission_sequence))
 }
 
-async fn execute_oracle(args: &Args) -> Result<OracleRecord> {
+async fn execute_oracle(args: &Args) -> Result<PrefreezeOracle> {
     let started_monotonic_ns = monotonic_ns()?;
     if args.record_id.trim().is_empty()
         || args.partitions != 16
@@ -2888,14 +2593,17 @@ async fn execute_oracle(args: &Args) -> Result<OracleRecord> {
         );
     }
     let client_node = args
+        .pod
         .node_name
         .clone()
         .context("NODE_NAME is required in oracle mode")?;
     let client_pod_name = args
+        .pod
         .hostname
         .clone()
         .context("HOSTNAME is required in oracle mode")?;
     let client_pod_uid = args
+        .pod
         .pod_uid
         .clone()
         .context("POD_UID is required in oracle mode")?;
@@ -2916,7 +2624,7 @@ async fn execute_oracle(args: &Args) -> Result<OracleRecord> {
         || args.peer_probe_endpoint.ip() != storage_ip
         || result_return_socket.port() == s3_socket.port()
     {
-        bail!("oracle endpoints do not describe one direct storage PodIP");
+        bail!("oracle endpoints describe one direct storage PodIP");
     }
     let counter_ifindex = read_ifindex(&args.interface)?;
     let allowed_endpoints = [
@@ -2948,19 +2656,7 @@ async fn execute_oracle(args: &Args) -> Result<OracleRecord> {
     let flow_started_clock = clock_bracket()?;
 
     let workload = async {
-        let file_io = FileIOBuilder::new(Arc::new(OpenDalStorageFactory::S3 {
-            customized_credential_load: None,
-        }))
-        .with_props(s3_properties(args))
-        .build();
-        let identifier = TableIdent::from_strs(["tpch", "lineitem"])?;
-        let table = StaticTable::from_metadata_file(
-            &args.metadata,
-            identifier,
-            file_io,
-        )
-        .await?
-        .into_table();
+        let table = lineitem_table(args).await?;
         let (plan, tasks, request_body) =
             build_oracle_plan(&table, args).await?;
         let datafusion_scalar =
@@ -3001,30 +2697,29 @@ async fn execute_oracle(args: &Args) -> Result<OracleRecord> {
         (Err(flow_error), Ok(_)) => return Err(flow_error),
         (Ok(_), Err(workload_error)) => return Err(workload_error),
     };
-    let (result_return_scalar, submission_sequence) =
-        validate_oracle_result_return(
-            args,
-            client_ip,
-            storage_ip,
-            &plan.planned_files,
-            result_return.result,
-            server_observation?,
-        )?;
+    let (result_return_scalar, submission_sequence) = vet_oracle_result_return(
+        args,
+        client_ip,
+        storage_ip,
+        &plan.planned_files,
+        result_return.result,
+        server_observation?,
+    )?;
     if datafusion_scalar != result_return_scalar {
         bail!("DataFusion and Result Return oracle scalars differ");
     }
     plan.expected_storage_input_sequence = submission_sequence;
     let completed_monotonic_ns = monotonic_ns()?;
     if completed_monotonic_ns <= started_monotonic_ns {
-        bail!("oracle completion time is not after its start");
+        bail!("oracle completion time follows its start");
     }
-    Ok(OracleRecord {
-        schema_version: "lakehouse.prefreeze-oracle.v1",
+    Ok(PrefreezeOracle {
+        schema_version: PREFREEZE_ORACLE_SCHEMA.to_owned(),
         complete: true,
         admitted: true,
         admission_failures: Vec::new(),
         record_id: args.record_id.clone(),
-        phase: "oracle",
+        phase: "oracle".to_owned(),
         started_monotonic_ns,
         completed_monotonic_ns,
         client_node,
@@ -3037,16 +2732,16 @@ async fn execute_oracle(args: &Args) -> Result<OracleRecord> {
         counter_interface: args.interface.clone(),
         counter_ifindex,
         datafusion_partitions: args.partitions,
-        iceberg_scan_task_granularity: "whole-data-file",
+        iceberg_scan_task_granularity: "whole-data-file".to_owned(),
         result_return_depth: ORACLE_RESULT_RETURN_DEPTH,
         result_return_scalar_only: true,
         trace_collected_out_of_bound: true,
         af_packet_capture_ready: true,
-        flow_guard,
-        whole_data_file_plan_verified: true,
-        direct_client_peer_verified: true,
-        direct_server_peer_verified: true,
-        scalar_equality_verified: true,
+        flow_guard: Some(flow_guard),
+        whole_data_file_plan_confirmed: true,
+        direct_client_peer_confirmed: true,
+        direct_server_peer_confirmed: true,
+        scalar_equality_confirmed: true,
         expected_canonical_scaled_integer: datafusion_scalar.to_string(),
         plan,
     })
@@ -3054,13 +2749,13 @@ async fn execute_oracle(args: &Args) -> Result<OracleRecord> {
 
 async fn execute(args: Args) -> Result<Record> {
     let process_started_monotonic_ns = monotonic_ns()?;
-    validate_identity(&args)?;
-    let config = load_evidence_config(&args)?;
+    vet_identity(&args)?;
+    let config = load_dossier_config(&args)?;
     let client_ip: IpAddr = config
         .network
         .client_pod_ip
         .parse()
-        .context("client PodIP is not a literal IP")?;
+        .context("client PodIP takes a literal IP")?;
     let s3_socket = endpoint_socket(&args.endpoint)?;
     let result_return_socket = endpoint_socket(&args.offload_endpoint)?;
     let (allowed_endpoints, observed_socket) = if !args.path.is_offload() {
@@ -3122,20 +2817,11 @@ async fn execute(args: Args) -> Result<Record> {
     let (start, start_clock_bracket) =
         counter_tuple_with_clock(&args.interface, 0)?;
     let planning_started_monotonic_ns = monotonic_ns()?;
-    let file_io = FileIOBuilder::new(Arc::new(OpenDalStorageFactory::S3 {
-        customized_credential_load: None,
-    }))
-    .with_props(s3_properties(&args))
-    .build();
-    let identifier = TableIdent::from_strs(["tpch", "lineitem"])?;
-    let table =
-        StaticTable::from_metadata_file(&args.metadata, identifier, file_io)
-            .await?
-            .into_table();
+    let table = lineitem_table(&args).await?;
     let (plan, action, sync_completed_monotonic_ns, sync_bytes_written) =
-        validate_plan_and_prepare(&table, &args, &config).await?;
+        vet_plan_and_prepare(&table, &args, &config).await?;
     drop(table);
-    let plan_verification_completed_monotonic_ns = monotonic_ns()?;
+    let plan_confirmation_completed_monotonic_ns = monotonic_ns()?;
     let endpoint = match &action {
         PreparedAction::DataFusion { .. } => args.endpoint.clone(),
         PreparedAction::Offload { url, .. } => url.clone(),
@@ -3143,11 +2829,11 @@ async fn execute(args: Args) -> Result<Record> {
     let action_started_monotonic_ns = monotonic_ns()?;
     if !(start.monotonic_ns < planning_started_monotonic_ns
         && planning_started_monotonic_ns
-            <= plan_verification_completed_monotonic_ns
-        && plan_verification_completed_monotonic_ns
+            <= plan_confirmation_completed_monotonic_ns
+        && plan_confirmation_completed_monotonic_ns
             < action_started_monotonic_ns)
     {
-        bail!("planning and action timestamps are not strictly ordered");
+        bail!("planning and action timestamps run in strict order");
     }
 
     let completed_action = run_action(
@@ -3179,7 +2865,7 @@ async fn execute(args: Args) -> Result<Record> {
         args.path.is_offload().then(monotonic_ns).transpose()?;
     let server_observation = server_observation.finish()?;
     if action_started_monotonic_ns >= end.monotonic_ns {
-        bail!("action start is not strictly before the measured end");
+        bail!("action start precedes the measured end strictly");
     }
     let scalar_at_measured_arrival = scalar_at_measured_arrival?;
     let raw_result = completed_action?.result;
@@ -3235,7 +2921,7 @@ async fn execute(args: Args) -> Result<Record> {
     };
 
     Ok(Record {
-        schema_version: "lakehouse.client-observation.v2",
+        schema_version: CLIENT_OBSERVATION_SCHEMA,
         record_id: args.record_id,
         experiment: args.experiment,
         cycle: args.cycle,
@@ -3247,7 +2933,7 @@ async fn execute(args: Args) -> Result<Record> {
             ::std::process::id()
         ),
         planning_started_monotonic_ns,
-        plan_verification_completed_monotonic_ns,
+        plan_confirmation_completed_monotonic_ns,
         action_started_monotonic_ns,
         plan: plan.frozen,
         metadata: args.metadata,
@@ -3283,530 +2969,15 @@ async fn execute(args: Args) -> Result<Record> {
     })
 }
 
-fn publish_json<T: Serialize>(output: &Path, value: &T) -> Result<()> {
-    if output == Path::new("-") {
-        ::serde_json::to_writer(io::stdout().lock(), value)?;
-        println!();
-    } else {
-        if output.exists() {
-            bail!("observation output already exists");
-        }
-        let filename = output
-            .file_name()
-            .and_then(|value| value.to_str())
-            .context("observation output has no UTF-8 filename")?;
-        let partial = output.with_file_name(format!("{filename}.partial"));
-        let mut file = OpenOptions::new()
-            .create_new(true)
-            .write(true)
-            .open(&partial)
-            .with_context(|| {
-                format!("create partial observation {}", partial.display())
-            })?;
-        ::serde_json::to_writer(&mut file, value)?;
-        file.write_all(b"\n")?;
-        file.flush()?;
-        file.sync_all()?;
-        drop(file);
-        rename_noreplace(&partial, output)?;
-        let parent = output
-            .parent()
-            .context("observation output has no parent directory")?;
-        File::open(parent)
-            .with_context(|| {
-                format!("open observation parent {}", parent.display())
-            })?
-            .sync_all()
-            .with_context(|| {
-                format!("synchronize observation parent {}", parent.display())
-            })?;
-    }
-    Ok(())
-}
-
-fn rename_noreplace(source: &Path, destination: &Path) -> Result<()> {
-    let source = CString::new(source.as_os_str().as_bytes())
-        .context("partial observation path contains NUL")?;
-    let destination = CString::new(destination.as_os_str().as_bytes())
-        .context("final observation path contains NUL")?;
-    // SAFETY: both path pointers reference live NUL-terminated byte strings;
-    // RENAME_NOREPLACE makes an existing final name a hard failure.
-    let result = unsafe {
-        ::libc::renameat2(
-            ::libc::AT_FDCWD,
-            source.as_ptr(),
-            ::libc::AT_FDCWD,
-            destination.as_ptr(),
-            ::libc::RENAME_NOREPLACE,
-        )
-    };
-    if result != 0 {
-        return Err(io::Error::last_os_error()).with_context(|| {
-            format!(
-                "publish observation {} as {} without replacement",
-                Path::new(source.to_str().unwrap_or("<non-UTF-8>")).display(),
-                Path::new(destination.to_str().unwrap_or("<non-UTF-8>"))
-                    .display()
-            )
-        });
-    }
-    Ok(())
-}
-
 #[::tokio::main]
 async fn main() -> Result<()> {
     let args = Args::parse();
     let output = args.output.clone();
     if args.oracle {
         let oracle = execute_oracle(&args).await?;
-        publish_json(&output, &oracle)
+        atomic_publish_new(&output, &oracle)
     } else {
         let record = execute(args).await?;
-        publish_json(&output, &record)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn atomic_publication_cannot_replace_a_final_name() {
-        let directory = ::tempfile::tempdir().unwrap();
-        let partial = directory.path().join("record.json.partial");
-        let final_path = directory.path().join("record.json");
-        ::std::fs::write(&partial, b"new\n").unwrap();
-        ::std::fs::write(&final_path, b"old\n").unwrap();
-
-        assert!(rename_noreplace(&partial, &final_path).is_err());
-        assert_eq!(::std::fs::read(&final_path).unwrap(), b"old\n");
-        assert_eq!(::std::fs::read(&partial).unwrap(), b"new\n");
-    }
-
-    #[test]
-    fn json_publication_is_complete_and_immutable() {
-        let directory = ::tempfile::tempdir().unwrap();
-        let output = directory.path().join("record.json");
-        publish_json(&output, &::serde_json::json!({"record": 1})).unwrap();
-        let first = ::std::fs::read(&output).unwrap();
-
-        assert!(
-            publish_json(&output, &::serde_json::json!({"record": 2})).is_err()
-        );
-        assert_eq!(::std::fs::read(&output).unwrap(), first);
-        assert!(!directory.path().join("record.json.partial").exists());
-    }
-
-    fn ipv4_packet(protocol: u8, total_len: u16) -> Vec<u8> {
-        let mut packet = vec![0_u8; 14 + usize::from(total_len)];
-        packet[12..14].copy_from_slice(&0x0800_u16.to_be_bytes());
-        packet[14] = 0x45;
-        packet[16..18].copy_from_slice(&total_len.to_be_bytes());
-        packet[23] = protocol;
-        packet[26..30].copy_from_slice(&[10, 0, 0, 1]);
-        packet[30..34].copy_from_slice(&[10, 0, 0, 2]);
-        if total_len >= 24 {
-            packet[34..36].copy_from_slice(&1234_u16.to_be_bytes());
-            packet[36..38].copy_from_slice(&9000_u16.to_be_bytes());
-        }
-        if protocol == 6 && total_len >= 40 {
-            packet[46] = 5 << 4;
-        }
-        if protocol == 17 && total_len >= 28 {
-            packet[38..40].copy_from_slice(&(total_len - 20).to_be_bytes());
-        }
-        packet
-    }
-
-    fn classify(packet: &[u8]) -> FlowGuardState {
-        let mut state = FlowGuardState {
-            captured_packets: 1,
-            processed_packets: 1,
-            packet_statistics_snapshots: 3,
-            ..Default::default()
-        };
-        let disposition = classify_packet(
-            packet,
-            "10.0.0.1".parse().unwrap(),
-            &[AllowedEndpoint {
-                role: "test",
-                socket: "10.0.0.2:9000".parse().unwrap(),
-            }],
-        );
-        record_in_window_packet(disposition, 150, &mut state);
-        state
-    }
-
-    fn classified_packets(state: &FlowGuardState) -> u64 {
-        state.allowed_ipv4_tcp_transport_packets
-            + state
-                .non_application_control_by_type
-                .values()
-                .copied()
-                .sum::<u64>()
-            + state.rejected_by_reason.values().copied().sum::<u64>()
-    }
-
-    fn test_window() -> CaptureWindow {
-        CaptureWindow {
-            start: ClockBracket {
-                monotonic_before_ns: 9,
-                realtime_before_ns: 99,
-                boundary_monotonic_ns: 10,
-                realtime_after_ns: 100,
-                monotonic_after_ns: 11,
-            },
-            end: ClockBracket {
-                monotonic_before_ns: 19,
-                realtime_before_ns: 109,
-                boundary_monotonic_ns: 20,
-                realtime_after_ns: 110,
-                monotonic_after_ns: 21,
-            },
-        }
-    }
-
-    #[test]
-    fn valid_ipv4_tcp_header_is_classified() {
-        let state = classify(&ipv4_packet(6, 40));
-        assert_eq!(state.allowed_ipv4_tcp_transport_packets, 1);
-        assert_eq!(classified_packets(&state), state.processed_packets);
-        assert!(state.non_application_control_by_type.is_empty());
-        assert!(state.rejected_by_reason.is_empty());
-        assert!(state.observed.contains_key(&(
-            "tcp".to_owned(),
-            "10.0.0.2".parse().unwrap(),
-            9000,
-        )));
-    }
-
-    #[test]
-    fn malformed_ipv4_and_transport_lengths_fail_closed() {
-        let mut truncated = ipv4_packet(6, 40);
-        truncated.truncate(truncated.len() - 1);
-        let mut short_tcp = ipv4_packet(6, 39);
-        short_tcp.resize(14 + 40, 0);
-        let mut invalid_tcp_data_offset = ipv4_packet(6, 40);
-        invalid_tcp_data_offset[46] = 4 << 4;
-        let short_udp = ipv4_packet(17, 27);
-        let mut mismatched_udp_length = ipv4_packet(17, 28);
-        mismatched_udp_length[38..40].copy_from_slice(&9_u16.to_be_bytes());
-
-        for packet in [
-            truncated,
-            short_tcp,
-            invalid_tcp_data_offset,
-            short_udp,
-            mismatched_udp_length,
-        ] {
-            let state = classify(&packet);
-            assert_eq!(
-                state.rejected_by_reason.values().copied().sum::<u64>(),
-                1
-            );
-            assert_eq!(state.allowed_ipv4_tcp_transport_packets, 0);
-            assert_eq!(classified_packets(&state), state.processed_packets);
-            assert!(state.non_application_control_by_type.is_empty());
-            assert!(state.observed.is_empty());
-        }
-    }
-
-    #[test]
-    fn unsupported_packets_have_one_named_rejection() {
-        let mut ipv6 = vec![0_u8; 14];
-        ipv6[12..14].copy_from_slice(&0x86dd_u16.to_be_bytes());
-        let mut fragmented = ipv4_packet(6, 40);
-        fragmented[20..22].copy_from_slice(&0x2000_u16.to_be_bytes());
-        let udp = ipv4_packet(17, 28);
-        let other_transport = ipv4_packet(1, 20);
-        let mut client_ip_mismatch = ipv4_packet(6, 40);
-        client_ip_mismatch[26..30].copy_from_slice(&[10, 0, 0, 3]);
-        let mut unregistered_endpoint = ipv4_packet(6, 40);
-        unregistered_endpoint[36..38].copy_from_slice(&9001_u16.to_be_bytes());
-
-        for (packet, reason) in [
-            (ipv6, "ipv6-frame"),
-            (fragmented, "fragmented-ipv4-packet"),
-            (udp, "ipv4-udp-transport"),
-            (other_transport, "unsupported-ipv4-transport-protocol"),
-            (client_ip_mismatch, "client-ip-mismatch"),
-            (unregistered_endpoint, "unregistered-tcp-endpoint"),
-        ] {
-            let state = classify(&packet);
-            assert_eq!(classified_packets(&state), state.processed_packets);
-            assert_eq!(state.rejected_by_reason.len(), 1);
-            assert_eq!(state.rejected_by_reason.get(reason), Some(&1));
-            assert!(state.observed.is_empty());
-        }
-    }
-
-    #[test]
-    fn capture_window_separates_pre_in_post_and_ambiguous_packets() {
-        let peer_ip = "10.0.0.2".parse().unwrap();
-        let allowed = || PacketDisposition::Allowed {
-            peer_ip,
-            peer_port: 9000,
-        };
-        let packets = vec![
-            CapturedPacket {
-                timestamp: Ok(98),
-                disposition: PacketDisposition::Rejected("outside-before"),
-            },
-            CapturedPacket {
-                timestamp: Ok(100),
-                disposition: allowed(),
-            },
-            CapturedPacket {
-                timestamp: Ok(105),
-                disposition: allowed(),
-            },
-            CapturedPacket {
-                timestamp: Ok(109),
-                disposition: allowed(),
-            },
-            CapturedPacket {
-                timestamp: Ok(111),
-                disposition: PacketDisposition::Rejected("outside-after"),
-            },
-        ];
-        let mut state = FlowGuardState::default();
-        classify_captured_window(packets, Some(test_window()), &mut state);
-
-        assert_eq!(state.processed_packets, 5);
-        assert_eq!(state.pre_window_packets, 1);
-        assert_eq!(state.in_window_packets, 1);
-        assert_eq!(state.post_window_packets, 1);
-        assert_eq!(state.ambiguous_window_packets, 2);
-        assert_eq!(state.allowed_ipv4_tcp_transport_packets, 1);
-        assert!(state.rejected_by_reason.is_empty());
-    }
-
-    #[test]
-    fn timestamp_failures_are_mutually_exclusive_and_accounted() {
-        let packets = vec![
-            CapturedPacket {
-                timestamp: Err(TimestampFailure::Missing),
-                disposition: PacketDisposition::Rejected("ignored"),
-            },
-            CapturedPacket {
-                timestamp: Err(TimestampFailure::Duplicate),
-                disposition: PacketDisposition::Rejected("ignored"),
-            },
-            CapturedPacket {
-                timestamp: Err(TimestampFailure::Malformed),
-                disposition: PacketDisposition::Rejected("ignored"),
-            },
-            CapturedPacket {
-                timestamp: Err(TimestampFailure::ControlTruncated),
-                disposition: PacketDisposition::Rejected("ignored"),
-            },
-        ];
-        let mut state = FlowGuardState::default();
-        classify_captured_window(packets, Some(test_window()), &mut state);
-
-        assert_eq!(state.processed_packets, 4);
-        assert_eq!(state.timestamp_error_packets, 4);
-        assert_eq!(state.timestamp_missing_packets, 1);
-        assert_eq!(state.timestamp_duplicate_packets, 1);
-        assert_eq!(state.timestamp_malformed_packets, 1);
-        assert_eq!(state.control_truncated_packets, 1);
-        assert_eq!(state.in_window_packets, 0);
-        assert!(state.rejected_by_reason.is_empty());
-    }
-
-    #[test]
-    fn clock_alignment_rejects_overlapping_realtime_brackets() {
-        let mut window = test_window();
-        assert!(clock_alignment_valid(window));
-        window.end.realtime_before_ns = window.start.realtime_after_ns;
-        assert!(!clock_alignment_valid(window));
-    }
-
-    fn oracle_allowed_endpoints() -> Vec<AllowedEndpoint> {
-        vec![
-            AllowedEndpoint {
-                role: "s3",
-                socket: "10.0.0.2:7070".parse().unwrap(),
-            },
-            AllowedEndpoint {
-                role: "result-return",
-                socket: "10.0.0.2:9000".parse().unwrap(),
-            },
-        ]
-    }
-
-    fn complete_oracle_flow_state() -> FlowGuardState {
-        let mut state = FlowGuardState {
-            allowed_ipv4_tcp_transport_packets: 2,
-            captured_packets: 2,
-            processed_packets: 2,
-            packet_statistics_snapshots: 3,
-            in_window_packets: 2,
-            ..FlowGuardState::default()
-        };
-        state.observed.insert(
-            ("tcp".to_owned(), "10.0.0.2".parse().unwrap(), 7070),
-            (102, 103, 1),
-        );
-        state.observed.insert(
-            ("tcp".to_owned(), "10.0.0.2".parse().unwrap(), 9000),
-            (105, 106, 1),
-        );
-        state
-    }
-
-    fn finish_oracle_test_guard(state: FlowGuardState) -> FlowGuard {
-        let allowed = oracle_allowed_endpoints();
-        let window = test_window();
-        finish_flow_guard(
-            "oracle-01".to_owned(),
-            "oracle".to_owned(),
-            "eth0".to_owned(),
-            42,
-            &allowed,
-            window.start,
-            window.end,
-            Arc::new(Mutex::new(state)),
-        )
-        .unwrap()
-    }
-
-    #[test]
-    fn oracle_flow_guard_admits_exact_v4_packet_accounting_and_flows() {
-        let allowed = oracle_allowed_endpoints();
-        let guard = admit_oracle_flow_guard(
-            finish_oracle_test_guard(complete_oracle_flow_state()),
-            &allowed,
-        )
-        .unwrap();
-
-        assert_eq!(guard.schema_version, "lakehouse.flow-guard.v4");
-        assert!(guard.capture_complete);
-        assert!(guard.no_unrelated_flow);
-        assert!(guard.complete);
-        assert!(guard.admitted);
-        assert!(guard.admission_failures.is_empty());
-        assert_eq!(guard.captured_packets, 2);
-        assert_eq!(guard.processed_packets, 2);
-        assert_eq!(
-            guard
-                .packet_classification
-                .allowed_ipv4_tcp_transport_packets,
-            2
-        );
-        assert_eq!(
-            guard.packet_classification.non_application_control_packets,
-            0
-        );
-        assert_eq!(guard.packet_classification.rejected_packets, 0);
-        assert_eq!(guard.observed_flows.len(), 2);
-    }
-
-    #[test]
-    fn oracle_flow_guard_rejects_nonempty_control_allowlist() {
-        let mut state = complete_oracle_flow_state();
-        state
-            .non_application_control_by_type
-            .insert("synthetic-control".to_owned(), 1);
-        state.captured_packets = 3;
-        state.processed_packets = 3;
-        state.in_window_packets = 3;
-        let guard = finish_oracle_test_guard(state);
-        assert!(guard.capture_complete);
-        assert!(guard.no_unrelated_flow);
-
-        let error = admit_oracle_flow_guard(guard, &oracle_allowed_endpoints())
-            .unwrap_err();
-        assert!(error.to_string().contains("non-application-control"));
-    }
-
-    #[test]
-    fn oracle_flow_guard_rejects_any_rejected_packet() {
-        let mut state = complete_oracle_flow_state();
-        state
-            .rejected_by_reason
-            .insert("synthetic-rejection".to_owned(), 1);
-        state.captured_packets = 3;
-        state.processed_packets = 3;
-        state.in_window_packets = 3;
-
-        let error = admit_oracle_flow_guard(
-            finish_oracle_test_guard(state),
-            &oracle_allowed_endpoints(),
-        )
-        .unwrap_err();
-        assert!(error.to_string().contains("rejected-packet"));
-    }
-
-    #[test]
-    fn oracle_flow_guard_requires_both_peer_service_flows() {
-        let mut state = complete_oracle_flow_state();
-        state.observed.remove(&(
-            "tcp".to_owned(),
-            "10.0.0.2".parse().unwrap(),
-            9000,
-        ));
-        state.allowed_ipv4_tcp_transport_packets = 1;
-        state.captured_packets = 1;
-        state.processed_packets = 1;
-        state.in_window_packets = 1;
-
-        let error = admit_oracle_flow_guard(
-            finish_oracle_test_guard(state),
-            &oracle_allowed_endpoints(),
-        )
-        .unwrap_err();
-        assert!(error.to_string().contains("required-flow-set"));
-    }
-
-    #[test]
-    fn oracle_flow_guard_requires_exact_captured_packet_accounting() {
-        let mut state = complete_oracle_flow_state();
-        state.captured_packets = 3;
-
-        let error = admit_oracle_flow_guard(
-            finish_oracle_test_guard(state),
-            &oracle_allowed_endpoints(),
-        )
-        .unwrap_err();
-        assert!(error.to_string().contains("capture-or-accounting"));
-    }
-
-    fn oracle_trace() -> TraceArtifact {
-        TraceArtifact {
-            schema_version: "lakehouse.result-return-trace.v1".to_owned(),
-            record_id: "oracle-01".to_owned(),
-            phase: "oracle".to_owned(),
-            submission_sequence: vec![
-                RangeEntry {
-                    ordinal: 0,
-                    file: "s3a://lakehouse/data/a.parquet".to_owned(),
-                    offset_bytes: 100,
-                    length_bytes: 20,
-                },
-                RangeEntry {
-                    ordinal: 1,
-                    file: "s3a://lakehouse/data/a.parquet".to_owned(),
-                    offset_bytes: 200,
-                    length_bytes: 40,
-                },
-            ],
-            completion_order: vec![1, 0],
-        }
-    }
-
-    #[test]
-    fn oracle_trace_requires_exact_ranges_and_completion_permutation() {
-        let files = vec!["s3a://lakehouse/data/a.parquet".to_owned()];
-        assert!(validate_oracle_trace(&oracle_trace(), &files).is_ok());
-
-        let mut duplicate_completion = oracle_trace();
-        duplicate_completion.completion_order = vec![0, 0];
-        assert!(validate_oracle_trace(&duplicate_completion, &files).is_err());
-
-        let mut wrong_file = oracle_trace();
-        wrong_file.submission_sequence[1].file =
-            "s3a://lakehouse/data/b.parquet".to_owned();
-        assert!(validate_oracle_trace(&wrong_file, &files).is_err());
+        atomic_publish_new(&output, &record)
     }
 }

@@ -1,13 +1,22 @@
 from pathlib import Path
 import json
-import os
 import shutil
 import struct
+import subprocess
 import tarfile
+
+
+def facts(*command):
+    lines = subprocess.run(command, check=True, capture_output=True, text=True).stdout.splitlines()
+    return dict(line.split(': ', 1) for line in lines if ': ' in line)
+
 
 root = Path(__file__).resolve().parents[2]
 output = root / 'examples/pico'
-target = Path(os.environ.get('CARGO_TARGET_DIR', str(root / 'target')))
+target = root / 'target'
+guest = facts('rustc', '+polyasm-stage1-llvm', '-Zcodegen-backend=llvm', '-vV')
+runtime = facts('rustc', '+nightly', '-vV')
+cargo = subprocess.run(['cargo', '+polyasm-stage1-llvm', '--version'], check=True, capture_output=True, text=True).stdout.split()[1]
 image = (root / 'target-llvm-guest/polyasm32-unknown-unknown/nostd/wasm_direct_example_pico_guest.poly').read_bytes()
 magic, payload, memory, entry, functions, sources = struct.unpack_from('<4sIQIII', image)
 position = 28
@@ -27,11 +36,11 @@ shutil.copy2(target / 'armv7-unknown-linux-gnueabihf/production/wasm-direct', ou
 metadata = {
     'board': {'name': 'HongOU PI Pico', 'soc': 'HI3516CV610 · Cortex-A7 MP2', 'firmware': 'HongOUPI_PICO ROOTFS V1.2'},
     'guest': {
-        'package': 'wasm-direct-example-pico-guest', 'package_release': '0.1.0', 'rustc': '1.99.0-nightly',
-        'compiler_host': 'x86_64-unknown-linux-gnu', 'toolchain': 'polyasm-gui',
-        'backend': 'LLVM', 'backend_release': '21.1.2', 'target': 'polyasm32-unknown-unknown',
+        'package': 'wasm-direct-example-pico-guest', 'package_release': '0.1.0', 'rustc': guest['release'],
+        'compiler_host': guest['host'], 'toolchain': 'polyasm-stage1-llvm',
+        'backend': 'LLVM', 'backend_release': guest['LLVM version'], 'target': 'polyasm32-unknown-unknown',
         'profile': 'nostd · optimized · panic=abort · debuginfo=0', 'standard_library': 'core + alloc · LLVM bitcode rlib',
-        'cargo': '1.99.0-nightly', 'flags': '-Zcodegen-backend=llvm -Cdebuginfo=0 · polytime-frontend-llvm emitter',
+        'cargo': cargo, 'flags': '-Zcodegen-backend=llvm -Cdebuginfo=0',
         'source': 'examples/pico/guest/src/lib.rs', 'artifact': 'pico-http.poly', 'bytes': len(packed)
     },
     'polyasm': {
@@ -41,7 +50,7 @@ metadata = {
     },
     'runtime': {
         'name': 'wasm-direct', 'engine': 'Polytime', 'mode': 'interpreter',
-        'rustc': '1.99.0-nightly', 'backend': 'LLVM', 'backend_release': '22.1.8',
+        'rustc': runtime['release'], 'backend': 'LLVM', 'backend_release': runtime['LLVM version'],
         'target': 'armv7-unknown-linux-gnueabihf', 'linkage': 'static GNU libc · ARM EABI5',
         'bytes': (output / 'wasm-direct').stat().st_size
     },
@@ -53,7 +62,7 @@ metadata = {
         'kernel_candidate': '5.10.221 · 제조사 HongOUPI_PICO_CV610 FIT',
         'kernel_upgrade_status': '보드용 FIT 확보 · 전용 NAND 설치 도구와 USB 부트 진입 구성 필요'
     },
-    'launch': './wasm-direct --edma-kind io-uring --io-uring-capacity 64 run pico-http.poly --name serve --namespace env --polytime-mode jit --polytime-interpreter'
+    'launch': './launch.sh'
 }
 (output / 'assets/build.json').write_text(json.dumps(metadata, ensure_ascii=False, indent=2) + '\n')
 with tarfile.open(output / 'pico-polyasm.tar', 'w') as archive:

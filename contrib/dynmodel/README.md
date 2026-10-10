@@ -3,8 +3,9 @@
 `dynmodel` imports checkpoint bytes and exposes checked tensor payloads.
 Numeric decoding and inference live in `wasm_direct_core::math`.
 The library is `no_std`, works in caller-owned storage and leaves file access
-to its caller. The optional `tracing` and `tracing-debug` features report
-index checks and payload decoding.
+to its caller. Index checks and payload decoding report through
+`::wasm_direct_core::tracing`, which the `tracing` and `tracing-debug`
+features of `wasm-direct-core` turn on.
 
 ## Payloads and sources
 

@@ -148,15 +148,12 @@ function benchmark() {
     doc="$(cat <&0)"
     echo "${doc}" | jq
 
-    # Parse primary arguments
-    local kind concurrent duration size storage
-    kind="$(echo "${doc}" | jq -r '.kind')"
-    concurrent="$(echo "${doc}" | jq -r '.concurrent')"
-    duration="$(echo "${doc}" | jq -r '.duration')"
-    if sized; then
-        size="$(echo "${doc}" | jq -r '.obj.size')"
-    fi
-    storage="$(echo "${doc}" | jq -r '.storage')"
+    # Parse every field in one pass; `|` keeps the empty fields in place
+    local kind concurrent duration size storage generator count
+    IFS='|' read -r kind concurrent duration size storage generator count < <(
+        echo "${doc}" | jq -r '[.kind, .concurrent, .duration, .obj.size,
+            .storage, .obj.generator, .obj.count] | map(. // "") | join("|")'
+    )
 
     # Parse filename
     local filename_bench
@@ -174,13 +171,13 @@ function benchmark() {
         '--noclear'
         '--concurrent' "${concurrent}"
         '--duration' "${duration}s"
-        '--obj.generator' "$(echo "${doc}" | jq -r '.obj.generator')"
+        '--obj.generator' "${generator}"
         '--disable-multipart'
         '--full'
         '--json'
     )
     if [ "${kind}" == 'get' ] || [ "${kind}" == 'stat' ]; then
-        args_bench+=('--objects' "$(echo "${doc}" | jq -r '.obj.count')")
+        args_bench+=('--objects' "${count}")
     fi
     if sized; then
         args_bench+=('--obj.size' "${size}")
@@ -264,6 +261,6 @@ for epoch in $(seq 0 "$(( $epochs - 1 ))"); do
     for index in $(seq 0 "$(( $total - 1 ))"); do
         doc="${documents[index]}"
         echo -n "* Step: $(( epoch * total + index ))/$(( epochs * total )) "
-        echo "${doc}" | jq | benchmark
+        benchmark <<<"${doc}"
     done
 done

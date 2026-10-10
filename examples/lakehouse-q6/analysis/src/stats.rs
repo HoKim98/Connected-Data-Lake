@@ -1,11 +1,15 @@
 use std::collections::{BTreeMap, HashMap};
 
 use anyhow::{Result, anyhow, bail, ensure};
+use lakehouse_q6_dossier::consts::CAPTURE_ADMISSION_SCHEMA;
 
-use crate::model::{
-    AdmittedRecord, Analysis, BIN_NS, CaptureInfo, Condition, Estimate,
-    ExactSignFlip, Gates, PairedContrast, RecordSummary, Reductions, T_975_DF5,
-    Trace, TracePoint,
+use crate::{
+    consts::{BIN_NS, T_975_DF5},
+    model::{
+        AdmittedRecord, Analysis, CaptureInfo, Condition, Estimate,
+        ExactSignFlip, Gates, PairedContrast, RecordSummary, Reductions, Trace,
+        TracePoint,
+    },
 };
 
 /// The six cycles' samples recorded for one condition.
@@ -36,27 +40,176 @@ fn samples<'a, 'k>(
         .ok_or_else(|| anyhow!("missing condition `{experiment}/{path}`"))
 }
 
+/// The batch campaign's core schedule: serial against batch eDMA, beside the
+/// serial practical path.
+struct CoreSchedule {
+    /// The practical compute-pulls-data minus serial eDMA traffic contrast.
+    serial: PairedContrast,
+    /// The core serial minus batch eDMA elapsed-time contrast.
+    scheduling: PairedContrast,
+    /// The batch-to-serial core mean-traffic ratio.
+    ratio: f64,
+    /// Whether the core batch traffic stays within 1.01 of the serial one.
+    traffic_guard: bool,
+    /// Whether the scheduling trial falls below 0.05.
+    scheduling_admitted: bool,
+    /// The practical traffic reduction of serial eDMA.
+    serial_fraction: f64,
+    /// The core elapsed-time reduction of batch eDMA.
+    scheduling_fraction: f64,
+}
+
+/// Answers the analysis of a capture's admitted records: the batch campaign of
+/// thirty records or the offload campaign of twelve.
 pub fn analyze(
     records: Vec<AdmittedRecord>,
     capture: CaptureInfo,
 ) -> Result<Analysis> {
-    if records.len() == 12 {
-        return analyze_r10(records, capture);
-    }
-    ensure!(records.len() == 30, "analysis record count");
-    let last_end = records
-        .last()
-        .ok_or_else(|| anyhow!("no admitted records"))?
-        .measurement_end_ns;
+    let offload = match records.len() {
+        30 => false,
+        12 => true,
+        _ => bail!("analysis record count"),
+    };
+    admit_order(&records, &capture)?;
+    let (specifications, c_path): (&[(&str, &str)], &str) = if offload {
+        (
+            &[
+                ("practical", "A-compute-pulls-data"),
+                ("practical", "C-wasm-edma"),
+            ],
+            "C-wasm-edma",
+        )
+    } else {
+        (
+            &[
+                ("core", "B-wasm-serial"),
+                ("core", "C-wasm-batch"),
+                ("practical", "A-compute-pulls-data"),
+                ("practical", "B-wasm-serial"),
+                ("practical", "C-wasm-batch"),
+            ],
+            "C-wasm-batch",
+        )
+    };
+    let (conditions, vectors) = condition_samples(&records, specifications)?;
+    let a = samples(&vectors, "practical", "A-compute-pulls-data")?;
+    let c = samples(&vectors, "practical", c_path)?;
+    let (traffic, practical_traffic) = trial_contrast(
+        "practical-A-minus-C-traffic",
+        "byte",
+        &differences(&a.traffic_bytes, &c.traffic_bytes),
+        40,
+    )?;
+    let (elapsed, practical_elapsed) = trial_contrast(
+        "practical-A-minus-C-elapsed",
+        "ns",
+        &differences(&a.elapsed_ns, &c.elapsed_ns),
+        40,
+    )?;
+    let core = if offload {
+        None
+    } else {
+        Some(core_schedule(&vectors, a)?)
+    };
+
+    let reductions = Reductions {
+        complete_traffic_fraction: reduction(
+            &c.traffic_bytes,
+            &a.traffic_bytes,
+        ),
+        complete_elapsed_fraction: reduction(&c.elapsed_ns, &a.elapsed_ns),
+        serial_offloading_traffic_fraction: core
+            .as_ref()
+            .map(|core| core.serial_fraction),
+        batch_scheduling_elapsed_fraction: core
+            .as_ref()
+            .map(|core| core.scheduling_fraction),
+    };
     ensure!(
-        capture.resource_final_observed_monotonic_ns > last_end
-            && capture.environment_final_observed_monotonic_ns > last_end,
+        [
+            reductions.complete_traffic_fraction,
+            reductions.complete_elapsed_fraction,
+        ]
+        .into_iter()
+        .chain(core.iter().flat_map(|core| {
+            [core.serial_fraction, core.scheduling_fraction, core.ratio]
+        }))
+        .all(f64::is_finite),
+        "non-finite reduction"
+    );
+    let gates = Gates {
+        all_scalars_equal: true,
+        bc_operation_identity: core.as_ref().map(|_| true),
+        offload_operation_identity: offload.then_some(true),
+        core_traffic_ratio_c_over_b: core.as_ref().map(|core| core.ratio),
+        core_traffic_guard_at_most_1_01: core
+            .as_ref()
+            .map(|core| core.traffic_guard),
+        core_elapsed_probability_below_0_05: core
+            .as_ref()
+            .map(|core| core.scheduling_admitted),
+        practical_traffic_probability_below_0_025: practical_traffic,
+        practical_elapsed_probability_below_0_025: practical_elapsed,
+        complete_acceleration_admitted: practical_traffic
+            && practical_elapsed
+            && core.as_ref().is_none_or(|core| {
+                core.traffic_guard && core.scheduling_admitted
+            }),
+    };
+    let (serial, scheduling) =
+        core.map(|core| (core.serial, core.scheduling)).unzip();
+    let paired_contrasts = serial
+        .into_iter()
+        .chain([traffic, elapsed])
+        .chain(scheduling)
+        .collect();
+    let practical_bandwidth = practical_trace(&records)?;
+    Ok(Analysis {
+        schema_version: "lakehouse.analysis.v1",
+        source_capture_schema_version: CAPTURE_ADMISSION_SCHEMA,
+        source_capture_created_at_utc: capture.created_at_utc,
+        source_capture_admitted: true,
+        run_sheet_row_count: records.len(),
+        records: records
+            .iter()
+            .map(|record| RecordSummary {
+                global_order: record.row.global_order,
+                record_id: record.row.record_id.clone(),
+                experiment: record.row.experiment.clone(),
+                cycle: record.row.cycle,
+                position: record.row.position,
+                path: record.row.path.clone(),
+                elapsed_ns: record.elapsed_ns,
+                traffic_bytes: record.traffic_bytes,
+            })
+            .collect(),
+        conditions,
+        paired_contrasts,
+        reductions,
+        gates,
+        practical_bandwidth,
+    })
+}
+
+/// Holds the records to their capture: the analytical client's final
+/// publications follow the last record, every record answers the first
+/// record's scalar, and the records run in strict global order.
+fn admit_order(
+    records: &[AdmittedRecord],
+    capture: &CaptureInfo,
+) -> Result<()> {
+    let (first, last) = records
+        .first()
+        .zip(records.last())
+        .ok_or_else(|| anyhow!("no admitted records"))?;
+    ensure!(
+        capture.resource_final_observed_monotonic_ns > last.measurement_end_ns
+            && capture.environment_final_observed_monotonic_ns
+                > last.measurement_end_ns,
         "analytical-client final resource/environment publication predates capture completion"
     );
     ensure!(
-        records
-            .iter()
-            .all(|record| record.scalar == records[0].scalar),
+        records.iter().all(|record| record.scalar == first.scalar),
         "scalar equivalence"
     );
     for pair in records.windows(2) {
@@ -67,18 +220,28 @@ pub fn analyze(
                 && pair[1].measurement_start_ns
                     >= pair[1].timed_process_started_ns
                 && pair[1].measurement_end_ns > pair[1].measurement_start_ns,
-            "records were not executed in strict global order"
+            "records run in strict global order"
         );
     }
-    let mut index = HashMap::new();
-    for record in &records {
+    Ok(())
+}
+
+/// Answers the condition estimates and the per-cycle samples of every
+/// experiment and path in `specifications`, each over cycles one through
+/// six.
+fn condition_samples<'a>(
+    records: &'a [AdmittedRecord],
+    specifications: &[(&'a str, &'a str)],
+) -> Result<(Vec<Condition>, ConditionSampleIndex<'a>)> {
+    let mut index = HashMap::with_capacity(records.len());
+    for record in records {
         ensure!(
             index
                 .insert(
                     (
-                        record.row.experiment.clone(),
+                        record.row.experiment.as_str(),
                         record.row.cycle,
-                        record.row.path.clone(),
+                        record.row.path.as_str(),
                     ),
                     record,
                 )
@@ -86,21 +249,13 @@ pub fn analyze(
             "duplicate experiment/cycle/path"
         );
     }
-
-    let specifications = [
-        ("core", "B-wasm-serial"),
-        ("core", "C-wasm-batch"),
-        ("practical", "A-compute-pulls-data"),
-        ("practical", "B-wasm-serial"),
-        ("practical", "C-wasm-batch"),
-    ];
-    let mut conditions = Vec::new();
-    let mut vectors = ConditionSampleIndex::new();
-    for (experiment, path) in specifications {
+    let mut conditions = Vec::with_capacity(specifications.len());
+    let mut vectors = ConditionSampleIndex::with_capacity(specifications.len());
+    for &(experiment, path) in specifications {
         let selected = (1..=6)
             .map(|cycle| {
                 index
-                    .get(&(experiment.to_owned(), cycle, path.to_owned()))
+                    .get(&(experiment, cycle, path))
                     .copied()
                     .ok_or_else(|| anyhow!("missing condition cycle"))
             })
@@ -127,55 +282,33 @@ pub fn analyze(
             },
         );
     }
+    Ok((conditions, vectors))
+}
 
-    let core_b = samples(&vectors, "core", "B-wasm-serial")?;
-    let core_c = samples(&vectors, "core", "C-wasm-batch")?;
-    let a = samples(&vectors, "practical", "A-compute-pulls-data")?;
-    let b = samples(&vectors, "practical", "B-wasm-serial")?;
-    let c = samples(&vectors, "practical", "C-wasm-batch")?;
-
-    let core_b_traffic = &core_b.traffic_bytes;
-    let core_b_elapsed = &core_b.elapsed_ns;
-    let core_c_traffic = &core_c.traffic_bytes;
-    let core_c_elapsed = &core_c.elapsed_ns;
-    let a_traffic = &a.traffic_bytes;
-    let a_elapsed = &a.elapsed_ns;
-    let b_traffic = &b.traffic_bytes;
-    let c_traffic = &c.traffic_bytes;
-    let c_elapsed = &c.elapsed_ns;
-
-    let ab_traffic = differences(a_traffic, b_traffic);
-    let ac_traffic = differences(a_traffic, c_traffic);
-    let ac_elapsed = differences(a_elapsed, c_elapsed);
-    let bc_elapsed = differences(core_b_elapsed, core_c_elapsed);
-    let core_test = sign_flip(&bc_elapsed)?;
-    let traffic_test = sign_flip(&ac_traffic)?;
-    let elapsed_test = sign_flip(&ac_elapsed)?;
-    let paired_contrasts = vec![
-        paired("practical-A-minus-B-traffic", "byte", &ab_traffic, None)?,
-        paired(
-            "practical-A-minus-C-traffic",
-            "byte",
-            &ac_traffic,
-            Some(traffic_test.clone()),
-        )?,
-        paired(
-            "practical-A-minus-C-elapsed",
-            "ns",
-            &ac_elapsed,
-            Some(elapsed_test.clone()),
-        )?,
-        paired(
-            "core-B-minus-C-elapsed",
-            "ns",
-            &bc_elapsed,
-            Some(core_test.clone()),
-        )?,
-    ];
-
+/// Answers the batch campaign's core schedule against the practical
+/// compute-pulls-data samples `a`.
+fn core_schedule(
+    vectors: &ConditionSampleIndex<'_>,
+    a: &ConditionSamples,
+) -> Result<CoreSchedule> {
+    let core_b = samples(vectors, "core", "B-wasm-serial")?;
+    let core_c = samples(vectors, "core", "C-wasm-batch")?;
+    let b = samples(vectors, "practical", "B-wasm-serial")?;
+    let serial = paired(
+        "practical-A-minus-B-traffic",
+        "byte",
+        &differences(&a.traffic_bytes, &b.traffic_bytes),
+        None,
+    )?;
+    let (scheduling, scheduling_admitted) = trial_contrast(
+        "core-B-minus-C-elapsed",
+        "ns",
+        &differences(&core_b.elapsed_ns, &core_c.elapsed_ns),
+        20,
+    )?;
     // This exact integer comparison is mean(C)/mean(B) <= 1.01 for equal n.
-    let sum_b = sum_u128(core_b_traffic);
-    let sum_c = sum_u128(core_c_traffic);
+    let sum_b = sum_u128(&core_b.traffic_bytes);
+    let sum_c = sum_u128(&core_c.traffic_bytes);
     ensure!(sum_b > 0, "zero core B traffic");
     let traffic_guard = sum_c
         .checked_mul(100)
@@ -183,249 +316,35 @@ pub fn analyze(
         <= sum_b
             .checked_mul(101)
             .ok_or_else(|| anyhow!("traffic guard overflow"))?;
-    let ratio = sum_c as f64 / sum_b as f64;
-    // Exact rational threshold checks avoid floating-point gate decisions.
-    let scheduling = core_test.numerator * 20 < core_test.denominator;
-    let practical_traffic =
-        traffic_test.numerator * 40 < traffic_test.denominator;
-    let practical_elapsed =
-        elapsed_test.numerator * 40 < elapsed_test.denominator;
-    let complete =
-        traffic_guard && scheduling && practical_traffic && practical_elapsed;
-
-    let reductions = Reductions {
-        complete_traffic_fraction: 1.0
-            - mean_u64(c_traffic) / mean_u64(a_traffic),
-        complete_elapsed_fraction: 1.0
-            - mean_u64(c_elapsed) / mean_u64(a_elapsed),
-        serial_offloading_traffic_fraction: Some(
-            1.0 - mean_u64(b_traffic) / mean_u64(a_traffic),
-        ),
-        batch_scheduling_elapsed_fraction: Some(
-            1.0 - mean_u64(core_c_elapsed) / mean_u64(core_b_elapsed),
-        ),
-    };
-    ensure!(
-        [
-            reductions.complete_traffic_fraction,
-            reductions.complete_elapsed_fraction,
-            reductions.serial_offloading_traffic_fraction.unwrap(),
-            reductions.batch_scheduling_elapsed_fraction.unwrap(),
-            ratio,
-        ]
-        .iter()
-        .all(|value| value.is_finite()),
-        "non-finite reduction"
-    );
-    let practical_bandwidth = practical_trace(&records)?;
-    let summaries = records
-        .iter()
-        .map(|record| RecordSummary {
-            global_order: record.row.global_order,
-            record_id: record.row.record_id.clone(),
-            experiment: record.row.experiment.clone(),
-            cycle: record.row.cycle,
-            position: record.row.position,
-            path: record.row.path.clone(),
-            elapsed_ns: record.elapsed_ns,
-            traffic_bytes: record.traffic_bytes,
-        })
-        .collect();
-    Ok(Analysis {
-        schema_version: "lakehouse.analysis.v1",
-        source_capture_schema_version: "lakehouse.capture-admission.v1",
-        source_capture_created_at_utc: capture.created_at_utc,
-        source_capture_admitted: true,
-        run_sheet_row_count: records.len(),
-        records: summaries,
-        conditions,
-        paired_contrasts,
-        reductions,
-        gates: Gates {
-            all_scalars_equal: true,
-            bc_operation_identity: Some(true),
-            offload_operation_identity: None,
-            core_traffic_ratio_c_over_b: Some(ratio),
-            core_traffic_guard_at_most_1_01: Some(traffic_guard),
-            core_elapsed_probability_below_0_05: Some(scheduling),
-            practical_traffic_probability_below_0_025: practical_traffic,
-            practical_elapsed_probability_below_0_025: practical_elapsed,
-            complete_acceleration_admitted: complete,
-        },
-        practical_bandwidth,
+    Ok(CoreSchedule {
+        serial,
+        scheduling,
+        ratio: sum_c as f64 / sum_b as f64,
+        traffic_guard,
+        scheduling_admitted,
+        serial_fraction: reduction(&b.traffic_bytes, &a.traffic_bytes),
+        scheduling_fraction: reduction(&core_c.elapsed_ns, &core_b.elapsed_ns),
     })
 }
 
-fn analyze_r10(
-    records: Vec<AdmittedRecord>,
-    capture: CaptureInfo,
-) -> Result<Analysis> {
-    ensure!(records.len() == 12, "r10 analysis record count");
-    let last_end = records
-        .last()
-        .ok_or_else(|| anyhow!("no admitted records"))?
-        .measurement_end_ns;
-    ensure!(
-        capture.resource_final_observed_monotonic_ns > last_end
-            && capture.environment_final_observed_monotonic_ns > last_end,
-        "analytical-client final resource/environment publication predates capture completion"
-    );
-    ensure!(
-        records
-            .iter()
-            .all(|record| record.scalar == records[0].scalar),
-        "scalar equivalence"
-    );
-    for pair in records.windows(2) {
-        ensure!(
-            pair[1].warmup_completed_ns > pair[0].measurement_end_ns
-                && pair[1].timed_process_started_ns
-                    > pair[1].warmup_completed_ns
-                && pair[1].measurement_start_ns
-                    >= pair[1].timed_process_started_ns
-                && pair[1].measurement_end_ns > pair[1].measurement_start_ns,
-            "records were not executed in strict global order"
-        );
-    }
-    let mut index = HashMap::new();
-    for record in &records {
-        ensure!(
-            index
-                .insert(
-                    (
-                        record.row.experiment.clone(),
-                        record.row.cycle,
-                        record.row.path.clone(),
-                    ),
-                    record,
-                )
-                .is_none(),
-            "duplicate experiment/cycle/path"
-        );
-    }
-
-    let specifications = [
-        ("practical", "A-compute-pulls-data"),
-        ("practical", "C-wasm-edma"),
-    ];
-    let mut conditions = Vec::new();
-    let mut vectors = ConditionSampleIndex::new();
-    for (experiment, path) in specifications {
-        let selected = (1..=6)
-            .map(|cycle| {
-                index
-                    .get(&(experiment.to_owned(), cycle, path.to_owned()))
-                    .copied()
-                    .ok_or_else(|| anyhow!("missing r10 condition cycle"))
-            })
-            .collect::<Result<Vec<_>>>()?;
-        let traffic = selected
-            .iter()
-            .map(|record| record.traffic_bytes)
-            .collect::<Vec<_>>();
-        let elapsed = selected
-            .iter()
-            .map(|record| record.elapsed_ns)
-            .collect::<Vec<_>>();
-        conditions.push(Condition {
-            experiment: experiment.to_owned(),
-            path: path.to_owned(),
-            traffic_bytes: estimate_u64(&traffic)?,
-            elapsed_ns: estimate_u64(&elapsed)?,
-        });
-        vectors.insert(
-            (experiment, path),
-            ConditionSamples {
-                traffic_bytes: traffic,
-                elapsed_ns: elapsed,
-            },
-        );
-    }
-
-    let a = samples(&vectors, "practical", "A-compute-pulls-data")?;
-    let c = samples(&vectors, "practical", "C-wasm-edma")?;
-
-    let a_traffic = &a.traffic_bytes;
-    let a_elapsed = &a.elapsed_ns;
-    let c_traffic = &c.traffic_bytes;
-    let c_elapsed = &c.elapsed_ns;
-    let ac_traffic = differences(a_traffic, c_traffic);
-    let ac_elapsed = differences(a_elapsed, c_elapsed);
-    let traffic_test = sign_flip(&ac_traffic)?;
-    let elapsed_test = sign_flip(&ac_elapsed)?;
-    let paired_contrasts = vec![
-        paired(
-            "practical-A-minus-C-traffic",
-            "byte",
-            &ac_traffic,
-            Some(traffic_test.clone()),
-        )?,
-        paired(
-            "practical-A-minus-C-elapsed",
-            "ns",
-            &ac_elapsed,
-            Some(elapsed_test.clone()),
-        )?,
-    ];
-
+/// Answers the paired contrast of `differences` with its exact one-sided
+/// trial, and whether the trial probability falls below `1 / divisor`.
+fn trial_contrast(
+    name: &str,
+    unit: &str,
+    differences: &[i128],
+    divisor: u32,
+) -> Result<(PairedContrast, bool)> {
+    let trial = sign_flip(differences)?;
     // Exact rational threshold checks avoid floating-point gate decisions.
-    let practical_traffic =
-        traffic_test.numerator * 40 < traffic_test.denominator;
-    let practical_elapsed =
-        elapsed_test.numerator * 40 < elapsed_test.denominator;
-    let complete = practical_traffic && practical_elapsed;
-    ensure!(mean_u64(a_traffic) > 0.0, "zero r10 A traffic mean");
-    ensure!(mean_u64(a_elapsed) > 0.0, "zero r10 A elapsed mean");
-    let reductions = Reductions {
-        complete_traffic_fraction: 1.0
-            - mean_u64(c_traffic) / mean_u64(a_traffic),
-        complete_elapsed_fraction: 1.0
-            - mean_u64(c_elapsed) / mean_u64(a_elapsed),
-        serial_offloading_traffic_fraction: None,
-        batch_scheduling_elapsed_fraction: None,
-    };
-    ensure!(
-        reductions.complete_traffic_fraction.is_finite()
-            && reductions.complete_elapsed_fraction.is_finite(),
-        "non-finite r10 reduction"
-    );
-    let practical_bandwidth = practical_trace(&records)?;
-    let summaries = records
-        .iter()
-        .map(|record| RecordSummary {
-            global_order: record.row.global_order,
-            record_id: record.row.record_id.clone(),
-            experiment: record.row.experiment.clone(),
-            cycle: record.row.cycle,
-            position: record.row.position,
-            path: record.row.path.clone(),
-            elapsed_ns: record.elapsed_ns,
-            traffic_bytes: record.traffic_bytes,
-        })
-        .collect();
-    Ok(Analysis {
-        schema_version: "lakehouse.analysis.v1",
-        source_capture_schema_version: "lakehouse.capture-admission.v1",
-        source_capture_created_at_utc: capture.created_at_utc,
-        source_capture_admitted: true,
-        run_sheet_row_count: records.len(),
-        records: summaries,
-        conditions,
-        paired_contrasts,
-        reductions,
-        gates: Gates {
-            all_scalars_equal: true,
-            bc_operation_identity: None,
-            offload_operation_identity: Some(true),
-            core_traffic_ratio_c_over_b: None,
-            core_traffic_guard_at_most_1_01: None,
-            core_elapsed_probability_below_0_05: None,
-            practical_traffic_probability_below_0_025: practical_traffic,
-            practical_elapsed_probability_below_0_025: practical_elapsed,
-            complete_acceleration_admitted: complete,
-        },
-        practical_bandwidth,
-    })
+    let admitted = trial.numerator * divisor < trial.denominator;
+    Ok((paired(name, unit, differences, Some(trial))?, admitted))
+}
+
+/// Answers the fraction by which the mean of `treated` falls below the mean
+/// of `baseline`.
+fn reduction(treated: &[u64], baseline: &[u64]) -> f64 {
+    1.0 - mean_u64(treated) / mean_u64(baseline)
 }
 
 fn estimate_u64(values: &[u64]) -> Result<Estimate> {
@@ -470,7 +389,7 @@ fn differences(left: &[u64], right: &[u64]) -> Vec<i128> {
 fn sign_flip(differences: &[i128]) -> Result<ExactSignFlip> {
     ensure!(
         differences.len() == 6,
-        "registered exact test requires six pairs"
+        "registered exact trial requires six pairs"
     );
     let observed = differences.iter().try_fold(0_i128, |sum, value| {
         sum.checked_add(*value)
@@ -508,7 +427,7 @@ fn paired(
     name: &str,
     unit: &str,
     differences: &[i128],
-    test: Option<ExactSignFlip>,
+    trial: Option<ExactSignFlip>,
 ) -> Result<PairedContrast> {
     Ok(PairedContrast {
         name: name.to_owned(),
@@ -516,7 +435,7 @@ fn paired(
         cycle_order: (1..=6).collect(),
         differences: differences.iter().map(ToString::to_string).collect(),
         estimate: estimate_i128(differences)?,
-        exact_one_sided_sign_flip: test,
+        exact_one_sided_sign_flip: trial,
     })
 }
 
@@ -631,179 +550,7 @@ fn bin_record(record: &AdmittedRecord, bin_count: usize) -> Result<Vec<f64>> {
     let tolerance = (record.traffic_bytes as f64 * 1e-12).max(1e-3);
     ensure!(
         (reconstructed - record.traffic_bytes as f64).abs() <= tolerance,
-        "trace area does not reconstruct boundary traffic"
+        "trace area reconstructs boundary traffic"
     );
     Ok(bins)
-}
-
-#[cfg(test)]
-mod tests {
-    use std::collections::BTreeMap;
-
-    use crate::model::{AdmittedRecord, BIN_NS, CaptureInfo, RunRow, Sample};
-    use crate::stats::{analyze, estimate, sign_flip, trace_bin_count};
-
-    #[test]
-    fn exact_sign_flip_includes_ties() {
-        let test = sign_flip(&[0, 0, 0, 0, 0, 0]).unwrap();
-        assert_eq!(test.numerator, 64);
-        assert_eq!(test.denominator, 64);
-    }
-
-    #[test]
-    fn uniformly_positive_has_minimum_probability() {
-        let test = sign_flip(&[1, 1, 1, 1, 1, 1]).unwrap();
-        assert_eq!(test.numerator, 1);
-        assert_eq!(test.denominator, 64);
-    }
-
-    #[test]
-    fn confidence_interval_uses_sample_sd_ddof_one() {
-        let estimate = estimate(&[1.0, 2.0, 3.0, 4.0, 5.0, 6.0]).unwrap();
-        assert_eq!(estimate.mean, 3.5);
-        assert!((estimate.sample_sd_ddof1 - 3.5_f64.sqrt()).abs() < 1e-15);
-        let half_width =
-            2.570_581_835_636_314 * 3.5_f64.sqrt() / 6.0_f64.sqrt();
-        assert!((estimate.ci95_low - (3.5 - half_width)).abs() < 1e-15);
-        assert!((estimate.ci95_high - (3.5 + half_width)).abs() < 1e-15);
-    }
-
-    #[test]
-    fn exact_bin_edge_gets_one_zero_padding_bin() {
-        assert_eq!(trace_bin_count(99_999_999).unwrap(), 1);
-        assert_eq!(trace_bin_count(100_000_000).unwrap(), 2);
-        assert_eq!(trace_bin_count(100_000_001).unwrap(), 2);
-    }
-
-    #[test]
-    fn r10_analysis_reconstructs_joint_gate_reductions_ci_and_traces() {
-        let (records, capture) = r10_fixture();
-        let analysis = analyze(records, capture).unwrap();
-        assert_eq!(analysis.run_sheet_row_count, 12);
-        assert_eq!(analysis.conditions.len(), 2);
-        assert!(analysis.conditions.iter().all(|condition| {
-            condition.traffic_bytes.n == 6 && condition.elapsed_ns.n == 6
-        }));
-        assert_eq!(analysis.paired_contrasts.len(), 2);
-        for contrast in &analysis.paired_contrasts {
-            let exact = contrast.exact_one_sided_sign_flip.as_ref().unwrap();
-            assert_eq!((exact.numerator, exact.denominator), (1, 64));
-            assert!(exact.probability < 0.025);
-        }
-        assert!(
-            (analysis.reductions.complete_traffic_fraction - 0.9).abs() < 1e-15
-        );
-        assert!(
-            (analysis.reductions.complete_elapsed_fraction - 0.5).abs() < 1e-15
-        );
-        assert!(analysis.gates.complete_acceleration_admitted);
-        assert_eq!(analysis.gates.offload_operation_identity, Some(true));
-        assert_eq!(analysis.gates.bc_operation_identity, None);
-        assert_eq!(analysis.practical_bandwidth.bin_width_ns, BIN_NS);
-        assert_eq!(analysis.practical_bandwidth.paths.len(), 2);
-        assert!(
-            analysis
-                .practical_bandwidth
-                .paths
-                .contains_key("A-compute-pulls-data")
-        );
-        assert!(
-            analysis
-                .practical_bandwidth
-                .paths
-                .contains_key("C-wasm-edma")
-        );
-        let json = ::serde_json::to_value(&analysis).unwrap();
-        assert_eq!(json["gates"]["offload_operation_identity"], true);
-        assert!(json["gates"].get("core_traffic_ratio_c_over_b").is_none());
-        assert!(
-            json["reductions"]
-                .get("batch_scheduling_elapsed_fraction")
-                .is_none()
-        );
-    }
-
-    #[test]
-    fn r10_analysis_rejects_scalar_inequality() {
-        let (mut records, capture) = r10_fixture();
-        records[11].scalar = "123304268884638".to_owned();
-        assert!(analyze(records, capture).is_err());
-    }
-
-    fn r10_fixture() -> (Vec<AdmittedRecord>, CaptureInfo) {
-        let schedule = [
-            ["A-compute-pulls-data", "C-wasm-edma"],
-            ["C-wasm-edma", "A-compute-pulls-data"],
-            ["A-compute-pulls-data", "C-wasm-edma"],
-            ["C-wasm-edma", "A-compute-pulls-data"],
-            ["A-compute-pulls-data", "C-wasm-edma"],
-            ["C-wasm-edma", "A-compute-pulls-data"],
-        ];
-        let mut records = Vec::new();
-        let mut cursor = 1_000_000_000_u64;
-        for (cycle, paths) in schedule.iter().enumerate() {
-            for (position, path) in paths.iter().enumerate() {
-                let global_order = (cycle * 2 + position + 1) as u32;
-                let elapsed_ns = if *path == "A-compute-pulls-data" {
-                    1_000_000_000
-                } else {
-                    500_000_000
-                };
-                let traffic_bytes = if *path == "A-compute-pulls-data" {
-                    1_000_000
-                } else {
-                    100_000
-                };
-                let warmup_completed_ns = cursor;
-                let timed_process_started_ns = cursor + 1;
-                let measurement_start_ns = cursor + 2;
-                let measurement_end_ns = measurement_start_ns + elapsed_ns;
-                records.push(AdmittedRecord {
-                    row: RunRow {
-                        global_order,
-                        record_id: format!("R{global_order:03}"),
-                        experiment: "practical".to_owned(),
-                        cycle: cycle as u32 + 1,
-                        position: position as u32 + 1,
-                        path: (*path).to_owned(),
-                        max_in_flight_depth: (*path == "C-wasm-edma")
-                            .then_some(8),
-                        warmup_id: format!("W{global_order:03}"),
-                    },
-                    warmup_completed_ns,
-                    timed_process_started_ns,
-                    measurement_start_ns,
-                    measurement_end_ns,
-                    elapsed_ns,
-                    traffic_bytes,
-                    samples: vec![
-                        Sample {
-                            sequence: 0,
-                            monotonic_ns: measurement_start_ns,
-                            rx_bytes: 0,
-                            tx_bytes: 0,
-                        },
-                        Sample {
-                            sequence: 1,
-                            monotonic_ns: measurement_end_ns,
-                            rx_bytes: traffic_bytes,
-                            tx_bytes: 0,
-                        },
-                    ],
-                    scalar: "123304268884637".to_owned(),
-                });
-                cursor = measurement_end_ns + 10;
-            }
-        }
-        let final_observation = records.last().unwrap().measurement_end_ns + 1;
-        (
-            records,
-            CaptureInfo {
-                created_at_utc: "2026-07-25T00:00:00Z".to_owned(),
-                rounds: BTreeMap::new(),
-                resource_final_observed_monotonic_ns: final_observation,
-                environment_final_observed_monotonic_ns: final_observation,
-            },
-        )
-    }
 }

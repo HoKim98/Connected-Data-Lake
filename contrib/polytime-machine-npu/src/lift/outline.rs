@@ -35,7 +35,7 @@ use crate::lift::{
 
 /// What one outlining made.
 #[derive(Clone, Debug)]
-pub(crate) struct Outlined {
+pub struct Outlined {
     /// The rewritten container.
     pub bytes: Vec<u8>,
     /// The record the loop now is.
@@ -307,7 +307,9 @@ pub fn outline(
         .functions()
         .get(record as usize)
         .ok_or("function outside the program")?;
-    if Some(function.name()) != runtime.record_name(record) {
+    if function.name()
+        != ::polyasm_format::ir::Program::record_name(&runtime, record)
+    {
         return Err("record and function disagree".into());
     }
     let wide = image.pointer_width()
@@ -480,8 +482,8 @@ pub fn outline(
     }
     let mut copied: BTreeMap<usize, usize> = BTreeMap::new();
     let mut copied_order = Vec::new();
-    // A block that falls through to a step the copies do not place next
-    // gets an explicit jump there: (row in the new record, step it reaches).
+    // A block that falls through to a step the copies place elsewhere gets
+    // an explicit jump there: (row in the new record, step it reaches).
     let mut joined: Vec<(usize, usize)> = Vec::new();
     let falls = |opcode: Opcode| {
         !matches!(
@@ -989,8 +991,10 @@ fn effect(
             };
             let mut uses = named;
             let mut defs = 0;
-            for position in 0..crate::lift::ir::FILE {
-                if read[position] {
+            for (position, &reads) in
+                read.iter().enumerate().take(crate::lift::ir::FILE)
+            {
+                if reads {
                     uses |= 1 << position;
                 }
                 if !region.transparent.get(position).copied().unwrap_or(true) {

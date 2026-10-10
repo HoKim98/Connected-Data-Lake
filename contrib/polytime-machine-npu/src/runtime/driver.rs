@@ -6,19 +6,20 @@
 use std::{
     collections::BTreeMap,
     fs::{File, OpenOptions},
-    io::{self, Read, Seek, SeekFrom, Write},
+    io::{self, Read, Seek, SeekFrom},
     os::fd::{AsRawFd, RawFd},
     path::{Path, PathBuf},
-    time::{Duration, Instant},
+    time::Instant,
 };
 
 use super::{backend::Hold, pe_bootstrap, pe_window::PeWindow, wire};
 use crate::consts::runtime::driver::{
-    COMPLETION_SPIN, HUGE_PAGE, PE_RELEASE_FREQUENCY, STAGE_BYTES, STAGE_MIN,
+    COMPLETION_LIMIT, COMPLETION_SPIN, HUGE_PAGE, PE_RELEASE_FREQUENCY,
+    STAGE_BYTES, STAGE_MIN,
 };
-pub use crate::consts::runtime::driver::{
+pub(crate) use crate::consts::runtime::driver::{
     HBM_BASE, HBM_USABLE, MAX_PE_REPLY, MAX_PE_REQUEST, PE_MEMORY_BASE,
-    PEER_REMOTES, PF_HBM_OFFSET,
+    PEER_REMOTES,
 };
 use io_uring::{IoUring, opcode, types};
 
@@ -106,28 +107,28 @@ fn control(
 }
 
 #[derive(Clone, Debug)]
-pub struct DriverConfig {
-    pub devfs: PathBuf,
-    pub chip: u32,
-    pub pe_mask: u8,
-    pub ring_entries: u32,
-    pub sq_thread_idle: Option<u32>,
-    pub direct_scatter: bool,
-    pub direct_pe: bool,
-    pub cache_programs: bool,
+pub(crate) struct DriverConfig {
+    pub(crate) devfs: PathBuf,
+    pub(crate) chip: u32,
+    pub(crate) pe_mask: u8,
+    pub(crate) ring_entries: u32,
+    pub(crate) sq_thread_idle: Option<u32>,
+    pub(crate) direct_scatter: bool,
+    pub(crate) direct_pe: bool,
+    pub(crate) cache_programs: bool,
     /// Task runs whose frames the PE remembers join one RUN_BATCH request,
     /// submitted while the PE is idle and completed before any other device
     /// operation ([`RngdSession::queue_task`]).
-    pub batch_runs: bool,
+    pub(crate) batch_runs: bool,
     /// PF-local HBM base supplied to the management ATU and PDMA commands.
-    pub hbm_base: u64,
-    pub hbm_size: u64,
+    pub(crate) hbm_base: u64,
+    pub(crate) hbm_size: u64,
     /// Device memory the card's elements address above the firmware's own
     /// span (`hbm_bytes` of the device record).
-    pub device_bytes: u64,
+    pub(crate) device_bytes: u64,
     /// The management device directory whose record attributes this
     /// session reads and the image loader writes.
-    pub record: Option<PathBuf>,
+    pub(crate) record: Option<PathBuf>,
 }
 
 impl Default for DriverConfig {
@@ -151,33 +152,30 @@ impl Default for DriverConfig {
 }
 
 #[derive(Copy, Clone, Debug)]
-pub struct DeviceBuffer {
+pub(crate) struct DeviceBuffer {
     /// Address used by a PE after its ATU window has been programmed.
-    pub address: u64,
-    /// Local channel address; the kernel adds PF_HBM_OFFSET during PDMA.
-    pub dma_address: u64,
-    pub size: u64,
+    pub(crate) address: u64,
+    pub(crate) size: u64,
 }
 
 impl DeviceBuffer {
-    pub fn task_offset(self) -> u64 {
+    pub(crate) fn task_offset(self) -> u64 {
         self.address - HBM_BASE
     }
 }
 
 #[repr(C)]
 #[derive(Copy, Clone, Debug)]
-pub struct DmaTransfer {
-    pub src: u64,
-    pub dst: u64,
-    pub len: u64,
+pub(crate) struct DmaTransfer {
+    pub(crate) src: u64,
+    pub(crate) dst: u64,
+    pub(crate) len: u64,
 }
 
 #[derive(Copy, Clone, Debug)]
-pub enum DmaDirection {
+pub(crate) enum DmaDirection {
     DeviceToHost,
     HostToDevice,
-    DeviceToDevice,
 }
 
 impl DmaDirection {
@@ -185,24 +183,23 @@ impl DmaDirection {
         match self {
             Self::DeviceToHost => 0,
             Self::HostToDevice => 1,
-            Self::DeviceToDevice => 2,
         }
     }
 }
 
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Default)]
-pub struct PeerDescriptor {
-    pub file_id: u32,
-    pub npu_id: u32,
-    pub dram_addr: u64,
-    pub dram_size: u64,
+pub(crate) struct PeerDescriptor {
+    pub(crate) file_id: u32,
+    pub(crate) npu_id: u32,
+    pub(crate) dram_addr: u64,
+    pub(crate) dram_size: u64,
 }
 
 #[derive(Clone, Debug)]
 pub(crate) struct AdminReply {
-    pub raw: u32,
-    pub data: Vec<u32>,
+    pub(crate) raw: u32,
+    pub(crate) data: Vec<u32>,
 }
 
 struct PeGroup {
@@ -233,7 +230,7 @@ struct InFlight {
 }
 
 /// One chip's descriptor ring and resident HBM allocation arena.
-pub struct RngdSession {
+pub(crate) struct RngdSession {
     config: DriverConfig,
     management: File,
     channels: Vec<File>,
@@ -257,7 +254,7 @@ pub struct RngdSession {
     command_cache: BTreeMap<usize, CommandCache>,
     programs: BTreeMap<usize, ProgramCache>,
     staging: Option<Staging>,
-    /// While `POLYTIME_RESIDENT_TIMING` is set: device operations that
+    /// While the subscriber records debug events: device operations that
     /// completed queued runs first (H2D, D2H, PE requests, other commands,
     /// answered works), then queues sent to an idle PE; and the PE timing
     /// totals at the previous answered work.
@@ -278,7 +275,7 @@ pub struct RngdSession {
 }
 
 impl RngdSession {
-    pub fn open(mut config: DriverConfig) -> io::Result<Self> {
+    pub(crate) fn open(mut config: DriverConfig) -> io::Result<Self> {
         group_names(config.pe_mask)?;
         if config.record.is_none() {
             config.record =
@@ -287,9 +284,9 @@ impl RngdSession {
         if config.ring_entries == 0
             || !config.ring_entries.is_power_of_two()
             || config.hbm_base < PE_MEMORY_BASE
-            || config.hbm_base % 4096 != 0
+            || !config.hbm_base.is_multiple_of(4096)
             || config.hbm_size == 0
-            || config.hbm_size % 4096 != 0
+            || !config.hbm_size.is_multiple_of(4096)
         {
             return Err(invalid("RNGD chip, ring and HBM window geometry"));
         }
@@ -330,8 +327,10 @@ impl RngdSession {
             bootstrap_ready: false,
             virtual_id: 0,
             peer_count: 1,
-            pe_timing: std::env::var_os("POLYTIME_RESIDENT_TIMING")
-                .map(|_| (0, 0, 0)),
+            pe_timing: ::wasm_direct_core::tracing::enabled!(
+                ::wasm_direct_core::tracing::Level::DEBUG
+            )
+            .then_some((0, 0, 0)),
             task_timings: BTreeMap::new(),
             run_nanos: [0; 2],
             dma_totals: [0; 2],
@@ -351,15 +350,15 @@ impl RngdSession {
 
     /// Keep the held group of the session's card alive for the session's
     /// lifetime.
-    pub fn retain_lease(&mut self, hold: Hold) {
+    pub(crate) fn retain_lease(&mut self, hold: Hold) {
         self.hold = Some(hold);
     }
 
-    pub fn config(&self) -> &DriverConfig {
+    pub(crate) fn config(&self) -> &DriverConfig {
         &self.config
     }
 
-    pub fn group_count(&self) -> usize {
+    pub(crate) fn group_count(&self) -> usize {
         self.groups.len()
     }
 
@@ -367,8 +366,52 @@ impl RngdSession {
         self.groups.get(group).map(|item| item.mask)
     }
 
+    /// Sleeps in the kernel until a completion arrives, at most until
+    /// [`COMPLETION_LIMIT`] past `spinning`, the end of the caller's spin.
+    /// A request still running then answers the PE report of every group
+    /// this session holds.
+    fn await_completion(&mut self, spinning: Instant) -> io::Result<()> {
+        let deadline = spinning + COMPLETION_LIMIT - COMPLETION_SPIN;
+        let left = deadline.saturating_duration_since(Instant::now());
+        let timespec = types::Timespec::from(left);
+        let arguments = types::SubmitArgs::new().timespec(&timespec);
+        match self.ring.submitter().submit_with_args(1, &arguments) {
+            Ok(_) => Ok(()),
+            Err(failure) if failure.kind() == io::ErrorKind::Interrupted => {
+                Ok(())
+            }
+            Err(failure)
+                if failure.raw_os_error() == Some(libc::ETIME)
+                    && !self.ring.completion().is_empty() =>
+            {
+                Ok(())
+            }
+            Err(failure) if failure.raw_os_error() == Some(libc::ETIME) => {
+                let report = self
+                    .groups
+                    .iter()
+                    .map(|group| {
+                        self.boot_report(group.mask).map_or_else(
+                            |failure| failure.to_string(),
+                            |rows| rows.join("; "),
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" | ");
+                Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    format!(
+                        "no PE completion within {} s; PE report: {report}",
+                        COMPLETION_LIMIT.as_secs()
+                    ),
+                ))
+            }
+            Err(failure) => Err(failure),
+        }
+    }
+
     /// Management SQE/CQE occupy two 124-byte halves of the ioctl argument.
-    pub fn admin(
+    pub(crate) fn admin(
         &self,
         command: u32,
         payload: &[u32],
@@ -394,7 +437,7 @@ impl RngdSession {
     }
 
     /// Map the stable arena for all selected PEs before opening their nodes.
-    pub fn configure_window(&mut self) -> io::Result<()> {
+    pub(crate) fn configure_window(&mut self) -> io::Result<()> {
         if !self.groups.is_empty() {
             return Err(invalid("ATU configuration precedes PE start"));
         }
@@ -413,7 +456,7 @@ impl RngdSession {
     /// The secure ATU comes from the management CPU's TEE; NEC and PEC clocks
     /// from the own module's prepare ioctl; slice, TUC and tensor-DMA words and
     /// the SPM image from host stores through the BAR2 PE window.
-    pub fn upload_bootstrap(&mut self, image: &[u8]) -> io::Result<()> {
+    pub(crate) fn upload_bootstrap(&mut self, image: &[u8]) -> io::Result<()> {
         if image.is_empty() || !self.groups.is_empty() {
             return Err(invalid("PE bootstrap upload geometry"));
         }
@@ -465,7 +508,7 @@ impl RngdSession {
                     )
                 })?;
             ::wasm_direct_core::tracing::info!(
-                "Polytime PE group npu{} mask={mask:#x} virtual={} reserved slices {:?} controls {:?} {}",
+                "Polytime PE group npu{} mask={mask:#x} virtual={} operating limit {operating} Hz reserved slices {:?} controls {:?} {}",
                 self.config.chip,
                 self.virtual_id,
                 reserved,
@@ -587,7 +630,7 @@ impl RngdSession {
     }
 
     /// One record attribute of this session's card, as text.
-    pub fn record(&self, name: &str) -> Option<String> {
+    pub(crate) fn record(&self, name: &str) -> Option<String> {
         let dir = self.config.record.as_ref()?;
         std::fs::read_to_string(dir.join(name))
             .ok()
@@ -596,7 +639,7 @@ impl RngdSession {
 
     /// Node open registers the CQ and starts the authored PE image through the
     /// own driver.
-    pub fn start_pe(&mut self) -> io::Result<()> {
+    pub(crate) fn start_pe(&mut self) -> io::Result<()> {
         if !self.window_ready || !self.bootstrap_ready {
             return Err(invalid("PE start requires ATU and bootstrap"));
         }
@@ -648,7 +691,7 @@ impl RngdSession {
     }
 
     /// Boot stage, exception words and SQ indices each PE of `mask` published.
-    pub fn boot_report(&self, mask: u8) -> io::Result<Vec<String>> {
+    pub(crate) fn boot_report(&self, mask: u8) -> io::Result<Vec<String>> {
         let window = PeWindow::open(self)?;
         let mut rows = (0..8u8)
             .filter(|pe| mask & (1 << pe) != 0)
@@ -689,7 +732,7 @@ impl RngdSession {
     }
 
     /// Peer HBM descriptors carry a 32-bit offset within each remote window.
-    pub fn reserve_shared_arena(&mut self) -> io::Result<()> {
+    pub(crate) fn reserve_shared_arena(&mut self) -> io::Result<()> {
         if self.peer_count == 1 {
             return Ok(());
         }
@@ -706,7 +749,7 @@ impl RngdSession {
         Ok(())
     }
 
-    pub fn allocate_shared(
+    pub(crate) fn allocate_shared(
         &mut self,
         bytes: u64,
         alignment: u64,
@@ -734,12 +777,11 @@ impl RngdSession {
         self.shared_cursor = end;
         Ok(DeviceBuffer {
             address: PE_MEMORY_BASE + start,
-            dma_address: self.config.hbm_base + start,
             size: bytes,
         })
     }
 
-    pub fn allocate(
+    pub(crate) fn allocate(
         &mut self,
         bytes: u64,
         alignment: u64,
@@ -764,12 +806,15 @@ impl RngdSession {
         self.arena_cursor = end;
         Ok(DeviceBuffer {
             address: PE_MEMORY_BASE + start,
-            dma_address: self.config.hbm_base + start,
             size: bytes,
         })
     }
 
-    pub fn dma_address(&self, address: u64, bytes: u64) -> io::Result<u64> {
+    pub(crate) fn dma_address(
+        &self,
+        address: u64,
+        bytes: u64,
+    ) -> io::Result<u64> {
         let offset = address
             .checked_sub(PE_MEMORY_BASE)
             .ok_or_else(|| invalid("PE HBM address"))?;
@@ -782,7 +827,11 @@ impl RngdSession {
         Ok(self.config.hbm_base + offset)
     }
 
-    pub fn upload(&mut self, address: u64, bytes: &[u8]) -> io::Result<()> {
+    pub(crate) fn upload(
+        &mut self,
+        address: u64,
+        bytes: &[u8],
+    ) -> io::Result<()> {
         for (index, chunk) in bytes.chunks(32 * 1024 * 1024).enumerate() {
             let offset = (index as u64) * (32 * 1024 * 1024);
             let target = address
@@ -801,7 +850,7 @@ impl RngdSession {
         Ok(())
     }
 
-    pub fn download(
+    pub(crate) fn download(
         &mut self,
         address: u64,
         bytes: &mut [u8],
@@ -824,7 +873,7 @@ impl RngdSession {
         Ok(())
     }
 
-    pub fn upload_file(
+    pub(crate) fn upload_file(
         &mut self,
         address: u64,
         path: impl AsRef<Path>,
@@ -861,7 +910,7 @@ impl RngdSession {
     /// # Safety
     /// Each host source is readable and each destination is exclusively
     /// writable for its descriptor's length through the complete submission.
-    pub unsafe fn scatter(
+    pub(crate) unsafe fn scatter(
         &mut self,
         channel: usize,
         direction: DmaDirection,
@@ -892,7 +941,6 @@ impl RngdSession {
             match direction {
                 DmaDirection::HostToDevice => self.dma_totals[0] += total,
                 DmaDirection::DeviceToHost => self.dma_totals[1] += total,
-                DmaDirection::DeviceToDevice => {}
             }
         }
         // Large device-to-host spans land in the staging pages at their
@@ -954,38 +1002,6 @@ impl RngdSession {
         Ok(())
     }
 
-    /// DMA-BUF descriptors use byte offsets in the exported buffer.
-    pub(crate) fn scatter_dmabuf(
-        &mut self,
-        channel: usize,
-        direction: DmaDirection,
-        buffer_fd: RawFd,
-        transfers: &[DmaTransfer],
-    ) -> io::Result<()> {
-        if transfers.is_empty() {
-            return Ok(());
-        }
-        let opcode = match direction {
-            DmaDirection::DeviceToHost => 3,
-            DmaDirection::HostToDevice => 4,
-            DmaDirection::DeviceToDevice => {
-                return Err(invalid("DMA-BUF direction"));
-            }
-        };
-        let fd = self
-            .channels
-            .get(channel)
-            .ok_or_else(|| invalid("PDMA channel"))?
-            .as_raw_fd();
-        let count = u32::try_from(transfers.len())
-            .map_err(|_| invalid("DMA-BUF scatter count"))?;
-        let mut header = [0u8; 16];
-        header[..4].copy_from_slice(&buffer_fd.to_le_bytes());
-        header[4..8].copy_from_slice(&count.to_le_bytes());
-        header[8..].copy_from_slice(&(transfers.as_ptr() as u64).to_le_bytes());
-        self.command(fd, opcode, header).map(|_| ())
-    }
-
     /// The firmware reply fills the retained user buffer before the CQE.
     /// Its typed wire decoder determines the meaningful reply extent.
     pub(crate) fn pe_request(
@@ -1012,28 +1028,7 @@ impl RngdSession {
         Ok(self.pe_batch(&requests, reply_capacity)?.remove(0))
     }
 
-    /// The default IPC lane accepts a small request through write_iter.
-    pub(crate) fn pe_write(
-        &mut self,
-        group: usize,
-        input: &[u8],
-    ) -> io::Result<()> {
-        if input.is_empty() || input.len() > MAX_PE_REQUEST {
-            return Err(invalid("PE default request extent"));
-        }
-        self.note_flush(3);
-        self.flush_runs()?;
-        self.groups
-            .get_mut(group)
-            .ok_or_else(|| invalid("PE group"))?
-            .files
-            .first_mut()
-            .ok_or_else(|| invalid("physical PE"))?
-            .1
-            .write_all(input)
-    }
-
-    pub fn init_runtime(
+    pub(crate) fn init_runtime(
         &mut self,
         group: usize,
         timeout_millis: u64,
@@ -1064,7 +1059,7 @@ impl RngdSession {
         Ok(())
     }
 
-    pub fn load_task(
+    pub(crate) fn load_task(
         &mut self,
         group: usize,
         task_id: u32,
@@ -1100,7 +1095,7 @@ impl RngdSession {
     /// fill the two cache regions, and a layout that changes reaches the PE
     /// as PLACE frames. Each placement halves the run counts, so the ranking
     /// follows the recent calls.
-    pub fn place_programs(&mut self) -> io::Result<()> {
+    pub(crate) fn place_programs(&mut self) -> io::Result<()> {
         if let Some(totals) = self.pe_timing {
             // The window's flush and command counts restart at each report.
             let flushes = core::mem::take(&mut self.flushes);
@@ -1216,7 +1211,7 @@ impl RngdSession {
         Ok(())
     }
 
-    pub fn run_task(
+    pub(crate) fn run_task(
         &mut self,
         group: usize,
         task_id: u32,
@@ -1225,17 +1220,7 @@ impl RngdSession {
         self.run_tasks(&[(group, task_id, argv)])
     }
 
-    /// Copy two resident HBM spans through the PE's local DMA controller.
-    pub fn copy_hbm(
-        &mut self,
-        source: u64,
-        destination: u64,
-        bytes: u64,
-    ) -> io::Result<()> {
-        self.copy_hbm_many(&[(source, destination, bytes)])
-    }
-
-    pub fn copy_hbm_many(
+    pub(crate) fn copy_hbm_many(
         &mut self,
         transfers: &[(u64, u64, u64)],
     ) -> io::Result<()> {
@@ -1279,7 +1264,7 @@ impl RngdSession {
         group: usize,
         task: u32,
         argv: &[u64],
-    ) -> io::Result<Option<(Vec<u64>, (u64, u64, u64))>> {
+    ) -> io::Result<Option<SpilledArgv>> {
         if argv.len() <= wire::FRAME_ARGV {
             return Ok(None);
         }
@@ -1306,7 +1291,7 @@ impl RngdSession {
         )))
     }
 
-    pub fn run_tasks_with_copies(
+    pub(crate) fn run_tasks_with_copies(
         &mut self,
         tasks: &[(usize, u32, &[u64])],
         transfers: &[(u64, u64, u64)],
@@ -1574,15 +1559,7 @@ impl RngdSession {
                 if Instant::now() < spinning {
                     core::hint::spin_loop();
                 } else {
-                    match self.ring.submit_and_wait(1) {
-                        Ok(_) => {}
-                        Err(failure)
-                            if failure.kind() == io::ErrorKind::Interrupted =>
-                        {
-                            continue;
-                        }
-                        Err(failure) => return Err(failure),
-                    }
+                    self.await_completion(spinning)?;
                 }
             }
         }
@@ -1599,7 +1576,7 @@ impl RngdSession {
     /// runs; the PE performs the copies of each entry right before its task,
     /// so they follow every earlier queued run. Every other device operation
     /// first completes every queued run.
-    pub fn queue_task(
+    pub(crate) fn queue_task(
         &mut self,
         group: usize,
         task: u32,
@@ -1651,7 +1628,7 @@ impl RngdSession {
     }
 
     /// Count one device operation that completes queued runs first, by `cause`.
-    pub fn note_flush(&mut self, cause: usize) {
+    pub(crate) fn note_flush(&mut self, cause: usize) {
         if self.pe_timing.is_some()
             && (self.in_flight.is_some() || !self.batch.is_empty())
         {
@@ -1660,7 +1637,7 @@ impl RngdSession {
     }
 
     /// Complete the running batch and every queued run.
-    pub fn flush_runs(&mut self) -> io::Result<()> {
+    pub(crate) fn flush_runs(&mut self) -> io::Result<()> {
         if self.in_flight.is_some() {
             self.reap_batch(true)?;
         }
@@ -1745,15 +1722,7 @@ impl RngdSession {
             if Instant::now() < spinning {
                 core::hint::spin_loop();
             } else {
-                match self.ring.submit_and_wait(1) {
-                    Ok(_) => {}
-                    Err(failure)
-                        if failure.kind() == io::ErrorKind::Interrupted =>
-                    {
-                        continue;
-                    }
-                    Err(failure) => return Err(failure),
-                }
+                self.await_completion(spinning)?;
             }
         };
         let flight = self
@@ -1794,7 +1763,7 @@ impl RngdSession {
         Ok(true)
     }
 
-    pub fn set_peer_group(
+    pub(crate) fn set_peer_group(
         &mut self,
         local_file_id: u32,
         ats: bool,
@@ -1914,15 +1883,7 @@ impl RngdSession {
             if Instant::now() < spinning {
                 core::hint::spin_loop();
             } else {
-                match self.ring.submit_and_wait(1) {
-                    Ok(_) => {}
-                    Err(error)
-                        if error.kind() == io::ErrorKind::Interrupted =>
-                    {
-                        continue;
-                    }
-                    Err(error) => return Err(error),
-                }
+                self.await_completion(spinning)?;
             }
         }
     }
@@ -1981,3 +1942,7 @@ fn group_names(mask: u8) -> io::Result<Vec<(u8, String)>> {
 fn rngd_task_cells() -> String {
     crate::arch::furiosa::rngd::firmware_table().text()
 }
+
+/// A spilled argument list: the frame words `[ARGV_MARKER, count]` and the
+/// copy record `(source, destination, bytes)` that moves the words.
+type SpilledArgv = (Vec<u64>, (u64, u64, u64));

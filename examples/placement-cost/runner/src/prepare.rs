@@ -1,97 +1,82 @@
-//! TPC-H input: `tpchgen-cli` writes `lineitem` and `orders` as Parquet, and
-//! the placement-cost-parquet runner projects them into one snapshot.
-//!
-//! The left relation is `lineitem` keyed by `l_orderkey` with the
-//! `l_extendedprice` coefficients, the right one `orders` keyed by
-//! `o_orderkey` with the `o_totalprice` coefficients; both prices carry
-//! scale two, so a joined value carries scale four.
+//! The request the guest reads, built from the runner's settings.
 
-use std::{
-    fs::{self, File},
-    io::Write,
-    path::{Path, PathBuf},
-    process::{Command, Stdio},
-};
+use std::path::PathBuf;
 
 use clap::Args;
-use wasm_direct_core::{error::bail, result::Result};
-
-use crate::consts::{
-    DEFAULT_PARQUET, DEFAULT_SCALE, DEFAULT_TPCHGEN, GENERATION_LOG,
-    IMPORT_LOG, LINEITEM, ORDERS, PREPARED_SNAPSHOT,
+use wasm_direct_core::result::Result;
+use wasm_direct_example_placement_cost_guest::{
+    measure::Request,
+    medium::Medium,
+    workload::{Dimensions, Mutations},
 };
 
-/// The options of `prepare`.
+use crate::{
+    consts::{
+        DEFAULT_CHANGED, DEFAULT_CYCLES, DEFAULT_KEYS, DEFAULT_LEFT,
+        DEFAULT_RIGHT, DEFAULT_ROOT,
+    },
+    store,
+};
+
+/// Every setting of one measurement.
 #[derive(Clone, Debug, Args)]
-pub(crate) struct Prepare {
-    /// TPC-H scale factor.
-    #[arg(long, env = "PLACEMENT_SCALE", default_value_t = DEFAULT_SCALE)]
-    scale: f64,
+pub(crate) struct Settings {
+    /// Left rows of the generated relations.
+    #[arg(long, env = "PLACEMENT_LEFT", default_value_t = DEFAULT_LEFT)]
+    left: u64,
 
-    /// New directory receiving the Parquet files, the snapshot and the logs.
-    #[arg(long)]
-    output: PathBuf,
+    /// Right rows of the generated relations.
+    #[arg(long, env = "PLACEMENT_RIGHT", default_value_t = DEFAULT_RIGHT)]
+    right: u64,
 
-    /// The TPC-H generator.
-    #[arg(long, env = "TPCHGEN_CLI", default_value = DEFAULT_TPCHGEN)]
-    tpchgen: PathBuf,
+    /// Distinct keys of the generated relations and of every mutation.
+    #[arg(long, env = "PLACEMENT_KEYS", default_value_t = DEFAULT_KEYS)]
+    keys: u64,
 
-    /// The placement-cost-parquet runner.
-    #[arg(
-        long,
-        env = "EXAMPLE_PLACEMENT_COST_PARQUET",
-        default_value = DEFAULT_PARQUET
-    )]
-    parquet: PathBuf,
+    /// Mutation cycles after the bootstrap.
+    #[arg(long, env = "PLACEMENT_CYCLES", default_value_t = DEFAULT_CYCLES)]
+    cycles: u64,
+
+    /// Left rows one spread cycle rewrites.
+    #[arg(long, env = "PLACEMENT_CHANGED", default_value_t = DEFAULT_CHANGED)]
+    changed: u64,
+
+    /// The mutation cycles.
+    #[arg(long, env = "PLACEMENT_MUTATIONS", value_enum, default_value_t)]
+    mutations: Mutations,
+
+    /// The medium every movement travels over.
+    #[arg(long, env = "PLACEMENT_MEDIUM", value_enum, default_value_t)]
+    medium: Medium,
+
+    /// The wasm-direct-fs root of the stored snapshot and of the store
+    /// medium.
+    #[arg(long, env = "PLACEMENT_ROOT", default_value = DEFAULT_ROOT)]
+    root: PathBuf,
+
+    /// A stored snapshot under the root the relations start from, in place
+    /// of the generated relations.
+    #[arg(long, env = "PLACEMENT_SNAPSHOT")]
+    snapshot: Option<String>,
 }
 
-/// Runs `command` with both output streams in the new file `log`.
-fn logged(mut command: Command, log: &Path) -> Result<()> {
-    let output = File::create_new(log)?;
-    let status = command
-        .stdin(Stdio::null())
-        .stdout(Stdio::from(output.try_clone()?))
-        .stderr(Stdio::from(output))
-        .status()?;
-    if !status.success() {
-        bail!(Other, "{status}; the log is {}", log.display())
-    }
-    Ok(())
-}
-
-impl Prepare {
-    /// Generates the Parquet files, imports them and writes the snapshot
-    /// path to `report`.
-    pub(crate) fn run(&self, report: &mut dyn Write) -> Result<()> {
-        if !self.scale.is_finite() || self.scale <= 0.0 {
-            bail!(InvalidInput, "scale factor {}", self.scale)
-        }
-        fs::create_dir(&self.output)?;
-        let mut generation = Command::new(&self.tpchgen);
-        generation
-            .args(["parquet", "-s", &self.scale.to_string()])
-            .args(["-T", "lineitem", "-T", "orders", "-n", "2"])
-            .args(["--compression", "UNCOMPRESSED", "--output-dir"])
-            .arg(&self.output)
-            .arg("--no-progress");
-        logged(generation, &self.output.join(GENERATION_LOG))?;
-
-        let snapshot = self.output.join(PREPARED_SNAPSHOT);
-        let [left, left_key, left_value] = LINEITEM;
-        let [right, right_key, right_value] = ORDERS;
-        let mut import = Command::new(&self.parquet);
-        import
-            .arg("--left")
-            .arg(self.output.join(left))
-            .args(["--left-key", left_key, "--left-value", left_value])
-            .arg("--right")
-            .arg(self.output.join(right))
-            .args(["--right-key", right_key, "--right-value", right_value])
-            .arg("--output")
-            .arg(&snapshot);
-        logged(import, &self.output.join(IMPORT_LOG))?;
-
-        writeln!(report, "{}", snapshot.display())?;
-        Ok(())
+impl Settings {
+    /// Answers the request of these settings, its store medium writing into
+    /// a fresh directory of the root.
+    pub(crate) fn request(&self) -> Result<Request> {
+        Ok(Request {
+            dimensions: Dimensions {
+                left: self.left,
+                right: self.right,
+                keys: self.keys,
+            },
+            mutations: self.mutations,
+            changed: self.changed,
+            cycles: self.cycles,
+            medium: self.medium,
+            root: store::root(&self.root)?,
+            directory: store::directory(),
+            snapshot: self.snapshot.clone(),
+        })
     }
 }

@@ -8,7 +8,7 @@
 //! their binary32 sum in slot order, and each output lane is the weighted
 //! sum of the cache values in slot order divided by the total. The slots a
 //! query sees are one range, the causal limit and the window cutting it, so
-//! a slot outside it is never added.
+//! a slot outside it stays out of every sum.
 
 use ::wasm_direct_core::math::kernel::status;
 use std::{prelude::rust_2024::*, vec};

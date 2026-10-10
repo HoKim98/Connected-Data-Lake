@@ -25,23 +25,23 @@ pub use self::{
     },
 };
 
-/// A marker implemented by verified code properties.
+/// A marker implemented by compiler-checked code properties.
 pub trait Property {
     /// How this property is spelled in one record's offload request.
     ///
     /// The bridge between a property, which is a type the compiler reasons
-    /// about and which no image can carry, and
+    /// about and which every image leaves out, and
     /// [`::polyasm_format::ir::Attributes`], which is a set of bits an image
-    /// carries and no compiler reads. [`offload`] is what crosses it: a guest
-    /// names a property and a target in its source, the compiler proves
-    /// `Always<P, Arch>` or stops the build, and what survives into the
-    /// record is this constant.
+    /// carries and every compiler leaves unread. [`offload`] is what crosses
+    /// it: a guest names a property and a target in its source, the
+    /// compiler proves `Always<P, Arch>` or stops the build, and what
+    /// survives into the record is this constant.
     ///
-    /// A property the record format states no bit for answers
+    /// A property the record format states zero bits for answers
     /// [`::polyasm_format::ir::Attributes::NONE`], the same answer a frontend
-    /// that proved nothing gives: the format's claim set stays small, and a
-    /// property outside it is proven at compile time and asks nothing of a
-    /// placement.
+    /// that proved zero properties gives: the format's claim set stays small,
+    /// and a property outside it is proven at compile time and asks zero
+    /// questions of a placement.
     const REQUEST: ::polyasm_format::ir::Attributes;
 
     /// Optional numerical request retained alongside the marked body.
@@ -65,7 +65,7 @@ impl DotAccumulator for Fp32 {}
 /// Function-level absolute error request
 /// `|computed - exact| <= 2^-GAMMA_EXPONENT * sum(abs(x_i * w_i))`.
 /// The compiler binds this property to the concrete callable passed through
-/// [`marker`] and the host proves the contract from the decoded body.
+/// [`marker`] and the host checks the bound from the decoded body.
 #[cfg_attr(
     target_abi = "polyasm",
     rustc_diagnostic_item = "polyasm_property_approximate_dot"
@@ -83,7 +83,7 @@ impl<const GAMMA_EXPONENT: u8> Property
     > = Some(
         match ::polyasm_format::executable::ApproximateDot::fp32(GAMMA_EXPONENT)
         {
-            Some(contract) => contract,
+            Some(request) => request,
             None => panic!("ApproximateDot exponent must be in 1..=127"),
         },
     );
@@ -95,12 +95,12 @@ pub trait Architecture {
     /// How this architecture is spelled in one record's offload request.
     ///
     /// The other half of [`Property::REQUEST`], and the bridge the same kind
-    /// of gap: an architecture is a type the compiler reasons about and no
-    /// image can carry, and [`::polyasm_format::ir::Architecture`] is a byte
-    /// an image carries and no compiler reads. [`offload`] is what crosses
-    /// it. A guest names a property and a target in its source, the compiler
-    /// proves `Always<P, Arch>` or stops the build, and what survives into
-    /// the record is this constant beside that one.
+    /// of gap: an architecture is a type the compiler reasons about and every
+    /// image leaves out, and [`::polyasm_format::ir::Architecture`] is a byte
+    /// an image carries and every compiler leaves unread. [`offload`] is what
+    /// crosses it. A guest names a property and a target in its source, the
+    /// compiler proves `Always<P, Arch>` or stops the build, and what
+    /// survives into the record is this constant beside that one.
     ///
     /// Every architecture has a row, and the row is named by this type's own
     /// name, so an architecture declared here and missing from the record
@@ -121,9 +121,9 @@ mod architecture_seal {
 
 /// An execution architecture with one compiler-registered machine clock.
 ///
-/// This trait is sealed: a clock rate is target ABI data and application code
-/// cannot manufacture a new static-clock architecture or change a registered
-/// board's frequency.
+/// This trait is sealed: a clock rate is target ABI data, so the registered
+/// boards form the complete set of static-clock architectures and each keeps
+/// its registered frequency.
 pub trait StaticClockArchitecture:
     Architecture + architecture_seal::StaticClockArchitecture
 {
@@ -138,33 +138,32 @@ pub trait StaticClockArchitecture:
 pub mod arch {
     use crate::property::Architecture;
 
-    macro_rules! architecture {
-        ($($name:ident => $diagnostic:literal),+ $(,)?) => {
-            $(
-                /// One type-level architecture, generated once per name.
-                ///
-                /// A unit struct, because it is a
-                /// *type* argument to `Always<T, Arch>`: the same function can
-                /// prove a property on one architecture and fail on another,
-                /// and that difference has to be a compile error, with no
-                /// runtime comparison. The diagnostic item is what lets the
-                /// compiler name the architecture in its own diagnostic message.
-                #[cfg_attr(target_abi = "polyasm", rustc_diagnostic_item = $diagnostic)]
-                #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
-                pub struct $name;
+    #[rustc_macro_transparency = "semiopaque"]
+    macro architecture($($name:ident => $diagnostic:literal),+ $(,)?) {
+        $(
+            /// One type-level architecture, generated once per name.
+            ///
+            /// A unit struct, because it is a
+            /// *type* argument to `Always<T, Arch>`: the same function
+            /// holds a property on one architecture and fails it on
+            /// another, and that difference is a compile error, with zero
+            /// runtime comparison. The diagnostic item is what lets the
+            /// compiler name the architecture in its own diagnostic message.
+            #[cfg_attr(target_abi = "polyasm", rustc_diagnostic_item = $diagnostic)]
+            #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+            pub struct $name;
 
-                impl Architecture for $name {
-                    /// The row the record format spells this architecture in.
-                    ///
-                    /// Named by this type's own name: the record format's rows
-                    /// carry the same spellings as the types here, so an
-                    /// architecture added in one place alone stops the build
-                    /// at this line.
-                    const REQUEST: ::polyasm_format::ir::Architecture =
-                        ::polyasm_format::ir::Architecture::$name;
-                }
-            )+
-        };
+            impl Architecture for $name {
+                /// The row the record format spells this architecture in.
+                ///
+                /// Named by this type's own name: the record format's rows
+                /// carry the same spellings as the types here, so an
+                /// architecture added in one place alone stops the build
+                /// at this line.
+                const REQUEST: ::polyasm_format::ir::Architecture =
+                    ::polyasm_format::ir::Architecture::$name;
+            }
+        )+
     }
 
     architecture!(
@@ -183,63 +182,62 @@ pub mod arch {
         Xdp => "polyasm_arch_xdp",
     );
 
-    macro_rules! fpga_architecture {
-        ($(
-            $name:ident, $constant:ident => {
-                diagnostic_item: $diagnostic:literal,
-                target: $target:literal,
-                clock_hz: $clock_hz:literal,
-                atomic: $atomic:ident,
-                cycles: $cycles:expr
-            }
-        ),+ $(,)?) => {
-            $(
-                /// One type-level FPGA board, generated once per registered
-                /// board.
+    #[rustc_macro_transparency = "semiopaque"]
+    macro fpga_architecture($(
+        $name:ident, $constant:ident => {
+            diagnostic_item: $diagnostic:literal,
+            target: $target:literal,
+            clock_hz: $clock_hz:literal,
+            atomic: $atomic:ident,
+            cycles: $cycles:expr
+        }
+    ),+ $(,)?) {
+        $(
+            /// One type-level FPGA board, generated once per registered
+            /// board.
+            ///
+            /// Distinct from the plain architectures above because a board
+            /// additionally carries a clock, which is what makes
+            /// `StaticClock` provable on it at all. The board list comes
+            /// from `polyasm_for_each_fpga_board!`,
+            /// so `polyasm-format` stays the one place a board and its
+            /// frequency are declared.
+            #[cfg_attr(target_abi = "polyasm", rustc_diagnostic_item = $diagnostic)]
+            #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+            pub struct $name;
+
+            impl Architecture for $name {
+                /// The row the record format spells this board in.
                 ///
-                /// Distinct from the plain architectures above because a board
-                /// additionally carries a clock, which is what makes
-                /// `StaticClock` provable on it at all. The board list is not
-                /// written here. It comes from `polyasm_for_each_fpga_board!`,
-                /// so `polyasm-format` stays the one place a board and its
-                /// frequency are declared.
-                #[cfg_attr(target_abi = "polyasm", rustc_diagnostic_item = $diagnostic)]
-                #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
-                pub struct $name;
+                /// The same rule the plain architectures follow: the row
+                /// carries this type's own name, so a board registered in
+                /// `polyasm-format` and missing a row there stops the
+                /// build here rather than requesting some other board.
+                const REQUEST: ::polyasm_format::ir::Architecture =
+                    ::polyasm_format::ir::Architecture::$name;
+            }
+            impl super::architecture_seal::StaticClockArchitecture for $name {}
 
-                impl Architecture for $name {
-                    /// The row the record format spells this board in.
-                    ///
-                    /// The same rule the plain architectures follow: the row
-                    /// carries this type's own name, so a board registered in
-                    /// `polyasm-format` and missing a row there stops the
-                    /// build here rather than requesting some other board.
-                    const REQUEST: ::polyasm_format::ir::Architecture =
-                        ::polyasm_format::ir::Architecture::$name;
-                }
-                impl super::architecture_seal::StaticClockArchitecture for $name {}
+            impl super::StaticClockArchitecture for $name {
+                /// Binds this architecture to its board record in `polyasm-
+                /// format`.
+                ///
+                /// A reference to the shared constant, and zero copies of
+                /// its fields, so the clock a schedule is proven against is
+                /// the same value the emitter and the runtime read.
+                /// Duplicating the frequency here would let a design be
+                /// proven at one rate and synthesised at another, with
+                /// zero checks to catch it.
+                const BOARD: &'static ::polyasm_format::board::FpgaBoard =
+                    &::polyasm_format::board::$constant;
+            }
 
-                impl super::StaticClockArchitecture for $name {
-                    /// Binds this architecture to its board record in `polyasm-
-                    /// format`.
-                    ///
-                    /// A reference to the shared constant, and no copy of
-                    /// its fields, so the clock a schedule is proven against is
-                    /// the same value the emitter and the runtime read.
-                    /// Duplicating the frequency here would let a design be
-                    /// proven at one rate and synthesised at another, with
-                    /// nothing to catch it.
-                    const BOARD: &'static ::polyasm_format::board::FpgaBoard =
-                        &::polyasm_format::board::$constant;
-                }
-
-                impl $name {
-                    /// The stable Verilog board target represented by this type.
-                    pub const TARGET: &'static str =
-                        ::polyasm_format::board::$constant.target();
-                }
-            )+
-        };
+            impl $name {
+                /// The stable Verilog board target represented by this type.
+                pub const TARGET: &'static str =
+                    ::polyasm_format::board::$constant.target();
+            }
+        )+
     }
 
     ::polyasm_format::polyasm_for_each_fpga_board!(fpga_architecture);
@@ -264,8 +262,9 @@ cfg_select! {
         /// Asserts that `Current` is `Host` off the PolyASM target.
         ///
         /// Anonymous, because the type check is the whole statement.
-        /// `Current` is what every unparameterised proof defaults to, so this
-        /// holds every such proof on the architecture the code builds for.
+        /// `Current` is what every unparameterised certificate defaults to, so
+        /// this holds every such certificate on the architecture the code
+        /// builds for.
         const _: arch::Current = arch::Host;
     }
     _ => {
@@ -275,64 +274,64 @@ cfg_select! {
     }
 }
 
-/// Unsafe compiler-evidence boundary backing [`Always`].
+/// Unsafe compiler-certificate boundary backing [`Always`].
 ///
-/// This trait is public only so the separate `polytime-compiler` crate can
-/// attach evidence to the exact verified function, closure, or statement
-/// value. Application code never needs to implement it. As with an unsafe
+/// This trait is public so the separate `polytime-compiler` crate attaches a
+/// certificate to the exact compiler-checked function, closure, or statement
+/// value; application code leaves it to the compiler. As with an unsafe
 /// manual implementation of `Send` or `Sync`, an incorrect implementation
-/// can invalidate compiler guarantees.
+/// breaks compiler guarantees.
 ///
 /// # Safety
 ///
-/// Implementors must represent a scope for which the complete PolyASM
-/// analyzer proved `T` on `Arch`. Evidence must remain tied to that scope.
+/// Implementors represent a scope for which the complete PolyASM analyzer
+/// proved `T` on `Arch`, and the certificate stays tied to that scope.
 #[doc(hidden)]
-#[cfg_attr(target_abi = "polyasm", lang = "polyasm_compiler_evidence")]
+#[cfg_attr(target_abi = "polyasm", lang = "polyasm_compiler_certificate")]
 #[diagnostic::on_unimplemented(
-    message = "PolyASM cannot prove `Always<{T}, {Arch}>` for `{Self}`",
-    label = "this code does not satisfy the requested PolyASM property",
-    note = "the compiler derives evidence for each statement, closure, and function and reports its source-located diagnostic"
+    message = "PolyASM leaves `Always<{T}, {Arch}>` unproven for `{Self}`",
+    label = "this code falls outside the requested PolyASM property",
+    note = "the compiler derives a certificate for each statement, closure, and function and reports its source-located diagnostic"
 )]
-pub unsafe trait CompilerEvidence<T: Property, Arch: Architecture> {}
+pub unsafe trait CompilerCertificate<T: Property, Arch: Architecture> {}
 
-/// Unsafe compiler-evidence boundary backing [`NotAlways`].
+/// Unsafe compiler-certificate boundary backing [`NotAlways`].
 ///
 /// # Safety
 ///
-/// Implementors must represent a scope for which the complete PolyASM
-/// analyzer produced a concrete counterexample to `Always<T, Arch>`.
+/// Implementors represent a scope for which the complete PolyASM analyzer
+/// produced a concrete counterexample to `Always<T, Arch>`.
 #[doc(hidden)]
-#[cfg_attr(target_abi = "polyasm", lang = "polyasm_compiler_negative_evidence")]
+#[cfg_attr(target_abi = "polyasm", lang = "polyasm_compiler_counterexample")]
 #[diagnostic::on_unimplemented(
-    message = "PolyASM cannot prove `NotAlways<{T}, {Arch}>` for `{Self}`",
-    label = "this code has no compiler-issued negative property evidence",
-    note = "negative evidence requires a concrete source-located diagnostic; absence of positive evidence is not a negative proof"
+    message = "PolyASM leaves `NotAlways<{T}, {Arch}>` unproven for `{Self}`",
+    label = "this code lacks a compiler-issued negative property certificate",
+    note = "a negative certificate comes from a concrete source-located diagnostic alone; a missing positive certificate leaves the property open"
 )]
-pub unsafe trait CompilerNegativeEvidence<T: Property, Arch: Architecture> {}
+pub unsafe trait CompilerCounterexample<T: Property, Arch: Architecture> {}
 
-/// Exact compiler-issued cycle and clock evidence for one callable body.
+/// Exact compiler-issued cycle and clock certificate for one callable body.
 ///
 /// `CYCLES` is a const parameter, so that
 /// two different counts are two different bounds: a callable proven at three
-/// cycles does not satisfy a requirement for four, and the mismatch is a
-/// compile error, with no comparison someone has to remember to write.
+/// cycles fails a requirement for four, and the mismatch is a compile error,
+/// with zero comparison someone has to remember to write.
 ///
 /// # Safety
 ///
-/// Implementors must be the exact callable whose complete normalized graph
+/// Implementors are the exact callable whose complete normalized graph
 /// is proven to take `CYCLES` at the immutable clock registered for `Arch`.
 #[doc(hidden)]
 #[cfg_attr(
     target_abi = "polyasm",
-    lang = "polyasm_compiler_static_clock_evidence"
+    lang = "polyasm_compiler_static_clock_certificate"
 )]
 #[diagnostic::on_unimplemented(
-    message = "PolyASM cannot bind the requested static schedule to `{Self}`",
-    label = "this callable has no compiler-issued exact schedule evidence",
+    message = "PolyASM leaves the requested static schedule unbound for `{Self}`",
+    label = "this callable lacks a compiler-issued exact schedule certificate",
     note = "the requested cycle count must exactly match the normalized compiler schedule for this concrete board architecture"
 )]
-pub unsafe trait CompilerStaticClockEvidence<
+pub unsafe trait CompilerStaticClockCertificate<
     Arch: StaticClockArchitecture,
     const CYCLES: u64,
 >
@@ -341,35 +340,35 @@ pub unsafe trait CompilerStaticClockEvidence<
 
 cfg_select! {
     not(target_abi = "polyasm") => {
-        /// Compiler-issued evidence that a scope always satisfies `T` on
+        /// Compiler-issued certificate that a scope always satisfies `T` on
         /// `Arch`.
         ///
-        /// Ordinary host Rust does not own PolyASM's generic auto-trait lang
-        /// item. Host-side analyzers therefore return a typed,
-        /// method-free verified function or scope value through this
+        /// PolyASM owns its generic auto-trait lang item, and ordinary host
+        /// Rust leaves it out. Host-side analyzers therefore return a typed,
+        /// method-free checked function or scope value through this
         /// compatibility bound. The built-in `polyasm-unknown-unknown`
         /// target uses the compiler-owned [`Always`] auto trait below
         /// and derives it directly from normalized MIR. The exact property
-        /// proof remains the low-level token used when evidence must cross the
-        /// compiler/runtime crate boundary.
+        /// certificate remains the low-level token a certificate crosses the
+        /// compiler/runtime crate boundary in.
         ///
-        /// Evidence for one property stands for that property alone: a
-        /// `Proof<StaticClock, arch::Polyasm>` handed where
+        /// A certificate for one property stands for that property alone: a
+        /// `Certificate<StaticClock, arch::Polyasm>` handed where
         /// `Always<StaticMemory, arch::Polyasm>` is required stops the build
         /// with `E0277`.
         #[diagnostic::on_unimplemented(
-            message = "PolyASM cannot prove `Always<{T}, {Arch}>` for `{Self}`",
-            label = "this code does not satisfy the requested PolyASM property",
+            message = "PolyASM leaves `Always<{T}, {Arch}>` unproven for `{Self}`",
+            label = "this code falls outside the requested PolyASM property",
             note = "the compiler derives `Always` for each statement, closure, and function; inspect its source-located diagnostic, and repair the operation it names"
         )]
         pub trait Always<T: Property, Arch: Architecture = Current>:
-            CompilerEvidence<T, Arch>
+            CompilerCertificate<T, Arch>
         {
         }
 
         impl<E, T, Arch> Always<T, Arch> for E
         where
-            E: CompilerEvidence<T, Arch>,
+            E: CompilerCertificate<T, Arch>,
             T: Property,
             Arch: Architecture,
         {
@@ -383,8 +382,8 @@ cfg_select! {
         /// analysis proves `T` for the concrete function item or
         /// closure on `Arch`.
         #[diagnostic::on_unimplemented(
-            message = "PolyASM cannot prove `Always<{T}, {Arch}>` for `{Self}`",
-            label = "this code does not satisfy the requested PolyASM property",
+            message = "PolyASM leaves `Always<{T}, {Arch}>` unproven for `{Self}`",
+            label = "this code falls outside the requested PolyASM property",
             note = "the compiler derives `Always` for each statement, closure, and function; inspect its source-located diagnostic, and repair the operation it names"
         )]
         #[lang = "polyasm_always"]
@@ -392,46 +391,46 @@ cfg_select! {
     }
 }
 
-/// Compiler-issued evidence that a scope does not satisfy `Always<T, Arch>`.
+/// Compiler-issued certificate that a scope falls outside `Always<T, Arch>`.
 #[diagnostic::on_unimplemented(
-    message = "PolyASM cannot prove `NotAlways<{T}, {Arch}>` for `{Self}`",
-    label = "this code has no compiler-issued negative property evidence",
-    note = "the compiler derives negative evidence only from a concrete source-located diagnostic; absence of positive evidence is not a negative proof"
+    message = "PolyASM leaves `NotAlways<{T}, {Arch}>` unproven for `{Self}`",
+    label = "this code lacks a compiler-issued negative property certificate",
+    note = "the compiler derives a negative certificate from a concrete source-located diagnostic alone; a missing positive certificate leaves the property open"
 )]
 pub trait NotAlways<T: Property, Arch: Architecture = Current>:
-    CompilerNegativeEvidence<T, Arch>
+    CompilerCounterexample<T, Arch>
 {
 }
 
 impl<E, T, Arch> NotAlways<T, Arch> for E
 where
-    E: CompilerNegativeEvidence<T, Arch>,
+    E: CompilerCounterexample<T, Arch>,
     T: Property,
     Arch: Architecture,
 {
 }
 
-macro_rules! properties {
-    ($($(#[$attribute:meta])* $name:ident => $request:expr),+ $(,)?) => {
-        $(
-            $(#[$attribute])*
-            /// One provable property, generated once per name.
-            ///
-            /// A unit struct so it can be a type argument to `Always<T, Arch>`.
-            /// The attributes are forwarded from the invocation rather than
-            /// written here, because each property carries its own doc comment
-            /// and its own diagnostic item, the macro supplies the shape, not
-            /// the meaning. The request is forwarded for the same reason: how
-            /// a property is spelled in an image is part of what the property
-            /// means, and the macro knows only that every property has one.
-            #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
-            pub struct $name;
+#[rustc_macro_transparency = "semiopaque"]
+macro properties($($(#[$attribute:meta])* $name:ident => $request:expr),+ $(,)?) {
+    $(
+        $(#[$attribute])*
+        /// One provable property, generated once per name.
+        ///
+        /// A unit struct so it serves as a type argument to
+        /// `Always<T, Arch>`. The attributes are forwarded from the
+        /// invocation rather than written here, because each property
+        /// carries its own doc comment and its own diagnostic item: the
+        /// macro supplies the shape, and the invocation the meaning. The
+        /// request is forwarded for the same reason: how a property is
+        /// spelled in an image is part of what the property means, and the
+        /// macro knows only that every property has one.
+        #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+        pub struct $name;
 
-            impl Property for $name {
-                const REQUEST: ::polyasm_format::ir::Attributes = $request;
-            }
-        )+
-    };
+        impl Property for $name {
+            const REQUEST: ::polyasm_format::ir::Attributes = $request;
+        }
+    )+
 }
 
 properties!(
@@ -474,17 +473,17 @@ properties!(
     /// Statically bounded memory behavior.
     #[cfg_attr(target_abi = "polyasm", rustc_diagnostic_item = "polyasm_property_static_memory_upper")]
     StaticMemoryUpper => Attributes::STATIC_MEMORY_UPPER,
-    /// Verilog eligibility with compiler-verified linear-memory accesses.
+    /// Verilog eligibility with compiler-checked linear-memory accesses.
     ///
     /// Sized Rust references provide their pointee's alignment and extent.
-    /// Integer atomics retain this evidence through their `UnsafeCell`
-    /// storage. An unproven raw pointer provides no such memory guarantee.
+    /// Integer atomics retain this certificate through their `UnsafeCell`
+    /// storage. An unproven raw pointer provides zero such memory guarantees.
     #[cfg_attr(target_abi = "polyasm", rustc_diagnostic_item = "polyasm_property_verilog")]
     Verilog => Attributes::NONE,
     /// Wasm eligibility with ordinary runtime linear-memory checks.
     ///
-    /// This property admits dynamic loops and indexing; it does not imply
-    /// [`StaticMemory`] or authorize removing a memory check. Concrete
+    /// This property admits dynamic loops and indexing; [`StaticMemory`] stays a
+    /// separate property, and every memory check stays in place. Concrete
     /// iterator and method bodies are checked after MIR normalization.
     #[cfg_attr(target_abi = "polyasm", rustc_diagnostic_item = "polyasm_property_wasm")]
     Wasm => Attributes::NONE,
@@ -493,30 +492,29 @@ properties!(
     XDP => Attributes::NONE,
 );
 
-/// Verified, zero-sized evidence for `Always<T>`.
+/// Compiler-checked, zero-sized certificate for `Always<T>`.
 ///
-/// There is deliberately no safe constructor or `Default` implementation:
-/// evidence is issued by a verifier, or explicitly assumed at the unsafe
-/// boundary below.
+/// The type deliberately offers zero safe constructors and zero `Default`
+/// implementations: a certificate is issued by a checker, or explicitly assumed
+/// at the unsafe boundary below.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub struct Proof<T: Property, Arch: Architecture = Current>(
+pub struct Certificate<T: Property, Arch: Architecture = Current>(
     PhantomData<(T, Arch)>,
 );
 
 // SAFETY: the private field and absence of `Default` prevent safe
-// fabrication. Construction is an explicit compiler/verifier trust boundary.
-unsafe impl<T: Property, Arch: Architecture> CompilerEvidence<T, Arch>
-    for Proof<T, Arch>
+// fabrication. Construction is an explicit compiler/checker trust boundary.
+unsafe impl<T: Property, Arch: Architecture> CompilerCertificate<T, Arch>
+    for Certificate<T, Arch>
 {
 }
 
-impl<T: Property, Arch: Architecture> Proof<T, Arch> {
-    /// Creates evidence after a verifier establishes `T`.
+impl<T: Property, Arch: Architecture> Certificate<T, Arch> {
+    /// Creates a certificate after a checker establishes `T`.
     ///
     /// # Safety
     ///
-    /// The caller must have verified that the complete graph always satisfies
-    /// `T`.
+    /// The caller has checked that the complete graph always satisfies `T`.
     #[inline]
     pub const unsafe fn new_unchecked() -> Self {
         Self(PhantomData)
@@ -529,9 +527,9 @@ pub struct ClockSchedule {
     /// The target clock rate.
     ///
     /// Non-zero in the type rather than checked by a constructor: a
-    /// zero-frequency clock establishes no static timing, and a schedule that
-    /// could hold one would owe every reader of it an error path for a figure
-    /// the reader cannot repair.
+    /// zero-frequency clock establishes zero static timing, and the type keeps
+    /// every reader free of an error path for a figure outside the reader's
+    /// reach.
     pub clock_hz: NonZeroU64,
 
     /// The statically bounded cycle count.
@@ -555,41 +553,46 @@ impl ClockSchedule {
     }
 }
 
-/// Verified static-clock evidence for one execution architecture.
+/// Compiler-checked static-clock certificate for one execution architecture.
 ///
-/// Construction consumes an existing graph proof, so a schedule cannot become
-/// `Always<StaticClock, Arch>` evidence on timing data alone.
+/// Construction consumes an existing graph certificate, so a schedule becomes
+/// an `Always<StaticClock, Arch>` certificate through that graph certificate
+/// alone.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub struct StaticClockProof<Arch: Architecture = Current> {
-    proof: Proof<StaticClock, Arch>,
+pub struct StaticClockCertificate<Arch: Architecture = Current> {
+    certificate: Certificate<StaticClock, Arch>,
     schedule: ClockSchedule,
 }
 
-// SAFETY: construction requires matching compiler-issued property evidence and
-// a schedule for the same complete graph.
-unsafe impl<Arch: Architecture> CompilerEvidence<StaticClock, Arch>
-    for StaticClockProof<Arch>
+// SAFETY: construction requires a matching compiler-issued property
+// certificate and a schedule for the same complete graph.
+unsafe impl<Arch: Architecture> CompilerCertificate<StaticClock, Arch>
+    for StaticClockCertificate<Arch>
 {
 }
 
-impl<Arch: Architecture> StaticClockProof<Arch> {
-    /// Attaches an exact schedule to verified static-clock evidence.
+impl<Arch: Architecture> StaticClockCertificate<Arch> {
+    /// Attaches an exact schedule to a checked static-clock certificate.
     ///
     /// # Safety
     ///
-    /// The schedule must describe the complete graph represented by `proof`.
+    /// The schedule describes the complete graph represented by
+    /// `certificate`.
     #[inline]
     pub const unsafe fn new_unchecked(
-        proof: Proof<StaticClock, Arch>,
+        certificate: Certificate<StaticClock, Arch>,
         schedule: ClockSchedule,
     ) -> Self {
-        Self { proof, schedule }
+        Self {
+            certificate,
+            schedule,
+        }
     }
 
-    /// Returns the underlying graph-property evidence.
+    /// Returns the underlying graph-property certificate.
     #[inline]
-    pub const fn proof(&self) -> &Proof<StaticClock, Arch> {
-        &self.proof
+    pub const fn certificate(&self) -> &Certificate<StaticClock, Arch> {
+        &self.certificate
     }
 
     /// Returns the exact clock schedule.
@@ -602,7 +605,7 @@ impl<Arch: Architecture> StaticClockProof<Arch> {
 /// An exact absolute difference between two static clock schedules.
 ///
 /// The elapsed-time difference is `numerator / denominator` seconds. Values
-/// are reduced to their lowest terms without floating-point conversion.
+/// are reduced to their lowest terms in integer arithmetic alone.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct ClockDelta {
     numerator: u128,
@@ -629,16 +632,16 @@ impl ClockDelta {
     }
 }
 
-/// Const-evaluable elapsed-time equality for verified clock evidence.
+/// Const-evaluable elapsed-time equality for checked clock certificates.
 pub const trait ClockEq<Rhs = Self>:
-    CompilerEvidence<StaticClock, Self::LhsArch>
+    CompilerCertificate<StaticClock, Self::LhsArch>
 where
-    Rhs: CompilerEvidence<StaticClock, Self::RhsArch>,
+    Rhs: CompilerCertificate<StaticClock, Self::RhsArch>,
 {
-    /// The architecture of the left static-clock evidence.
+    /// The architecture of the left static-clock certificate.
     type LhsArch: Architecture;
 
-    /// The architecture of the right static-clock evidence.
+    /// The architecture of the right static-clock certificate.
     type RhsArch: Architecture;
 
     /// Compares two exact `cycles / clock_hz` schedules.
@@ -647,10 +650,10 @@ where
     fn clock_eq(&self, rhs: &Rhs) -> Option<bool>;
 }
 
-/// Const-evaluable elapsed-time ordering for verified clock evidence.
+/// Const-evaluable elapsed-time ordering for checked clock certificates.
 pub const trait ClockOrd<Rhs = Self>: [const] ClockEq<Rhs>
 where
-    Rhs: CompilerEvidence<StaticClock, Self::RhsArch>,
+    Rhs: CompilerCertificate<StaticClock, Self::RhsArch>,
 {
     /// Orders exact elapsed times. `Less` means the left schedule is faster.
     fn clock_cmp(&self, rhs: &Rhs) -> Option<Ordering>;
@@ -659,7 +662,7 @@ where
     fn clock_delta(&self, rhs: &Rhs) -> Option<ClockDelta>;
 }
 
-/// The faster side selected from two verified static schedules.
+/// The faster side selected from two checked static schedules.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum ClockChoice {
     /// The left schedule has lower elapsed time.
@@ -691,11 +694,11 @@ impl ClockSelection {
     }
 }
 
-/// Selects the faster verified schedule during const evaluation.
+/// Selects the faster checked schedule during const evaluation.
 ///
-/// This is the clock-wise optimizer boundary: any evidence pair implementing
-/// [`ClockOrd`] can participate without converting timing to floating point or
-/// rounded nanoseconds.
+/// This is the clock-wise optimizer boundary: every certificate pair
+/// implementing [`ClockOrd`] takes part with its timing kept exact, free of
+/// floating point and rounded nanoseconds.
 #[inline]
 pub const fn select_clock<Lhs, Rhs>(
     lhs: &Lhs,
@@ -703,7 +706,7 @@ pub const fn select_clock<Lhs, Rhs>(
 ) -> Option<ClockSelection>
 where
     Lhs: [const] ClockOrd<Rhs>,
-    Rhs: CompilerEvidence<StaticClock, <Lhs as ClockEq<Rhs>>::RhsArch>,
+    Rhs: CompilerCertificate<StaticClock, <Lhs as ClockEq<Rhs>>::RhsArch>,
 {
     let Some(ordering) = lhs.clock_cmp(rhs) else {
         return None;
@@ -719,23 +722,23 @@ where
     Some(ClockSelection { choice, delta })
 }
 
-/// Two verified schedules compare equal when they take the same wall time.
+/// Two checked schedules compare equal when they take the same wall time.
 ///
-/// The architectures are free parameters: comparing a proof on an FPGA against
-/// one on XDP is the whole point, since a placement chooses between them. What
-/// is compared is time and not cycles, which is why this goes through
-/// `compare_schedules` rather than reading `cycles` directly.
+/// The architectures are free parameters: comparing a certificate on an FPGA
+/// against one on XDP is the whole point, since a placement chooses between
+/// them. What is compared is time rather than cycles, which is why this goes
+/// through `compare_schedules` rather than reading `cycles` directly.
 ///
-/// `const impl` so a comparison can settle during const evaluation, which is
+/// `const impl` so a comparison settles during const evaluation, which is
 /// what lets a placement be decided at compile time.
-const impl<LhsArch, RhsArch> ClockEq<StaticClockProof<RhsArch>>
-    for StaticClockProof<LhsArch>
+const impl<LhsArch, RhsArch> ClockEq<StaticClockCertificate<RhsArch>>
+    for StaticClockCertificate<LhsArch>
 where
     LhsArch: Architecture,
     RhsArch: Architecture,
 {
     /// The architecture the left schedule is proven on, carried so a caller
-    /// can name which side of a comparison came from where.
+    /// names which side of a comparison came from where.
     type LhsArch = LhsArch;
     /// The architecture the right schedule is proven on.
     type RhsArch = RhsArch;
@@ -744,10 +747,10 @@ where
     /// guessing.
     ///
     /// Equality is read off the same ordering the other two methods use, so
-    /// `clock_eq`, `clock_cmp` and `clock_delta` cannot disagree about a pair
-    /// of schedules.
+    /// `clock_eq`, `clock_cmp` and `clock_delta` agree about every pair of
+    /// schedules.
     #[inline]
-    fn clock_eq(&self, rhs: &StaticClockProof<RhsArch>) -> Option<bool> {
+    fn clock_eq(&self, rhs: &StaticClockCertificate<RhsArch>) -> Option<bool> {
         let Some((ordering, _)) =
             compare_schedules(self.schedule, rhs.schedule)
         else {
@@ -757,13 +760,13 @@ where
     }
 }
 
-/// Verified schedules order by wall time, across architectures.
+/// Checked schedules order by wall time, across architectures.
 ///
-/// Faster is `Less`, because what is being compared is elapsed time and not
-/// speed. The order is total only where the scaling does not overflow, which is
-/// why every method answers an `Option`.
-const impl<LhsArch, RhsArch> ClockOrd<StaticClockProof<RhsArch>>
-    for StaticClockProof<LhsArch>
+/// Faster is `Less`, because what is being compared is elapsed time rather
+/// than speed. The order is total where the scaling stays within `u128`, which
+/// is why every method answers an `Option`.
+const impl<LhsArch, RhsArch> ClockOrd<StaticClockCertificate<RhsArch>>
+    for StaticClockCertificate<LhsArch>
 where
     LhsArch: Architecture,
     RhsArch: Architecture,
@@ -774,7 +777,10 @@ where
     /// having this return a pair, so the common question (which of two is
     /// faster) reads as a comparison.
     #[inline]
-    fn clock_cmp(&self, rhs: &StaticClockProof<RhsArch>) -> Option<Ordering> {
+    fn clock_cmp(
+        &self,
+        rhs: &StaticClockCertificate<RhsArch>,
+    ) -> Option<Ordering> {
         let Some((ordering, _)) =
             compare_schedules(self.schedule, rhs.schedule)
         else {
@@ -792,7 +798,7 @@ where
     #[inline]
     fn clock_delta(
         &self,
-        rhs: &StaticClockProof<RhsArch>,
+        rhs: &StaticClockCertificate<RhsArch>,
     ) -> Option<ClockDelta> {
         let Some((_, delta)) = compare_schedules(self.schedule, rhs.schedule)
         else {
@@ -807,14 +813,15 @@ where
 ///
 /// `lhs.cycles / lhs.clock_hz` against `rhs.cycles / rhs.clock_hz` is compared
 /// as `lhs.cycles * rhs.clock_hz` against `rhs.cycles * lhs.clock_hz`, in
-/// `u128`, so nothing rounds and no two distinct schedules can compare equal.
-/// Every multiply is checked and answers `None` on overflow: no comparison is
-/// the correct answer there, whereas a wrapped product would order two
-/// schedules backwards and a placement would act on it.
+/// `u128`, so every product is exact and two distinct schedules always compare
+/// distinct.
+/// Every multiply is checked and answers `None` on overflow: an absent
+/// comparison is the correct answer there, whereas a wrapped product would
+/// order two schedules backwards and a placement would act on it.
 ///
 /// The delta is reduced by its greatest common divisor, so the same difference
-/// has one spelling however it is reached and two deltas can be compared for
-/// equality.
+/// has one spelling however it is reached and two deltas compare for
+/// equality directly.
 #[inline(always)]
 const fn compare_schedules(
     lhs: ClockSchedule,

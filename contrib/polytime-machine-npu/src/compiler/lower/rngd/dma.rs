@@ -57,7 +57,7 @@ use polyasm_format::{
 
 use super::rows::{self, BlockId, Cell, EMPTY_DMA, Form, View};
 use crate::compiler::isa::TucCommand;
-pub use crate::consts::compiler::lower::rngd::dma::{
+pub(crate) use crate::consts::compiler::lower::rngd::dma::{
     DESCRIPTOR_BYTES, ELEMENT_FRAGMENTS, ELEMENT_PROGRAMS, ENGINES,
     GROUP_STEPS, MAX_FRAGMENT, PROGRAMS, TAIL,
 };
@@ -69,9 +69,7 @@ use crate::consts::compiler::lower::rngd::dma::{
 /// What a schedule writes into its stage: the slice of [`rows::Unit`] the
 /// programs use (the probe of `benchmarks/rngd-dma-forms-*` lays the same
 /// calls out on its own).
-pub trait Sink {
-    /// Fused PEs of the stage, 1..=4.
-    fn pes(&self) -> u8;
+pub(crate) trait Sink {
     /// Linear-memory bytes the load writes.
     fn constant(&mut self, bytes: &[u8]) -> rows::Address;
     /// PE-local bytes with u64 fields the stage entry resolves; the
@@ -92,10 +90,6 @@ pub trait Sink {
 }
 
 impl Sink for rows::Unit {
-    fn pes(&self) -> u8 {
-        rows::Unit::pes(self)
-    }
-
     fn constant(&mut self, bytes: &[u8]) -> rows::Address {
         rows::Unit::constant(self, bytes)
     }
@@ -122,7 +116,10 @@ impl Sink for rows::Unit {
     }
 }
 
-pub(crate) fn program(form: &Form, unit: &mut rows::Unit) -> Result<bool, String> {
+pub(crate) fn program(
+    form: &Form,
+    unit: &mut rows::Unit,
+) -> Result<bool, String> {
     let Some(plan) = plan(form, unit.pes(), Delta::Indices) else {
         return Ok(false);
     };
@@ -139,7 +136,10 @@ pub(crate) fn program(form: &Form, unit: &mut rows::Unit) -> Result<bool, String
     Ok(true)
 }
 
-pub(crate) fn elements(form: &Form, unit: &mut rows::Unit) -> Result<bool, String> {
+pub(crate) fn elements(
+    form: &Form,
+    unit: &mut rows::Unit,
+) -> Result<bool, String> {
     if form.row != Opcode::Convert {
         return Ok(false);
     }
@@ -152,35 +152,18 @@ pub(crate) fn elements(form: &Form, unit: &mut rows::Unit) -> Result<bool, Strin
 
 /// Where a take's byte deltas come from.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub enum Delta {
+pub(crate) enum Delta {
     /// Scaled from the index operand by transfers.
     Indices,
-    /// One dense i32 `v·R` per index at this address (a runtime word the
-    /// host writes per call, or another unit's answer).
-    Held(rows::Address),
     /// The one index sits in the call's memory at entry, at an invocation
     /// word: the stage entry reads it and scales it into the take's table
     /// address ([`rows::Index`]), and the take is direct transfers alone.
     Entry,
 }
 
-/// Compiles `form` into `sink`: `Ok(false)` when the form lies outside these
-/// rules.
-pub fn emit<S: Sink>(
-    form: &Form,
-    sink: &mut S,
-    delta: Delta,
-) -> Result<bool, String> {
-    let Some(plan) = plan(form, sink.pes(), delta) else {
-        return Ok(false);
-    };
-    plan.emit(sink)?;
-    Ok(true)
-}
-
 /// What a descriptor address field counts from.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub enum Base {
+pub(crate) enum Base {
     /// A stage address: an operand, linear memory, an invocation word.
     Row(rows::Address),
     /// One constant of the plan, by ordinal.
@@ -194,20 +177,20 @@ pub enum Base {
 
 /// One address a descriptor field holds: a base and a byte offset.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub struct Place {
-    pub base: Base,
-    pub offset: i64,
+pub(crate) struct Place {
+    pub(crate) base: Base,
+    pub(crate) offset: i64,
 }
 
 impl Place {
-    pub const fn row(at: rows::Address) -> Self {
+    pub(crate) const fn row(at: rows::Address) -> Self {
         Self {
             base: Base::Row(at),
             offset: 0,
         }
     }
 
-    pub const fn at(self, bytes: i64) -> Self {
+    pub(crate) const fn at(self, bytes: i64) -> Self {
         Self {
             base: self.base,
             offset: self.offset + bytes,
@@ -217,7 +200,7 @@ impl Place {
 
 /// The indirect side of a transfer and its selected descriptor axis.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub enum Indirect {
+pub(crate) enum Indirect {
     Direct,
     /// Source addresses of the selected axis take the tail's deltas.
     Source {
@@ -231,30 +214,30 @@ pub enum Indirect {
 
 /// One loop axis: its limit and the byte stride on each side.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub struct Axis {
-    pub limit: u16,
-    pub source: u32,
-    pub destination: u32,
+pub(crate) struct Axis {
+    pub(crate) limit: u16,
+    pub(crate) source: u32,
+    pub(crate) destination: u32,
 }
 
 /// One tensor DMA descriptor of a plan.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Transfer {
-    pub indirect: Indirect,
-    pub source: Place,
-    pub destination: Place,
+pub(crate) struct Transfer {
+    pub(crate) indirect: Indirect,
+    pub(crate) source: Place,
+    pub(crate) destination: Place,
     /// Axis 0: the bytes each side holds contiguous.
-    pub fragment: u32,
+    pub(crate) fragment: u32,
     /// Loop axes 1.., innermost first.
-    pub axes: Vec<Axis>,
+    pub(crate) axes: Vec<Axis>,
     /// Inline deltas of an indirect transfer at load (at most 32); the
-    /// transfers before it may rewrite them.
-    pub deltas: Vec<i32>,
+    /// transfers before it rewrite them where their plan does.
+    pub(crate) deltas: Vec<i32>,
     /// The fused PE whose engine runs the transfer: its `DMA_W` slot.
-    pub engine: u8,
+    pub(crate) engine: u8,
     /// The descriptor group holding it, and its place there; else a block
     /// of its own.
-    pub home: Option<(usize, usize)>,
+    pub(crate) home: Option<(usize, usize)>,
 }
 
 impl Transfer {
@@ -277,12 +260,12 @@ impl Transfer {
     }
 
     /// Fragments the transfer moves.
-    pub fn fragments(&self) -> u64 {
+    pub(crate) fn fragments(&self) -> u64 {
         self.axes.iter().map(|axis| u64::from(axis.limit)).product()
     }
 
     /// Bytes the transfer moves.
-    pub fn bytes(&self) -> u64 {
+    pub(crate) fn bytes(&self) -> u64 {
         self.fragments() * u64::from(self.fragment)
     }
 
@@ -290,7 +273,7 @@ impl Transfer {
     /// on the card: 102 GB/s for fragments of 1 KiB and more, 5.5 ns per
     /// fragment from 32 bytes, and per fragment below 32 bytes 30 ns into a
     /// PE-local block, 170 ns into HBM.
-    pub fn seconds(&self) -> f64 {
+    pub(crate) fn seconds(&self) -> f64 {
         let fragment = u64::from(self.fragment);
         let each = if fragment >= 1024 {
             fragment as f64 / 102.0e9
@@ -419,12 +402,12 @@ impl Transfer {
 /// descriptors sit contiguous in one block, so a transfer writes their
 /// tails at one stride).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Plan {
-    pub transfers: Vec<Transfer>,
-    pub phases: Vec<Vec<usize>>,
-    pub constants: Vec<Vec<u8>>,
-    pub locals: Vec<u64>,
-    pub groups: Vec<Vec<usize>>,
+pub(crate) struct Plan {
+    pub(crate) transfers: Vec<Transfer>,
+    pub(crate) phases: Vec<Vec<usize>>,
+    pub(crate) constants: Vec<Vec<u8>>,
+    pub(crate) locals: Vec<u64>,
+    pub(crate) groups: Vec<Vec<usize>>,
 }
 
 impl Plan {
@@ -462,42 +445,12 @@ impl Plan {
         self.groups.len() - 1
     }
 
-    /// Fragments every transfer moves.
-    pub fn fragments(&self) -> u64 {
-        self.transfers.iter().map(Transfer::fragments).sum()
-    }
-
-    /// Bytes every transfer moves.
-    pub fn bytes(&self) -> u64 {
-        self.transfers.iter().map(Transfer::bytes).sum()
-    }
-
-    /// The plan's time, estimated from the costs measured on the card
-    /// (`benchmarks/rngd-dma-forms-*`): about 1 us per phase (publish,
-    /// transfer start, WAIT, poll) and per phase the busiest engine's
-    /// fragments ([`Transfer::seconds`]). A caller weighs element walks
-    /// (transposes) against other units by it.
-    pub fn seconds(&self) -> f64 {
-        self.phases
-            .iter()
-            .map(|phase| {
-                let mut busy = [0.0_f64; 4];
-                for &index in phase {
-                    let transfer = &self.transfers[index];
-                    busy[usize::from(transfer.engine.min(3))] +=
-                        transfer.seconds();
-                }
-                1.0e-6 + busy.iter().copied().fold(0.0, f64::max)
-            })
-            .sum()
-    }
-
     /// Writes the plan into `sink`: constants, PE-local blocks, descriptor
     /// groups in order (a group's fields name only earlier groups), the
     /// descriptors of their own, then per phase steps of one `DMA_W` (slot
     /// p: engine p's next transfer, tag the step's place in its group) and
     /// a `WAIT` per tag after each group of [`GROUP_STEPS`] steps.
-    pub fn emit<S: Sink>(&self, sink: &mut S) -> Result<(), String> {
+    pub(crate) fn emit<S: Sink>(&self, sink: &mut S) -> Result<(), String> {
         let constants: Vec<rows::Address> = self
             .constants
             .iter()
@@ -701,17 +654,16 @@ fn lay(
     kept.sort_by_key(|axis| std::cmp::Reverse(axis.destination));
     let mut merged: Vec<Walk> = Vec::new();
     for axis in kept {
-        if let Some(outer) = merged.last_mut() {
-            if outer.source == axis.source * axis.extent as i64
-                && outer.destination == axis.destination * axis.extent as i64
-            {
-                *outer = Walk {
-                    extent: outer.extent * axis.extent,
-                    source: axis.source,
-                    destination: axis.destination,
-                };
-                continue;
-            }
+        if let Some(outer) = merged.last_mut()
+            && outer.source == axis.source * axis.extent as i64
+            && outer.destination == axis.destination * axis.extent as i64
+        {
+            *outer = Walk {
+                extent: outer.extent * axis.extent,
+                source: axis.source,
+                destination: axis.destination,
+            };
+            continue;
         }
         merged.push(axis);
     }
@@ -836,44 +788,41 @@ fn walk_within(
         let mut indirect = Indirect::Direct;
         let mut deltas = Vec::new();
         let mut loops = axes(&laid.loops);
-        if loops.len() < LOOP_AXES {
-            if let Some(at) =
+        if loops.len() < LOOP_AXES
+            && let Some(at) =
                 laid.split.iter().position(|&(_, s, d)| (s < 0) != (d < 0))
-            {
-                let (whole, s, d) = laid.split.remove(at);
-                let extent = (1..=whole.min(TAIL))
-                    .rev()
-                    .find(|b| whole % b == 0)
-                    .unwrap_or(1);
-                if whole > extent {
-                    laid.split.insert(
-                        at,
-                        (whole / extent, s * extent as i64, d * extent as i64),
-                    );
-                }
-                let axis = loops.len() as u8 + 1;
-                let last = extent as i64 - 1;
-                if s < 0 {
-                    indirect = Indirect::Source { axis };
-                    deltas =
-                        (0..=last).map(|i| ((last - i) * -s) as i32).collect();
-                    laid.source += last * s;
-                    loops.push(Axis {
-                        limit: extent as u16,
-                        source: 0,
-                        destination: d as u32,
-                    });
-                } else {
-                    indirect = Indirect::Destination { axis };
-                    deltas =
-                        (0..=last).map(|i| ((last - i) * -d) as i32).collect();
-                    laid.destination += last * d;
-                    loops.push(Axis {
-                        limit: extent as u16,
-                        source: s as u32,
-                        destination: 0,
-                    });
-                }
+        {
+            let (whole, s, d) = laid.split.remove(at);
+            let extent = (1..=whole.min(TAIL))
+                .rev()
+                .find(|b| whole % b == 0)
+                .unwrap_or(1);
+            if whole > extent {
+                laid.split.insert(
+                    at,
+                    (whole / extent, s * extent as i64, d * extent as i64),
+                );
+            }
+            let axis = loops.len() as u8 + 1;
+            let last = extent as i64 - 1;
+            if s < 0 {
+                indirect = Indirect::Source { axis };
+                deltas = (0..=last).map(|i| ((last - i) * -s) as i32).collect();
+                laid.source += last * s;
+                loops.push(Axis {
+                    limit: extent as u16,
+                    source: 0,
+                    destination: d as u32,
+                });
+            } else {
+                indirect = Indirect::Destination { axis };
+                deltas = (0..=last).map(|i| ((last - i) * -d) as i32).collect();
+                laid.destination += last * d;
+                loops.push(Axis {
+                    limit: extent as u16,
+                    source: s as u32,
+                    destination: 0,
+                });
             }
         }
         for (s, d) in points(&laid.split, MAX_TRANSFERS as u64)? {
@@ -947,17 +896,26 @@ fn spread(transfers: Vec<Transfer>, engines: u8) -> Vec<Transfer> {
     pieces
 }
 
-/// Whether two views may share bytes: one base (the same linear memory or
-/// invocation word) and spans that meet.
+/// Whether two views share bytes: one base (the same linear memory or
+/// invocation word) and spans that meet. An indexed view spans the
+/// allocation its index moves in, where the address names it.
 fn meet(x: &View, y: &View) -> bool {
     let (Some((xl, xb)), Some((yl, yb))) = (x.span(), y.span()) else {
         return true;
     };
-    if x.at.base != y.at.base || x.at.index.is_some() || y.at.index.is_some() {
-        return x.at.base == y.at.base;
+    if x.at.base != y.at.base {
+        return false;
     }
-    let (xs, ys) = (x.at.addend + xl, y.at.addend + yl);
-    xs < ys + yb as i64 && ys < xs + xb as i64
+    let reach = |view: &View, low: i64, bytes: u64| match view.at.index {
+        None => {
+            Some((view.at.addend + low, view.at.addend + low + bytes as i64))
+        }
+        Some(index) => index.bounds,
+    };
+    match (reach(x, xl, xb), reach(y, yl, yb)) {
+        (Some((xs, xe)), Some((ys, ye))) => xs < ye && ys < xe,
+        _ => true,
+    }
 }
 
 /// The walk of Y's axes with X's strides where X broadcasts onto Y (the
@@ -1125,6 +1083,9 @@ struct Take {
     extent: u64,
     /// The data side's byte stride along the flattened index axes.
     step: i64,
+    /// The table side's byte stride from one index's point to the next: an
+    /// index per element, each at its own point; zero for a take.
+    pitch: i64,
     /// Outer points (the table axes before the take axis), as table and
     /// data byte offsets.
     outer: Vec<(i64, i64)>,
@@ -1136,14 +1097,82 @@ struct Take {
     data: rows::Address,
 }
 
+/// Reads one index per element (`Gather` and `Scatter` of the elementwise
+/// form) whose index has extent one along the row's axis and walks at most
+/// one other axis: each index is its own point of that axis, one element.
+fn elementwise_form(form: &Form) -> Option<Take> {
+    let (table, index, data) =
+        (form.operand(0)?, form.operand(1)?, form.operand(2)?);
+    let width = element(table.encoding)?;
+    let index_width = match index.encoding {
+        Encoding::I32 => 4,
+        Encoding::I64 => 8,
+        _ => return None,
+    };
+    let axis = usize::try_from(form.attribute(0)).ok()?;
+    let rank = table.rank;
+    if axis >= rank
+        || index.rank != rank
+        || data.rank != rank
+        || index.extents[axis] != 1
+        || data.extents[..rank] != index.extents[..rank]
+    {
+        return None;
+    }
+    let walked = (0..rank)
+        .filter(|&held| index.extents[held] > 1)
+        .collect::<Vec<_>>();
+    let (count, pitch, step) = match walked.as_slice() {
+        [] => (1, 0, 0),
+        [held] => (
+            index.extents[*held],
+            table.strides[*held].checked_mul(width as i64)?,
+            data.strides[*held].checked_mul(width as i64)?,
+        ),
+        _ => return None,
+    };
+    let stride = table.strides[axis].checked_mul(width as i64)?;
+    if index.dense()? != count
+        || count > MAX_INDICES
+        || stride <= 0
+        || pitch < 0
+        || step < 0
+        || pitch > i64::from(u32::MAX)
+        || table.extents[axis] > MAX_INDEX
+        || u64::try_from(stride)
+            .ok()?
+            .checked_mul(table.extents[axis])?
+            > i32::MAX as u64
+    {
+        return None;
+    }
+    Some(Take {
+        index: (index.at, index_width, count),
+        stride: stride as u64,
+        extent: table.extents[axis],
+        step,
+        pitch,
+        outer: vec![(0, 0)],
+        fragment: width,
+        inner: Vec::new(),
+        table: table.at,
+        data: data.at,
+    })
+}
+
 /// Reads a take: the table (slot 0), the index operand (slot 1, I32 or
 /// I64, dense) and the data operand (slot 2: Y of `Gather`, the source of
 /// `Scatter`) of the table's encoding, shaped [before, index, after].
 fn take_form(form: &Form) -> Option<Take> {
     let (table, index, data) =
         (form.operand(0)?, form.operand(1)?, form.operand(2)?);
-    if form.attribute(2) != 0 || table.encoding != data.encoding {
+    if table.encoding != data.encoding {
         return None;
+    }
+    match form.attribute(2) {
+        0 => {}
+        1 => return elementwise_form(form),
+        _ => return None,
     }
     let width = element(table.encoding)?;
     let index_width = match index.encoding {
@@ -1230,6 +1259,7 @@ fn take_form(form: &Form) -> Option<Take> {
         stride: stride as u64,
         extent: table.extents[axis],
         step,
+        pitch: 0,
         outer,
         fragment: laid.fragment,
         inner: laid.loops.clone(),
@@ -1257,10 +1287,12 @@ fn take(form: &Form, engines: u8, delta: Delta) -> Option<Plan> {
             return None;
         }
         let scaled = rows::Index {
-            word,
+            word: Some(word),
             offset: index.addend,
             bytes: width as u8,
             scale: take.stride as i64,
+            late: false,
+            bounds: None,
         };
         let mut moves = Vec::new();
         for &(table_offset, data_offset) in &take.outer {
@@ -1299,6 +1331,9 @@ fn take(form: &Form, engines: u8, delta: Delta) -> Option<Plan> {
             let data = Place::row(take.data)
                 .at(data_offset + (g as u64 * TAIL) as i64 * take.step);
             let mut loops = axes(&take.inner);
+            // Each index's point: the indirect side steps by the pitch, its
+            // delta adds the index's place along the axis.
+            let table = table.at((g as u64 * TAIL) as i64 * take.pitch);
             let (indirect, source, destination) = if scatter {
                 for axis in &mut loops {
                     std::mem::swap(&mut axis.source, &mut axis.destination);
@@ -1306,13 +1341,13 @@ fn take(form: &Form, engines: u8, delta: Delta) -> Option<Plan> {
                 loops.push(Axis {
                     limit: n as u16,
                     source: take.step as u32,
-                    destination: 0,
+                    destination: take.pitch as u32,
                 });
                 (Indirect::Destination { axis: selected }, data, table)
             } else {
                 loops.push(Axis {
                     limit: n as u16,
-                    source: 0,
+                    source: take.pitch as u32,
                     destination: take.step as u32,
                 });
                 (Indirect::Source { axis: selected }, table, data)
@@ -1335,31 +1370,6 @@ fn take(form: &Form, engines: u8, delta: Delta) -> Option<Plan> {
     };
     match delta {
         Delta::Entry => return None,
-        Delta::Held(deltas) => {
-            // Each group's deltas into its outer points' tails.
-            let mut moves = Vec::new();
-            for g in 0..indices {
-                let n = (count - g as u64 * TAIL).min(TAIL);
-                moves.push(Transfer::direct(
-                    Place::row(deltas).at((g as u64 * TAIL * 4) as i64),
-                    tails(g),
-                    4,
-                    vec![
-                        Axis {
-                            limit: outer as u16,
-                            source: 0,
-                            destination: DESCRIPTOR_BYTES as u32,
-                        },
-                        Axis {
-                            limit: n as u16,
-                            source: 4,
-                            destination: 4,
-                        },
-                    ],
-                ));
-            }
-            plan.phase(spread(moves, engines));
-        }
         Delta::Indices => {
             // The scale table: row v (SCALE_PITCH apart) holds v·R as i32.
             let mut table = vec![0_u8; (take.extent * SCALE_PITCH) as usize];
@@ -1439,44 +1449,11 @@ fn take(form: &Form, engines: u8, delta: Delta) -> Option<Plan> {
 /// The plan of one row whose answer moves elements alone, over `engines`
 /// fused engines, and nothing for every other row and every form outside
 /// these rules.
-pub fn plan(form: &Form, engines: u8, delta: Delta) -> Option<Plan> {
+pub(crate) fn plan(form: &Form, engines: u8, delta: Delta) -> Option<Plan> {
     match form.row {
         Opcode::Convert => convert(form, engines),
         Opcode::Fill => fill(form, engines),
         Opcode::Gather | Opcode::Scatter => take(form, engines, delta),
         _ => None,
     }
-}
-
-/// The form of one descriptor, each operand at its guest address in linear
-/// memory, or at the address `places` names for its slot.
-pub fn form(words: &[u64], places: &[Option<rows::Address>]) -> Option<Form> {
-    let descriptor = operator::Descriptor::read(words)?;
-    let row = Opcode::from_tag(descriptor.head.tag)?;
-    let operands = descriptor
-        .operands
-        .iter()
-        .enumerate()
-        .take(usize::from(descriptor.head.operands))
-        .map(|(slot, operand)| {
-            operand.as_ref().map(|operand| {
-                View::of(
-                    operand,
-                    places
-                        .get(slot)
-                        .copied()
-                        .flatten()
-                        .unwrap_or(rows::Address::linear(operand.address)),
-                )
-            })
-        })
-        .collect();
-    let attributes = descriptor.attributes
-        [..usize::from(descriptor.head.attributes)]
-        .to_vec();
-    Some(Form {
-        row,
-        operands,
-        attributes,
-    })
 }

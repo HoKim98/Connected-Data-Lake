@@ -1,10 +1,10 @@
 //! Speech recognition over a ring of audio chunks.
 
-use std::{collections::VecDeque, fmt, io, str::FromStr};
+use std::{io, str::FromStr};
 
 use whisper_rs::{
     DtwParameters, FullParams, SamplingStrategy, WhisperContext,
-    WhisperContextParameters, WhisperState,
+    WhisperContextParameters, WhisperState, WhisperTokenId,
 };
 
 use crate::{
@@ -13,7 +13,7 @@ use crate::{
         DEFAULT_SAMPLE_RATE, DEFAULT_WHISPER_MODEL_PATH, PREFIX_CPU,
         PREFIX_GPU,
     },
-    segment::{Segment, SpecialTokenIds, parse_whisper_segment},
+    segment::{Segment, parse_whisper_segment},
 };
 
 /// An [`io::ErrorKind::InvalidInput`] error with `error` as its words.
@@ -23,7 +23,7 @@ fn invalid_input(error: impl Into<String>) -> io::Error {
 
 /// The segments one step of the recognizer closes.
 #[derive(Clone, Debug)]
-#[cfg_attr(feature = "serde", derive(::serde::Serialize, ::serde::Deserialize))]
+#[cfg_attr(feature = "serde", derive(::serde::Serialize))]
 pub struct AutomaticSpeechRecognitionOutput {
     /// The closed segments, in order.
     pub segments: Vec<Segment>,
@@ -33,17 +33,10 @@ pub struct AutomaticSpeechRecognitionOutput {
     pub t1: i64,
 }
 
-impl fmt::Display for AutomaticSpeechRecognitionOutput {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.segments.iter().try_for_each(|segment| segment.fmt(f))
-    }
-}
-
 /// The device whisper runs on: `cpu`, or `gpu:<index>`.
-#[derive(Copy, Clone, Debug, Default)]
+#[derive(Copy, Clone, Debug)]
 pub enum AutomaticSpeechRecognitionDevice {
     /// The CPU.
-    #[default]
     Cpu,
     /// The GPU at this index.
     Gpu(i32),
@@ -58,10 +51,10 @@ impl FromStr for AutomaticSpeechRecognitionDevice {
             Ok(Self::Cpu)
         } else if let Some(s) = s.strip_prefix(PREFIX_GPU) {
             s.parse().map(Self::Gpu).map_err(|error| {
-                invalid_input(format!("Invalid GPU device id: {error}"))
+                invalid_input(format!("a GPU takes an integer index: {error}"))
             })
         } else {
-            Err(invalid_input("A device reads `cpu` or `gpu:<index>`"))
+            Err(invalid_input("a device reads `cpu` or `gpu:<index>`"))
         }
     }
 }
@@ -70,8 +63,8 @@ impl AutomaticSpeechRecognitionDevice {
     /// The GPU index whisper takes, `-1` for the CPU.
     const fn gpu(&self) -> i32 {
         match self {
-            AutomaticSpeechRecognitionDevice::Gpu(id) => *id,
-            _ => -1,
+            Self::Gpu(id) => *id,
+            Self::Cpu => -1,
         }
     }
 }
@@ -84,7 +77,6 @@ pub struct AutomaticSpeechRecognitionOptions {
     device: AutomaticSpeechRecognitionDevice,
     language: Option<String>,
     min_segment_ms: i64,
-    sample_rate: u64,
     translate: bool,
 }
 
@@ -96,7 +88,6 @@ impl Default for AutomaticSpeechRecognitionOptions {
             device: Self::default_device(),
             language: None,
             min_segment_ms: Self::default_min_segment_ms(),
-            sample_rate: Self::default_sample_rate(),
             translate: Self::default_translate(),
         }
     }
@@ -133,7 +124,8 @@ impl AutomaticSpeechRecognitionOptions {
         DEFAULT_SAMPLE_RATE
     }
 
-    /// Whether whisper translates into English by default: no.
+    /// Whether whisper translates into English by default: whisper keeps the
+    /// source language.
     #[inline]
     pub const fn default_translate() -> bool {
         false
@@ -181,13 +173,6 @@ impl AutomaticSpeechRecognitionBuilder {
         self
     }
 
-    /// Picks the GPU at `id`.
-    #[inline]
-    pub fn gpu(self, id: i32) -> Self {
-        let device = AutomaticSpeechRecognitionDevice::Gpu(id);
-        self.device(device)
-    }
-
     /// Sets the two-letter language, or detection when absent.
     #[inline]
     pub fn language(mut self, language: Option<String>) -> Self {
@@ -229,37 +214,31 @@ impl AutomaticSpeechRecognitionBuilder {
             device,
             ref language,
             min_segment_ms,
-            sample_rate,
             translate: _,
         } = options;
 
         // Check the options
         if buf_size < 2 {
-            return Err(invalid_input("Buffer size takes two chunks or more"));
+            return Err(invalid_input("a ring takes two chunks or more"));
         }
         if chunk_size == 0 {
-            return Err(invalid_input("Chunk size takes one sample or more"));
+            return Err(invalid_input("a chunk takes one sample or more"));
         }
         if let Some(language) = language
             && !(language.is_ascii() && language.len() == 2)
         {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!("Invalid language: {language:?}"),
-            ));
+            return Err(invalid_input(format!(
+                "a language takes two ASCII letters: {language:?}"
+            )));
         }
         if min_segment_ms < 0 {
             return Err(invalid_input(
-                "Minimum segment duration takes zero or more",
+                "a trailing segment waits zero milliseconds or more",
             ));
         }
-        if sample_rate
-            != AutomaticSpeechRecognitionOptions::default_sample_rate()
-        {
-            return Err(invalid_input("Sample rate takes 16 kHz"));
-        }
 
-        // Route whisper's logs through the logging hooks
+        // Hand the logs of whisper and ggml to the hooks of `whisper-rs`,
+        // which drop them in a build that names zero log backends
         ::whisper_rs::install_logging_hooks();
 
         // Compile the whisper context parameters
@@ -275,35 +254,38 @@ impl AutomaticSpeechRecognitionBuilder {
             WhisperContext::new_with_params(&whisper_model_path, parameters)
                 .map_err(|error| {
                     let kind = io::ErrorKind::InvalidFilename;
-                    let error = format!("failed to load an ASR model: {error}");
+                    let error =
+                        format!("loading the ASR model answers {error}");
                     io::Error::new(kind, error)
                 })?;
 
-        // Parse the special tokens
-        let special_token_ids = SpecialTokenIds {
-            beg: ctx.token_beg(),
-        };
+        // Read the `<BEG>` token every segment skips
+        let token_beg = ctx.token_beg();
 
         // Create a state instance
         let state = ctx.create_state().map_err(|error| {
-            let error = format!("failed to create an ASR state: {error}");
+            let error = format!("creating the ASR state answers {error}");
             io::Error::other(error)
         })?;
 
         let buf_size = usize::try_from(buf_size).map_err(io::Error::other)?;
         let chunk_size =
             usize::try_from(chunk_size).map_err(io::Error::other)?;
+        let ring_size = buf_size.checked_mul(chunk_size).ok_or_else(|| {
+            invalid_input(
+                "a ring takes `buf_size * chunk_size` samples in memory",
+            )
+        })?;
 
         Ok(AutomaticSpeechRecognition {
-            buf_ring: VecDeque::from_iter(vec![
-                Vec::with_capacity(chunk_size);
-                buf_size
-            ]),
-            buf_samples: Vec::with_capacity(buf_size * chunk_size),
+            chunk_size,
+            heard: Vec::with_capacity(ring_size.saturating_mul(2)),
             offset: 0,
             options,
-            special_token_ids,
+            ring_size,
+            start: 0,
             state,
+            token_beg,
         })
     }
 }
@@ -311,12 +293,20 @@ impl AutomaticSpeechRecognitionBuilder {
 /// A whisper recognizer over a ring of audio chunks.
 #[derive(Debug)]
 pub struct AutomaticSpeechRecognition {
-    buf_ring: VecDeque<Vec<f32>>,
-    buf_samples: Vec<f32>,
+    /// The samples one chunk holds.
+    chunk_size: usize,
+    /// The samples heard, the ring starting at `start`.
+    heard: Vec<f32>,
+    /// The samples the ring has left behind since the first step.
     offset: usize,
     options: AutomaticSpeechRecognitionOptions,
-    special_token_ids: SpecialTokenIds,
+    /// The samples the ring spans once full: `buf_size` chunks.
+    ring_size: usize,
+    /// The index of the ring's first sample in `heard`.
+    start: usize,
     state: WhisperState,
+    /// The `<BEG>` token every segment skips.
+    token_beg: WhisperTokenId,
 }
 
 impl AutomaticSpeechRecognition {
@@ -337,74 +327,63 @@ impl AutomaticSpeechRecognition {
     }
 
     /// Hands the recognizer one chunk of samples at most, and answers the
-    /// segments it closes once the ring turns.
+    /// segments it closes once the last chunk of the ring fills.
     pub fn forward(
         &mut self,
         samples: &[f32],
     ) -> io::Result<Option<AutomaticSpeechRecognitionOutput>> {
         let Self {
-            buf_ring,
-            buf_samples,
+            chunk_size,
+            heard,
             offset,
             options:
                 AutomaticSpeechRecognitionOptions {
                     buf_size: _,
-                    chunk_size,
+                    chunk_size: _,
                     device: _,
                     language,
                     min_segment_ms,
-                    sample_rate,
                     translate,
                 },
-            special_token_ids,
+            ring_size,
+            start,
             state,
+            token_beg,
         } = self;
-
-        let chunk_size =
-            usize::try_from(*chunk_size).map_err(io::Error::other)?;
-        let sample_rate =
-            usize::try_from(*sample_rate).map_err(io::Error::other)?;
+        let chunk_size = *chunk_size;
 
         // Check the samples
         let sample_size = samples.len();
         if sample_size > chunk_size {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                format!("Invalid sample size: {sample_size:?}"),
+                format!("a step takes one chunk at most: {sample_size}"),
             ));
         }
 
-        // Enqueue in the ring buffer
-        {
-            let buf = buf_ring.back_mut().unwrap();
-            match samples.split_at_checked(chunk_size - buf.len()) {
-                Some((left, right)) => {
-                    buf.extend_from_slice(left);
-
-                    let mut buf = buf_ring.pop_front().unwrap();
-                    *offset += buf.len();
-                    buf.clear();
-                    buf.extend_from_slice(right);
-                    buf_ring.push_back(buf);
-                }
-                None => {
-                    buf.extend_from_slice(samples);
-                    return Ok(None);
-                }
-            }
+        // Append to the ring; whisper runs once its last chunk fills
+        let filled = (heard.len() - *start) % chunk_size;
+        heard.extend_from_slice(samples);
+        if filled + sample_size < chunk_size {
+            return Ok(None);
         }
 
-        // Fill in the buffer
-        let samples = {
-            buf_samples.clear();
-            buf_ring
-                .iter()
-                .for_each(|buf| buf_samples.extend_from_slice(buf));
-            &buf_samples[..]
-        };
+        // Turn the ring past its oldest chunk once it spans `buf_size`
+        // chunks, and move it to the front of `heard` once the samples it
+        // leaves behind span a whole ring
+        if heard.len() - *start >= *ring_size {
+            *start += chunk_size;
+            *offset += chunk_size;
+            if *start >= *ring_size {
+                heard.drain(..*start);
+                *start = 0;
+            }
+        }
+        let samples = &heard[*start..];
 
         // Collect the metadata
-        let sample_ms = sample_rate / 1000;
+        let sample_ms = usize::try_from(DEFAULT_SAMPLE_RATE / 1000)
+            .map_err(io::Error::other)?;
         let t0 =
             i64::try_from(*offset / sample_ms).map_err(io::Error::other)?;
         let t1 = i64::try_from((*offset + samples.len()) / sample_ms)
@@ -443,7 +422,7 @@ impl AutomaticSpeechRecognition {
 
         // Detect a voice
         state.full(params, samples).map_err(|error| {
-            let error = format!("failed to run an ASR model: {error}");
+            let error = format!("running the ASR model answers {error}");
             io::Error::other(error)
         })?;
 
@@ -452,7 +431,7 @@ impl AutomaticSpeechRecognition {
             usize::try_from(state.full_n_segments()).unwrap_or_default(),
         );
         segments.extend(state.as_iter().filter_map(|segment| {
-            parse_whisper_segment(special_token_ids, segment, t0)
+            parse_whisper_segment(*token_beg, segment, t0)
         }));
 
         // Drop the uncertain segments

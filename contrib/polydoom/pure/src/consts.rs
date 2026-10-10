@@ -5,7 +5,8 @@
 pub const W1_TICS: u32 = 2100;
 
 pub(crate) mod args {
-    /// Arguments the guest uses when `RUN/polydoom.args` is absent.
+    /// Arguments the guest uses when standard input carries no argument
+    /// text.
     pub const DEFAULT_ARGS: &str = "-iwad doom1.wad";
 
     /// The IWAD the guest names when the arguments carry no `-iwad`.
@@ -104,10 +105,8 @@ pub(crate) mod mailbox {
     /// Bytes of the mailbox block.
     pub const MAILBOX_BYTES: usize = size_of::<Mailbox>();
 
-    /// Offset of `input_write`, where the `RUN/input` image starts.
-    pub const OFF_INPUT_WRITE: usize = offset_of!(Mailbox, input_write);
-
-    /// Offset of `frame_seq`, where the `RUN/frame` image starts.
+    /// Offset of `frame_seq`, where the frame image of a link message
+    /// starts.
     pub const OFF_FRAME_SEQ: usize = offset_of!(Mailbox, frame_seq);
 }
 
@@ -136,15 +135,6 @@ pub(crate) mod png {
 }
 
 pub(crate) mod protocol {
-    use wasm_direct_core::primitive::ShortPrimitive;
-
-    /// The argument file in `RUN`.
-    pub const ARGS_FILE: &str = "polydoom.args";
-    /// The input ring file in `RUN`.
-    pub const INPUT_FILE: &str = "input";
-    /// The frame file in `RUN`.
-    pub const FRAME_FILE: &str = "frame";
-
     /// Frame width in pixels.
     pub const SCREEN_WIDTH: usize = 320;
     /// Frame height in pixels.
@@ -157,9 +147,6 @@ pub(crate) mod protocol {
 
     /// Input word flag of a key release.
     pub const INPUT_RELEASE: u16 = 0x8000;
-
-    /// Bytes of `RUN/input`: the write count and the ring.
-    pub const INPUT_BYTES: usize = 4 + INPUT_RING.to_usize() * 2;
 
     /// 256 RGBA8 palette entries.
     pub const PALETTE_BYTES: usize = 256 * 4;
@@ -174,8 +161,4 @@ pub(crate) mod protocol {
     pub const FRAME_INDICES: usize = FRAME_PALETTE + PALETTE_BYTES;
     /// Bytes of one frame image.
     pub const FRAME_BYTES: usize = FRAME_INDICES + SCREEN_PIXELS;
-    /// Offset of the end word of a watched run.
-    pub const FRAME_END: usize = FRAME_BYTES;
-    /// Bytes of `RUN/frame` with the end word.
-    pub const FRAME_FILE_BYTES: usize = FRAME_END + 4;
 }

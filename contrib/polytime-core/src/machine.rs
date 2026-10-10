@@ -712,7 +712,7 @@ pub struct Seating {
     /// What the row that would replace it leaves above the value.
     pub folded: Seated,
 
-    /// What the row standing there today leaves above the value.
+    /// What the row standing there leaves above the value.
     pub standing: Seated,
 }
 
@@ -790,12 +790,12 @@ pub const fn kept(seating: Seating) -> Kept {
 ///
 /// A row that writes the cell without choosing any host register — every
 /// `Xacc*` and `Xand*`, which read-modify-write the cell in place — leaves no
-/// carrier at all. Today a walk sees that as [`None`] where a permission
-/// would be, and `None` also means *a permission ended here*. The two are
-/// different facts and a machine acting on the collapse pays for it: the
-/// narrow rows were measured at four thousand one hundred and sixty fewer
+/// carrier at all. A walk without this variant sees that as [`None`] where a
+/// permission would be, and `None` also means *a permission ended here*. The
+/// two are different facts and a machine acting on the collapse pays for it:
+/// the narrow rows measure four thousand one hundred and sixty fewer
 /// instructions and **six hundred and sixty-three more file reads**, because
-/// the next reader had no carrier to be offered and nothing said so.
+/// the next reader has no carrier to be offered and nothing says so.
 /// [`Home::CellAlone`] is that statement, and it is a presence.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Home {
@@ -1004,8 +1004,7 @@ pub enum Reader {
     /// The reader is one this walk leaves unbounded.
     ///
     /// Every [`Leaving::Indirect`], and every declaration the format states
-    /// no register count for. The debt stands whole here, which is what it
-    /// stands at today for all three.
+    /// no register count for. The debt stands whole here, for all three.
     Whole,
 }
 
@@ -1228,17 +1227,28 @@ pub struct Directed<'a, P: ?Sized> {
 
 /// Forwards every operator row of a wrapping machine to the machine it
 /// wraps; expanded over `polyasm_format::operator_table`.
-macro_rules! operator_forwarders {
-    ($($method:ident => $row:ident;)+) => {$(
-        #[inline]
-        fn $method(
-            &mut self,
-            operands: &::polyasm_format::operands::carried::$row<'_>,
-        ) -> Result<()> {
-            (**self).$method(operands)
-        }
-    )+};
-}
+macro operator_forwarders($($method:ident => $row:ident;)+) {$(
+    #[inline]
+    fn $method(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::$row<'_>,
+    ) -> Result<()> {
+        (**self).$method(operands)
+    }
+)+}
+
+/// Writes the forwarding of every operator row to the inner machine of a
+/// [`Composition`], one method per row of `polyasm_format::operator_table`;
+/// [`composed_emitter`] expands it in the crate that composes the machine.
+pub macro operator_composed($($method:ident => $row:ident;)+) {$(
+    #[inline]
+    fn $method(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::$row<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).$method(operands)
+    }
+)+}
 
 /// Writes the `Emitter` default of every operator row: the row's fallback.
 ///
@@ -1251,19 +1261,17 @@ macro_rules! operator_forwarders {
 /// overrides the method and answers the descriptor itself. Expanded over
 /// `polyasm_format::operator_table`, one method per row, one-to-one with the
 /// operator table of `core::polyasm::intrinsics`.
-macro_rules! operator_fallbacks {
-    ($($method:ident => $row:ident;)+) => {$(
-        #[doc = concat!("Answers `", stringify!($row), "` with its fallback; see `operator_fallbacks!`.")]
-        #[inline]
-        fn $method(
-            &mut self,
-            operands: &::polyasm_format::operands::carried::$row<'_>,
-        ) -> Result<()> {
-            let ::polyasm_format::operands::carried::$row { argument0, record } = *operands;
-            self.emit_Call1(&::polyasm_format::operands::carried::Call1 { argument0, record })
-        }
-    )+};
-}
+macro operator_fallbacks($($method:ident => $row:ident;)+) {$(
+    #[doc = concat!("Answers `", stringify!($row), "` with its fallback; see `operator_fallbacks!`.")]
+    #[inline]
+    fn $method(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::$row<'_>,
+    ) -> Result<()> {
+        let ::polyasm_format::operands::carried::$row { argument0, record } = *operands;
+        self.emit_Call1(&::polyasm_format::operands::carried::Call1 { argument0, record })
+    }
+)+}
 
 /// Every instruction of PolyASM, one method each, and the directives around
 /// them.
@@ -1300,8 +1308,11 @@ macro_rules! operator_fallbacks {
 ///
 /// The methods named after registry rows are written explicitly beside the
 /// exhaustive dispatcher, so every method and every dispatch arm reads
-/// without expanding generated code. The rest are the directives a backend
-/// gives that every row leaves unspelled: opening a record, marking a
+/// without expanding generated code. The operator rows (`Gemm` through
+/// `Compact`) share one body, the fallback `operator_fallbacks!` writes over
+/// `polyasm_format::operator_table`, the one list of those rows and of their
+/// intrinsics in `core::polyasm::intrinsics`. The rest are the directives a
+/// backend gives that every row leaves unspelled: opening a record, marking a
 /// landing, and the permissions a walk hands down.
 ///
 /// Method names are the registry's own spelling, prefixed with `emit_`,
@@ -3677,30 +3688,60 @@ pub trait Emitter: Environment {
         operands: &::polyasm_format::operands::carried::Fminimum32<'_>,
     ) -> Result<()>;
 
+    #[inline]
     fn emit_Ftrunc32(
         &mut self,
-        operands: &::polyasm_format::operands::carried::Ftrunc32<'_>,
-    ) -> Result<()>;
+        _operands: &::polyasm_format::operands::carried::Ftrunc32<'_>,
+    ) -> Result<()> {
+        ::wasm_direct_core::error::bail!(
+            Unsupported,
+            "this target requires a float rounding unit for Ftrunc32"
+        )
+    }
 
+    #[inline]
     fn emit_Ffloor32(
         &mut self,
-        operands: &::polyasm_format::operands::carried::Ffloor32<'_>,
-    ) -> Result<()>;
+        _operands: &::polyasm_format::operands::carried::Ffloor32<'_>,
+    ) -> Result<()> {
+        ::wasm_direct_core::error::bail!(
+            Unsupported,
+            "this target requires a float rounding unit for Ffloor32"
+        )
+    }
 
+    #[inline]
     fn emit_Fceil32(
         &mut self,
-        operands: &::polyasm_format::operands::carried::Fceil32<'_>,
-    ) -> Result<()>;
+        _operands: &::polyasm_format::operands::carried::Fceil32<'_>,
+    ) -> Result<()> {
+        ::wasm_direct_core::error::bail!(
+            Unsupported,
+            "this target requires a float rounding unit for Fceil32"
+        )
+    }
 
+    #[inline]
     fn emit_Fnearest32(
         &mut self,
-        operands: &::polyasm_format::operands::carried::Fnearest32<'_>,
-    ) -> Result<()>;
+        _operands: &::polyasm_format::operands::carried::Fnearest32<'_>,
+    ) -> Result<()> {
+        ::wasm_direct_core::error::bail!(
+            Unsupported,
+            "this target requires a float rounding unit for Fnearest32"
+        )
+    }
 
+    #[inline]
     fn emit_Fsqrt32(
         &mut self,
-        operands: &::polyasm_format::operands::carried::Fsqrt32<'_>,
-    ) -> Result<()>;
+        _operands: &::polyasm_format::operands::carried::Fsqrt32<'_>,
+    ) -> Result<()> {
+        ::wasm_direct_core::error::bail!(
+            Unsupported,
+            "this target requires a square root unit for Fsqrt32"
+        )
+    }
 
     #[inline]
     fn emit_Fexp32(
@@ -4008,30 +4049,60 @@ pub trait Emitter: Environment {
         operands: &::polyasm_format::operands::carried::Fminimum64<'_>,
     ) -> Result<()>;
 
+    #[inline]
     fn emit_Ftrunc64(
         &mut self,
-        operands: &::polyasm_format::operands::carried::Ftrunc64<'_>,
-    ) -> Result<()>;
+        _operands: &::polyasm_format::operands::carried::Ftrunc64<'_>,
+    ) -> Result<()> {
+        ::wasm_direct_core::error::bail!(
+            Unsupported,
+            "this target requires a float rounding unit for Ftrunc64"
+        )
+    }
 
+    #[inline]
     fn emit_Ffloor64(
         &mut self,
-        operands: &::polyasm_format::operands::carried::Ffloor64<'_>,
-    ) -> Result<()>;
+        _operands: &::polyasm_format::operands::carried::Ffloor64<'_>,
+    ) -> Result<()> {
+        ::wasm_direct_core::error::bail!(
+            Unsupported,
+            "this target requires a float rounding unit for Ffloor64"
+        )
+    }
 
+    #[inline]
     fn emit_Fceil64(
         &mut self,
-        operands: &::polyasm_format::operands::carried::Fceil64<'_>,
-    ) -> Result<()>;
+        _operands: &::polyasm_format::operands::carried::Fceil64<'_>,
+    ) -> Result<()> {
+        ::wasm_direct_core::error::bail!(
+            Unsupported,
+            "this target requires a float rounding unit for Fceil64"
+        )
+    }
 
+    #[inline]
     fn emit_Fnearest64(
         &mut self,
-        operands: &::polyasm_format::operands::carried::Fnearest64<'_>,
-    ) -> Result<()>;
+        _operands: &::polyasm_format::operands::carried::Fnearest64<'_>,
+    ) -> Result<()> {
+        ::wasm_direct_core::error::bail!(
+            Unsupported,
+            "this target requires a float rounding unit for Fnearest64"
+        )
+    }
 
+    #[inline]
     fn emit_Fsqrt64(
         &mut self,
-        operands: &::polyasm_format::operands::carried::Fsqrt64<'_>,
-    ) -> Result<()>;
+        _operands: &::polyasm_format::operands::carried::Fsqrt64<'_>,
+    ) -> Result<()> {
+        ::wasm_direct_core::error::bail!(
+            Unsupported,
+            "this target requires a square root unit for Fsqrt64"
+        )
+    }
 
     fn emit_Fneg64(
         &mut self,
@@ -4922,6 +4993,77 @@ pub trait Emitter: Environment {
         operands: &::polyasm_format::operands::carried::VectorShuffle8X512<'_>,
     ) -> Result<()>;
 
+    /// Shifts every lane of a vector register towards its high end by the one
+    /// count an integer register holds, the `simd_shl_scalar` intrinsic.
+    ///
+    /// The default answers through the registry's rows in
+    /// [`crate::vector::shl_scalar`]; a machine whose vector unit answers a
+    /// wider shape overrides it and hands every other shape back there.
+    #[inline]
+    fn emit_SimdShlScalar(
+        &mut self,
+        operands: &crate::vector::SimdShlScalar,
+    ) -> Result<()> {
+        crate::vector::shl_scalar(self, operands)
+    }
+
+    /// Shifts every lane of a vector register towards its low end by the one
+    /// count an integer register holds, filled as the operands name, the
+    /// `simd_shr_scalar` intrinsic.
+    ///
+    /// The default answers through the registry's rows in
+    /// [`crate::vector::shr_scalar`]; a machine whose vector unit answers a
+    /// wider shape overrides it and hands every other shape back there.
+    #[inline]
+    fn emit_SimdShrScalar(
+        &mut self,
+        operands: &crate::vector::SimdShrScalar,
+    ) -> Result<()> {
+        crate::vector::shr_scalar(self, operands)
+    }
+
+    /// Reads one whole vector register from guest memory at any byte address,
+    /// the `simd_load_unaligned` intrinsic.
+    ///
+    /// The default answers through the registry's rows in
+    /// [`crate::vector::load_unaligned`]; a machine whose vector unit answers a
+    /// wider shape overrides it and hands every other shape back there.
+    #[inline]
+    fn emit_SimdLoadUnaligned(
+        &mut self,
+        operands: &crate::vector::SimdLoadUnaligned,
+    ) -> Result<()> {
+        crate::vector::load_unaligned(self, operands)
+    }
+
+    /// Writes one whole vector register to guest memory at any byte address,
+    /// the `simd_store_unaligned` intrinsic.
+    ///
+    /// The default answers through the registry's rows in
+    /// [`crate::vector::store_unaligned`]; a machine whose vector unit answers
+    /// a wider shape overrides it and hands every other shape back there.
+    #[inline]
+    fn emit_SimdStoreUnaligned(
+        &mut self,
+        operands: &crate::vector::SimdStoreUnaligned,
+    ) -> Result<()> {
+        crate::vector::store_unaligned(self, operands)
+    }
+
+    /// Gathers every byte of a vector register from a table register by the
+    /// run-time indices of a third, the `simd_swizzle_dyn` intrinsic.
+    ///
+    /// The default answers through the registry's rows in
+    /// [`crate::vector::swizzle_dyn`]; a machine whose vector unit answers a
+    /// wider shape overrides it and hands every other shape back there.
+    #[inline]
+    fn emit_SimdSwizzleDyn(
+        &mut self,
+        operands: &crate::vector::SimdSwizzleDyn,
+    ) -> Result<()> {
+        crate::vector::swizzle_dyn(self, operands)
+    }
+
     fn emit_XLoad8U32O64(
         &mut self,
         operands: &::polyasm_format::operands::carried::XLoad8U32O64<'_>,
@@ -5177,20 +5319,38 @@ pub trait Emitter: Environment {
         operands: &::polyasm_format::operands::carried::MemoryCopy<'_>,
     ) -> Result<()>;
 
+    #[inline]
     fn emit_MemoryMove(
         &mut self,
-        operands: &::polyasm_format::operands::carried::MemoryMove<'_>,
-    ) -> Result<()>;
+        _operands: &::polyasm_format::operands::carried::MemoryMove<'_>,
+    ) -> Result<()> {
+        ::wasm_direct_core::error::bail!(
+            Unsupported,
+            "this target requires a block memory unit for MemoryMove"
+        )
+    }
 
+    #[inline]
     fn emit_MemorySet(
         &mut self,
-        operands: &::polyasm_format::operands::carried::MemorySet<'_>,
-    ) -> Result<()>;
+        _operands: &::polyasm_format::operands::carried::MemorySet<'_>,
+    ) -> Result<()> {
+        ::wasm_direct_core::error::bail!(
+            Unsupported,
+            "this target requires a block memory unit for MemorySet"
+        )
+    }
 
+    #[inline]
     fn emit_MemoryCompare(
         &mut self,
-        operands: &::polyasm_format::operands::carried::MemoryCompare<'_>,
-    ) -> Result<()>;
+        _operands: &::polyasm_format::operands::carried::MemoryCompare<'_>,
+    ) -> Result<()> {
+        ::wasm_direct_core::error::bail!(
+            Unsupported,
+            "this target requires a block memory unit for MemoryCompare"
+        )
+    }
 
     fn emit_MemoryCopy8(
         &mut self,
@@ -5239,130 +5399,256 @@ pub trait Emitter: Environment {
         >,
     ) -> Result<()>;
 
+    #[inline]
     fn emit_PacketDataLoad8Abs(
         &mut self,
-        operands: &::polyasm_format::operands::carried::PacketDataLoad8Abs<'_>,
-    ) -> Result<()>;
+        _operands: &::polyasm_format::operands::carried::PacketDataLoad8Abs<'_>,
+    ) -> Result<()> {
+        ::wasm_direct_core::error::bail!(
+            Unsupported,
+            "this target requires a packet window for PacketDataLoad8Abs"
+        )
+    }
 
+    #[inline]
     fn emit_PacketDataLoad16BeAbs(
         &mut self,
-        operands: &::polyasm_format::operands::carried::PacketDataLoad16BeAbs<
+        _operands: &::polyasm_format::operands::carried::PacketDataLoad16BeAbs<
             '_,
         >,
-    ) -> Result<()>;
+    ) -> Result<()> {
+        ::wasm_direct_core::error::bail!(
+            Unsupported,
+            "this target requires a packet window for PacketDataLoad16BeAbs"
+        )
+    }
 
+    #[inline]
     fn emit_PacketDataLoad32BeAbs(
         &mut self,
-        operands: &::polyasm_format::operands::carried::PacketDataLoad32BeAbs<
+        _operands: &::polyasm_format::operands::carried::PacketDataLoad32BeAbs<
             '_,
         >,
-    ) -> Result<()>;
+    ) -> Result<()> {
+        ::wasm_direct_core::error::bail!(
+            Unsupported,
+            "this target requires a packet window for PacketDataLoad32BeAbs"
+        )
+    }
 
+    #[inline]
     fn emit_PacketDataLoad8Ind(
         &mut self,
-        operands: &::polyasm_format::operands::carried::PacketDataLoad8Ind<'_>,
-    ) -> Result<()>;
+        _operands: &::polyasm_format::operands::carried::PacketDataLoad8Ind<'_>,
+    ) -> Result<()> {
+        ::wasm_direct_core::error::bail!(
+            Unsupported,
+            "this target requires a packet window for PacketDataLoad8Ind"
+        )
+    }
 
+    #[inline]
     fn emit_PacketDataLoad16BeInd(
         &mut self,
-        operands: &::polyasm_format::operands::carried::PacketDataLoad16BeInd<
+        _operands: &::polyasm_format::operands::carried::PacketDataLoad16BeInd<
             '_,
         >,
-    ) -> Result<()>;
+    ) -> Result<()> {
+        ::wasm_direct_core::error::bail!(
+            Unsupported,
+            "this target requires a packet window for PacketDataLoad16BeInd"
+        )
+    }
 
+    #[inline]
     fn emit_PacketDataLoad32BeInd(
         &mut self,
-        operands: &::polyasm_format::operands::carried::PacketDataLoad32BeInd<
+        _operands: &::polyasm_format::operands::carried::PacketDataLoad32BeInd<
             '_,
         >,
-    ) -> Result<()>;
+    ) -> Result<()> {
+        ::wasm_direct_core::error::bail!(
+            Unsupported,
+            "this target requires a packet window for PacketDataLoad32BeInd"
+        )
+    }
 
+    #[inline]
     fn emit_PacketMacLoad8Abs(
         &mut self,
-        operands: &::polyasm_format::operands::carried::PacketMacLoad8Abs<'_>,
-    ) -> Result<()>;
+        _operands: &::polyasm_format::operands::carried::PacketMacLoad8Abs<'_>,
+    ) -> Result<()> {
+        ::wasm_direct_core::error::bail!(
+            Unsupported,
+            "this target requires a packet window for PacketMacLoad8Abs"
+        )
+    }
 
+    #[inline]
     fn emit_PacketMacLoad16BeAbs(
         &mut self,
-        operands: &::polyasm_format::operands::carried::PacketMacLoad16BeAbs<
+        _operands: &::polyasm_format::operands::carried::PacketMacLoad16BeAbs<
             '_,
         >,
-    ) -> Result<()>;
+    ) -> Result<()> {
+        ::wasm_direct_core::error::bail!(
+            Unsupported,
+            "this target requires a packet window for PacketMacLoad16BeAbs"
+        )
+    }
 
+    #[inline]
     fn emit_PacketMacLoad32BeAbs(
         &mut self,
-        operands: &::polyasm_format::operands::carried::PacketMacLoad32BeAbs<
+        _operands: &::polyasm_format::operands::carried::PacketMacLoad32BeAbs<
             '_,
         >,
-    ) -> Result<()>;
+    ) -> Result<()> {
+        ::wasm_direct_core::error::bail!(
+            Unsupported,
+            "this target requires a packet window for PacketMacLoad32BeAbs"
+        )
+    }
 
+    #[inline]
     fn emit_PacketMacLoad8Ind(
         &mut self,
-        operands: &::polyasm_format::operands::carried::PacketMacLoad8Ind<'_>,
-    ) -> Result<()>;
+        _operands: &::polyasm_format::operands::carried::PacketMacLoad8Ind<'_>,
+    ) -> Result<()> {
+        ::wasm_direct_core::error::bail!(
+            Unsupported,
+            "this target requires a packet window for PacketMacLoad8Ind"
+        )
+    }
 
+    #[inline]
     fn emit_PacketMacLoad16BeInd(
         &mut self,
-        operands: &::polyasm_format::operands::carried::PacketMacLoad16BeInd<
+        _operands: &::polyasm_format::operands::carried::PacketMacLoad16BeInd<
             '_,
         >,
-    ) -> Result<()>;
+    ) -> Result<()> {
+        ::wasm_direct_core::error::bail!(
+            Unsupported,
+            "this target requires a packet window for PacketMacLoad16BeInd"
+        )
+    }
 
+    #[inline]
     fn emit_PacketMacLoad32BeInd(
         &mut self,
-        operands: &::polyasm_format::operands::carried::PacketMacLoad32BeInd<
+        _operands: &::polyasm_format::operands::carried::PacketMacLoad32BeInd<
             '_,
         >,
-    ) -> Result<()>;
+    ) -> Result<()> {
+        ::wasm_direct_core::error::bail!(
+            Unsupported,
+            "this target requires a packet window for PacketMacLoad32BeInd"
+        )
+    }
 
+    #[inline]
     fn emit_PacketNetworkLoad8Abs(
         &mut self,
-        operands: &::polyasm_format::operands::carried::PacketNetworkLoad8Abs<
+        _operands: &::polyasm_format::operands::carried::PacketNetworkLoad8Abs<
             '_,
         >,
-    ) -> Result<()>;
+    ) -> Result<()> {
+        ::wasm_direct_core::error::bail!(
+            Unsupported,
+            "this target requires a packet window for PacketNetworkLoad8Abs"
+        )
+    }
 
+    #[inline]
     fn emit_PacketNetworkLoad16BeAbs(
         &mut self,
-        operands: &::polyasm_format::operands::carried::PacketNetworkLoad16BeAbs<'_>,
-    ) -> Result<()>;
+        _operands: &::polyasm_format::operands::carried::PacketNetworkLoad16BeAbs<'_>,
+    ) -> Result<()> {
+        ::wasm_direct_core::error::bail!(
+            Unsupported,
+            "this target requires a packet window for PacketNetworkLoad16BeAbs"
+        )
+    }
 
+    #[inline]
     fn emit_PacketNetworkLoad32BeAbs(
         &mut self,
-        operands: &::polyasm_format::operands::carried::PacketNetworkLoad32BeAbs<'_>,
-    ) -> Result<()>;
+        _operands: &::polyasm_format::operands::carried::PacketNetworkLoad32BeAbs<'_>,
+    ) -> Result<()> {
+        ::wasm_direct_core::error::bail!(
+            Unsupported,
+            "this target requires a packet window for PacketNetworkLoad32BeAbs"
+        )
+    }
 
+    #[inline]
     fn emit_PacketNetworkLoad8Ind(
         &mut self,
-        operands: &::polyasm_format::operands::carried::PacketNetworkLoad8Ind<
+        _operands: &::polyasm_format::operands::carried::PacketNetworkLoad8Ind<
             '_,
         >,
-    ) -> Result<()>;
+    ) -> Result<()> {
+        ::wasm_direct_core::error::bail!(
+            Unsupported,
+            "this target requires a packet window for PacketNetworkLoad8Ind"
+        )
+    }
 
+    #[inline]
     fn emit_PacketNetworkLoad16BeInd(
         &mut self,
-        operands: &::polyasm_format::operands::carried::PacketNetworkLoad16BeInd<'_>,
-    ) -> Result<()>;
+        _operands: &::polyasm_format::operands::carried::PacketNetworkLoad16BeInd<'_>,
+    ) -> Result<()> {
+        ::wasm_direct_core::error::bail!(
+            Unsupported,
+            "this target requires a packet window for PacketNetworkLoad16BeInd"
+        )
+    }
 
+    #[inline]
     fn emit_PacketNetworkLoad32BeInd(
         &mut self,
-        operands: &::polyasm_format::operands::carried::PacketNetworkLoad32BeInd<'_>,
-    ) -> Result<()>;
+        _operands: &::polyasm_format::operands::carried::PacketNetworkLoad32BeInd<'_>,
+    ) -> Result<()> {
+        ::wasm_direct_core::error::bail!(
+            Unsupported,
+            "this target requires a packet window for PacketNetworkLoad32BeInd"
+        )
+    }
 
+    #[inline]
     fn emit_PacketDataStart(
         &mut self,
-        operands: &::polyasm_format::operands::carried::PacketDataStart<'_>,
-    ) -> Result<()>;
+        _operands: &::polyasm_format::operands::carried::PacketDataStart<'_>,
+    ) -> Result<()> {
+        ::wasm_direct_core::error::bail!(
+            Unsupported,
+            "this target requires a packet window for PacketDataStart"
+        )
+    }
 
+    #[inline]
     fn emit_PacketDataEnd(
         &mut self,
-        operands: &::polyasm_format::operands::carried::PacketDataEnd<'_>,
-    ) -> Result<()>;
+        _operands: &::polyasm_format::operands::carried::PacketDataEnd<'_>,
+    ) -> Result<()> {
+        ::wasm_direct_core::error::bail!(
+            Unsupported,
+            "this target requires a packet window for PacketDataEnd"
+        )
+    }
 
+    #[inline]
     fn emit_PacketDataRange(
         &mut self,
-        operands: &::polyasm_format::operands::carried::PacketDataRange<'_>,
-    ) -> Result<()>;
+        _operands: &::polyasm_format::operands::carried::PacketDataRange<'_>,
+    ) -> Result<()> {
+        ::wasm_direct_core::error::bail!(
+            Unsupported,
+            "this target requires a packet window for PacketDataRange"
+        )
+    }
 
     fn emit_XSpill64(
         &mut self,
@@ -6687,6 +6973,18 @@ pub trait Machine<P: Program + ?Sized = ()>: Emitter {
     /// ordinary, and one that would go over it is a machine that answered
     /// wrongly.
     fn upper_bound(&self, bounding: Bounding<'_, P>) -> usize;
+
+    /// Takes one entry into a record a warm-up stepped before the record is
+    /// directed at this machine.
+    ///
+    /// A machine that lowers a record whole from the shapes its calls take (a
+    /// tensor engine compiling device stages) reads the argument words and
+    /// the guest bytes here. Every other machine directs a record from the
+    /// program alone, and the default leaves it as it stands.
+    #[inline]
+    fn warmed(&mut self, _warmed: crate::warm::Warmed<'_, P>) -> Result<()> {
+        Ok(())
+    }
 }
 
 /// An exclusive borrow is the machine it borrows.
@@ -11177,6 +11475,46 @@ impl<T: Emitter + ?Sized> Emitter for &mut T {
     }
 
     #[inline]
+    fn emit_SimdShlScalar(
+        &mut self,
+        operands: &crate::vector::SimdShlScalar,
+    ) -> Result<()> {
+        (**self).emit_SimdShlScalar(operands)
+    }
+
+    #[inline]
+    fn emit_SimdShrScalar(
+        &mut self,
+        operands: &crate::vector::SimdShrScalar,
+    ) -> Result<()> {
+        (**self).emit_SimdShrScalar(operands)
+    }
+
+    #[inline]
+    fn emit_SimdLoadUnaligned(
+        &mut self,
+        operands: &crate::vector::SimdLoadUnaligned,
+    ) -> Result<()> {
+        (**self).emit_SimdLoadUnaligned(operands)
+    }
+
+    #[inline]
+    fn emit_SimdStoreUnaligned(
+        &mut self,
+        operands: &crate::vector::SimdStoreUnaligned,
+    ) -> Result<()> {
+        (**self).emit_SimdStoreUnaligned(operands)
+    }
+
+    #[inline]
+    fn emit_SimdSwizzleDyn(
+        &mut self,
+        operands: &crate::vector::SimdSwizzleDyn,
+    ) -> Result<()> {
+        (**self).emit_SimdSwizzleDyn(operands)
+    }
+
+    #[inline]
     fn emit_XLoad8U32O64(
         &mut self,
         operands: &::polyasm_format::operands::carried::XLoad8U32O64<'_>,
@@ -12074,6 +12412,12 @@ impl<P: Program + ?Sized, T: Machine<P> + ?Sized> Machine<P> for &mut T {
     #[inline]
     fn upper_bound(&self, bounding: Bounding<'_, P>) -> usize {
         (**self).upper_bound(bounding)
+    }
+
+    /// Forwards to the machine behind it.
+    #[inline]
+    fn warmed(&mut self, warmed: crate::warm::Warmed<'_, P>) -> Result<()> {
+        (**self).warmed(warmed)
     }
 }
 
@@ -16563,6 +16907,46 @@ impl<T: Emitter + ?Sized> Emitter for Box<T> {
     }
 
     #[inline]
+    fn emit_SimdShlScalar(
+        &mut self,
+        operands: &crate::vector::SimdShlScalar,
+    ) -> Result<()> {
+        (**self).emit_SimdShlScalar(operands)
+    }
+
+    #[inline]
+    fn emit_SimdShrScalar(
+        &mut self,
+        operands: &crate::vector::SimdShrScalar,
+    ) -> Result<()> {
+        (**self).emit_SimdShrScalar(operands)
+    }
+
+    #[inline]
+    fn emit_SimdLoadUnaligned(
+        &mut self,
+        operands: &crate::vector::SimdLoadUnaligned,
+    ) -> Result<()> {
+        (**self).emit_SimdLoadUnaligned(operands)
+    }
+
+    #[inline]
+    fn emit_SimdStoreUnaligned(
+        &mut self,
+        operands: &crate::vector::SimdStoreUnaligned,
+    ) -> Result<()> {
+        (**self).emit_SimdStoreUnaligned(operands)
+    }
+
+    #[inline]
+    fn emit_SimdSwizzleDyn(
+        &mut self,
+        operands: &crate::vector::SimdSwizzleDyn,
+    ) -> Result<()> {
+        (**self).emit_SimdSwizzleDyn(operands)
+    }
+
+    #[inline]
     fn emit_XLoad8U32O64(
         &mut self,
         operands: &::polyasm_format::operands::carried::XLoad8U32O64<'_>,
@@ -17462,6 +17846,5539 @@ impl<P: Program + ?Sized, T: Machine<P> + ?Sized> Machine<P> for Box<T> {
     fn upper_bound(&self, bounding: Bounding<'_, P>) -> usize {
         (**self).upper_bound(bounding)
     }
+
+    /// Forwards to the machine behind it.
+    #[inline]
+    fn warmed(&mut self, warmed: crate::warm::Warmed<'_, P>) -> Result<()> {
+        (**self).warmed(warmed)
+    }
+}
+
+/// A machine made of an inner machine that writes its instructions and an
+/// environment that runs them.
+///
+/// A machine is two halves, for the reason [`crate::environment`] gives: the
+/// instructions it writes and the guest it enters. A crate that owns the
+/// running half for an instruction set another crate writes (a kernel that
+/// loads eBPF words, a process boundary that runs an executable) holds both
+/// halves in its own machine type and answers this trait. [`composed_emitter`]
+/// and [`composed_environment`] are the one generic delegation that writes
+/// that type's [`Emitter`] and [`Environment`]: every directive and every
+/// selection reaches the inner machine, and every question about the running
+/// guest reaches the environment, `capabilities` included, because the
+/// environment is the target a record runs on. The crate's own [`Machine`]
+/// impl names the walk of its inner machine.
+pub trait Composition {
+    /// The machine that writes the instructions.
+    type Emitting: Emitter;
+
+    /// The environment that runs them.
+    type Running: Environment;
+
+    /// Answers the machine that writes the instructions.
+    fn emitting(&self) -> &Self::Emitting;
+
+    /// Answers the machine that writes the instructions, to be directed.
+    fn emitting_mut(&mut self) -> &mut Self::Emitting;
+
+    /// Answers the environment that runs them.
+    fn running(&self) -> &Self::Running;
+
+    /// Answers the environment that runs them, to be entered.
+    fn running_mut(&mut self) -> &mut Self::Running;
+}
+
+/// Writes every item of [`Environment`] for a [`Composition`], each one
+/// forwarded to [`Composition::running`].
+///
+/// Expanded inside the composition's own `impl Environment` block. Forwarding
+/// is total for the reason the borrowing implementation of
+/// [`crate::environment`] gives: a default that is a legitimate answer is one
+/// a forwarding implementation writes out.
+pub macro composed_environment() {
+    #[inline]
+    fn capabilities(&self) -> Capabilities {
+        Composition::running(self).capabilities()
+    }
+
+    #[inline]
+    fn linear(&mut self) -> &mut [u8] {
+        Composition::running_mut(self).linear()
+    }
+
+    #[inline]
+    fn read_at(&mut self, ranged: crate::environment::Ranged) -> Option<&[u8]> {
+        Composition::running_mut(self).read_at(ranged)
+    }
+
+    #[inline]
+    fn write_at(
+        &mut self,
+        ranged: crate::environment::Ranged,
+    ) -> Option<&mut [u8]> {
+        Composition::running_mut(self).write_at(ranged)
+    }
+
+    #[inline]
+    fn packet(
+        &mut self,
+        lookup: crate::packet::Lookup,
+    ) -> Option<crate::packet::Context<'_>> {
+        Composition::running_mut(self).packet(lookup)
+    }
+
+    #[inline]
+    fn registers(&mut self) -> &mut [u64] {
+        Composition::running_mut(self).registers()
+    }
+
+    #[inline]
+    fn floats(&mut self) -> Option<&mut [u64]> {
+        Composition::running_mut(self).floats()
+    }
+
+    #[inline]
+    fn vectors(&mut self) -> Option<crate::environment::Vectors<'_>> {
+        Composition::running_mut(self).vectors()
+    }
+
+    #[inline]
+    fn enter(&mut self, record: u32) -> Result<u32> {
+        Composition::running_mut(self).enter(record)
+    }
+
+    #[inline]
+    fn offload(&mut self, record: u32, source_pc: u32) -> Result<bool> {
+        Composition::running_mut(self).offload(record, source_pc)
+    }
+
+    #[inline]
+    fn runtime_work(
+        &mut self,
+        opcode: ::polyasm_format::executable::Opcode,
+        operand: u64,
+    ) -> Result<u64> {
+        Composition::running_mut(self).runtime_work(opcode, operand)
+    }
+
+    #[inline]
+    fn retired(&mut self, record: u32, index: u32) {
+        Composition::running_mut(self).retired(record, index);
+    }
+
+    #[inline]
+    fn entered(&mut self, record: u32) {
+        Composition::running_mut(self).entered(record);
+    }
+
+    #[inline]
+    fn returned(&mut self) {
+        Composition::running_mut(self).returned();
+    }
+
+    #[inline]
+    fn call(
+        &mut self,
+        calling: crate::environment::Calling<'_>,
+    ) -> Result<usize> {
+        Composition::running_mut(self).call(calling)
+    }
+}
+
+/// Writes every item of [`Emitter`] for a [`Composition`], each one
+/// forwarded to [`Composition::emitting`].
+///
+/// Expanded inside the composition's own `impl Emitter` block, beside the
+/// block's `Emit` and `REGISTERS`, which name the inner machine's own, so the
+/// composition selects into exactly what its inner machine selects into and
+/// answers the same file length. Forwarding is total for the reason the
+/// borrowing implementation above gives.
+pub macro composed_emitter() {
+    ::polyasm_format::operator_table!(operator_composed);
+
+    #[inline]
+    fn emit_Nop(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Nop<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Nop(operands)
+    }
+
+    #[inline]
+    fn emit_Ret(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Ret<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Ret(operands)
+    }
+
+    #[inline]
+    fn emit_Call(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Call<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Call(operands)
+    }
+
+    #[inline]
+    fn emit_Call1(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Call1<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Call1(operands)
+    }
+
+    #[inline]
+    fn emit_Call2(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Call2<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Call2(operands)
+    }
+
+    #[inline]
+    fn emit_Call3(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Call3<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Call3(operands)
+    }
+
+    #[inline]
+    fn emit_Call4(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Call4<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Call4(operands)
+    }
+
+    #[inline]
+    fn emit_CallIndirect(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::CallIndirect<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_CallIndirect(operands)
+    }
+
+    #[inline]
+    fn emit_Jump(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Jump<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Jump(operands)
+    }
+
+    #[inline]
+    fn emit_BrIf(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIf<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_BrIf(operands)
+    }
+
+    #[inline]
+    fn emit_BrIfNot(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfNot<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_BrIfNot(operands)
+    }
+
+    #[inline]
+    fn emit_BrIfXeq32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXeq32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_BrIfXeq32(operands)
+    }
+
+    #[inline]
+    fn emit_BrIfXneq32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXneq32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_BrIfXneq32(operands)
+    }
+
+    #[inline]
+    fn emit_BrIfXslt32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXslt32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_BrIfXslt32(operands)
+    }
+
+    #[inline]
+    fn emit_BrIfXslteq32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXslteq32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_BrIfXslteq32(operands)
+    }
+
+    #[inline]
+    fn emit_BrIfXult32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXult32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_BrIfXult32(operands)
+    }
+
+    #[inline]
+    fn emit_BrIfXulteq32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXulteq32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_BrIfXulteq32(operands)
+    }
+
+    #[inline]
+    fn emit_BrIfXeq64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXeq64<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_BrIfXeq64(operands)
+    }
+
+    #[inline]
+    fn emit_BrIfXneq64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXneq64<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_BrIfXneq64(operands)
+    }
+
+    #[inline]
+    fn emit_BrIfXslt64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXslt64<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_BrIfXslt64(operands)
+    }
+
+    #[inline]
+    fn emit_BrIfXslteq64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXslteq64<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_BrIfXslteq64(operands)
+    }
+
+    #[inline]
+    fn emit_BrIfXult64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXult64<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_BrIfXult64(operands)
+    }
+
+    #[inline]
+    fn emit_BrIfXulteq64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXulteq64<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_BrIfXulteq64(operands)
+    }
+
+    #[inline]
+    fn emit_BrIfXeq32I8(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXeq32I8<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_BrIfXeq32I8(operands)
+    }
+
+    #[inline]
+    fn emit_BrIfXeq32I32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXeq32I32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_BrIfXeq32I32(operands)
+    }
+
+    #[inline]
+    fn emit_BrIfXneq32I8(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXneq32I8<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_BrIfXneq32I8(operands)
+    }
+
+    #[inline]
+    fn emit_BrIfXneq32I32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXneq32I32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_BrIfXneq32I32(operands)
+    }
+
+    #[inline]
+    fn emit_BrIfXslt32I8(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXslt32I8<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_BrIfXslt32I8(operands)
+    }
+
+    #[inline]
+    fn emit_BrIfXslt32I32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXslt32I32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_BrIfXslt32I32(operands)
+    }
+
+    #[inline]
+    fn emit_BrIfXsgt32I8(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXsgt32I8<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_BrIfXsgt32I8(operands)
+    }
+
+    #[inline]
+    fn emit_BrIfXsgt32I32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXsgt32I32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_BrIfXsgt32I32(operands)
+    }
+
+    #[inline]
+    fn emit_BrIfXslteq32I8(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXslteq32I8<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_BrIfXslteq32I8(operands)
+    }
+
+    #[inline]
+    fn emit_BrIfXslteq32I32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXslteq32I32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_BrIfXslteq32I32(operands)
+    }
+
+    #[inline]
+    fn emit_BrIfXsgteq32I8(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXsgteq32I8<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_BrIfXsgteq32I8(operands)
+    }
+
+    #[inline]
+    fn emit_BrIfXsgteq32I32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXsgteq32I32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_BrIfXsgteq32I32(operands)
+    }
+
+    #[inline]
+    fn emit_BrIfXult32U8(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXult32U8<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_BrIfXult32U8(operands)
+    }
+
+    #[inline]
+    fn emit_BrIfXult32U32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXult32U32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_BrIfXult32U32(operands)
+    }
+
+    #[inline]
+    fn emit_BrIfXulteq32U8(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXulteq32U8<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_BrIfXulteq32U8(operands)
+    }
+
+    #[inline]
+    fn emit_BrIfXulteq32U32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXulteq32U32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_BrIfXulteq32U32(operands)
+    }
+
+    #[inline]
+    fn emit_BrIfXugt32U8(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXugt32U8<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_BrIfXugt32U8(operands)
+    }
+
+    #[inline]
+    fn emit_BrIfXugt32U32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXugt32U32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_BrIfXugt32U32(operands)
+    }
+
+    #[inline]
+    fn emit_BrIfXugteq32U8(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXugteq32U8<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_BrIfXugteq32U8(operands)
+    }
+
+    #[inline]
+    fn emit_BrIfXugteq32U32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXugteq32U32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_BrIfXugteq32U32(operands)
+    }
+
+    #[inline]
+    fn emit_BrIfXeq64I8(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXeq64I8<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_BrIfXeq64I8(operands)
+    }
+
+    #[inline]
+    fn emit_BrIfXeq64I32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXeq64I32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_BrIfXeq64I32(operands)
+    }
+
+    #[inline]
+    fn emit_BrIfXneq64I8(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXneq64I8<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_BrIfXneq64I8(operands)
+    }
+
+    #[inline]
+    fn emit_BrIfXneq64I32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXneq64I32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_BrIfXneq64I32(operands)
+    }
+
+    #[inline]
+    fn emit_BrIfXslt64I8(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXslt64I8<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_BrIfXslt64I8(operands)
+    }
+
+    #[inline]
+    fn emit_BrIfXslt64I32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXslt64I32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_BrIfXslt64I32(operands)
+    }
+
+    #[inline]
+    fn emit_BrIfXsgt64I8(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXsgt64I8<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_BrIfXsgt64I8(operands)
+    }
+
+    #[inline]
+    fn emit_BrIfXsgt64I32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXsgt64I32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_BrIfXsgt64I32(operands)
+    }
+
+    #[inline]
+    fn emit_BrIfXslteq64I8(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXslteq64I8<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_BrIfXslteq64I8(operands)
+    }
+
+    #[inline]
+    fn emit_BrIfXslteq64I32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXslteq64I32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_BrIfXslteq64I32(operands)
+    }
+
+    #[inline]
+    fn emit_BrIfXsgteq64I8(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXsgteq64I8<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_BrIfXsgteq64I8(operands)
+    }
+
+    #[inline]
+    fn emit_BrIfXsgteq64I32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXsgteq64I32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_BrIfXsgteq64I32(operands)
+    }
+
+    #[inline]
+    fn emit_BrIfXult64U8(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXult64U8<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_BrIfXult64U8(operands)
+    }
+
+    #[inline]
+    fn emit_BrIfXult64U32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXult64U32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_BrIfXult64U32(operands)
+    }
+
+    #[inline]
+    fn emit_BrIfXulteq64U8(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXulteq64U8<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_BrIfXulteq64U8(operands)
+    }
+
+    #[inline]
+    fn emit_BrIfXulteq64U32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXulteq64U32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_BrIfXulteq64U32(operands)
+    }
+
+    #[inline]
+    fn emit_BrIfXugt64U8(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXugt64U8<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_BrIfXugt64U8(operands)
+    }
+
+    #[inline]
+    fn emit_BrIfXugt64U32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXugt64U32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_BrIfXugt64U32(operands)
+    }
+
+    #[inline]
+    fn emit_BrIfXugteq64U8(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXugteq64U8<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_BrIfXugteq64U8(operands)
+    }
+
+    #[inline]
+    fn emit_BrIfXugteq64U32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXugteq64U32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_BrIfXugteq64U32(operands)
+    }
+
+    #[inline]
+    fn emit_BrTable32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrTable32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_BrTable32(operands)
+    }
+
+    #[inline]
+    fn emit_Xmov(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xmov<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Xmov(operands)
+    }
+
+    #[inline]
+    fn emit_Xzero(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xzero<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Xzero(operands)
+    }
+
+    #[inline]
+    fn emit_Xone(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xone<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Xone(operands)
+    }
+
+    #[inline]
+    fn emit_Xconst8(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xconst8<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Xconst8(operands)
+    }
+
+    #[inline]
+    fn emit_Xconst16(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xconst16<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Xconst16(operands)
+    }
+
+    #[inline]
+    fn emit_Xconst32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xconst32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Xconst32(operands)
+    }
+
+    #[inline]
+    fn emit_Xconst64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xconst64<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Xconst64(operands)
+    }
+
+    #[inline]
+    fn emit_Xadd32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xadd32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Xadd32(operands)
+    }
+
+    #[inline]
+    fn emit_Xadd32U8(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xadd32U8<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Xadd32U8(operands)
+    }
+
+    #[inline]
+    fn emit_Xadd32U32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xadd32U32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Xadd32U32(operands)
+    }
+
+    #[inline]
+    fn emit_Xadd64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xadd64<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Xadd64(operands)
+    }
+
+    #[inline]
+    fn emit_Xadd64U8(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xadd64U8<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Xadd64U8(operands)
+    }
+
+    #[inline]
+    fn emit_Xadd64U32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xadd64U32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Xadd64U32(operands)
+    }
+
+    #[inline]
+    fn emit_Xmadd32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xmadd32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Xmadd32(operands)
+    }
+
+    #[inline]
+    fn emit_Xmadd64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xmadd64<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Xmadd64(operands)
+    }
+
+    #[inline]
+    fn emit_Xsub32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xsub32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Xsub32(operands)
+    }
+
+    #[inline]
+    fn emit_Xsub32U8(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xsub32U8<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Xsub32U8(operands)
+    }
+
+    #[inline]
+    fn emit_Xsub32U32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xsub32U32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Xsub32U32(operands)
+    }
+
+    #[inline]
+    fn emit_Xsub64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xsub64<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Xsub64(operands)
+    }
+
+    #[inline]
+    fn emit_Xsub64U8(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xsub64U8<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Xsub64U8(operands)
+    }
+
+    #[inline]
+    fn emit_Xsub64U32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xsub64U32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Xsub64U32(operands)
+    }
+
+    #[inline]
+    fn emit_XMul32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XMul32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_XMul32(operands)
+    }
+
+    #[inline]
+    fn emit_Xmul32S8(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xmul32S8<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Xmul32S8(operands)
+    }
+
+    #[inline]
+    fn emit_Xmul32S32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xmul32S32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Xmul32S32(operands)
+    }
+
+    #[inline]
+    fn emit_XMul64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XMul64<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_XMul64(operands)
+    }
+
+    #[inline]
+    fn emit_Xmul64S8(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xmul64S8<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Xmul64S8(operands)
+    }
+
+    #[inline]
+    fn emit_Xmul64S32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xmul64S32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Xmul64S32(operands)
+    }
+
+    #[inline]
+    fn emit_Xctz32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xctz32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Xctz32(operands)
+    }
+
+    #[inline]
+    fn emit_Xctz64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xctz64<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Xctz64(operands)
+    }
+
+    #[inline]
+    fn emit_Xclz32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xclz32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Xclz32(operands)
+    }
+
+    #[inline]
+    fn emit_Xclz64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xclz64<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Xclz64(operands)
+    }
+
+    #[inline]
+    fn emit_Xpopcnt32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xpopcnt32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Xpopcnt32(operands)
+    }
+
+    #[inline]
+    fn emit_Xpopcnt64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xpopcnt64<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Xpopcnt64(operands)
+    }
+
+    #[inline]
+    fn emit_Xlowbits32U6(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xlowbits32U6<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Xlowbits32U6(operands)
+    }
+
+    #[inline]
+    fn emit_Xlowbits64U6(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xlowbits64U6<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Xlowbits64U6(operands)
+    }
+
+    #[inline]
+    fn emit_XaddBrIfXneq32I32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XaddBrIfXneq32I32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_XaddBrIfXneq32I32(operands)
+    }
+
+    #[inline]
+    fn emit_XaddBrIfXneq64I32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XaddBrIfXneq64I32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_XaddBrIfXneq64I32(operands)
+    }
+
+    #[inline]
+    fn emit_Xacc32U32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xacc32U32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Xacc32U32(operands)
+    }
+
+    #[inline]
+    fn emit_Xacc64U32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xacc64U32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Xacc64U32(operands)
+    }
+
+    #[inline]
+    fn emit_Xand32U32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xand32U32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Xand32U32(operands)
+    }
+
+    #[inline]
+    fn emit_Xand64U32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xand64U32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Xand64U32(operands)
+    }
+
+    #[inline]
+    fn emit_Xrotl32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xrotl32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Xrotl32(operands)
+    }
+
+    #[inline]
+    fn emit_Xrotl64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xrotl64<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Xrotl64(operands)
+    }
+
+    #[inline]
+    fn emit_Xrotr32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xrotr32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Xrotr32(operands)
+    }
+
+    #[inline]
+    fn emit_Xrotr64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xrotr64<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Xrotr64(operands)
+    }
+
+    #[inline]
+    fn emit_Xshl32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xshl32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Xshl32(operands)
+    }
+
+    #[inline]
+    fn emit_Xshr32S(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xshr32S<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Xshr32S(operands)
+    }
+
+    #[inline]
+    fn emit_Xshr32U(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xshr32U<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Xshr32U(operands)
+    }
+
+    #[inline]
+    fn emit_Xshl64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xshl64<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Xshl64(operands)
+    }
+
+    #[inline]
+    fn emit_Xshr64S(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xshr64S<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Xshr64S(operands)
+    }
+
+    #[inline]
+    fn emit_Xshr64U(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xshr64U<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Xshr64U(operands)
+    }
+
+    #[inline]
+    fn emit_Xshl32U6(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xshl32U6<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Xshl32U6(operands)
+    }
+
+    #[inline]
+    fn emit_Xshr32SU6(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xshr32SU6<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Xshr32SU6(operands)
+    }
+
+    #[inline]
+    fn emit_Xshr32UU6(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xshr32UU6<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Xshr32UU6(operands)
+    }
+
+    #[inline]
+    fn emit_Xshl64U6(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xshl64U6<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Xshl64U6(operands)
+    }
+
+    #[inline]
+    fn emit_Xshr64SU6(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xshr64SU6<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Xshr64SU6(operands)
+    }
+
+    #[inline]
+    fn emit_Xshr64UU6(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xshr64UU6<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Xshr64UU6(operands)
+    }
+
+    #[inline]
+    fn emit_Xneg32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xneg32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Xneg32(operands)
+    }
+
+    #[inline]
+    fn emit_Xneg64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xneg64<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Xneg64(operands)
+    }
+
+    #[inline]
+    fn emit_Xeq64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xeq64<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Xeq64(operands)
+    }
+
+    #[inline]
+    fn emit_Xneq64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xneq64<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Xneq64(operands)
+    }
+
+    #[inline]
+    fn emit_Xslt64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xslt64<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Xslt64(operands)
+    }
+
+    #[inline]
+    fn emit_Xslteq64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xslteq64<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Xslteq64(operands)
+    }
+
+    #[inline]
+    fn emit_Xult64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xult64<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Xult64(operands)
+    }
+
+    #[inline]
+    fn emit_Xulteq64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xulteq64<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Xulteq64(operands)
+    }
+
+    #[inline]
+    fn emit_Xeq32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xeq32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Xeq32(operands)
+    }
+
+    #[inline]
+    fn emit_Xneq32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xneq32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Xneq32(operands)
+    }
+
+    #[inline]
+    fn emit_Xslt32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xslt32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Xslt32(operands)
+    }
+
+    #[inline]
+    fn emit_Xslteq32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xslteq32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Xslteq32(operands)
+    }
+
+    #[inline]
+    fn emit_Xult32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xult32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Xult32(operands)
+    }
+
+    #[inline]
+    fn emit_Xulteq32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xulteq32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Xulteq32(operands)
+    }
+
+    #[inline]
+    fn emit_Xsgt32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xsgt32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Xsgt32(operands)
+    }
+
+    #[inline]
+    fn emit_Xsgteq32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xsgteq32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Xsgteq32(operands)
+    }
+
+    #[inline]
+    fn emit_Xugt32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xugt32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Xugt32(operands)
+    }
+
+    #[inline]
+    fn emit_Xugteq32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xugteq32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Xugteq32(operands)
+    }
+
+    #[inline]
+    fn emit_Xsgt64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xsgt64<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Xsgt64(operands)
+    }
+
+    #[inline]
+    fn emit_Xsgteq64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xsgteq64<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Xsgteq64(operands)
+    }
+
+    #[inline]
+    fn emit_Xugt64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xugt64<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Xugt64(operands)
+    }
+
+    #[inline]
+    fn emit_Xugteq64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xugteq64<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Xugteq64(operands)
+    }
+
+    #[inline]
+    fn emit_BrIfXsgt32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXsgt32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_BrIfXsgt32(operands)
+    }
+
+    #[inline]
+    fn emit_BrIfXsgteq32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXsgteq32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_BrIfXsgteq32(operands)
+    }
+
+    #[inline]
+    fn emit_BrIfXugt32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXugt32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_BrIfXugt32(operands)
+    }
+
+    #[inline]
+    fn emit_BrIfXugteq32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXugteq32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_BrIfXugteq32(operands)
+    }
+
+    #[inline]
+    fn emit_BrIfXsgt64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXsgt64<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_BrIfXsgt64(operands)
+    }
+
+    #[inline]
+    fn emit_BrIfXsgteq64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXsgteq64<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_BrIfXsgteq64(operands)
+    }
+
+    #[inline]
+    fn emit_BrIfXugt64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXugt64<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_BrIfXugt64(operands)
+    }
+
+    #[inline]
+    fn emit_BrIfXugteq64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXugteq64<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_BrIfXugteq64(operands)
+    }
+
+    #[inline]
+    fn emit_XLoad8U32O32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XLoad8U32O32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_XLoad8U32O32(operands)
+    }
+
+    #[inline]
+    fn emit_XLoad8S32O32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XLoad8S32O32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_XLoad8S32O32(operands)
+    }
+
+    #[inline]
+    fn emit_XLoad16LeU32O32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XLoad16LeU32O32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_XLoad16LeU32O32(operands)
+    }
+
+    #[inline]
+    fn emit_XLoad16LeS32O32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XLoad16LeS32O32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_XLoad16LeS32O32(operands)
+    }
+
+    #[inline]
+    fn emit_XLoad32LeO32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XLoad32LeO32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_XLoad32LeO32(operands)
+    }
+
+    #[inline]
+    fn emit_XLoad64LeO32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XLoad64LeO32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_XLoad64LeO32(operands)
+    }
+
+    #[inline]
+    fn emit_XStore8O32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XStore8O32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_XStore8O32(operands)
+    }
+
+    #[inline]
+    fn emit_XStore16LeO32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XStore16LeO32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_XStore16LeO32(operands)
+    }
+
+    #[inline]
+    fn emit_XStore32LeO32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XStore32LeO32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_XStore32LeO32(operands)
+    }
+
+    #[inline]
+    fn emit_XStore64LeO32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XStore64LeO32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_XStore64LeO32(operands)
+    }
+
+    #[inline]
+    fn emit_XLoad8U32Z(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XLoad8U32Z<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_XLoad8U32Z(operands)
+    }
+
+    #[inline]
+    fn emit_XLoad8S32Z(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XLoad8S32Z<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_XLoad8S32Z(operands)
+    }
+
+    #[inline]
+    fn emit_XLoad16LeU32Z(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XLoad16LeU32Z<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_XLoad16LeU32Z(operands)
+    }
+
+    #[inline]
+    fn emit_XLoad16LeS32Z(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XLoad16LeS32Z<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_XLoad16LeS32Z(operands)
+    }
+
+    #[inline]
+    fn emit_XLoad32LeZ(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XLoad32LeZ<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_XLoad32LeZ(operands)
+    }
+
+    #[inline]
+    fn emit_XLoad64LeZ(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XLoad64LeZ<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_XLoad64LeZ(operands)
+    }
+
+    #[inline]
+    fn emit_XStore8Z(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XStore8Z<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_XStore8Z(operands)
+    }
+
+    #[inline]
+    fn emit_XStore16LeZ(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XStore16LeZ<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_XStore16LeZ(operands)
+    }
+
+    #[inline]
+    fn emit_XStore32LeZ(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XStore32LeZ<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_XStore32LeZ(operands)
+    }
+
+    #[inline]
+    fn emit_XStore64LeZ(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XStore64LeZ<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_XStore64LeZ(operands)
+    }
+
+    #[inline]
+    fn emit_XLoad8U32G32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XLoad8U32G32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_XLoad8U32G32(operands)
+    }
+
+    #[inline]
+    fn emit_XLoad8S32G32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XLoad8S32G32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_XLoad8S32G32(operands)
+    }
+
+    #[inline]
+    fn emit_XLoad16LeU32G32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XLoad16LeU32G32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_XLoad16LeU32G32(operands)
+    }
+
+    #[inline]
+    fn emit_XLoad16LeS32G32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XLoad16LeS32G32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_XLoad16LeS32G32(operands)
+    }
+
+    #[inline]
+    fn emit_XLoad32LeG32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XLoad32LeG32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_XLoad32LeG32(operands)
+    }
+
+    #[inline]
+    fn emit_XLoad64LeG32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XLoad64LeG32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_XLoad64LeG32(operands)
+    }
+
+    #[inline]
+    fn emit_XStore8G32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XStore8G32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_XStore8G32(operands)
+    }
+
+    #[inline]
+    fn emit_XStore16LeG32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XStore16LeG32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_XStore16LeG32(operands)
+    }
+
+    #[inline]
+    fn emit_XStore32LeG32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XStore32LeG32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_XStore32LeG32(operands)
+    }
+
+    #[inline]
+    fn emit_XStore64LeG32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XStore64LeG32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_XStore64LeG32(operands)
+    }
+
+    #[inline]
+    fn emit_XLoad8U32G32Bne(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XLoad8U32G32Bne<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_XLoad8U32G32Bne(operands)
+    }
+
+    #[inline]
+    fn emit_XLoad8S32G32Bne(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XLoad8S32G32Bne<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_XLoad8S32G32Bne(operands)
+    }
+
+    #[inline]
+    fn emit_XLoad16LeU32G32Bne(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XLoad16LeU32G32Bne<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_XLoad16LeU32G32Bne(operands)
+    }
+
+    #[inline]
+    fn emit_XLoad16LeS32G32Bne(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XLoad16LeS32G32Bne<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_XLoad16LeS32G32Bne(operands)
+    }
+
+    #[inline]
+    fn emit_XLoad32LeG32Bne(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XLoad32LeG32Bne<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_XLoad32LeG32Bne(operands)
+    }
+
+    #[inline]
+    fn emit_XLoad64LeG32Bne(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XLoad64LeG32Bne<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_XLoad64LeG32Bne(operands)
+    }
+
+    #[inline]
+    fn emit_XStore8G32Bne(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XStore8G32Bne<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_XStore8G32Bne(operands)
+    }
+
+    #[inline]
+    fn emit_XStore16LeG32Bne(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XStore16LeG32Bne<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_XStore16LeG32Bne(operands)
+    }
+
+    #[inline]
+    fn emit_XStore32LeG32Bne(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XStore32LeG32Bne<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_XStore32LeG32Bne(operands)
+    }
+
+    #[inline]
+    fn emit_XStore64LeG32Bne(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XStore64LeG32Bne<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_XStore64LeG32Bne(operands)
+    }
+
+    #[inline]
+    fn emit_PushFrame(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::PushFrame<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_PushFrame(operands)
+    }
+
+    #[inline]
+    fn emit_PopFrame(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::PopFrame<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_PopFrame(operands)
+    }
+
+    #[inline]
+    fn emit_PushFrameSave(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::PushFrameSave<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_PushFrameSave(operands)
+    }
+
+    #[inline]
+    fn emit_PopFrameRestore(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::PopFrameRestore<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_PopFrameRestore(operands)
+    }
+
+    #[inline]
+    fn emit_StackAlloc32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::StackAlloc32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_StackAlloc32(operands)
+    }
+
+    #[inline]
+    fn emit_StackFree32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::StackFree32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_StackFree32(operands)
+    }
+
+    #[inline]
+    fn emit_Zext8(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Zext8<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Zext8(operands)
+    }
+
+    #[inline]
+    fn emit_Zext16(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Zext16<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Zext16(operands)
+    }
+
+    #[inline]
+    fn emit_Zext32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Zext32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Zext32(operands)
+    }
+
+    #[inline]
+    fn emit_Sext8(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Sext8<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Sext8(operands)
+    }
+
+    #[inline]
+    fn emit_Sext16(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Sext16<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Sext16(operands)
+    }
+
+    #[inline]
+    fn emit_Sext32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Sext32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Sext32(operands)
+    }
+
+    #[inline]
+    fn emit_XAbs32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XAbs32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_XAbs32(operands)
+    }
+
+    #[inline]
+    fn emit_XAbs64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XAbs64<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_XAbs64(operands)
+    }
+
+    #[inline]
+    fn emit_XDiv32S(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XDiv32S<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_XDiv32S(operands)
+    }
+
+    #[inline]
+    fn emit_XDiv64S(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XDiv64S<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_XDiv64S(operands)
+    }
+
+    #[inline]
+    fn emit_XDiv32U(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XDiv32U<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_XDiv32U(operands)
+    }
+
+    #[inline]
+    fn emit_XDiv64U(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XDiv64U<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_XDiv64U(operands)
+    }
+
+    #[inline]
+    fn emit_XRem32S(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XRem32S<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_XRem32S(operands)
+    }
+
+    #[inline]
+    fn emit_XRem64S(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XRem64S<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_XRem64S(operands)
+    }
+
+    #[inline]
+    fn emit_XRem32U(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XRem32U<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_XRem32U(operands)
+    }
+
+    #[inline]
+    fn emit_XRem64U(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XRem64U<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_XRem64U(operands)
+    }
+
+    #[inline]
+    fn emit_XBand32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XBand32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_XBand32(operands)
+    }
+
+    #[inline]
+    fn emit_Xband32S8(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xband32S8<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Xband32S8(operands)
+    }
+
+    #[inline]
+    fn emit_Xband32S32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xband32S32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Xband32S32(operands)
+    }
+
+    #[inline]
+    fn emit_XBand64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XBand64<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_XBand64(operands)
+    }
+
+    #[inline]
+    fn emit_Xband64S8(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xband64S8<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Xband64S8(operands)
+    }
+
+    #[inline]
+    fn emit_Xband64S32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xband64S32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Xband64S32(operands)
+    }
+
+    #[inline]
+    fn emit_XBor32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XBor32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_XBor32(operands)
+    }
+
+    #[inline]
+    fn emit_Xbor32S8(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xbor32S8<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Xbor32S8(operands)
+    }
+
+    #[inline]
+    fn emit_Xbor32S32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xbor32S32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Xbor32S32(operands)
+    }
+
+    #[inline]
+    fn emit_XBor64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XBor64<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_XBor64(operands)
+    }
+
+    #[inline]
+    fn emit_Xbor64S8(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xbor64S8<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Xbor64S8(operands)
+    }
+
+    #[inline]
+    fn emit_Xbor64S32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xbor64S32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Xbor64S32(operands)
+    }
+
+    #[inline]
+    fn emit_XBxor32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XBxor32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_XBxor32(operands)
+    }
+
+    #[inline]
+    fn emit_Xbxor32S8(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xbxor32S8<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Xbxor32S8(operands)
+    }
+
+    #[inline]
+    fn emit_Xbxor32S32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xbxor32S32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Xbxor32S32(operands)
+    }
+
+    #[inline]
+    fn emit_XBxor64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XBxor64<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_XBxor64(operands)
+    }
+
+    #[inline]
+    fn emit_Xbxor64S8(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xbxor64S8<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Xbxor64S8(operands)
+    }
+
+    #[inline]
+    fn emit_Xbxor64S32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xbxor64S32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Xbxor64S32(operands)
+    }
+
+    #[inline]
+    fn emit_XBnot32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XBnot32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_XBnot32(operands)
+    }
+
+    #[inline]
+    fn emit_XBnot64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XBnot64<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_XBnot64(operands)
+    }
+
+    #[inline]
+    fn emit_Xmin32U(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xmin32U<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Xmin32U(operands)
+    }
+
+    #[inline]
+    fn emit_Xmin32S(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xmin32S<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Xmin32S(operands)
+    }
+
+    #[inline]
+    fn emit_Xmax32U(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xmax32U<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Xmax32U(operands)
+    }
+
+    #[inline]
+    fn emit_Xmax32S(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xmax32S<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Xmax32S(operands)
+    }
+
+    #[inline]
+    fn emit_Xmin64U(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xmin64U<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Xmin64U(operands)
+    }
+
+    #[inline]
+    fn emit_Xmin64S(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xmin64S<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Xmin64S(operands)
+    }
+
+    #[inline]
+    fn emit_Xmax64U(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xmax64U<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Xmax64U(operands)
+    }
+
+    #[inline]
+    fn emit_Xmax64S(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xmax64S<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Xmax64S(operands)
+    }
+
+    #[inline]
+    fn emit_XSelect32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XSelect32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_XSelect32(operands)
+    }
+
+    #[inline]
+    fn emit_XSelect64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XSelect64<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_XSelect64(operands)
+    }
+
+    #[inline]
+    fn emit_Trap(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Trap<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Trap(operands)
+    }
+
+    #[inline]
+    fn emit_CallIndirectHost(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::CallIndirectHost<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_CallIndirectHost(operands)
+    }
+
+    #[inline]
+    fn emit_Xpcadd(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xpcadd<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Xpcadd(operands)
+    }
+
+    #[inline]
+    fn emit_XmovFp(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XmovFp<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_XmovFp(operands)
+    }
+
+    #[inline]
+    fn emit_XmovLr(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XmovLr<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_XmovLr(operands)
+    }
+
+    #[inline]
+    fn emit_Bswap16(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Bswap16<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Bswap16(operands)
+    }
+
+    #[inline]
+    fn emit_Bswap32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Bswap32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Bswap32(operands)
+    }
+
+    #[inline]
+    fn emit_Bswap64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Bswap64<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Bswap64(operands)
+    }
+
+    #[inline]
+    fn emit_Xadd32UoverflowTrap(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xadd32UoverflowTrap<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Xadd32UoverflowTrap(operands)
+    }
+
+    #[inline]
+    fn emit_Xadd64UoverflowTrap(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xadd64UoverflowTrap<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Xadd64UoverflowTrap(operands)
+    }
+
+    #[inline]
+    fn emit_XMulHi64S(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XMulHi64S<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_XMulHi64S(operands)
+    }
+
+    #[inline]
+    fn emit_XMulHi64U(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XMulHi64U<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_XMulHi64U(operands)
+    }
+
+    #[inline]
+    fn emit_Xbmask32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xbmask32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Xbmask32(operands)
+    }
+
+    #[inline]
+    fn emit_Xbmask64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xbmask64<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Xbmask64(operands)
+    }
+
+    #[inline]
+    fn emit_XLoad16BeU32O32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XLoad16BeU32O32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_XLoad16BeU32O32(operands)
+    }
+
+    #[inline]
+    fn emit_XLoad16BeS32O32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XLoad16BeS32O32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_XLoad16BeS32O32(operands)
+    }
+
+    #[inline]
+    fn emit_XLoad32BeO32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XLoad32BeO32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_XLoad32BeO32(operands)
+    }
+
+    #[inline]
+    fn emit_XLoad64BeO32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XLoad64BeO32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_XLoad64BeO32(operands)
+    }
+
+    #[inline]
+    fn emit_XStore16BeO32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XStore16BeO32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_XStore16BeO32(operands)
+    }
+
+    #[inline]
+    fn emit_XStore32BeO32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XStore32BeO32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_XStore32BeO32(operands)
+    }
+
+    #[inline]
+    fn emit_XStore64BeO32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XStore64BeO32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_XStore64BeO32(operands)
+    }
+
+    #[inline]
+    fn emit_Fload32BeO32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fload32BeO32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Fload32BeO32(operands)
+    }
+
+    #[inline]
+    fn emit_Fload64BeO32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fload64BeO32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Fload64BeO32(operands)
+    }
+
+    #[inline]
+    fn emit_Fstore32BeO32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fstore32BeO32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Fstore32BeO32(operands)
+    }
+
+    #[inline]
+    fn emit_Fstore64BeO32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fstore64BeO32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Fstore64BeO32(operands)
+    }
+
+    #[inline]
+    fn emit_Fload32LeO32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fload32LeO32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Fload32LeO32(operands)
+    }
+
+    #[inline]
+    fn emit_Fload64LeO32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fload64LeO32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Fload64LeO32(operands)
+    }
+
+    #[inline]
+    fn emit_Fstore32LeO32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fstore32LeO32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Fstore32LeO32(operands)
+    }
+
+    #[inline]
+    fn emit_Fstore64LeO32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fstore64LeO32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Fstore64LeO32(operands)
+    }
+
+    #[inline]
+    fn emit_Fload32LeO64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fload32LeO64<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Fload32LeO64(operands)
+    }
+
+    #[inline]
+    fn emit_Fload64LeO64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fload64LeO64<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Fload64LeO64(operands)
+    }
+
+    #[inline]
+    fn emit_Fstore32LeO64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fstore32LeO64<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Fstore32LeO64(operands)
+    }
+
+    #[inline]
+    fn emit_Fstore64LeO64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fstore64LeO64<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Fstore64LeO64(operands)
+    }
+
+    #[inline]
+    fn emit_Fload32LeZ(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fload32LeZ<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Fload32LeZ(operands)
+    }
+
+    #[inline]
+    fn emit_Fload64LeZ(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fload64LeZ<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Fload64LeZ(operands)
+    }
+
+    #[inline]
+    fn emit_Fstore32LeZ(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fstore32LeZ<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Fstore32LeZ(operands)
+    }
+
+    #[inline]
+    fn emit_Fstore64LeZ(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fstore64LeZ<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Fstore64LeZ(operands)
+    }
+
+    #[inline]
+    fn emit_Fload32LeG32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fload32LeG32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Fload32LeG32(operands)
+    }
+
+    #[inline]
+    fn emit_Fload64LeG32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fload64LeG32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Fload64LeG32(operands)
+    }
+
+    #[inline]
+    fn emit_Fstore32LeG32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fstore32LeG32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Fstore32LeG32(operands)
+    }
+
+    #[inline]
+    fn emit_Fstore64LeG32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fstore64LeG32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Fstore64LeG32(operands)
+    }
+
+    #[inline]
+    fn emit_VLoad128O32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VLoad128O32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_VLoad128O32(operands)
+    }
+
+    #[inline]
+    fn emit_Vstore128LeO32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Vstore128LeO32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Vstore128LeO32(operands)
+    }
+
+    #[inline]
+    fn emit_VLoad128Z(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VLoad128Z<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_VLoad128Z(operands)
+    }
+
+    #[inline]
+    fn emit_Vstore128LeZ(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Vstore128LeZ<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Vstore128LeZ(operands)
+    }
+
+    #[inline]
+    fn emit_VLoad128G32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VLoad128G32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_VLoad128G32(operands)
+    }
+
+    #[inline]
+    fn emit_Vstore128LeG32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Vstore128LeG32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Vstore128LeG32(operands)
+    }
+
+    #[inline]
+    fn emit_Fmov(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fmov<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Fmov(operands)
+    }
+
+    #[inline]
+    fn emit_Vmov(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Vmov<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Vmov(operands)
+    }
+
+    #[inline]
+    fn emit_BitcastIntFromFloat32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BitcastIntFromFloat32<
+            '_,
+        >,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_BitcastIntFromFloat32(operands)
+    }
+
+    #[inline]
+    fn emit_BitcastIntFromFloat64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BitcastIntFromFloat64<
+            '_,
+        >,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_BitcastIntFromFloat64(operands)
+    }
+
+    #[inline]
+    fn emit_BitcastFloatFromInt32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BitcastFloatFromInt32<
+            '_,
+        >,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_BitcastFloatFromInt32(operands)
+    }
+
+    #[inline]
+    fn emit_BitcastFloatFromInt64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BitcastFloatFromInt64<
+            '_,
+        >,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_BitcastFloatFromInt64(operands)
+    }
+
+    #[inline]
+    fn emit_FConst32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::FConst32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_FConst32(operands)
+    }
+
+    #[inline]
+    fn emit_FConst64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::FConst64<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_FConst64(operands)
+    }
+
+    #[inline]
+    fn emit_Feq32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Feq32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Feq32(operands)
+    }
+
+    #[inline]
+    fn emit_Fneq32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fneq32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Fneq32(operands)
+    }
+
+    #[inline]
+    fn emit_Flt32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Flt32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Flt32(operands)
+    }
+
+    #[inline]
+    fn emit_Flteq32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Flteq32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Flteq32(operands)
+    }
+
+    #[inline]
+    fn emit_Feq64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Feq64<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Feq64(operands)
+    }
+
+    #[inline]
+    fn emit_Fneq64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fneq64<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Fneq64(operands)
+    }
+
+    #[inline]
+    fn emit_Flt64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Flt64<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Flt64(operands)
+    }
+
+    #[inline]
+    fn emit_Flteq64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Flteq64<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Flteq64(operands)
+    }
+
+    #[inline]
+    fn emit_FSelect32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::FSelect32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_FSelect32(operands)
+    }
+
+    #[inline]
+    fn emit_FSelect64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::FSelect64<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_FSelect64(operands)
+    }
+
+    #[inline]
+    fn emit_F32FromF64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::F32FromF64<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_F32FromF64(operands)
+    }
+
+    #[inline]
+    fn emit_F64FromF32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::F64FromF32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_F64FromF32(operands)
+    }
+
+    #[inline]
+    fn emit_F32FromX32S(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::F32FromX32S<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_F32FromX32S(operands)
+    }
+
+    #[inline]
+    fn emit_F32FromX32U(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::F32FromX32U<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_F32FromX32U(operands)
+    }
+
+    #[inline]
+    fn emit_F32FromX64S(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::F32FromX64S<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_F32FromX64S(operands)
+    }
+
+    #[inline]
+    fn emit_F32FromX64U(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::F32FromX64U<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_F32FromX64U(operands)
+    }
+
+    #[inline]
+    fn emit_F64FromX32S(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::F64FromX32S<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_F64FromX32S(operands)
+    }
+
+    #[inline]
+    fn emit_F64FromX32U(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::F64FromX32U<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_F64FromX32U(operands)
+    }
+
+    #[inline]
+    fn emit_F64FromX64S(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::F64FromX64S<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_F64FromX64S(operands)
+    }
+
+    #[inline]
+    fn emit_F64FromX64U(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::F64FromX64U<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_F64FromX64U(operands)
+    }
+
+    #[inline]
+    fn emit_X32FromF32S(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::X32FromF32S<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_X32FromF32S(operands)
+    }
+
+    #[inline]
+    fn emit_X32FromF32U(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::X32FromF32U<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_X32FromF32U(operands)
+    }
+
+    #[inline]
+    fn emit_X32FromF64S(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::X32FromF64S<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_X32FromF64S(operands)
+    }
+
+    #[inline]
+    fn emit_X32FromF64U(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::X32FromF64U<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_X32FromF64U(operands)
+    }
+
+    #[inline]
+    fn emit_X64FromF32S(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::X64FromF32S<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_X64FromF32S(operands)
+    }
+
+    #[inline]
+    fn emit_X64FromF32U(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::X64FromF32U<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_X64FromF32U(operands)
+    }
+
+    #[inline]
+    fn emit_X64FromF64S(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::X64FromF64S<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_X64FromF64S(operands)
+    }
+
+    #[inline]
+    fn emit_X64FromF64U(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::X64FromF64U<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_X64FromF64U(operands)
+    }
+
+    #[inline]
+    fn emit_X32FromF32SSat(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::X32FromF32SSat<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_X32FromF32SSat(operands)
+    }
+
+    #[inline]
+    fn emit_X32FromF32USat(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::X32FromF32USat<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_X32FromF32USat(operands)
+    }
+
+    #[inline]
+    fn emit_X32FromF64SSat(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::X32FromF64SSat<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_X32FromF64SSat(operands)
+    }
+
+    #[inline]
+    fn emit_X32FromF64USat(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::X32FromF64USat<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_X32FromF64USat(operands)
+    }
+
+    #[inline]
+    fn emit_X64FromF32SSat(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::X64FromF32SSat<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_X64FromF32SSat(operands)
+    }
+
+    #[inline]
+    fn emit_X64FromF32USat(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::X64FromF32USat<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_X64FromF32USat(operands)
+    }
+
+    #[inline]
+    fn emit_X64FromF64SSat(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::X64FromF64SSat<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_X64FromF64SSat(operands)
+    }
+
+    #[inline]
+    fn emit_X64FromF64USat(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::X64FromF64USat<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_X64FromF64USat(operands)
+    }
+
+    #[inline]
+    fn emit_FCopySign32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::FCopySign32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_FCopySign32(operands)
+    }
+
+    #[inline]
+    fn emit_FCopySign64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::FCopySign64<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_FCopySign64(operands)
+    }
+
+    #[inline]
+    fn emit_Fadd32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fadd32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Fadd32(operands)
+    }
+
+    #[inline]
+    fn emit_Fsub32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fsub32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Fsub32(operands)
+    }
+
+    #[inline]
+    fn emit_Fmul32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fmul32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Fmul32(operands)
+    }
+
+    #[inline]
+    fn emit_Fdiv32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fdiv32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Fdiv32(operands)
+    }
+
+    #[inline]
+    fn emit_Fmaximum32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fmaximum32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Fmaximum32(operands)
+    }
+
+    #[inline]
+    fn emit_Fminimum32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fminimum32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Fminimum32(operands)
+    }
+
+    #[inline]
+    fn emit_Ftrunc32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Ftrunc32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Ftrunc32(operands)
+    }
+
+    #[inline]
+    fn emit_Ffloor32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Ffloor32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Ffloor32(operands)
+    }
+
+    #[inline]
+    fn emit_Fceil32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fceil32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Fceil32(operands)
+    }
+
+    #[inline]
+    fn emit_Fnearest32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fnearest32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Fnearest32(operands)
+    }
+
+    #[inline]
+    fn emit_Fsqrt32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fsqrt32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Fsqrt32(operands)
+    }
+
+    #[inline]
+    fn emit_Fexp32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fexp32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Fexp32(operands)
+    }
+
+    #[inline]
+    fn emit_Fexp64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fexp64<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Fexp64(operands)
+    }
+
+    #[inline]
+    fn emit_Flog32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Flog32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Flog32(operands)
+    }
+
+    #[inline]
+    fn emit_Flog64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Flog64<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Flog64(operands)
+    }
+
+    #[inline]
+    fn emit_Fsin32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fsin32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Fsin32(operands)
+    }
+
+    #[inline]
+    fn emit_Fsin64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fsin64<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Fsin64(operands)
+    }
+
+    #[inline]
+    fn emit_Fcos32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fcos32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Fcos32(operands)
+    }
+
+    #[inline]
+    fn emit_Fcos64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fcos64<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Fcos64(operands)
+    }
+
+    #[inline]
+    fn emit_Ftanh32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Ftanh32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Ftanh32(operands)
+    }
+
+    #[inline]
+    fn emit_Ftanh64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Ftanh64<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Ftanh64(operands)
+    }
+
+    #[inline]
+    fn emit_Ferf32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Ferf32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Ferf32(operands)
+    }
+
+    #[inline]
+    fn emit_Ferf64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Ferf64<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Ferf64(operands)
+    }
+
+    #[inline]
+    fn emit_Fround32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fround32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Fround32(operands)
+    }
+
+    #[inline]
+    fn emit_Fround64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fround64<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Fround64(operands)
+    }
+
+    #[inline]
+    fn emit_Fpow32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fpow32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Fpow32(operands)
+    }
+
+    #[inline]
+    fn emit_Fpow64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fpow64<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Fpow64(operands)
+    }
+
+    #[inline]
+    fn emit_F32FromF16(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::F32FromF16<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_F32FromF16(operands)
+    }
+
+    #[inline]
+    fn emit_F32FromBf16(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::F32FromBf16<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_F32FromBf16(operands)
+    }
+
+    #[inline]
+    fn emit_F32FromF8E4m3(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::F32FromF8E4m3<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_F32FromF8E4m3(operands)
+    }
+
+    #[inline]
+    fn emit_F32FromF8E5m2(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::F32FromF8E5m2<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_F32FromF8E5m2(operands)
+    }
+
+    #[inline]
+    fn emit_F16FromF32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::F16FromF32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_F16FromF32(operands)
+    }
+
+    #[inline]
+    fn emit_Bf16FromF32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Bf16FromF32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Bf16FromF32(operands)
+    }
+
+    #[inline]
+    fn emit_F8E4m3FromF32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::F8E4m3FromF32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_F8E4m3FromF32(operands)
+    }
+
+    #[inline]
+    fn emit_F8E5m2FromF32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::F8E5m2FromF32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_F8E5m2FromF32(operands)
+    }
+
+    #[inline]
+    fn emit_Fneg32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fneg32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Fneg32(operands)
+    }
+
+    #[inline]
+    fn emit_Fabs32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fabs32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Fabs32(operands)
+    }
+
+    #[inline]
+    fn emit_Fadd64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fadd64<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Fadd64(operands)
+    }
+
+    #[inline]
+    fn emit_Fsub64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fsub64<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Fsub64(operands)
+    }
+
+    #[inline]
+    fn emit_Fmul64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fmul64<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Fmul64(operands)
+    }
+
+    #[inline]
+    fn emit_Fdiv64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fdiv64<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Fdiv64(operands)
+    }
+
+    #[inline]
+    fn emit_Fmaximum64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fmaximum64<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Fmaximum64(operands)
+    }
+
+    #[inline]
+    fn emit_Fminimum64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fminimum64<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Fminimum64(operands)
+    }
+
+    #[inline]
+    fn emit_Ftrunc64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Ftrunc64<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Ftrunc64(operands)
+    }
+
+    #[inline]
+    fn emit_Ffloor64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Ffloor64<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Ffloor64(operands)
+    }
+
+    #[inline]
+    fn emit_Fceil64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fceil64<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Fceil64(operands)
+    }
+
+    #[inline]
+    fn emit_Fnearest64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fnearest64<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Fnearest64(operands)
+    }
+
+    #[inline]
+    fn emit_Fsqrt64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fsqrt64<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Fsqrt64(operands)
+    }
+
+    #[inline]
+    fn emit_Fneg64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fneg64<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Fneg64(operands)
+    }
+
+    #[inline]
+    fn emit_Fabs64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fabs64<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Fabs64(operands)
+    }
+
+    #[inline]
+    fn emit_Vconst128(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Vconst128<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Vconst128(operands)
+    }
+
+    #[inline]
+    fn emit_VLoad8x8SZ(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VLoad8x8SZ<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_VLoad8x8SZ(operands)
+    }
+
+    #[inline]
+    fn emit_VLoad8x8UZ(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VLoad8x8UZ<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_VLoad8x8UZ(operands)
+    }
+
+    #[inline]
+    fn emit_VLoad16x4LeSZ(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VLoad16x4LeSZ<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_VLoad16x4LeSZ(operands)
+    }
+
+    #[inline]
+    fn emit_VLoad16x4LeUZ(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VLoad16x4LeUZ<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_VLoad16x4LeUZ(operands)
+    }
+
+    #[inline]
+    fn emit_VLoad32x2LeSZ(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VLoad32x2LeSZ<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_VLoad32x2LeSZ(operands)
+    }
+
+    #[inline]
+    fn emit_VLoad32x2LeUZ(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VLoad32x2LeUZ<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_VLoad32x2LeUZ(operands)
+    }
+
+    #[inline]
+    fn emit_XExtractV8x16(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XExtractV8x16<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_XExtractV8x16(operands)
+    }
+
+    #[inline]
+    fn emit_XExtractV16x8(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XExtractV16x8<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_XExtractV16x8(operands)
+    }
+
+    #[inline]
+    fn emit_XExtractV32x4(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XExtractV32x4<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_XExtractV32x4(operands)
+    }
+
+    #[inline]
+    fn emit_XExtractV64x2(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XExtractV64x2<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_XExtractV64x2(operands)
+    }
+
+    #[inline]
+    fn emit_FExtractV32x4(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::FExtractV32x4<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_FExtractV32x4(operands)
+    }
+
+    #[inline]
+    fn emit_FExtractV64x2(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::FExtractV64x2<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_FExtractV64x2(operands)
+    }
+
+    #[inline]
+    fn emit_VInsertX8(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VInsertX8<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_VInsertX8(operands)
+    }
+
+    #[inline]
+    fn emit_VInsertX16(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VInsertX16<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_VInsertX16(operands)
+    }
+
+    #[inline]
+    fn emit_VInsertX32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VInsertX32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_VInsertX32(operands)
+    }
+
+    #[inline]
+    fn emit_VInsertX64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VInsertX64<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_VInsertX64(operands)
+    }
+
+    #[inline]
+    fn emit_VInsertF32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VInsertF32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_VInsertF32(operands)
+    }
+
+    #[inline]
+    fn emit_VInsertF64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VInsertF64<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_VInsertF64(operands)
+    }
+
+    #[inline]
+    fn emit_VShuffle(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VShuffle<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_VShuffle(operands)
+    }
+
+    #[inline]
+    fn emit_Xadd128(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xadd128<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Xadd128(operands)
+    }
+
+    #[inline]
+    fn emit_Xsub128(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xsub128<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Xsub128(operands)
+    }
+
+    #[inline]
+    fn emit_Xwidemul64S(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xwidemul64S<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Xwidemul64S(operands)
+    }
+
+    #[inline]
+    fn emit_Xwidemul64U(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xwidemul64U<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_Xwidemul64U(operands)
+    }
+
+    #[inline]
+    fn emit_AtomicLoadI8(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicLoadI8<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_AtomicLoadI8(operands)
+    }
+
+    #[inline]
+    fn emit_AtomicLoadI16Little(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicLoadI16Little<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_AtomicLoadI16Little(operands)
+    }
+
+    #[inline]
+    fn emit_AtomicLoadI16Big(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicLoadI16Big<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_AtomicLoadI16Big(operands)
+    }
+
+    #[inline]
+    fn emit_AtomicLoadI32Little(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicLoadI32Little<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_AtomicLoadI32Little(operands)
+    }
+
+    #[inline]
+    fn emit_AtomicLoadI32Big(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicLoadI32Big<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_AtomicLoadI32Big(operands)
+    }
+
+    #[inline]
+    fn emit_AtomicLoadI64Little(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicLoadI64Little<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_AtomicLoadI64Little(operands)
+    }
+
+    #[inline]
+    fn emit_AtomicLoadI64Big(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicLoadI64Big<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_AtomicLoadI64Big(operands)
+    }
+
+    #[inline]
+    fn emit_AtomicStoreI8(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicStoreI8<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_AtomicStoreI8(operands)
+    }
+
+    #[inline]
+    fn emit_AtomicStoreI16Little(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicStoreI16Little<
+            '_,
+        >,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_AtomicStoreI16Little(operands)
+    }
+
+    #[inline]
+    fn emit_AtomicStoreI16Big(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicStoreI16Big<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_AtomicStoreI16Big(operands)
+    }
+
+    #[inline]
+    fn emit_AtomicStoreI32Little(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicStoreI32Little<
+            '_,
+        >,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_AtomicStoreI32Little(operands)
+    }
+
+    #[inline]
+    fn emit_AtomicStoreI32Big(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicStoreI32Big<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_AtomicStoreI32Big(operands)
+    }
+
+    #[inline]
+    fn emit_AtomicStoreI64Little(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicStoreI64Little<
+            '_,
+        >,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_AtomicStoreI64Little(operands)
+    }
+
+    #[inline]
+    fn emit_AtomicStoreI64Big(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicStoreI64Big<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_AtomicStoreI64Big(operands)
+    }
+
+    #[inline]
+    fn emit_AtomicCompareAndSwapI8(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicCompareAndSwapI8<
+            '_,
+        >,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_AtomicCompareAndSwapI8(operands)
+    }
+
+    #[inline]
+    fn emit_AtomicCompareAndSwapI16Little(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicCompareAndSwapI16Little<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_AtomicCompareAndSwapI16Little(operands)
+    }
+
+    #[inline]
+    fn emit_AtomicCompareAndSwapI16Big(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicCompareAndSwapI16Big<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_AtomicCompareAndSwapI16Big(operands)
+    }
+
+    #[inline]
+    fn emit_AtomicCompareAndSwapI32Little(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicCompareAndSwapI32Little<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_AtomicCompareAndSwapI32Little(operands)
+    }
+
+    #[inline]
+    fn emit_AtomicCompareAndSwapI32Big(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicCompareAndSwapI32Big<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_AtomicCompareAndSwapI32Big(operands)
+    }
+
+    #[inline]
+    fn emit_AtomicCompareAndSwapI64Little(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicCompareAndSwapI64Little<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_AtomicCompareAndSwapI64Little(operands)
+    }
+
+    #[inline]
+    fn emit_AtomicCompareAndSwapI64Big(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicCompareAndSwapI64Big<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_AtomicCompareAndSwapI64Big(operands)
+    }
+
+    #[inline]
+    fn emit_AtomicAddI8(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicAddI8<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_AtomicAddI8(operands)
+    }
+
+    #[inline]
+    fn emit_AtomicAddI16Little(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicAddI16Little<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_AtomicAddI16Little(operands)
+    }
+
+    #[inline]
+    fn emit_AtomicAddI16Big(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicAddI16Big<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_AtomicAddI16Big(operands)
+    }
+
+    #[inline]
+    fn emit_AtomicAddI32Little(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicAddI32Little<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_AtomicAddI32Little(operands)
+    }
+
+    #[inline]
+    fn emit_AtomicAddI32Big(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicAddI32Big<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_AtomicAddI32Big(operands)
+    }
+
+    #[inline]
+    fn emit_AtomicAddI64Little(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicAddI64Little<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_AtomicAddI64Little(operands)
+    }
+
+    #[inline]
+    fn emit_AtomicAddI64Big(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicAddI64Big<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_AtomicAddI64Big(operands)
+    }
+
+    #[inline]
+    fn emit_AtomicSubI8(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicSubI8<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_AtomicSubI8(operands)
+    }
+
+    #[inline]
+    fn emit_AtomicSubI16Little(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicSubI16Little<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_AtomicSubI16Little(operands)
+    }
+
+    #[inline]
+    fn emit_AtomicSubI16Big(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicSubI16Big<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_AtomicSubI16Big(operands)
+    }
+
+    #[inline]
+    fn emit_AtomicSubI32Little(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicSubI32Little<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_AtomicSubI32Little(operands)
+    }
+
+    #[inline]
+    fn emit_AtomicSubI32Big(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicSubI32Big<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_AtomicSubI32Big(operands)
+    }
+
+    #[inline]
+    fn emit_AtomicSubI64Little(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicSubI64Little<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_AtomicSubI64Little(operands)
+    }
+
+    #[inline]
+    fn emit_AtomicSubI64Big(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicSubI64Big<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_AtomicSubI64Big(operands)
+    }
+
+    #[inline]
+    fn emit_AtomicAndI8(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicAndI8<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_AtomicAndI8(operands)
+    }
+
+    #[inline]
+    fn emit_AtomicAndI16Little(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicAndI16Little<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_AtomicAndI16Little(operands)
+    }
+
+    #[inline]
+    fn emit_AtomicAndI16Big(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicAndI16Big<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_AtomicAndI16Big(operands)
+    }
+
+    #[inline]
+    fn emit_AtomicAndI32Little(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicAndI32Little<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_AtomicAndI32Little(operands)
+    }
+
+    #[inline]
+    fn emit_AtomicAndI32Big(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicAndI32Big<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_AtomicAndI32Big(operands)
+    }
+
+    #[inline]
+    fn emit_AtomicAndI64Little(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicAndI64Little<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_AtomicAndI64Little(operands)
+    }
+
+    #[inline]
+    fn emit_AtomicAndI64Big(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicAndI64Big<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_AtomicAndI64Big(operands)
+    }
+
+    #[inline]
+    fn emit_AtomicNandI8(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicNandI8<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_AtomicNandI8(operands)
+    }
+
+    #[inline]
+    fn emit_AtomicNandI16Little(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicNandI16Little<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_AtomicNandI16Little(operands)
+    }
+
+    #[inline]
+    fn emit_AtomicNandI16Big(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicNandI16Big<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_AtomicNandI16Big(operands)
+    }
+
+    #[inline]
+    fn emit_AtomicNandI32Little(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicNandI32Little<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_AtomicNandI32Little(operands)
+    }
+
+    #[inline]
+    fn emit_AtomicNandI32Big(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicNandI32Big<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_AtomicNandI32Big(operands)
+    }
+
+    #[inline]
+    fn emit_AtomicNandI64Little(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicNandI64Little<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_AtomicNandI64Little(operands)
+    }
+
+    #[inline]
+    fn emit_AtomicNandI64Big(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicNandI64Big<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_AtomicNandI64Big(operands)
+    }
+
+    #[inline]
+    fn emit_AtomicOrI8(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicOrI8<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_AtomicOrI8(operands)
+    }
+
+    #[inline]
+    fn emit_AtomicOrI16Little(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicOrI16Little<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_AtomicOrI16Little(operands)
+    }
+
+    #[inline]
+    fn emit_AtomicOrI16Big(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicOrI16Big<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_AtomicOrI16Big(operands)
+    }
+
+    #[inline]
+    fn emit_AtomicOrI32Little(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicOrI32Little<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_AtomicOrI32Little(operands)
+    }
+
+    #[inline]
+    fn emit_AtomicOrI32Big(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicOrI32Big<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_AtomicOrI32Big(operands)
+    }
+
+    #[inline]
+    fn emit_AtomicOrI64Little(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicOrI64Little<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_AtomicOrI64Little(operands)
+    }
+
+    #[inline]
+    fn emit_AtomicOrI64Big(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicOrI64Big<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_AtomicOrI64Big(operands)
+    }
+
+    #[inline]
+    fn emit_AtomicXorI8(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicXorI8<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_AtomicXorI8(operands)
+    }
+
+    #[inline]
+    fn emit_AtomicXorI16Little(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicXorI16Little<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_AtomicXorI16Little(operands)
+    }
+
+    #[inline]
+    fn emit_AtomicXorI16Big(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicXorI16Big<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_AtomicXorI16Big(operands)
+    }
+
+    #[inline]
+    fn emit_AtomicXorI32Little(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicXorI32Little<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_AtomicXorI32Little(operands)
+    }
+
+    #[inline]
+    fn emit_AtomicXorI32Big(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicXorI32Big<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_AtomicXorI32Big(operands)
+    }
+
+    #[inline]
+    fn emit_AtomicXorI64Little(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicXorI64Little<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_AtomicXorI64Little(operands)
+    }
+
+    #[inline]
+    fn emit_AtomicXorI64Big(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicXorI64Big<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_AtomicXorI64Big(operands)
+    }
+
+    #[inline]
+    fn emit_AtomicExchangeI8(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicExchangeI8<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_AtomicExchangeI8(operands)
+    }
+
+    #[inline]
+    fn emit_AtomicExchangeI16Little(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicExchangeI16Little<
+            '_,
+        >,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_AtomicExchangeI16Little(operands)
+    }
+
+    #[inline]
+    fn emit_AtomicExchangeI16Big(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicExchangeI16Big<
+            '_,
+        >,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_AtomicExchangeI16Big(operands)
+    }
+
+    #[inline]
+    fn emit_AtomicExchangeI32Little(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicExchangeI32Little<
+            '_,
+        >,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_AtomicExchangeI32Little(operands)
+    }
+
+    #[inline]
+    fn emit_AtomicExchangeI32Big(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicExchangeI32Big<
+            '_,
+        >,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_AtomicExchangeI32Big(operands)
+    }
+
+    #[inline]
+    fn emit_AtomicExchangeI64Little(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicExchangeI64Little<
+            '_,
+        >,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_AtomicExchangeI64Little(operands)
+    }
+
+    #[inline]
+    fn emit_AtomicExchangeI64Big(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicExchangeI64Big<
+            '_,
+        >,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_AtomicExchangeI64Big(operands)
+    }
+
+    #[inline]
+    fn emit_AtomicSignedMinI8(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicSignedMinI8<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_AtomicSignedMinI8(operands)
+    }
+
+    #[inline]
+    fn emit_AtomicSignedMinI16Little(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicSignedMinI16Little<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_AtomicSignedMinI16Little(operands)
+    }
+
+    #[inline]
+    fn emit_AtomicSignedMinI16Big(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicSignedMinI16Big<
+            '_,
+        >,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_AtomicSignedMinI16Big(operands)
+    }
+
+    #[inline]
+    fn emit_AtomicSignedMinI32Little(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicSignedMinI32Little<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_AtomicSignedMinI32Little(operands)
+    }
+
+    #[inline]
+    fn emit_AtomicSignedMinI32Big(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicSignedMinI32Big<
+            '_,
+        >,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_AtomicSignedMinI32Big(operands)
+    }
+
+    #[inline]
+    fn emit_AtomicSignedMinI64Little(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicSignedMinI64Little<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_AtomicSignedMinI64Little(operands)
+    }
+
+    #[inline]
+    fn emit_AtomicSignedMinI64Big(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicSignedMinI64Big<
+            '_,
+        >,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_AtomicSignedMinI64Big(operands)
+    }
+
+    #[inline]
+    fn emit_AtomicSignedMaxI8(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicSignedMaxI8<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_AtomicSignedMaxI8(operands)
+    }
+
+    #[inline]
+    fn emit_AtomicSignedMaxI16Little(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicSignedMaxI16Little<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_AtomicSignedMaxI16Little(operands)
+    }
+
+    #[inline]
+    fn emit_AtomicSignedMaxI16Big(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicSignedMaxI16Big<
+            '_,
+        >,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_AtomicSignedMaxI16Big(operands)
+    }
+
+    #[inline]
+    fn emit_AtomicSignedMaxI32Little(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicSignedMaxI32Little<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_AtomicSignedMaxI32Little(operands)
+    }
+
+    #[inline]
+    fn emit_AtomicSignedMaxI32Big(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicSignedMaxI32Big<
+            '_,
+        >,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_AtomicSignedMaxI32Big(operands)
+    }
+
+    #[inline]
+    fn emit_AtomicSignedMaxI64Little(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicSignedMaxI64Little<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_AtomicSignedMaxI64Little(operands)
+    }
+
+    #[inline]
+    fn emit_AtomicSignedMaxI64Big(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicSignedMaxI64Big<
+            '_,
+        >,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_AtomicSignedMaxI64Big(operands)
+    }
+
+    #[inline]
+    fn emit_AtomicUnsignedMinI8(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicUnsignedMinI8<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_AtomicUnsignedMinI8(operands)
+    }
+
+    #[inline]
+    fn emit_AtomicUnsignedMinI16Little(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicUnsignedMinI16Little<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_AtomicUnsignedMinI16Little(operands)
+    }
+
+    #[inline]
+    fn emit_AtomicUnsignedMinI16Big(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicUnsignedMinI16Big<
+            '_,
+        >,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_AtomicUnsignedMinI16Big(operands)
+    }
+
+    #[inline]
+    fn emit_AtomicUnsignedMinI32Little(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicUnsignedMinI32Little<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_AtomicUnsignedMinI32Little(operands)
+    }
+
+    #[inline]
+    fn emit_AtomicUnsignedMinI32Big(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicUnsignedMinI32Big<
+            '_,
+        >,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_AtomicUnsignedMinI32Big(operands)
+    }
+
+    #[inline]
+    fn emit_AtomicUnsignedMinI64Little(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicUnsignedMinI64Little<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_AtomicUnsignedMinI64Little(operands)
+    }
+
+    #[inline]
+    fn emit_AtomicUnsignedMinI64Big(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicUnsignedMinI64Big<
+            '_,
+        >,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_AtomicUnsignedMinI64Big(operands)
+    }
+
+    #[inline]
+    fn emit_AtomicUnsignedMaxI8(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicUnsignedMaxI8<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_AtomicUnsignedMaxI8(operands)
+    }
+
+    #[inline]
+    fn emit_AtomicUnsignedMaxI16Little(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicUnsignedMaxI16Little<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_AtomicUnsignedMaxI16Little(operands)
+    }
+
+    #[inline]
+    fn emit_AtomicUnsignedMaxI16Big(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicUnsignedMaxI16Big<
+            '_,
+        >,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_AtomicUnsignedMaxI16Big(operands)
+    }
+
+    #[inline]
+    fn emit_AtomicUnsignedMaxI32Little(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicUnsignedMaxI32Little<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_AtomicUnsignedMaxI32Little(operands)
+    }
+
+    #[inline]
+    fn emit_AtomicUnsignedMaxI32Big(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicUnsignedMaxI32Big<
+            '_,
+        >,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_AtomicUnsignedMaxI32Big(operands)
+    }
+
+    #[inline]
+    fn emit_AtomicUnsignedMaxI64Little(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicUnsignedMaxI64Little<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_AtomicUnsignedMaxI64Little(operands)
+    }
+
+    #[inline]
+    fn emit_AtomicUnsignedMaxI64Big(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicUnsignedMaxI64Big<
+            '_,
+        >,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_AtomicUnsignedMaxI64Big(operands)
+    }
+
+    #[inline]
+    fn emit_AtomicFence(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicFence<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_AtomicFence(operands)
+    }
+
+    #[inline]
+    fn emit_VectorSplat8X128(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VectorSplat8X128<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_VectorSplat8X128(operands)
+    }
+
+    #[inline]
+    fn emit_VectorLoadX128(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VectorLoadX128<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_VectorLoadX128(operands)
+    }
+
+    #[inline]
+    fn emit_VectorStoreX128(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VectorStoreX128<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_VectorStoreX128(operands)
+    }
+
+    #[inline]
+    fn emit_VectorCompareEq8X128(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VectorCompareEq8X128<
+            '_,
+        >,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_VectorCompareEq8X128(operands)
+    }
+
+    #[inline]
+    fn emit_VectorAndX128(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VectorAndX128<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_VectorAndX128(operands)
+    }
+
+    #[inline]
+    fn emit_VectorOrX128(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VectorOrX128<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_VectorOrX128(operands)
+    }
+
+    #[inline]
+    fn emit_VectorBitmask8X128(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VectorBitmask8X128<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_VectorBitmask8X128(operands)
+    }
+
+    #[inline]
+    fn emit_VectorSwizzle8X128(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VectorSwizzle8X128<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_VectorSwizzle8X128(operands)
+    }
+
+    #[inline]
+    fn emit_VectorShiftLeft8X128(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VectorShiftLeft8X128<
+            '_,
+        >,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_VectorShiftLeft8X128(operands)
+    }
+
+    #[inline]
+    fn emit_VectorShiftRightUnsigned8X128(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VectorShiftRightUnsigned8X128<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_VectorShiftRightUnsigned8X128(operands)
+    }
+
+    #[inline]
+    fn emit_VectorShiftRightSigned8X128(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VectorShiftRightSigned8X128<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_VectorShiftRightSigned8X128(operands)
+    }
+
+    #[inline]
+    fn emit_VectorShuffle8X128(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VectorShuffle8X128<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_VectorShuffle8X128(operands)
+    }
+
+    #[inline]
+    fn emit_VectorCompareSlt8X128(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VectorCompareSlt8X128<
+            '_,
+        >,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_VectorCompareSlt8X128(operands)
+    }
+
+    #[inline]
+    fn emit_VectorCompareSlteq8X128(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VectorCompareSlteq8X128<
+            '_,
+        >,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_VectorCompareSlteq8X128(operands)
+    }
+
+    #[inline]
+    fn emit_VectorCompareUlt8X128(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VectorCompareUlt8X128<
+            '_,
+        >,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_VectorCompareUlt8X128(operands)
+    }
+
+    #[inline]
+    fn emit_VectorCompareUlteq8X128(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VectorCompareUlteq8X128<
+            '_,
+        >,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_VectorCompareUlteq8X128(operands)
+    }
+
+    #[inline]
+    fn emit_VectorSplat8X256(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VectorSplat8X256<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_VectorSplat8X256(operands)
+    }
+
+    #[inline]
+    fn emit_VectorLoadX256(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VectorLoadX256<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_VectorLoadX256(operands)
+    }
+
+    #[inline]
+    fn emit_VectorStoreX256(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VectorStoreX256<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_VectorStoreX256(operands)
+    }
+
+    #[inline]
+    fn emit_VectorCompareEq8X256(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VectorCompareEq8X256<
+            '_,
+        >,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_VectorCompareEq8X256(operands)
+    }
+
+    #[inline]
+    fn emit_VectorAndX256(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VectorAndX256<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_VectorAndX256(operands)
+    }
+
+    #[inline]
+    fn emit_VectorOrX256(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VectorOrX256<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_VectorOrX256(operands)
+    }
+
+    #[inline]
+    fn emit_VectorBitmask8X256(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VectorBitmask8X256<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_VectorBitmask8X256(operands)
+    }
+
+    #[inline]
+    fn emit_VectorSwizzle8X256(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VectorSwizzle8X256<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_VectorSwizzle8X256(operands)
+    }
+
+    #[inline]
+    fn emit_VectorShiftLeft8X256(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VectorShiftLeft8X256<
+            '_,
+        >,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_VectorShiftLeft8X256(operands)
+    }
+
+    #[inline]
+    fn emit_VectorShiftRightUnsigned8X256(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VectorShiftRightUnsigned8X256<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_VectorShiftRightUnsigned8X256(operands)
+    }
+
+    #[inline]
+    fn emit_VectorShiftRightSigned8X256(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VectorShiftRightSigned8X256<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_VectorShiftRightSigned8X256(operands)
+    }
+
+    #[inline]
+    fn emit_VectorShuffle8X256(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VectorShuffle8X256<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_VectorShuffle8X256(operands)
+    }
+
+    #[inline]
+    fn emit_VectorSplat8X512(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VectorSplat8X512<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_VectorSplat8X512(operands)
+    }
+
+    #[inline]
+    fn emit_VectorLoadX512(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VectorLoadX512<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_VectorLoadX512(operands)
+    }
+
+    #[inline]
+    fn emit_VectorStoreX512(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VectorStoreX512<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_VectorStoreX512(operands)
+    }
+
+    #[inline]
+    fn emit_VectorCompareEq8X512(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VectorCompareEq8X512<
+            '_,
+        >,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_VectorCompareEq8X512(operands)
+    }
+
+    #[inline]
+    fn emit_VectorAndX512(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VectorAndX512<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_VectorAndX512(operands)
+    }
+
+    #[inline]
+    fn emit_VectorOrX512(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VectorOrX512<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_VectorOrX512(operands)
+    }
+
+    #[inline]
+    fn emit_VectorBitmask8X512(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VectorBitmask8X512<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_VectorBitmask8X512(operands)
+    }
+
+    #[inline]
+    fn emit_VectorSwizzle8X512(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VectorSwizzle8X512<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_VectorSwizzle8X512(operands)
+    }
+
+    #[inline]
+    fn emit_VectorShiftLeft8X512(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VectorShiftLeft8X512<
+            '_,
+        >,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_VectorShiftLeft8X512(operands)
+    }
+
+    #[inline]
+    fn emit_VectorShiftRightUnsigned8X512(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VectorShiftRightUnsigned8X512<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_VectorShiftRightUnsigned8X512(operands)
+    }
+
+    #[inline]
+    fn emit_VectorShiftRightSigned8X512(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VectorShiftRightSigned8X512<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_VectorShiftRightSigned8X512(operands)
+    }
+
+    #[inline]
+    fn emit_VectorShuffle8X512(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VectorShuffle8X512<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_VectorShuffle8X512(operands)
+    }
+
+    #[inline]
+    fn emit_SimdShlScalar(
+        &mut self,
+        operands: &crate::vector::SimdShlScalar,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_SimdShlScalar(operands)
+    }
+
+    #[inline]
+    fn emit_SimdShrScalar(
+        &mut self,
+        operands: &crate::vector::SimdShrScalar,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_SimdShrScalar(operands)
+    }
+
+    #[inline]
+    fn emit_SimdLoadUnaligned(
+        &mut self,
+        operands: &crate::vector::SimdLoadUnaligned,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_SimdLoadUnaligned(operands)
+    }
+
+    #[inline]
+    fn emit_SimdStoreUnaligned(
+        &mut self,
+        operands: &crate::vector::SimdStoreUnaligned,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_SimdStoreUnaligned(operands)
+    }
+
+    #[inline]
+    fn emit_SimdSwizzleDyn(
+        &mut self,
+        operands: &crate::vector::SimdSwizzleDyn,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_SimdSwizzleDyn(operands)
+    }
+
+    #[inline]
+    fn emit_XLoad8U32O64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XLoad8U32O64<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_XLoad8U32O64(operands)
+    }
+
+    #[inline]
+    fn emit_XLoad8S32O64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XLoad8S32O64<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_XLoad8S32O64(operands)
+    }
+
+    #[inline]
+    fn emit_XLoad16LeU32O64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XLoad16LeU32O64<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_XLoad16LeU32O64(operands)
+    }
+
+    #[inline]
+    fn emit_XLoad16LeS32O64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XLoad16LeS32O64<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_XLoad16LeS32O64(operands)
+    }
+
+    #[inline]
+    fn emit_XLoad32LeO64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XLoad32LeO64<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_XLoad32LeO64(operands)
+    }
+
+    #[inline]
+    fn emit_XLoad64LeO64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XLoad64LeO64<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_XLoad64LeO64(operands)
+    }
+
+    #[inline]
+    fn emit_XStore8O64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XStore8O64<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_XStore8O64(operands)
+    }
+
+    #[inline]
+    fn emit_XStore16LeO64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XStore16LeO64<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_XStore16LeO64(operands)
+    }
+
+    #[inline]
+    fn emit_XStore32LeO64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XStore32LeO64<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_XStore32LeO64(operands)
+    }
+
+    #[inline]
+    fn emit_XStore64LeO64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XStore64LeO64<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_XStore64LeO64(operands)
+    }
+
+    #[inline]
+    fn emit_XLoad8U32G64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XLoad8U32G64<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_XLoad8U32G64(operands)
+    }
+
+    #[inline]
+    fn emit_XLoad8S32G64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XLoad8S32G64<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_XLoad8S32G64(operands)
+    }
+
+    #[inline]
+    fn emit_XLoad16LeU32G64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XLoad16LeU32G64<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_XLoad16LeU32G64(operands)
+    }
+
+    #[inline]
+    fn emit_XLoad16LeS32G64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XLoad16LeS32G64<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_XLoad16LeS32G64(operands)
+    }
+
+    #[inline]
+    fn emit_XLoad32LeG64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XLoad32LeG64<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_XLoad32LeG64(operands)
+    }
+
+    #[inline]
+    fn emit_XLoad64LeG64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XLoad64LeG64<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_XLoad64LeG64(operands)
+    }
+
+    #[inline]
+    fn emit_XStore8G64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XStore8G64<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_XStore8G64(operands)
+    }
+
+    #[inline]
+    fn emit_XStore16LeG64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XStore16LeG64<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_XStore16LeG64(operands)
+    }
+
+    #[inline]
+    fn emit_XStore32LeG64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XStore32LeG64<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_XStore32LeG64(operands)
+    }
+
+    #[inline]
+    fn emit_XStore64LeG64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XStore64LeG64<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_XStore64LeG64(operands)
+    }
+
+    #[inline]
+    fn emit_XLoad32LeS64O32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XLoad32LeS64O32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_XLoad32LeS64O32(operands)
+    }
+
+    #[inline]
+    fn emit_XLoad32LeS64Z(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XLoad32LeS64Z<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_XLoad32LeS64Z(operands)
+    }
+
+    #[inline]
+    fn emit_XLoad32LeS64G32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XLoad32LeS64G32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_XLoad32LeS64G32(operands)
+    }
+
+    #[inline]
+    fn emit_XLoad32LeS64G32Bne(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XLoad32LeS64G32Bne<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_XLoad32LeS64G32Bne(operands)
+    }
+
+    #[inline]
+    fn emit_XLoad32LeS64O64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XLoad32LeS64O64<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_XLoad32LeS64O64(operands)
+    }
+
+    #[inline]
+    fn emit_XLoad32LeS64G64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XLoad32LeS64G64<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_XLoad32LeS64G64(operands)
+    }
+
+    #[inline]
+    fn emit_XLoad32BeS64O32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XLoad32BeS64O32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_XLoad32BeS64O32(operands)
+    }
+
+    #[inline]
+    fn emit_VectorXorX128(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VectorXorX128<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_VectorXorX128(operands)
+    }
+
+    #[inline]
+    fn emit_XLoad8U32X32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XLoad8U32X32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_XLoad8U32X32(operands)
+    }
+
+    #[inline]
+    fn emit_XLoad8S32X32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XLoad8S32X32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_XLoad8S32X32(operands)
+    }
+
+    #[inline]
+    fn emit_XLoad16LeU32X32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XLoad16LeU32X32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_XLoad16LeU32X32(operands)
+    }
+
+    #[inline]
+    fn emit_XLoad16LeS32X32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XLoad16LeS32X32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_XLoad16LeS32X32(operands)
+    }
+
+    #[inline]
+    fn emit_XLoad32LeX32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XLoad32LeX32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_XLoad32LeX32(operands)
+    }
+
+    #[inline]
+    fn emit_XLoad64LeX32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XLoad64LeX32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_XLoad64LeX32(operands)
+    }
+
+    #[inline]
+    fn emit_XLoad32LeS64X32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XLoad32LeS64X32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_XLoad32LeS64X32(operands)
+    }
+
+    #[inline]
+    fn emit_XStore8X32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XStore8X32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_XStore8X32(operands)
+    }
+
+    #[inline]
+    fn emit_XStore16LeX32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XStore16LeX32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_XStore16LeX32(operands)
+    }
+
+    #[inline]
+    fn emit_XStore32LeX32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XStore32LeX32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_XStore32LeX32(operands)
+    }
+
+    #[inline]
+    fn emit_XStore64LeX32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XStore64LeX32<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_XStore64LeX32(operands)
+    }
+
+    #[inline]
+    fn emit_XLoad8U32X64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XLoad8U32X64<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_XLoad8U32X64(operands)
+    }
+
+    #[inline]
+    fn emit_XLoad8S32X64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XLoad8S32X64<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_XLoad8S32X64(operands)
+    }
+
+    #[inline]
+    fn emit_XLoad16LeU32X64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XLoad16LeU32X64<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_XLoad16LeU32X64(operands)
+    }
+
+    #[inline]
+    fn emit_XLoad16LeS32X64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XLoad16LeS32X64<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_XLoad16LeS32X64(operands)
+    }
+
+    #[inline]
+    fn emit_XLoad32LeX64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XLoad32LeX64<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_XLoad32LeX64(operands)
+    }
+
+    #[inline]
+    fn emit_XLoad64LeX64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XLoad64LeX64<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_XLoad64LeX64(operands)
+    }
+
+    #[inline]
+    fn emit_XLoad32LeS64X64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XLoad32LeS64X64<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_XLoad32LeS64X64(operands)
+    }
+
+    #[inline]
+    fn emit_XStore8X64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XStore8X64<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_XStore8X64(operands)
+    }
+
+    #[inline]
+    fn emit_XStore16LeX64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XStore16LeX64<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_XStore16LeX64(operands)
+    }
+
+    #[inline]
+    fn emit_XStore32LeX64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XStore32LeX64<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_XStore32LeX64(operands)
+    }
+
+    #[inline]
+    fn emit_XStore64LeX64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XStore64LeX64<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_XStore64LeX64(operands)
+    }
+
+    #[inline]
+    fn emit_MemoryCopy(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::MemoryCopy<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_MemoryCopy(operands)
+    }
+
+    #[inline]
+    fn emit_MemoryMove(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::MemoryMove<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_MemoryMove(operands)
+    }
+
+    #[inline]
+    fn emit_MemorySet(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::MemorySet<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_MemorySet(operands)
+    }
+
+    #[inline]
+    fn emit_MemoryCompare(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::MemoryCompare<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_MemoryCompare(operands)
+    }
+
+    #[inline]
+    fn emit_MemoryCopy8(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::MemoryCopy8<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_MemoryCopy8(operands)
+    }
+
+    #[inline]
+    fn emit_MemoryCopy64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::MemoryCopy64<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_MemoryCopy64(operands)
+    }
+
+    #[inline]
+    fn emit_DataAddress(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::DataAddress<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_DataAddress(operands)
+    }
+
+    #[inline]
+    fn emit_FunctionAddress(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::FunctionAddress<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_FunctionAddress(operands)
+    }
+
+    #[inline]
+    fn emit_EpipeRunHost(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::EpipeRunHost<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_EpipeRunHost(operands)
+    }
+
+    #[inline]
+    fn emit_RuntimeWorkRead(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::RuntimeWorkRead<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_RuntimeWorkRead(operands)
+    }
+
+    #[inline]
+    fn emit_RuntimeWorkAbort(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::RuntimeWorkAbort<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_RuntimeWorkAbort(operands)
+    }
+
+    #[inline]
+    fn emit_RuntimeWorkWake(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::RuntimeWorkWake<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_RuntimeWorkWake(operands)
+    }
+
+    #[inline]
+    fn emit_RuntimeWorkWakeCurrent(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::RuntimeWorkWakeCurrent<
+            '_,
+        >,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_RuntimeWorkWakeCurrent(operands)
+    }
+
+    #[inline]
+    fn emit_PacketDataLoad8Abs(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::PacketDataLoad8Abs<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_PacketDataLoad8Abs(operands)
+    }
+
+    #[inline]
+    fn emit_PacketDataLoad16BeAbs(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::PacketDataLoad16BeAbs<
+            '_,
+        >,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_PacketDataLoad16BeAbs(operands)
+    }
+
+    #[inline]
+    fn emit_PacketDataLoad32BeAbs(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::PacketDataLoad32BeAbs<
+            '_,
+        >,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_PacketDataLoad32BeAbs(operands)
+    }
+
+    #[inline]
+    fn emit_PacketDataLoad8Ind(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::PacketDataLoad8Ind<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_PacketDataLoad8Ind(operands)
+    }
+
+    #[inline]
+    fn emit_PacketDataLoad16BeInd(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::PacketDataLoad16BeInd<
+            '_,
+        >,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_PacketDataLoad16BeInd(operands)
+    }
+
+    #[inline]
+    fn emit_PacketDataLoad32BeInd(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::PacketDataLoad32BeInd<
+            '_,
+        >,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_PacketDataLoad32BeInd(operands)
+    }
+
+    #[inline]
+    fn emit_PacketMacLoad8Abs(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::PacketMacLoad8Abs<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_PacketMacLoad8Abs(operands)
+    }
+
+    #[inline]
+    fn emit_PacketMacLoad16BeAbs(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::PacketMacLoad16BeAbs<
+            '_,
+        >,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_PacketMacLoad16BeAbs(operands)
+    }
+
+    #[inline]
+    fn emit_PacketMacLoad32BeAbs(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::PacketMacLoad32BeAbs<
+            '_,
+        >,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_PacketMacLoad32BeAbs(operands)
+    }
+
+    #[inline]
+    fn emit_PacketMacLoad8Ind(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::PacketMacLoad8Ind<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_PacketMacLoad8Ind(operands)
+    }
+
+    #[inline]
+    fn emit_PacketMacLoad16BeInd(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::PacketMacLoad16BeInd<
+            '_,
+        >,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_PacketMacLoad16BeInd(operands)
+    }
+
+    #[inline]
+    fn emit_PacketMacLoad32BeInd(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::PacketMacLoad32BeInd<
+            '_,
+        >,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_PacketMacLoad32BeInd(operands)
+    }
+
+    #[inline]
+    fn emit_PacketNetworkLoad8Abs(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::PacketNetworkLoad8Abs<
+            '_,
+        >,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_PacketNetworkLoad8Abs(operands)
+    }
+
+    #[inline]
+    fn emit_PacketNetworkLoad16BeAbs(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::PacketNetworkLoad16BeAbs<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_PacketNetworkLoad16BeAbs(operands)
+    }
+
+    #[inline]
+    fn emit_PacketNetworkLoad32BeAbs(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::PacketNetworkLoad32BeAbs<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_PacketNetworkLoad32BeAbs(operands)
+    }
+
+    #[inline]
+    fn emit_PacketNetworkLoad8Ind(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::PacketNetworkLoad8Ind<
+            '_,
+        >,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_PacketNetworkLoad8Ind(operands)
+    }
+
+    #[inline]
+    fn emit_PacketNetworkLoad16BeInd(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::PacketNetworkLoad16BeInd<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_PacketNetworkLoad16BeInd(operands)
+    }
+
+    #[inline]
+    fn emit_PacketNetworkLoad32BeInd(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::PacketNetworkLoad32BeInd<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_PacketNetworkLoad32BeInd(operands)
+    }
+
+    #[inline]
+    fn emit_PacketDataStart(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::PacketDataStart<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_PacketDataStart(operands)
+    }
+
+    #[inline]
+    fn emit_PacketDataEnd(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::PacketDataEnd<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_PacketDataEnd(operands)
+    }
+
+    #[inline]
+    fn emit_PacketDataRange(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::PacketDataRange<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_PacketDataRange(operands)
+    }
+
+    #[inline]
+    fn emit_XSpill64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XSpill64<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_XSpill64(operands)
+    }
+
+    #[inline]
+    fn emit_XRestore64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XRestore64<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_XRestore64(operands)
+    }
+
+    /// Forwards to the inner machine.
+    #[inline]
+    fn select(
+        &self,
+        selecting: Selecting<'_, '_, Self::Emit>,
+    ) -> Result<usize> {
+        Composition::emitting(self).select(selecting)
+    }
+
+    /// Forwards to the inner machine.
+    #[inline]
+    fn finish(&self, finishing: Finishing<'_, Self::Emit>) -> Result<usize> {
+        Composition::emitting(self).finish(finishing)
+    }
+
+    /// Forwards to the inner machine. The trait requires this method, so the
+    /// inner machine always defines one and the forwarding reaches that
+    /// definition.
+    #[inline]
+    fn open(&mut self, record: u32) -> Result<()> {
+        Composition::emitting_mut(self).open(record)
+    }
+
+    /// Forwards to the inner machine. The trait requires this method, so the
+    /// inner machine always defines one and the forwarding reaches that
+    /// definition.
+    #[inline]
+    fn close(&mut self) -> Result<usize> {
+        Composition::emitting_mut(self).close()
+    }
+
+    /// Forwards to the inner machine. The trait requires this method, so the
+    /// inner machine always defines one and the forwarding reaches that
+    /// definition.
+    #[inline]
+    fn emit_label(&mut self, labeled: Labeled) -> Result<()> {
+        Composition::emitting_mut(self).emit_label(labeled)
+    }
+
+    /// Forwards to the inner machine.
+    #[inline]
+    fn live(&mut self, registers: u32) {
+        Composition::emitting_mut(self).live(registers)
+    }
+
+    /// Forwards to the inner machine.
+    #[inline]
+    fn reaching(&mut self, registers: u32) {
+        Composition::emitting_mut(self).reaching(registers)
+    }
+
+    /// Forwards to the inner machine.
+    #[inline]
+    fn forwarded(&mut self, forwarding: Option<Forwarding>) {
+        Composition::emitting_mut(self).forwarded(forwarding)
+    }
+
+    /// Forwards to the inner machine.
+    #[inline]
+    fn resident(&mut self, named: Residence<'_>) -> Result<()> {
+        Composition::emitting_mut(self).resident(named)
+    }
+
+    /// Forwards the floating-bank offer to the inner machine.
+    #[inline]
+    fn floating_resident(&mut self, named: Residence<'_>) -> Result<()> {
+        Composition::emitting_mut(self).floating_resident(named)
+    }
+
+    #[inline]
+    fn floating_indexed_load(
+        &mut self,
+        load: FloatingIndexedLoad,
+    ) -> Result<bool> {
+        Composition::emitting_mut(self).floating_indexed_load(load)
+    }
+
+    #[inline]
+    fn private_storage(&mut self, required: bool) {
+        Composition::emitting_mut(self).private_storage(required)
+    }
+
+    /// Forwards to the inner machine.
+    #[inline]
+    fn promote(&mut self, cell: Option<Promoted>) {
+        Composition::emitting_mut(self).promote(cell)
+    }
+
+    /// Forwards to the inner machine.
+    #[inline]
+    fn at_cell(&mut self) {
+        Composition::emitting_mut(self).at_cell()
+    }
+
+    /// Forwards to the inner machine.
+    #[inline]
+    fn off_cell(&mut self) {
+        Composition::emitting_mut(self).off_cell()
+    }
+
+    /// Forwards to the inner machine.
+    #[inline]
+    fn pressure(&mut self, registers: u32) {
+        Composition::emitting_mut(self).pressure(registers)
+    }
+
+    /// Forwards to the inner machine.
+    #[inline]
+    fn joined(&mut self) {
+        Composition::emitting_mut(self).joined()
+    }
+
+    /// Forwards to the inner machine.
+    #[inline]
+    fn entered_once(&mut self) {
+        Composition::emitting_mut(self).entered_once()
+    }
+
+    /// Forwards to the inner machine.
+    #[inline]
+    fn counted(&mut self, registers: u32) {
+        Composition::emitting_mut(self).counted(registers)
+    }
+
+    /// Forwards to the inner machine.
+    #[inline]
+    fn on_chain(&mut self) {
+        Composition::emitting_mut(self).on_chain()
+    }
+
+    /// Forwards to the inner machine.
+    #[inline]
+    fn off_chain(&mut self) {
+        Composition::emitting_mut(self).off_chain()
+    }
+
+    /// Forwards to the inner machine.
+    #[inline]
+    fn on_loaded_base(&mut self) {
+        Composition::emitting_mut(self).on_loaded_base()
+    }
+
+    /// Forwards to the inner machine.
+    #[inline]
+    fn off_loaded_base(&mut self) {
+        Composition::emitting_mut(self).off_loaded_base()
+    }
+
+    /// Forwards to the inner machine.
+    #[inline]
+    fn at_pc(&mut self, pc: u32) {
+        Composition::emitting_mut(self).at_pc(pc)
+    }
+
+    /// Forwards to the inner machine. The trait requires this method, so the
+    /// inner machine always defines one and the forwarding reaches that
+    /// definition.
+    #[inline]
+    fn emit_call_foreign(&mut self, called: Called) -> Result<()> {
+        Composition::emitting_mut(self).emit_call_foreign(called)
+    }
+
+    /// Forwards to the inner machine. The trait requires this method, so the
+    /// inner machine always defines one and the forwarding reaches that
+    /// definition.
+    #[inline]
+    fn emit_trap(&mut self, trapped: Trapped) -> Result<()> {
+        Composition::emitting_mut(self).emit_trap(trapped)
+    }
 }
 
 /// A set of unlike machines, held as a tuple.
@@ -17637,64 +23554,62 @@ where
 /// One arity per invocation, each naming its members by index. A macro rather
 /// than four copies, because the four differ only in how many members they
 /// walk and a copy would be four places for one rule to be got wrong.
-macro_rules! machines {
-    ($count:expr; $(($index:tt, $member:ident)),+) => {
-        impl<P: Program + ?Sized, $($member: Machine<P>),+> Machines<P>
-            for ($($member,)+)
-        {
-            /// How many machines this tuple holds, which is its arity.
-            const COUNT: u16 = $count;
+macro machines($count:expr; $(($index:tt, $member:ident)),+) {
+    impl<P: Program + ?Sized, $($member: Machine<P>),+> Machines<P>
+        for ($($member,)+)
+    {
+        /// How many machines this tuple holds, which is its arity.
+        const COUNT: u16 = $count;
 
-            /// Answers the member at `index`, and nothing where the tuple has
-            /// no such member.
-            #[inline]
-            fn capabilities(&self, index: u16) -> Option<Capabilities> {
-                match index {
-                    $($index => Some(
-                        Environment::capabilities(&self.$index)
-                    ),)+
-                    _ => None,
-                }
-            }
-
-            /// Lends the member at `index` at its own type.
-            #[inline]
-            fn direct<V>(&mut self, index: u16, member: V) -> Result<V::Answer>
-            where
-                V: Member<P>,
-            {
-                match index {
-                    $($index => member.with(&mut self.$index),)+
-                    _ => bail!(
-                        InvalidInput,
-                        "a record is directed at machine {index} of a set \
-                         that holds {}",
-                        <Self as Machines<P>>::COUNT
-                    ),
-                }
-            }
-
-            /// Directs the record into the member at `index`.
-            #[inline]
-            fn region(&self, directed: Directed<'_, P>) -> Result<usize> {
-                let Directed { into, index, program, record } = directed;
-                match index {
-                    $($index => written_through(WrittenThrough {
-                        into,
-                        machine: &self.$index,
-                        program,
-                        record,
-                    }),)+
-                    _ => bail!(
-                        InvalidInput,
-                        "a record is directed at machine {index} of a set \
-                         that holds {}",
-                        <Self as Machines<P>>::COUNT
-                    ),
-                }
+        /// Answers the member at `index`, and nothing where the tuple has
+        /// no such member.
+        #[inline]
+        fn capabilities(&self, index: u16) -> Option<Capabilities> {
+            match index {
+                $($index => Some(
+                    Environment::capabilities(&self.$index)
+                ),)+
+                _ => None,
             }
         }
-    };
+
+        /// Lends the member at `index` at its own type.
+        #[inline]
+        fn direct<V>(&mut self, index: u16, member: V) -> Result<V::Answer>
+        where
+            V: Member<P>,
+        {
+            match index {
+                $($index => member.with(&mut self.$index),)+
+                _ => bail!(
+                    InvalidInput,
+                    "a record is directed at machine {index} of a set \
+                     that holds {}",
+                    <Self as Machines<P>>::COUNT
+                ),
+            }
+        }
+
+        /// Directs the record into the member at `index`.
+        #[inline]
+        fn region(&self, directed: Directed<'_, P>) -> Result<usize> {
+            let Directed { into, index, program, record } = directed;
+            match index {
+                $($index => written_through(WrittenThrough {
+                    into,
+                    machine: &self.$index,
+                    program,
+                    record,
+                }),)+
+                _ => bail!(
+                    InvalidInput,
+                    "a record is directed at machine {index} of a set \
+                     that holds {}",
+                    <Self as Machines<P>>::COUNT
+                ),
+            }
+        }
+    }
 }
 
 machines!(1; (0, M0));

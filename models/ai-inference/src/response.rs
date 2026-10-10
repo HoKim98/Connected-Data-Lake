@@ -43,7 +43,7 @@ pub struct Completion<'a> {
 }
 
 /// Escapes a complete JSON string, including surrounding quotes.
-/// Writer failure may leave a prefix in the caller's output.
+/// A writer failure leaves the prefix written so far in the caller's output.
 pub fn text(output: &mut impl Write, value: &str) -> fmt::Result {
     output.write_char('"')?;
     for value in value.chars() {
@@ -135,8 +135,7 @@ response body, and the callers name every section in place"
             Some(value) if !value.is_empty() => text(output, value)?,
             _ => output.write_str(VALUE_NULL)?,
         }
-        output.write_str(",\"tool_calls\":[]")?;
-        output.write_str("},\"finish_reason\":")?;
+        output.write_str(",\"tool_calls\":[]},\"finish_reason\":")?;
         text(output, self.finish.name())?;
         if let Some(ids) = token_ids {
             output.write_str(",\"token_ids\":")?;
@@ -201,23 +200,159 @@ fn write_probability(
     let bytes = piece(token).ok_or(fmt::Error)?;
     output.write_str("{\"token\":")?;
     text(output, &String::from_utf8_lossy(&bytes))?;
+    output.write_str(",\"logprob\":")?;
+    write_logprob(output, logprob)?;
+    output.write_str(",\"bytes\":")?;
+    write_ids(output, bytes.as_slice())
+}
+
+/// Writes one log probability; a token of zero probability reports
+/// [`LOGPROB_FLOOR`].
+fn write_logprob(output: &mut impl Write, logprob: f32) -> fmt::Result {
     let probability = if logprob.is_finite() {
         f64::from(logprob)
     } else {
-        -9999.0
+        LOGPROB_FLOOR
     };
-    write!(output, ",\"logprob\":{probability},\"bytes\":[")?;
-    for (index, byte) in bytes.iter().enumerate() {
-        if index != 0 {
-            output.write_char(',')?;
-        }
-        write!(output, "{byte}")?;
-    }
-    output.write_char(']')
+    write!(output, "{probability}")
 }
 
-/// Writes `ids` as a JSON array.
-pub(crate) fn write_ids(output: &mut impl Write, ids: &[usize]) -> fmt::Result {
+/// Writes the text of `token` as one JSON string.
+fn write_piece(
+    output: &mut impl Write,
+    token: usize,
+    piece: &impl Fn(usize) -> Option<Vec<u8>>,
+) -> fmt::Result {
+    let bytes = piece(token).ok_or(fmt::Error)?;
+    text(output, &String::from_utf8_lossy(&bytes))
+}
+
+/// The log-probability report of text completion tokens: each token's
+/// report and its offset into the completion text.
+#[derive(Copy, Clone)]
+pub struct TextLogprobs<'a> {
+    /// The report of every token, in generation order.
+    pub samples: &'a [Sample],
+    /// The completion text offset of every token.
+    pub offsets: &'a [usize],
+}
+
+impl TextLogprobs<'_> {
+    /// Writes the `logprobs` object of a text completion choice: the text
+    /// offsets, the log probabilities, the token texts and the ranked
+    /// alternatives of every token.
+    pub fn write_json(
+        &self,
+        output: &mut impl Write,
+        piece: &impl Fn(usize) -> Option<Vec<u8>>,
+    ) -> fmt::Result {
+        output.write_str("{\"text_offset\":")?;
+        write_ids(output, self.offsets)?;
+        output.write_str(",\"token_logprobs\":[")?;
+        for (index, sample) in self.samples.iter().enumerate() {
+            if index != 0 {
+                output.write_char(',')?;
+            }
+            write_logprob(output, sample.logprob)?;
+        }
+        output.write_str("],\"tokens\":[")?;
+        for (index, sample) in self.samples.iter().enumerate() {
+            if index != 0 {
+                output.write_char(',')?;
+            }
+            write_piece(output, sample.token, piece)?;
+        }
+        output.write_str("],\"top_logprobs\":[")?;
+        for (index, sample) in self.samples.iter().enumerate() {
+            if index != 0 {
+                output.write_char(',')?;
+            }
+            output.write_char('{')?;
+            for (rank, &(token, logprob)) in sample.top.iter().enumerate() {
+                if rank != 0 {
+                    output.write_char(',')?;
+                }
+                write_piece(output, token, piece)?;
+                output.write_char(':')?;
+                write_logprob(output, logprob)?;
+            }
+            output.write_char('}')?;
+        }
+        output.write_str("]}")
+    }
+}
+
+/// One whole text completion and its measured token counts.
+pub struct TextCompletion<'a> {
+    /// The completion id.
+    pub id: &'a str,
+    /// The creation time in seconds since the Unix epoch.
+    pub created: u64,
+    /// The served model name.
+    pub model: &'a str,
+    /// The completion text.
+    pub text: &'a str,
+    /// Why the generation ended.
+    pub finish: Finish,
+    /// The token count of the prompt.
+    pub prompt_tokens: usize,
+    /// The token count of the completion.
+    pub completion_tokens: usize,
+}
+
+impl TextCompletion<'_> {
+    /// Writes the `text_completion` object with the requested token ids,
+    /// prompt token ids and log-probability report. Overflowing usage
+    /// counts fail before writing any response bytes.
+    pub fn write_json(
+        &self,
+        output: &mut impl Write,
+        token_ids: Option<&[usize]>,
+        prompt_token_ids: Option<&[usize]>,
+        logprobs: Option<TextLogprobs<'_>>,
+        piece: impl Fn(usize) -> Option<Vec<u8>>,
+    ) -> fmt::Result {
+        let total = self
+            .prompt_tokens
+            .checked_add(self.completion_tokens)
+            .ok_or(fmt::Error)?;
+        output.write_str("{\"id\":")?;
+        text(output, self.id)?;
+        output.write_str(",\"object\":")?;
+        text(output, OBJECT_TEXT_COMPLETION)?;
+        write!(output, ",\"created\":{},\"model\":", self.created)?;
+        text(output, self.model)?;
+        output.write_str(",\"choices\":[{\"index\":0,\"text\":")?;
+        text(output, self.text)?;
+        output.write_str(",\"logprobs\":")?;
+        match logprobs {
+            Some(logprobs) => logprobs.write_json(output, &piece)?,
+            None => output.write_str(VALUE_NULL)?,
+        }
+        output.write_str(",\"finish_reason\":")?;
+        text(output, self.finish.name())?;
+        if let Some(ids) = token_ids {
+            output.write_str(",\"token_ids\":")?;
+            write_ids(output, ids)?;
+        }
+        output.write_str("}]")?;
+        if let Some(ids) = prompt_token_ids {
+            output.write_str(",\"prompt_token_ids\":")?;
+            write_ids(output, ids)?;
+        }
+        write!(
+            output,
+            ",\"usage\":{{\"prompt_tokens\":{},\"completion_tokens\":{},\"total_tokens\":{total}}}}}",
+            self.prompt_tokens, self.completion_tokens
+        )
+    }
+}
+
+/// Writes `ids`, token ids or bytes, as a JSON array.
+pub(crate) fn write_ids(
+    output: &mut impl Write,
+    ids: &[impl fmt::Display],
+) -> fmt::Result {
     output.write_char('[')?;
     for (index, id) in ids.iter().enumerate() {
         if index != 0 {

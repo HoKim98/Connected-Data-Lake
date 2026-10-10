@@ -174,7 +174,7 @@ impl Assembler<'_> {
     }
 
     /// An authoritative register marked stale needs the existing residence
-    /// reconciliation; a stale memory-backed copy can simply read its cell.
+    /// reconciliation; a stale memory-backed copy simply reads its cell.
     pub(super) fn integer_readable(&self, memory: Memory) -> bool {
         !self.housed.iter().flatten().any(|seat| {
             seat.memory == memory
@@ -231,8 +231,8 @@ impl Assembler<'_> {
                 Seated::Kept
             },
         });
-        // These histories describe earlier scratch-register writes, not the
-        // authoritative destination just changed by this instruction.
+        // These records describe earlier scratch-register writes, apart from
+        // the authoritative destination just changed by this instruction.
         self.prefixed = None;
         self.held = None;
         self.loaded = None;

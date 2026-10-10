@@ -31,32 +31,31 @@ use crate::consts::compiler::native_stream::{
     FRAGMENT, INPUTS, LEFT, LOCAL_WINDOW, LOCALS, MAIN_BYTES, MAIN_STEP,
     MAX_PES, N_DESCRIPTORS, N_EPSILON, N_FRAME, N_GAMMA, N_GROUP, N_IN, N_LEFT,
     N_MAINS, N_MIRRORED, N_OUT, N_PARITY, N_PARTIALS, N_PATTERNS, N_PENDING,
-    N_PREV_BYTES, N_PREV_OUT, N_REGION, N_REGION_BYTES, N_ROWB, N_TICKS,
-    N_UNITS, N_WIDTH, NG, NGW, NI, NORM_GROUP, NORM_MAX_WIDTH, NX, NXW, NY, NZ,
-    OFFSET, OP, OUT, P_ELEMENT, P_INPUTS, P_MAX_UNITS, P_OUT_ELEMENT,
-    P_OUT_SRAM, P_SRAM, PAIR_BATCH, PAIR_KB, PAIR_PES, PAIR_ROWS, PAIR_UNITS,
-    PARAM_SHIFT, PASS_SLICES, PK1, PK2, POUT, PP1, PP2, PX, PXS, Q_BATCH,
-    Q_COEF, Q_FRAME, Q_GROUPS, Q_IN, Q_KB, Q_LEFT, Q_LOCALS, Q_OUT, Q_PAIRS,
-    Q_PE_ROWS, Q_REGION, Q_ROWB, Q_SLOTS, Q_UNITS, Q_WINDOW, QR_BYTES,
-    QR_DESCRIPTORS, QR_K1, QR_K2, QR_MAINS, R_ARGS, R_DESCRIPTORS, R_FRAME,
-    R_IN, R_MAIN, R_MAINS, R_OUT, R_REGION_BYTES, R_RUN_ARGS, R_RUNS, REGION,
-    REGION_BYTES, RING, RUN_ARG_EPSILON, RUN_SET, S_FRAME, S_LOCALS, SL_IN,
-    SL_OUT, SLICE_STRIDE, SLICE_WINDOW, SLICES, SLICES_TOTAL, STALL_RECORD,
-    TAGS, UNIT_SEARCH, UNITS, V_BATCH, V_EPS, V_FRAME, V_GAMMA, V_IN, V_LEFT,
-    V_LOCALS, V_MAINS, V_MAX_WIDTH, V_MIRROR, V_OUT, V_PART_STRIDE, V_PARTS,
-    V_PBYTES, V_REGION, V_ROW_STRIDE, V_ROWB, V_ROWS, V_SHARE, V_SL_G, V_SL_O,
-    V_SL_R, V_SL_X, V_SLICE_ROWS, V_TAIL, V_TICKS, V_WIDTH, V_WINDOW, VG, VGW,
-    VI, VP, VR_BYTES, VR_DESC, VR_MAINS, VR_PARTIALS, VR_RUNS, VR_SPREAD,
-    VR_ZERO, VT, VX, VXW, VY, VZ, WINDOW,
+    N_PREV_BYTES, N_PREV_OUT, N_REGION, N_ROWB, N_TICKS, N_UNITS, N_WIDTH, NG,
+    NGW, NI, NORM_GROUP, NORM_MAX_WIDTH, NX, NXW, NY, NZ, OFFSET, OP, OUT,
+    P_ELEMENT, P_INPUTS, P_MAX_UNITS, P_OUT_ELEMENT, P_OUT_SRAM, P_SRAM,
+    PAIR_BATCH, PAIR_KB, PAIR_PES, PAIR_ROWS, PAIR_UNITS, PARAM_SHIFT,
+    PASS_SLICES, PK1, PK2, POUT, PP1, PP2, PX, PXS, Q_BATCH, Q_COEF, Q_FRAME,
+    Q_GROUPS, Q_IN, Q_KB, Q_LEFT, Q_LOCALS, Q_OUT, Q_PAIRS, Q_PE_ROWS,
+    Q_REGION, Q_ROWB, Q_SLOTS, Q_UNITS, Q_WINDOW, QR_DESCRIPTORS, QR_K1, QR_K2,
+    QR_MAINS, R_ARGS, R_DESCRIPTORS, R_FRAME, R_IN, R_MAIN, R_MAINS, R_OUT,
+    R_RUN_ARGS, R_RUNS, REGION, RING, RUN_ARG_EPSILON, RUN_SET, S_FRAME,
+    S_LOCALS, SL_IN, SL_OUT, SLICE_STRIDE, SLICE_WINDOW, SLICES, SLICES_TOTAL,
+    STALL_RECORD, TAGS, UNIT_SEARCH, UNITS, V_BATCH, V_EPS, V_FRAME, V_GAMMA,
+    V_IN, V_LEFT, V_LOCALS, V_MAINS, V_MAX_WIDTH, V_MIRROR, V_OUT,
+    V_PART_STRIDE, V_PARTS, V_PBYTES, V_REGION, V_ROW_STRIDE, V_ROWB, V_ROWS,
+    V_SHARE, V_SL_G, V_SL_O, V_SL_R, V_SL_X, V_TAIL, V_TICKS, V_WIDTH,
+    V_WINDOW, VG, VGW, VI, VP, VR_DESC, VR_MAINS, VR_PARTIALS, VR_RUNS,
+    VR_SPREAD, VR_ZERO, VT, VX, VXW, VY, VZ, WINDOW,
 };
-pub use crate::consts::compiler::native_stream::{
+pub(crate) use crate::consts::compiler::native_stream::{
     CORE_NORM_ROWS, CORE_PAIR_ELEMENTS, NORM_STACK_BYTES, PAIR_ROW_ELEMENTS,
-    PAIR_STACK_BYTES, RANGED_NORM_STACK_BYTES, STACK_BYTES, STREAMS,
+    PAIR_STACK_BYTES, RANGED_NORM_STACK_BYTES, STACK_BYTES,
 };
 
 /// Streamed elementwise operations.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum Stream {
+pub(crate) enum Stream {
     /// `bf16(x · 1/(1 + exp(-x)))` of FP32 `x`.
     SiluF32ToBf16,
     /// `bf16(a · b)` of BF16 `a` and `b`.
@@ -91,15 +90,15 @@ pub enum Stream {
 
 /// Integer argument slots: inputs in call order, output, length.
 #[derive(Copy, Clone, Debug)]
-pub struct StreamArguments {
-    pub inputs: [Option<u32>; 2],
-    pub output: u32,
-    pub length: u32,
+pub(crate) struct StreamArguments {
+    pub(crate) inputs: [Option<u32>; 2],
+    pub(crate) output: u32,
+    pub(crate) length: u32,
 }
 
 impl Stream {
     /// The stream of a core elementwise operation over HBM arrays.
-    pub fn for_elementwise(
+    pub(crate) fn for_elementwise(
         operation: crate::compiler::native_core::Elementwise,
     ) -> Option<Self> {
         use crate::compiler::native_core::Elementwise;
@@ -128,7 +127,7 @@ impl Stream {
     }
 
     /// Element bytes of input `input`.
-    pub fn element(self, input: usize) -> u64 {
+    pub(crate) fn element(self, input: usize) -> u64 {
         match (self, input) {
             (Self::SiluF32ToBf16, _)
             | (Self::AddF32Bf16ToBf16, 0)
@@ -771,7 +770,7 @@ fn publish_tagged(
 /// Entry text of one elementwise leaf of the shared engine: the leaf's
 /// arguments in X10..X13 (lhs, rhs, output, length) and its stream's index
 /// in X9, then a branch that the linker binds to [`emit_shared`]'s body.
-pub fn shared_entry(
+pub(crate) fn shared_entry(
     index: u32,
     stream: Stream,
     arguments: StreamArguments,
@@ -870,7 +869,7 @@ fn pass_batch(
 /// contiguous in the arrays). Arrays outside HBM, unaligned arrays, an
 /// output inside an input past its base, and a tail below one unit take the
 /// stream's core body.
-pub fn emit_shared(
+pub(crate) fn emit_shared(
     streams: &[Stream],
     pes: usize,
 ) -> Result<NativeDeviceTask, String> {
@@ -1239,7 +1238,7 @@ pub fn emit_shared(
     a.bind(finished)?;
     a.mov_imm64(0, 0)?;
     a.b(returned)?;
-    // A batch that does not retire records the TUC command head and tail
+    // A stalled batch records the TUC command head and tail
     // (`{count, head | tail << 8}` at `STALL_RECORD`) and returns its status.
     a.bind(stalled)?;
     a.mov_imm64(2, 0x0c00_0000)?;
@@ -1262,7 +1261,7 @@ pub fn emit_shared(
     a.ret(30)?;
     // The core bodies, 256-byte aligned, share one copy routine.
     for (&stream, &entry) in streams.iter().zip(&core_entries) {
-        while a.word_count() % 64 != 0 {
+        while !a.word_count().is_multiple_of(64) {
             a.emit_word(0xd503_201f);
         }
         a.bind(entry)?;
@@ -1328,7 +1327,7 @@ pub(crate) const fn max_usize(a: usize, b: usize) -> usize {
 /// PE-local window, at most CORE_NORM_ROWS rows, widths off whole
 /// 128-element units or above 4096, and operands off 256-byte boundaries take
 /// the core body.
-pub fn emit_rms_norm_ranged(
+pub(crate) fn emit_rms_norm_ranged(
     arguments: crate::compiler::native_core::RangedNormArguments,
 ) -> Result<NativeDeviceTask, String> {
     use crate::compiler::native_core::{
@@ -1692,7 +1691,7 @@ pub fn emit_rms_norm_ranged(
     a.bind(drained)?;
     a.mov_imm64(0, 0)?;
     a.b(returned)?;
-    // A batch that does not retire records the TUC command head and tail
+    // A stalled batch records the TUC command head and tail
     // (`{count, head | tail << 8}` at `STALL_RECORD`) and returns its status.
     a.bind(stalled)?;
     a.mov_imm64(2, 0x0c00_0000)?;
@@ -1717,14 +1716,14 @@ pub fn emit_rms_norm_ranged(
     partials_path(&mut a, arguments, partial_mains, page_table)?;
     // The core bodies, 256-byte aligned: the whole ranged body returns to
     // the caller itself; the inverse routine returns here.
-    while a.word_count() % 64 != 0 {
+    while !a.word_count().is_multiple_of(64) {
         a.emit_word(0xd503_201f);
     }
     a.bind(core_entry)?;
     for word in core.bytes.chunks(4) {
         a.emit_word(u32::from_le_bytes([word[0], word[1], word[2], word[3]]));
     }
-    while a.word_count() % 64 != 0 {
+    while !a.word_count().is_multiple_of(64) {
         a.emit_word(0xd503_201f);
     }
     a.bind(runs_entry)?;
@@ -2679,7 +2678,7 @@ fn slice_descriptor(
 /// scale and gamma products on the vector units. Rows outside the PE-local
 /// window, widths off whole 128-element units or above 4096, and operands
 /// off 256-byte boundaries take the core body.
-pub fn emit_rms_norm(
+pub(crate) fn emit_rms_norm(
     arguments: crate::compiler::native_core::NormArguments,
 ) -> Result<NativeDeviceTask, String> {
     use crate::compiler::native_core::{dup_lane, three};
@@ -2994,7 +2993,7 @@ pub fn emit_rms_norm(
     a.bind(finished)?;
     a.mov_imm64(0, 0)?;
     a.b(returned)?;
-    // A batch that does not retire records the TUC command head and tail
+    // A stalled batch records the TUC command head and tail
     // (`{count, head | tail << 8}` at `STALL_RECORD`) and returns its status.
     a.bind(stalled)?;
     a.mov_imm64(2, 0x0c00_0000)?;
@@ -3016,7 +3015,7 @@ pub fn emit_rms_norm(
     a.release_stack(N_FRAME)?;
     a.ret(30)?;
     // The core body, 256-byte aligned; it returns to the caller itself.
-    while a.word_count() % 64 != 0 {
+    while !a.word_count().is_multiple_of(64) {
         a.emit_word(0xd503_201f);
     }
     a.bind(core_entry)?;
@@ -3081,7 +3080,7 @@ fn axes_descriptor(
 /// per row and halves of whole 32-byte pieces within 128 bytes take the
 /// slices when the rows sit in HBM, or in the PE-local window with at least
 /// CORE_PAIR_ELEMENTS elements; every other call takes the core body.
-pub fn emit_pair_rows(
+pub(crate) fn emit_pair_rows(
     arguments: crate::compiler::native_core::PairArguments,
     rows: u32,
 ) -> Result<NativeDeviceTask, String> {
@@ -3546,7 +3545,7 @@ pub fn emit_pair_rows(
     a.release_stack(Q_FRAME)?;
     a.ret(30)?;
     // The core body, 256-byte aligned; it returns to the caller itself.
-    while a.word_count() % 64 != 0 {
+    while !a.word_count().is_multiple_of(64) {
         a.emit_word(0xd503_201f);
     }
     a.bind(core_entry)?;
@@ -3568,7 +3567,7 @@ pub fn emit_pair_rows(
 /// commits. Every lane computes in 32 bits: the fetch widens narrower
 /// elements, the commit narrows them.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum Lane {
+pub(crate) enum Lane {
     F32,
     Bf16,
     F16,
@@ -3579,7 +3578,7 @@ pub enum Lane {
 
 impl Lane {
     /// Bytes of one element in SRAM.
-    pub const fn bytes(self) -> u32 {
+    pub(crate) const fn bytes(self) -> u32 {
         match self {
             Self::F32 | Self::I32 => 4,
             Self::Bf16 | Self::F16 | Self::I16 => 2,
@@ -3600,14 +3599,14 @@ impl Lane {
     }
 
     /// Whether the lane holds integers.
-    pub const fn integral(self) -> bool {
+    pub(crate) const fn integral(self) -> bool {
         matches!(self, Self::I32 | Self::I16 | Self::I8)
     }
 }
 
 /// One unit of the vector arithmetic unit, by its operation word's place.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum Unit {
+pub(crate) enum Unit {
     And,
     Or,
     Xor,
@@ -3616,7 +3615,6 @@ pub enum Unit {
     FxpAdd,
     FxpLshift,
     FxpMul,
-    FxpRshift,
     Fma,
     Fpu,
     Exp,
@@ -3641,7 +3639,7 @@ enum Cluster {
 impl Unit {
     /// Main offset of the unit's 64-bit operation word; its scalar words
     /// follow at `+8`, `+12`, `+16`.
-    pub const fn offset(self) -> usize {
+    pub(crate) const fn offset(self) -> usize {
         match self {
             Self::And => 0x258,
             Self::Or => 0x270,
@@ -3651,7 +3649,6 @@ impl Unit {
             Self::FxpAdd => 0x2d8,
             Self::FxpLshift => 0x2f0,
             Self::FxpMul => 0x308,
-            Self::FxpRshift => 0x320,
             Self::Fma => 0x340,
             Self::Fpu => 0x360,
             Self::Exp => 0x378,
@@ -3665,7 +3662,7 @@ impl Unit {
     }
 
     /// The register-file module that feeds the unit's operand.
-    pub const fn module(self) -> u8 {
+    pub(crate) const fn module(self) -> u8 {
         match self {
             Self::And => 1,
             Self::Or => 2,
@@ -3675,7 +3672,6 @@ impl Unit {
             Self::FxpAdd => 6,
             Self::FxpLshift => 7,
             Self::FxpMul => 8,
-            Self::FxpRshift => 9,
             Self::Fma => 10,
             Self::Fpu => 11,
             Self::Exp => 12,
@@ -3699,7 +3695,6 @@ impl Unit {
             Self::FxpAdd => (Cluster::Fxp, 0),
             Self::FxpLshift => (Cluster::Fxp, 1),
             Self::FxpMul => (Cluster::Fxp, 2),
-            Self::FxpRshift => (Cluster::Fxp, 3),
             Self::Fma => (Cluster::Fp, 0),
             Self::Fpu => (Cluster::Fp, 1),
             Self::Exp => (Cluster::Fp, 2),
@@ -3737,43 +3732,35 @@ fn cluster_route(chain: &[u32], input: u32, out: u32) -> u32 {
 /// Operation word that takes the unit's operand from scalar word 0:
 /// operation `op`, operand order `arg` (0 stream ∘ operand, 2 operand ∘
 /// stream), the register comparator always true.
-pub const fn scalar_mode(op: u64, arg: u64) -> u64 {
+pub(crate) const fn scalar_mode(op: u64, arg: u64) -> u64 {
     0xf000_0100 | arg << 4 | op
 }
 
 /// Operation word that takes the unit's operand from the register file
 /// under the alternating runs' condition (branch ID 8, mask 8).
-pub const fn runs_mode(op: u64, arg: u64) -> u64 {
+pub(crate) const fn runs_mode(op: u64, arg: u64) -> u64 {
     0x0088_0000_0002_0020 & !0xf0 | arg << 4 | op
 }
 
 /// Operation word that takes the unit's operand from the register file on
 /// every access (the ring of the stream's own flits).
-pub const fn ring_mode(op: u64, arg: u64) -> u64 {
+pub(crate) const fn ring_mode(op: u64, arg: u64) -> u64 {
     0x00f0_0000_0001_0000 | arg << 4 | op
 }
 
 /// One unit's operation in a lane Main.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub struct UnitOp {
-    pub unit: Unit,
-    pub mode: u64,
-    pub scalars: [u32; 3],
+pub(crate) struct UnitOp {
+    pub(crate) unit: Unit,
+    pub(crate) mode: u64,
+    pub(crate) scalars: [u32; 3],
 }
 
-impl UnitOp {
-    pub const fn new(unit: Unit, mode: u64, scalar: u32) -> Self {
-        Self {
-            unit,
-            mode,
-            scalars: [scalar, 0, 0],
-        }
-    }
-}
+impl UnitOp {}
 
 /// Where a lane Main's register-file operand comes from.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub enum Operand {
+pub(crate) enum Operand {
     /// Scalar words alone.
     None,
     /// The stream's own flits, written to a ring the reader of `reader` reads
@@ -3792,25 +3779,25 @@ pub enum Operand {
 /// One lane Main: `flits` flits of the run at `source` through `ops`, the
 /// results committed at `target`.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct LaneMain {
-    pub source: u32,
-    pub lane: Lane,
-    pub flits: u32,
+pub(crate) struct LaneMain {
+    pub(crate) source: u32,
+    pub(crate) lane: Lane,
+    pub(crate) flits: u32,
     /// The stream is one flit fetched again for every flit: a value
     /// broadcast over the slice's block.
-    pub repeat: bool,
-    pub operand: Operand,
-    pub ops: Vec<UnitOp>,
+    pub(crate) repeat: bool,
+    pub(crate) operand: Operand,
+    pub(crate) ops: Vec<UnitOp>,
     /// Branch unit word (`+0x230`) and its scalar (`+0x238`).
-    pub branch: Option<(u32, u32)>,
+    pub(crate) branch: Option<(u32, u32)>,
     /// FXP to FP (`+0x3f0`) and FP to FXP (`+0x3f1`) conversions.
-    pub convert: (u8, u8),
-    pub target: u32,
-    pub out: Lane,
+    pub(crate) convert: (u8, u8),
+    pub(crate) target: u32,
+    pub(crate) out: Lane,
 }
 
 /// The Main image of `spec`.
-pub fn lane_main(spec: &LaneMain) -> Result<MainSfrImage, String> {
+pub(crate) fn lane_main(spec: &LaneMain) -> Result<MainSfrImage, String> {
     let mut main = MainSfrImage::zeroed();
     common_main(&mut main)?;
     let (width, conversion, words) = spec.lane.fetch();
@@ -3939,18 +3926,18 @@ pub fn lane_main(spec: &LaneMain) -> Result<MainSfrImage, String> {
 /// condition enable, FP32 (`floating`) or I32 lanes, and `comparator`
 /// (1 equal, 2 less, 3 greater, 4 magnitude less, 5 magnitude greater).
 /// The result is tag bit 0 of each lane.
-pub const fn compare_word(floating: bool, comparator: u32) -> u32 {
+pub(crate) const fn compare_word(floating: bool, comparator: u32) -> u32 {
     1 | (floating as u32) << 4 | comparator << 8
 }
 
 /// Operation word applied where tag bit 0 equals `tag` (comparator 0
 /// equal, ID `tag`, mask 1); every other lane passes the unit unchanged.
-pub const fn when_mode(op: u64, arg: u64, tag: u64) -> u64 {
+pub(crate) const fn when_mode(op: u64, arg: u64, tag: u64) -> u64 {
     op | arg << 4 | 2 << 8 | tag << 24 | 1 << 28
 }
 
 /// Operation word taking scalar 0 where tag bit 0 is set and scalar 1
 /// elsewhere (comparator 1 always true).
-pub const fn choose_mode(op: u64, arg: u64) -> u64 {
+pub(crate) const fn choose_mode(op: u64, arg: u64) -> u64 {
     op | arg << 4 | 2 << 8 | 1 << 10 | 1 << 24 | 1 << 28 | 15 << 36
 }

@@ -1,6 +1,8 @@
 //! Linux `bpf` ownership without a C runtime.
 
 mod data;
+mod environment;
+mod machine;
 mod syscall;
 
 use ::alloc::{string::String, vec, vec::Vec};
@@ -15,13 +17,17 @@ use ::wasm_direct_core::{error::bail, result::Result};
 
 use crate::Program;
 
-pub use self::data::DataUpdate;
+pub use self::{
+    data::DataUpdate,
+    environment::{LinuxEnvironment, Opening},
+    machine::LinuxMachine,
+};
 use crate::consts::sys::linux::{
     ATTRIBUTE_BYTES, BPF_ATTACH_TYPE_XDP, BPF_LINK_CREATE, BPF_PROG_LOAD,
     BPF_PROG_TEST_RUN, LICENSE, LOG_BYTES,
 };
 
-/// Which Linux verifier context an eBPF image is loaded for.
+/// Which Linux kernel checker context an eBPF image is loaded for.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 #[repr(u32)]
 pub enum ProgramType {
@@ -46,25 +52,25 @@ pub enum XdpMode {
     Hardware = 1 << 3,
 }
 
-/// Everything a verifier load is handed.
+/// Everything a checked load is handed.
 pub struct Load<'a> {
     /// The emitted eBPF image.
     pub program: &'a Program,
-    /// The verifier context the image is written for.
+    /// The kernel checker context the image is written for.
     pub program_type: ProgramType,
 }
 
 /// Everything one `BPF_PROG_TEST_RUN` invocation is handed.
-pub struct TestRun<'a> {
+pub struct ProgramRun<'a> {
     /// Packet or context bytes passed to the program.
     pub input: &'a [u8],
     /// How many times Linux repeats the program in one call.
     pub repeat: u32,
 }
 
-/// What Linux reports after a program test run.
+/// What Linux reports after a program run.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct TestRunOutput {
+pub struct ProgramRunOutput {
     /// The bytes the program left in the output buffer.
     pub bytes: Vec<u8>,
     /// Kernel-reported execution duration in nanoseconds.
@@ -84,7 +90,10 @@ impl Interface {
     /// Resolves a Linux interface name to its stable kernel index.
     pub fn named(name: &str) -> Result<Self> {
         if name.is_empty() || name.contains('/') {
-            bail!(InvalidInput, "{name:?} is not one Linux interface name")
+            bail!(
+                InvalidInput,
+                "{name:?} falls outside the Linux interface name form"
+            )
         }
         let path = Path::new("/sys/class/net").join(name).join("ifindex");
         let text = fs::read_to_string(path)?;
@@ -134,7 +143,7 @@ pub struct AttachXdp<'a> {
     pub mode: XdpMode,
 }
 
-/// One verifier-accepted Linux eBPF program.
+/// One kernel-accepted Linux eBPF program.
 #[derive(Debug)]
 pub struct LinuxProgram {
     descriptor: OwnedFd,
@@ -143,7 +152,7 @@ pub struct LinuxProgram {
 }
 
 impl LinuxProgram {
-    /// Loads and verifies one emitted image.
+    /// Loads and kernel-checks one emitted image.
     #[::wasm_direct_core::tracing::instrument(
         name = "linux_bpf_load",
         level = Level::INFO,
@@ -165,7 +174,7 @@ impl LinuxProgram {
         {
             for relocation in &linked.relocations {
                 let word = &mut instructions[relocation.instruction];
-                word.registers |= 0x20; // BPF_PSEUDO_MAP_VALUE, not a register.
+                word.registers |= 0x20; // BPF_PSEUDO_MAP_VALUE, a source marker.
                 word.immediate = map.descriptor();
                 instructions[relocation.instruction + 1].immediate =
                     relocation.data_offset.cast_signed();
@@ -233,8 +242,8 @@ impl LinuxProgram {
         .map_err(|error| {
             ::wasm_direct_core::tracing::error!(
                 %error,
-                verifier = %verifier_log(&log),
-                "the Linux verifier stopped an eBPF program"
+                checker = %checker_log(&log),
+                "the Linux kernel checker stopped an eBPF program"
             );
             ::wasm_direct_core::error::Error::from_kind(
                 ::wasm_direct_core::error::ErrorKind::PermissionDenied,
@@ -246,7 +255,7 @@ impl LinuxProgram {
             )
         })?;
         // SAFETY: `BPF_PROG_LOAD` returned this new descriptor and ownership
-        // has not crossed another boundary.
+        // stays inside this call.
         let descriptor = unsafe { OwnedFd::from_raw_fd(descriptor) };
         Ok(Self {
             descriptor,
@@ -266,7 +275,7 @@ impl LinuxProgram {
     /// Replaces the complete allocation, preserving its address and size.
     ///
     /// Callers must serialize this operation with execution when they require
-    /// a coherent snapshot; a Linux array-map update is not a guest
+    /// a coherent snapshot; a Linux array-map update stays outside every guest
     /// transaction.
     pub fn update_data(&mut self, request: DataUpdate<'_>) -> Result<()> {
         let Some(data) = self.data.as_ref() else {
@@ -283,15 +292,22 @@ impl LinuxProgram {
         data.reset()
     }
 
-    /// Answers the verifier context this descriptor was loaded for.
+    /// Answers whether this load carries a linked-data allocation.
+    #[inline]
+    pub const fn carries_data(&self) -> bool {
+        self.data.is_some()
+    }
+
+    /// Answers the kernel checker context this descriptor was loaded for.
     #[inline]
     pub const fn program_type(&self) -> ProgramType {
         self.program_type
     }
 
-    /// Executes a verifier-accepted program through the kernel test boundary.
-    pub fn test_run(&self, request: TestRun<'_>) -> Result<TestRunOutput> {
-        let TestRun { input, repeat } = request;
+    /// Executes a kernel-accepted program through the kernel program-run
+    /// boundary.
+    pub fn run(&self, request: ProgramRun<'_>) -> Result<ProgramRunOutput> {
+        let ProgramRun { input, repeat } = request;
         let capacity = input.len().max(1).saturating_mul(2);
         let mut output = vec![0_u8; capacity];
         let mut attribute = [0_u8; ATTRIBUTE_BYTES];
@@ -363,7 +379,7 @@ impl LinuxProgram {
             )
         }
         output.truncate(written);
-        Ok(TestRunOutput {
+        Ok(ProgramRunOutput {
             bytes: output,
             duration_ns: read_u32(Read32 {
                 buffer: &attribute,
@@ -379,7 +395,7 @@ impl LinuxProgram {
     /// Attaches this program through an owned `BPF_LINK_CREATE` descriptor.
     pub fn attach_xdp(&self, request: AttachXdp<'_>) -> Result<XdpLink> {
         if self.program_type != ProgramType::Xdp {
-            bail!(InvalidInput, "only an XDP program can own an XDP link")
+            bail!(InvalidInput, "an XDP link belongs to an XDP program alone")
         }
         let AttachXdp { interface, mode } = request;
         let mut attribute = [0_u8; ATTRIBUTE_BYTES];
@@ -425,7 +441,7 @@ impl LinuxProgram {
             )
         })?;
         // SAFETY: `BPF_LINK_CREATE` returned this new descriptor and ownership
-        // has not crossed another boundary.
+        // stays inside this call.
         let descriptor = unsafe { OwnedFd::from_raw_fd(descriptor) };
         Ok(XdpLink {
             descriptor,
@@ -495,8 +511,8 @@ fn map_system_error(_error: io::Error) -> ::wasm_direct_core::error::Error {
     )
 }
 
-/// The verifier log up to its terminating NUL, as text.
-fn verifier_log(log: &[u8]) -> String {
+/// The kernel checker log up to its terminating NUL, as text.
+fn checker_log(log: &[u8]) -> String {
     let end = log.iter().position(|byte| *byte == 0).unwrap_or(log.len());
     String::from_utf8_lossy(&log[..end]).into_owned()
 }

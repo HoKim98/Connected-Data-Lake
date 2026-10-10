@@ -1,3 +1,4 @@
+use crate::console::doom_println;
 use crate::d_iwad::try_find_wadby_name;
 use crate::game_state::GameState;
 use crate::w_wad::w_add_file;

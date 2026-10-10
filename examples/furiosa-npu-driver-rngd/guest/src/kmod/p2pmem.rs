@@ -10,16 +10,12 @@
 use core::ptr;
 use core::sync::atomic::{AtomicPtr, Ordering};
 
+use crate::consts::p2pmem::{
+    BAR, HELD, NO_ACCESS, NO_DEVICE, NO_MEMORY, OUTSIDE, P2P_OFFSET,
+};
 use kernel::bindings;
 use kernel::ffi::{c_int, c_long, c_ulong, c_void};
 use kernel::prelude::*;
-
-const BAR: c_int = 4;
-const NO_DEVICE: c_int = -19;
-const NO_MEMORY: c_int = -12;
-const NO_ACCESS: c_int = -14;
-const OUTSIDE: c_int = -22;
-const HELD: c_int = -16;
 
 #[repr(C)]
 struct Range {
@@ -115,8 +111,7 @@ pub(crate) fn attach(chip: u32, provider: *mut bindings::pci_dev) -> c_int {
             return OUTSIDE;
         };
         let base = bindings::pci_resource_start(provider, BAR);
-        const OFFSET: u64 = 256 << 20;
-        let Some(physical) = base.checked_add(OFFSET) else {
+        let Some(physical) = base.checked_add(P2P_OFFSET) else {
             return OUTSIDE;
         };
         let Some(end) = physical.checked_add(size) else {
@@ -130,7 +125,7 @@ pub(crate) fn attach(chip: u32, provider: *mut bindings::pci_dev) -> c_int {
         let Ok(size) = usize::try_from(size) else {
             return OUTSIDE;
         };
-        let created = pci_p2pdma_add_resource(provider, BAR, size, OFFSET);
+        let created = pci_p2pdma_add_resource(provider, BAR, size, P2P_OFFSET);
         if created < 0 {
             return created;
         }
@@ -286,18 +281,28 @@ pub(crate) unsafe fn ioctl(
 /// Maps allocated BAR4 physical pages into the caller's shared VMA.
 /// This uses the PCI PFN path of the BAR nodes and leaves P2PDMA page
 /// accounting with the pool's single owner.
-pub(crate) unsafe fn mmap(chip: u32, vma: *mut bindings::vm_area_struct) -> c_int {
-    let Some(slot) = slot(chip) else { return OUTSIDE; };
+pub(crate) unsafe fn mmap(
+    chip: u32,
+    vma: *mut bindings::vm_area_struct,
+) -> c_int {
+    let Some(slot) = slot(chip) else {
+        return OUTSIDE;
+    };
     let pool = slot.load(Ordering::Acquire);
-    if pool.is_null() { return NO_DEVICE; }
+    if pool.is_null() {
+        return NO_DEVICE;
+    }
     unsafe {
         if (*vma).__bindgen_anon_2.vm_flags & bindings::VM_MAYSHARE == 0 {
             return OUTSIDE;
         }
         let start = (*vma).__bindgen_anon_1.__bindgen_anon_1.vm_start;
         let end = (*vma).__bindgen_anon_1.__bindgen_anon_1.vm_end;
-        let Some(length) = end.checked_sub(start) else { return OUTSIDE; };
-        let Some(offset) = (*vma).vm_pgoff.checked_shl(bindings::PAGE_SHIFT) else {
+        let Some(length) = end.checked_sub(start) else {
+            return OUTSIDE;
+        };
+        let Some(offset) = (*vma).vm_pgoff.checked_shl(bindings::PAGE_SHIFT)
+        else {
             return OUTSIDE;
         };
         if length > (*pool).size || offset > (*pool).size - length {
@@ -306,7 +311,8 @@ pub(crate) unsafe fn mmap(chip: u32, vma: *mut bindings::vm_area_struct) -> c_in
         let Some(physical) = (*pool).physical.checked_add(offset as u64) else {
             return OUTSIDE;
         };
-        let Ok(frame) = c_ulong::try_from(physical >> bindings::PAGE_SHIFT) else {
+        let Ok(frame) = c_ulong::try_from(physical >> bindings::PAGE_SHIFT)
+        else {
             return OUTSIDE;
         };
         (*vma).vm_page_prot.pgprot |= bindings::cachemode2protval(
@@ -314,6 +320,12 @@ pub(crate) unsafe fn mmap(chip: u32, vma: *mut bindings::vm_area_struct) -> c_in
         );
         (*vma).__bindgen_anon_2.vm_flags |=
             bindings::VM_IO | bindings::VM_DONTEXPAND | bindings::VM_DONTDUMP;
-        bindings::remap_pfn_range(vma, start, frame, length, (*vma).vm_page_prot)
+        bindings::remap_pfn_range(
+            vma,
+            start,
+            frame,
+            length,
+            (*vma).vm_page_prot,
+        )
     }
 }

@@ -100,7 +100,7 @@ pub struct BitstreamBuild<'a> {
     pub output: &'a Path,
 }
 
-/// A bitstream whose board identity cannot be discarded accidentally.
+/// A bitstream that carries its board identity with it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BoardBitstream {
     pub artifact: Artifact<FpgaBitstream>,
@@ -250,7 +250,7 @@ impl VerilogTools {
     }
 }
 
-/// Runs the explicit vendor compiler and validates its claimed bitstream.
+/// Runs the explicit vendor compiler and checks its claimed bitstream.
 pub fn build_bitstream(request: BitstreamBuild<'_>) -> Result<BitstreamOutput> {
     destination(request.output)?;
     let mut command = request.command.clone();
@@ -295,7 +295,7 @@ fn yosys_path(path: &Path) -> Result<String> {
     })?;
     if text.chars().any(char::is_control) {
         return Err(Error::InvalidRequest {
-            detail: "Yosys script paths cannot contain control characters",
+            detail: "Yosys script paths hold printable characters alone",
         });
     }
     let mut quoted = String::with_capacity(text.len() + 2);

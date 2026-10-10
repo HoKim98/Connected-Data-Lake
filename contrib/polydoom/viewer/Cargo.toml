@@ -25,6 +25,7 @@ default = []
 clap = { workspace = true, features = [
     "color",
     "derive",
+    "env",
     "error-context",
     "help",
     "std",
@@ -34,8 +35,17 @@ clap = { workspace = true, features = [
 libc = { workspace = true, features = ["std"] }
 pollster = { workspace = true }
 polydoom-pure = { workspace = true }
-# `std` owns `panic_impl` and the global allocator of this executable.
-wasm-direct-core = { workspace = true, features = ["foreign-lang-items"] }
+# `std` owns `panic_impl` and the global allocator of this executable;
+# `clap` and `opentelemetry` carry the log options and the subscriber the
+# result lines reach.
+wasm-direct-core = { workspace = true, features = [
+    "clap",
+    "edma-blocking",
+    "foreign-lang-items",
+    "opentelemetry",
+] }
+# The store `snap` reads a guest's frame image from.
+wasm-direct-fs = { workspace = true, features = ["store"] }
 wgpu = { workspace = true, features = ["std", "vulkan", "wgsl"] }
 winit = { workspace = true, features = [
     "rwh_06",

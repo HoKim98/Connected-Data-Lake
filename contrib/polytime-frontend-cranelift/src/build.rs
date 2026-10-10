@@ -25,9 +25,9 @@ use ::wasm_direct_core::{
     primitive::{Primitive, U64Primitive},
 };
 
-pub use crate::consts::polysrc::{RECORD_NAMESPACE, WORD};
+pub(crate) use crate::consts::polysrc::{RECORD_NAMESPACE, WORD};
 use crate::{
-    options::Options,
+    options::CraneliftFrontendOptions,
     source::{Record, Statement, Unit},
 };
 
@@ -41,12 +41,15 @@ fn alias_region(
         "heap" => Ok(Some(AliasRegion::Heap)),
         "table" => Ok(Some(AliasRegion::Table)),
         "vmctx" => Ok(Some(AliasRegion::Vmctx)),
-        _ => bail!(InvalidInput, "an alias region nothing knows is named"),
+        _ => bail!(
+            InvalidInput,
+            "an alias region outside the known regions is named"
+        ),
     }
 }
 
 /// Answers the memory flags every guest access is lowered under.
-pub fn flags(options: &Options) -> Result<MemFlags> {
+pub(crate) fn flags(options: &CraneliftFrontendOptions) -> Result<MemFlags> {
     let mut flags =
         MemFlags::new().with_alias_region(alias_region(&options.alias_region)?);
     if options.notrap_accesses {
@@ -63,9 +66,14 @@ pub fn flags(options: &Options) -> Result<MemFlags> {
     skip(options),
     err(Display),
 )]
-pub fn target(options: &Options) -> Result<OwnedTargetIsa> {
+pub(crate) fn target(
+    options: &CraneliftFrontendOptions,
+) -> Result<OwnedTargetIsa> {
     if !isa::ALL_ARCHITECTURES.contains(&options.isa.as_str()) {
-        bail!(InvalidInput, "an ISA this build cannot name is asked for")
+        bail!(
+            InvalidInput,
+            "an ISA outside this build's architectures is asked for"
+        )
     }
     let mut shared = settings::builder();
     let mut set = |name: &str, value: &str| -> Result<()> {
@@ -79,7 +87,7 @@ pub fn target(options: &Options) -> Result<OwnedTargetIsa> {
     set("opt_level", &options.opt_level)?;
     set(
         "enable_verifier",
-        if options.verifier { "true" } else { "false" },
+        if options.ir_checks { "true" } else { "false" },
     )?;
     set(
         "enable_probestack",
@@ -104,7 +112,7 @@ pub fn target(options: &Options) -> Result<OwnedTargetIsa> {
 }
 
 /// Answers the signature every record is entered through.
-pub fn signature() -> Signature {
+pub(crate) fn signature() -> Signature {
     let mut signature = Signature::new(CallConv::Fast);
     signature.params.push(AbiParam::new(WORD));
     signature.returns.push(AbiParam::new(WORD));
@@ -115,7 +123,7 @@ struct Raiser<'a> {
     builder: FunctionBuilder<'a>,
     flags: MemFlags,
     locals: Vec<Variable>,
-    options: &'a Options,
+    options: &'a CraneliftFrontendOptions,
     terminated: bool,
     unit: &'a Unit,
 }
@@ -125,7 +133,10 @@ impl<'a> Raiser<'a> {
         match self.locals.get(index) {
             Some(variable) => Ok(*variable),
             None => {
-                bail!(InvalidInput, "a statement named a local nothing defined")
+                bail!(
+                    InvalidInput,
+                    "a statement named a local every statement left undefined"
+                )
             }
         }
     }
@@ -154,13 +165,16 @@ impl<'a> Raiser<'a> {
         let index = match self.unit.resolve(name) {
             Some(index) => index,
             None => {
-                bail!(InvalidInput, "a call named a record nothing declares")
+                bail!(
+                    InvalidInput,
+                    "a call named a record every declaration leaves out"
+                )
             }
         };
         let Some(ordinal) = u32::try_from_usize(index) else {
             bail!(
                 InvalidInput,
-                "a unit names more records than an ordinal can"
+                "a unit names more records than an ordinal counts"
             )
         };
         let signature = self.builder.func.import_signature(signature());
@@ -188,7 +202,7 @@ impl<'a> Raiser<'a> {
     ) -> Result<()> {
         let width = self.options.copy_word_bytes;
         if width == 0 || !bytes.is_multiple_of(width) {
-            bail!(InvalidInput, "a copy is not a whole number of words")
+            bail!(InvalidInput, "a copy spans a partial word")
         }
         let flags = self.flags;
         for word in 0..(bytes / width) {
@@ -386,7 +400,7 @@ impl<'a> Raiser<'a> {
                 let Some(answer) =
                     self.builder.inst_results(call).first().copied()
                 else {
-                    bail!(InvalidData, "a call answered nothing")
+                    bail!(InvalidData, "a call answered zero values")
                 };
                 self.write(*destination, answer)
             }
@@ -403,25 +417,25 @@ impl<'a> Raiser<'a> {
 
 /// Raises one record into Cranelift IR and hands it to Cranelift's mid-end.
 ///
-/// The answer is the optimized function, so everything a test reads from the
-/// lowered code is decided by the mid-end rather than by the raising.
+/// The answer is the optimized function, so everything a reader takes from
+/// the lowered code is decided by the mid-end rather than by the raising.
 #[::wasm_direct_core::tracing::instrument(
     name = "clif_raise",
     level = Level::INFO,
     skip(unit, record, options, isa),
     err(Display),
 )]
-pub fn raise(
+pub(crate) fn raise(
     unit: &Unit,
     record: &Record,
     index: usize,
-    options: &Options,
+    options: &CraneliftFrontendOptions,
     isa: &dyn ::cranelift_codegen::isa::TargetIsa,
 ) -> Result<Function> {
     let Some(ordinal) = u32::try_from_usize(index) else {
         bail!(
             InvalidInput,
-            "a unit names more records than an ordinal can"
+            "a unit names more records than an ordinal counts"
         )
     };
     let mut function = Function::with_name_signature(
@@ -437,7 +451,7 @@ pub fn raise(
         builder.switch_to_block(entry);
         let Some(parameter) = builder.block_params(entry).first().copied()
         else {
-            bail!(InvalidData, "a record takes no window parameter")
+            bail!(InvalidData, "a record takes zero window parameters")
         };
         let mut locals = Vec::with_capacity(record.locals());
         for _ in 0..record.locals() {
@@ -469,7 +483,10 @@ pub fn raise(
 }
 
 /// Names the record one external name reaches.
-pub fn record_of(function: &Function, name: &ExternalName) -> Option<u32> {
+pub(crate) fn record_of(
+    function: &Function,
+    name: &ExternalName,
+) -> Option<u32> {
     match name {
         ExternalName::User(reference) => function
             .params

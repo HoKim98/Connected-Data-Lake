@@ -8,10 +8,10 @@
 //! and writing its result into the view it receives. Each function builds
 //! one descriptor and executes it ([`Execute`]): on PolyASM that is the
 //! operator row's instruction, which the devices answer with their own
-//! engines, and on every other target its portable body. The view operations of the reference (`view`,
-//! `permute`, `expand`, `slice`, `select`, `unsqueeze`, `squeeze`,
-//! `transpose`) are metadata on [`View`], as they are in PyTorch, and stay
-//! outside the rows.
+//! engines, and on every other target its portable body. The view operations of
+//! the reference (`view`, `permute`, `expand`, `slice`, `select`, `unsqueeze`,
+//! `squeeze`, `transpose`) are metadata on [`View`], as they are in PyTorch,
+//! and stay outside the rows.
 //!
 //! Arithmetic follows the reference dtypes: a float operator computes in
 //! binary32 (binary64 where an operand is binary64) and narrows once into
@@ -19,13 +19,16 @@
 //! float-to-integer copies truncate toward zero. Sums and means of float
 //! tensors accumulate in binary64, in ascending index order.
 
-use super::kernel::{
-    self, AttendDescriptor, CompactDescriptor, ConvertDescriptor, FillDescriptor, GatherDescriptor, GemmDescriptor,
-    MapBinaryDescriptor, MapTernaryDescriptor, MapUnaryDescriptor, Operand, QuantizeDescriptor, RANK,
-    ReduceDescriptor, ScanDescriptor, ScatterDescriptor, SelectDescriptor, SoftmaxDescriptor, TopKDescriptor, binary,
-    code, fold, form, indexing, outside, role, scalar, scaling, selecting, status, ternary, unary,
-};
 use super::instruction::Execute;
+use super::kernel::{
+    self, AttendDescriptor, CompactDescriptor, ConvertDescriptor,
+    FillDescriptor, GatherDescriptor, GemmDescriptor, MapBinaryDescriptor,
+    MapTernaryDescriptor, MapUnaryDescriptor, Operand, QuantizeDescriptor,
+    RANK, ReduceDescriptor, ScanDescriptor, ScatterDescriptor,
+    SelectDescriptor, SoftmaxDescriptor, TopKDescriptor, binary, code, fold,
+    form, indexing, outside, role, scalar, scaling, selecting, status, ternary,
+    unary,
+};
 
 #[cfg(feature = "alloc")]
 extern crate alloc as heap;
@@ -35,7 +38,11 @@ extern crate alloc as heap;
 pub type Answer = Result<(), u64>;
 
 fn answered(word: u64) -> Answer {
-    if word == status::DONE { Ok(()) } else { Err(word) }
+    if word == status::DONE {
+        Ok(())
+    } else {
+        Err(word)
+    }
 }
 
 /// The bytes one element of an encoding spans, as a fraction
@@ -58,7 +65,14 @@ pub const fn element(encoding: u64) -> (usize, usize) {
 pub const fn integral(encoding: u64) -> bool {
     matches!(
         encoding,
-        code::I8 | code::U8 | code::I16 | code::I32 | code::I64 | code::BOOL8 | code::I4 | code::U4
+        code::I8
+            | code::U8
+            | code::I16
+            | code::I32
+            | code::I64
+            | code::BOOL8
+            | code::I4
+            | code::U4
     )
 }
 
@@ -82,9 +96,20 @@ pub struct View {
 impl View {
     /// A view of `extents` with `strides` at `address`.
     #[must_use]
-    pub fn new(address: u64, encoding: u64, extents: &[usize], strides: &[isize]) -> Self {
+    pub fn new(
+        address: u64,
+        encoding: u64,
+        extents: &[usize],
+        strides: &[isize],
+    ) -> Self {
         let rank = extents.len().min(RANK);
-        let mut view = Self { address, encoding, rank, extents: [1; RANK], strides: [0; RANK] };
+        let mut view = Self {
+            address,
+            encoding,
+            rank,
+            extents: [1; RANK],
+            strides: [0; RANK],
+        };
         view.extents[..rank].copy_from_slice(&extents[..rank]);
         for axis in 0..rank {
             view.strides[axis] = strides.get(axis).copied().unwrap_or(0);
@@ -131,9 +156,19 @@ impl View {
     /// This storage at element `offset` with `extents` and `strides`: the
     /// storage, offset and stride triple of a reference tensor.
     #[must_use]
-    pub fn strided(self, offset: usize, extents: &[usize], strides: &[isize]) -> Self {
+    pub fn strided(
+        self,
+        offset: usize,
+        extents: &[usize],
+        strides: &[isize],
+    ) -> Self {
         let (bytes, elements) = element(self.encoding);
-        Self::new(self.address + (offset * bytes / elements) as u64, self.encoding, extents, strides)
+        Self::new(
+            self.address + (offset * bytes / elements) as u64,
+            self.encoding,
+            extents,
+            strides,
+        )
     }
 
     /// The first elements of this storage, row-major over `extents`.
@@ -160,7 +195,9 @@ impl View {
     #[must_use]
     pub fn is_contiguous(&self) -> bool {
         let expected = contiguous(&self.extents, self.rank);
-        (0..self.rank).all(|axis| self.extents[axis] == 1 || self.strides[axis] == expected[axis])
+        (0..self.rank).all(|axis| {
+            self.extents[axis] == 1 || self.strides[axis] == expected[axis]
+        })
     }
 
     /// `view`/`reshape` of a row-major view.
@@ -195,12 +232,22 @@ impl View {
     pub fn expand(self, extents: &[usize]) -> Self {
         let rank = extents.len().min(RANK);
         let lead = rank.saturating_sub(self.rank);
-        let mut view = Self { rank, extents: [1; RANK], strides: [0; RANK], ..self };
+        let mut view = Self {
+            rank,
+            extents: [1; RANK],
+            strides: [0; RANK],
+            ..self
+        };
         for axis in 0..rank {
             view.extents[axis] = extents[axis];
             if axis >= lead {
                 let from = axis - lead;
-                view.strides[axis] = if self.extents[from] == 1 && extents[axis] != 1 { 0 } else { self.strides[from] };
+                view.strides[axis] =
+                    if self.extents[from] == 1 && extents[axis] != 1 {
+                        0
+                    } else {
+                        self.strides[from]
+                    };
             }
         }
         view
@@ -208,10 +255,19 @@ impl View {
 
     /// Elements `start, start + step, ..` below `end` of axis `axis`.
     #[must_use]
-    pub fn slice(self, axis: usize, start: usize, end: usize, step: usize) -> Self {
+    pub fn slice(
+        self,
+        axis: usize,
+        start: usize,
+        end: usize,
+        step: usize,
+    ) -> Self {
         let mut view = self.offset_by(self.strides[axis] * start as isize);
         let step = step.max(1);
-        view.extents[axis] = end.min(self.extents[axis]).saturating_sub(start).div_ceil(step);
+        view.extents[axis] = end
+            .min(self.extents[axis])
+            .saturating_sub(start)
+            .div_ceil(step);
         view.strides[axis] = self.strides[axis] * step as isize;
         view
     }
@@ -247,7 +303,11 @@ impl View {
     /// Axis `axis` removed where its extent is one.
     #[must_use]
     pub fn squeeze(self, axis: usize) -> Self {
-        if self.extents[axis] == 1 { self.select(axis, 0) } else { self }
+        if self.extents[axis] == 1 {
+            self.select(axis, 0)
+        } else {
+            self
+        }
     }
 
     /// The view with outer axes of extent one up to `rank` axes.
@@ -262,7 +322,12 @@ impl View {
 
     fn offset_by(self, elements: isize) -> Self {
         let (bytes, per) = element(self.encoding);
-        Self { address: (self.address as i64 + (elements * bytes as isize / per as isize) as i64) as u64, ..self }
+        Self {
+            address: (self.address as i64
+                + (elements * bytes as isize / per as isize) as i64)
+                as u64,
+            ..self
+        }
     }
 
     /// Axis `axis` moved to the innermost place.
@@ -287,7 +352,13 @@ impl View {
             extents[axis] = self.extents[axis] as u64;
             strides[axis] = self.strides[axis] as i64;
         }
-        Operand::strided(self.address, self.encoding, &extents[..self.rank], &strides[..self.rank], role)
+        Operand::strided(
+            self.address,
+            self.encoding,
+            &extents[..self.rank],
+            &strides[..self.rank],
+            role,
+        )
     }
 
     fn read(&self) -> Operand {
@@ -314,7 +385,8 @@ struct Held([f64; 1]);
 
 impl Held {
     fn view(&self, out: &View) -> View {
-        View::new(self.0.as_ptr() as usize as u64, code::F64, &[], &[]).expand(out.sizes())
+        View::new(self.0.as_ptr() as usize as u64, code::F64, &[], &[])
+            .expand(out.sizes())
     }
 }
 
@@ -329,7 +401,10 @@ pub fn map(out: View, x: View, op: u64, first: f64, second: f64) -> Answer {
     let mut operands = [Operand::ABSENT; 3];
     operands[0] = x.read();
     operands[1] = out.write();
-    answered(Execute::execute(&MapUnaryDescriptor::new(operands, [op, scalar(first), scalar(second)])))
+    answered(Execute::execute(&MapUnaryDescriptor::new(
+        operands,
+        [op, scalar(first), scalar(second)],
+    )))
 }
 
 macro_rules! unaries {
@@ -394,7 +469,17 @@ unaries! {
 /// `gelu`, through the error function or its tanh approximation.
 #[inline(always)]
 pub fn gelu(out: View, x: View, tanh: bool) -> Answer {
-    map(out, x, if tanh { unary::GELU_TANH } else { unary::GELU_ERF }, 0.0, 0.0)
+    map(
+        out,
+        x,
+        if tanh {
+            unary::GELU_TANH
+        } else {
+            unary::GELU_ERF
+        },
+        0.0,
+        0.0,
+    )
 }
 
 /// `pow(x, exponent)` with a scalar exponent.
@@ -405,8 +490,19 @@ pub fn pow_scalar(out: View, x: View, exponent: f64) -> Answer {
 
 /// `clamp(x, low, high)`; each bound given limits its side.
 #[inline(always)]
-pub fn clamp(out: View, x: View, low: Option<f64>, high: Option<f64>) -> Answer {
-    map(out, x, unary::CLAMP, low.unwrap_or(f64::NAN), high.unwrap_or(f64::NAN))
+pub fn clamp(
+    out: View,
+    x: View,
+    low: Option<f64>,
+    high: Option<f64>,
+) -> Answer {
+    map(
+        out,
+        x,
+        unary::CLAMP,
+        low.unwrap_or(f64::NAN),
+        high.unwrap_or(f64::NAN),
+    )
 }
 
 /// `other - alpha · x` for a scalar `other` (`rsub`).
@@ -417,7 +513,14 @@ pub fn rsub_scalar(out: View, x: View, other: f64, alpha: f64) -> Answer {
 
 /// `out = a op b` for one [`binary`] op code; `b` absent takes `constant`.
 #[inline(always)]
-pub fn zip(out: View, a: View, b: Option<View>, op: u64, constant: f64, alpha: f64) -> Answer {
+pub fn zip(
+    out: View,
+    a: View,
+    b: Option<View>,
+    op: u64,
+    constant: f64,
+    alpha: f64,
+) -> Answer {
     let mut operands = [Operand::ABSENT; 4];
     operands[0] = a.lifted(out.rank).read();
     if let Some(b) = b {
@@ -425,7 +528,10 @@ pub fn zip(out: View, a: View, b: Option<View>, op: u64, constant: f64, alpha: f
     }
     operands[2] = out.write();
     let alpha = if alpha == 1.0 { 0 } else { scalar(alpha) };
-    answered(Execute::execute(&MapBinaryDescriptor::new(operands, [op, scalar(constant), alpha])))
+    answered(Execute::execute(&MapBinaryDescriptor::new(
+        operands,
+        [op, scalar(constant), alpha],
+    )))
 }
 
 macro_rules! binaries {
@@ -519,14 +625,24 @@ pub fn where_(out: View, condition: View, a: View, b: View) -> Answer {
 
 /// `where(condition, a, b)` for a scalar `b`.
 #[inline(always)]
-pub fn where_scalar_other(out: View, condition: View, a: View, b: f64) -> Answer {
+pub fn where_scalar_other(
+    out: View,
+    condition: View,
+    a: View,
+    b: f64,
+) -> Answer {
     let held = Held([b]);
     where_(out, condition, a, held.view(&out))
 }
 
 /// `where(condition, a, b)` for a scalar `a`.
 #[inline(always)]
-pub fn where_scalar_self(out: View, condition: View, a: f64, b: View) -> Answer {
+pub fn where_scalar_self(
+    out: View,
+    condition: View,
+    a: f64,
+    b: View,
+) -> Answer {
     let held = Held([a]);
     where_(out, condition, held.view(&out), b)
 }
@@ -547,20 +663,31 @@ struct HeldSingle([f32; 1]);
 
 impl HeldSingle {
     fn view(&self, out: &View) -> View {
-        View::new(self.0.as_ptr() as usize as u64, code::F32, &[], &[]).expand(out.sizes())
+        View::new(self.0.as_ptr() as usize as u64, code::F32, &[], &[])
+            .expand(out.sizes())
     }
 }
 
 /// `out = op(a, b, c)` for one [`ternary`] op code and its scalar `value`.
 #[inline(always)]
-pub fn map_ternary(out: View, a: View, b: View, c: View, op: u64, value: f64) -> Answer {
+pub fn map_ternary(
+    out: View,
+    a: View,
+    b: View,
+    c: View,
+    op: u64,
+    value: f64,
+) -> Answer {
     let mut operands = [Operand::ABSENT; 5];
     operands[0] = a.lifted(out.rank).read();
     operands[1] = b.lifted(out.rank).read();
     operands[2] = c.lifted(out.rank).read();
     operands[3] = out.write();
     let value = if value == 1.0 { 0 } else { scalar(value) };
-    answered(Execute::execute(&MapTernaryDescriptor::new(operands, [op, value, 0])))
+    answered(Execute::execute(&MapTernaryDescriptor::new(
+        operands,
+        [op, value, 0],
+    )))
 }
 
 /// `fma(a, b, c)`: `a·b + c` rounded once.
@@ -571,13 +698,25 @@ pub fn fma(out: View, a: View, b: View, c: View) -> Answer {
 
 /// `addcmul(input, tensor1, tensor2, value)`: `input + value·tensor1·tensor2`.
 #[inline(always)]
-pub fn addcmul(out: View, input: View, tensor1: View, tensor2: View, value: f64) -> Answer {
+pub fn addcmul(
+    out: View,
+    input: View,
+    tensor1: View,
+    tensor2: View,
+    value: f64,
+) -> Answer {
     map_ternary(out, tensor1, tensor2, input, ternary::MUL_ADD, value)
 }
 
 /// `addcdiv(input, tensor1, tensor2, value)`: `input + value·tensor1/tensor2`.
 #[inline(always)]
-pub fn addcdiv(out: View, input: View, tensor1: View, tensor2: View, value: f64) -> Answer {
+pub fn addcdiv(
+    out: View,
+    input: View,
+    tensor1: View,
+    tensor2: View,
+    value: f64,
+) -> Answer {
     map_ternary(out, tensor1, tensor2, input, ternary::MUL_DIV, value)
 }
 
@@ -624,7 +763,11 @@ pub fn copy(out: View, x: View) -> Answer {
     let x = x.lifted(out.rank);
     let mut operands = [Operand::ABSENT; 4];
     operands[0] = x.read();
-    operands[1] = if integral(out.encoding) && !integral(x.encoding) { out.write().truncating() } else { out.write() };
+    operands[1] = if integral(out.encoding) && !integral(x.encoding) {
+        out.write().truncating()
+    } else {
+        out.write()
+    };
     answered(Execute::execute(&ConvertDescriptor::new(operands, [0])))
 }
 
@@ -643,7 +786,10 @@ pub fn arange(out: View, start: f64, step: f64) -> Answer {
 #[inline(always)]
 fn fill(out: View, shape: u64, start: f64, step: f64) -> Answer {
     let operands = [out.write()];
-    answered(Execute::execute(&FillDescriptor::new(operands, [shape, scalar(start), scalar(step)])))
+    answered(Execute::execute(&FillDescriptor::new(
+        operands,
+        [shape, scalar(start), scalar(step)],
+    )))
 }
 
 /// `cat(parts, axis)`: each part copied into its run of `out` along `axis`.
@@ -668,7 +814,13 @@ pub fn cat(out: View, parts: &[View], axis: usize) -> Answer {
 /// `out = alpha · (a @ b) + bias` over the innermost two axes, every outer
 /// axis a batch (extent one broadcasts); binary32 sums in ascending depth.
 #[inline(always)]
-pub fn gemm(out: View, a: View, b: View, bias: Option<View>, alpha: f64) -> Answer {
+pub fn gemm(
+    out: View,
+    a: View,
+    b: View,
+    bias: Option<View>,
+    alpha: f64,
+) -> Answer {
     let rank = out.rank.max(a.rank).max(b.rank).max(2);
     let mut operands = [Operand::ABSENT; 8];
     operands[0] = a.lifted(rank).read();
@@ -713,7 +865,13 @@ pub fn int_mm(out: View, a: View, b: View) -> Answer {
 /// ONNX `MatMulNBits`): each element reads `(code − zero) · scale`, `scale`
 /// and `zero` blocked over the same axes as `b`.
 #[inline(always)]
-pub fn mm_quantized(out: View, a: View, b: View, scale: View, zero: View) -> Answer {
+pub fn mm_quantized(
+    out: View,
+    a: View,
+    b: View,
+    scale: View,
+    zero: View,
+) -> Answer {
     let rank = out.rank.max(a.rank).max(b.rank).max(2);
     let mut operands = [Operand::ABSENT; 8];
     operands[0] = a.lifted(rank).read();
@@ -738,7 +896,14 @@ pub fn matmul(out: View, a: View, b: View) -> Answer {
 
 /// `addmm`: `beta · bias + alpha · (a @ b)`.
 #[inline(always)]
-pub fn addmm(out: View, bias: View, a: View, b: View, beta: f64, alpha: f64) -> Answer {
+pub fn addmm(
+    out: View,
+    bias: View,
+    a: View,
+    b: View,
+    beta: f64,
+    alpha: f64,
+) -> Answer {
     if beta == 0.0 {
         return gemm(out, a, b, None, alpha);
     }
@@ -770,7 +935,12 @@ fn reduced(out: View, x: View, axes: &[usize], keep: bool) -> (u64, View) {
     if axes.is_empty() {
         mask = (1 << x.rank) - 1;
     }
-    let mut y = View { rank: x.rank, extents: [1; RANK], strides: [0; RANK], ..out };
+    let mut y = View {
+        rank: x.rank,
+        extents: [1; RANK],
+        strides: [0; RANK],
+        ..out
+    };
     let mut from = 0;
     for axis in 0..x.rank {
         if mask >> axis & 1 == 1 {
@@ -791,7 +961,10 @@ fn reduce_into(y: View, x: View, mask: u64, op: u64) -> Answer {
     let mut operands = [Operand::ABSENT; 2];
     operands[0] = x.read();
     operands[1] = y.write();
-    answered(Execute::execute(&ReduceDescriptor::new(operands, [op, mask])))
+    answered(Execute::execute(&ReduceDescriptor::new(
+        operands,
+        [op, mask],
+    )))
 }
 
 /// One fold over `axes` (every axis where empty) into `out`.
@@ -803,13 +976,23 @@ pub fn fold(out: View, x: View, axes: &[usize], keep: bool, op: u64) -> Answer {
 
 /// A sum or mean of a float tensor: binary64 sums, narrowed once.
 #[inline(always)]
-fn accumulated(out: View, x: View, axes: &[usize], keep: bool, op: u64) -> Answer {
+fn accumulated(
+    out: View,
+    x: View,
+    axes: &[usize],
+    keep: bool,
+    op: u64,
+) -> Answer {
     let (mask, y) = reduced(out, x, axes, keep);
     #[cfg(feature = "alloc")]
     if !integral(x.encoding) && out.encoding != code::F64 {
         let count = y.count();
         let mut sums = heap::vec![0.0_f64; count];
-        let wide = View::dense(sums.as_mut_ptr() as usize as u64, code::F64, y.sizes());
+        let wide = View::dense(
+            sums.as_mut_ptr() as usize as u64,
+            code::F64,
+            y.sizes(),
+        );
         reduce_into(wide, x, mask, op)?;
         return copy(y, wide);
     }
@@ -872,14 +1055,26 @@ pub fn argmin(out: View, x: View, axes: &[usize], keep: bool) -> Answer {
 
 /// `max.dim`: the largest value of axis `axis` and its first index.
 #[inline(always)]
-pub fn max_dim(values: View, indices: View, x: View, axis: usize, keep: bool) -> Answer {
+pub fn max_dim(
+    values: View,
+    indices: View,
+    x: View,
+    axis: usize,
+    keep: bool,
+) -> Answer {
     fold(values, x, &[axis], keep, fold::MAX)?;
     fold(indices, x, &[axis], keep, fold::ARG_MAX)
 }
 
 /// `min.dim`: the smallest value of axis `axis` and its first index.
 #[inline(always)]
-pub fn min_dim(values: View, indices: View, x: View, axis: usize, keep: bool) -> Answer {
+pub fn min_dim(
+    values: View,
+    indices: View,
+    x: View,
+    axis: usize,
+    keep: bool,
+) -> Answer {
     fold(values, x, &[axis], keep, fold::MIN)?;
     fold(indices, x, &[axis], keep, fold::ARG_MIN)
 }
@@ -890,24 +1085,43 @@ pub fn softmax(out: View, x: View, axis: usize, log: bool) -> Answer {
     let mut operands = [Operand::ABSENT; 4];
     operands[0] = x.innermost(axis).read();
     operands[3] = out.innermost(axis).write();
-    answered(Execute::execute(&SoftmaxDescriptor::new(operands, [0, 0, u64::from(log)])))
+    answered(Execute::execute(&SoftmaxDescriptor::new(
+        operands,
+        [0, 0, u64::from(log)],
+    )))
 }
 
 /// `topk`: the `k` largest (or smallest) of axis `axis`, in order, ties to
 /// the lower index.
 #[inline(always)]
-pub fn topk(values: View, indices: View, x: View, k: usize, axis: usize, largest: bool) -> Answer {
+pub fn topk(
+    values: View,
+    indices: View,
+    x: View,
+    k: usize,
+    axis: usize,
+    largest: bool,
+) -> Answer {
     let mut operands = [Operand::ABSENT; 3];
     operands[0] = x.innermost(axis).read();
     operands[1] = values.innermost(axis).write();
     operands[2] = indices.innermost(axis).write();
-    answered(Execute::execute(&TopKDescriptor::new(operands, [k as u64, u64::from(largest), 1])))
+    answered(Execute::execute(&TopKDescriptor::new(
+        operands,
+        [k as u64, u64::from(largest), 1],
+    )))
 }
 
 /// `sort(x, axis, descending)`, stable: every element of axis `axis` in
 /// order, ties to the lower index, and the index each came from.
 #[inline(always)]
-pub fn sort(values: View, indices: View, x: View, axis: usize, descending: bool) -> Answer {
+pub fn sort(
+    values: View,
+    indices: View,
+    x: View,
+    axis: usize,
+    descending: bool,
+) -> Answer {
     topk(values, indices, x, x.extents[axis], axis, descending)
 }
 
@@ -919,7 +1133,10 @@ pub fn cumsum(out: View, x: View, axis: usize) -> Answer {
     let mut operands = [Operand::ABSENT; 6];
     operands[0] = x.read();
     operands[5] = out.write();
-    answered(Execute::execute(&ScanDescriptor::new(operands, [kernel::running::SUM, axis as u64, 0])))
+    answered(Execute::execute(&ScanDescriptor::new(
+        operands,
+        [kernel::running::SUM, axis as u64, 0],
+    )))
 }
 
 /// `masked_select(x, mask)`: the elements `mask` selects in row-major order
@@ -933,7 +1150,10 @@ pub fn masked_select(out: View, count: View, x: View, mask: View) -> Answer {
     operands[1] = mask.lifted(walk).read();
     operands[2] = out.write();
     operands[3] = count.write();
-    answered(Execute::execute(&CompactDescriptor::new(operands, [selecting::VALUES, 0])))
+    answered(Execute::execute(&CompactDescriptor::new(
+        operands,
+        [selecting::VALUES, 0],
+    )))
 }
 
 /// `nonzero(x)` (`argwhere`): the coordinates of every nonzero element of
@@ -945,7 +1165,10 @@ pub fn nonzero(out: View, count: View, x: View) -> Answer {
     operands[1] = x.read();
     operands[2] = out.write();
     operands[3] = count.write();
-    answered(Execute::execute(&CompactDescriptor::new(operands, [selecting::COORDINATES, 0])))
+    answered(Execute::execute(&CompactDescriptor::new(
+        operands,
+        [selecting::COORDINATES, 0],
+    )))
 }
 
 /// The row-major positions of every nonzero element of `x` (`nonzero` of
@@ -956,7 +1179,10 @@ pub fn flatnonzero(out: View, count: View, x: View) -> Answer {
     operands[1] = x.read();
     operands[2] = out.write();
     operands[3] = count.write();
-    answered(Execute::execute(&CompactDescriptor::new(operands, [selecting::POSITIONS, 0])))
+    answered(Execute::execute(&CompactDescriptor::new(
+        operands,
+        [selecting::POSITIONS, 0],
+    )))
 }
 
 // ---------------------------------------------------------------------------
@@ -971,7 +1197,12 @@ pub fn flatnonzero(out: View, count: View, x: View) -> Answer {
 /// per token; `[1, C]` over `[N, C]`: one per channel; `[T, H / 128]`: one
 /// per group of 128).
 #[inline(always)]
-pub fn quantize(out: View, x: View, scale: View, zero_point: Option<View>) -> Answer {
+pub fn quantize(
+    out: View,
+    x: View,
+    scale: View,
+    zero_point: Option<View>,
+) -> Answer {
     let mut operands = [Operand::ABSENT; 5];
     operands[0] = x.read();
     operands[1] = out.write();
@@ -979,7 +1210,10 @@ pub fn quantize(out: View, x: View, scale: View, zero_point: Option<View>) -> An
     if let Some(zero_point) = zero_point {
         operands[3] = zero_point.read();
     }
-    answered(Execute::execute(&QuantizeDescriptor::new(operands, [scaling::ABSMAX, 0, 0, 0])))
+    answered(Execute::execute(&QuantizeDescriptor::new(
+        operands,
+        [scaling::ABSMAX, 0, 0, 0],
+    )))
 }
 
 /// Dynamic quantisation: each block's scale (and zero point for
@@ -1008,7 +1242,10 @@ pub fn dynamic_quantize(
     }
     let qmax = qmax.map_or(0, scalar);
     let floor = if floor > 0.0 { scalar(floor) } else { 0 };
-    answered(Execute::execute(&QuantizeDescriptor::new(operands, [scaling, qmax, floor, 0])))
+    answered(Execute::execute(&QuantizeDescriptor::new(
+        operands,
+        [scaling, qmax, floor, 0],
+    )))
 }
 
 /// One bound of [`quantize_clamped`] as its attribute word: binary64 bits,
@@ -1022,8 +1259,14 @@ fn bound(value: f64) -> u64 {
 /// quant_min, quant_max)`, `scale` and `zero_point` blocked over `x` as
 /// [`quantize`] blocks them.
 #[inline(always)]
-pub fn quantize_clamped(out: View, x: View, scale: View, zero_point: Option<View>, quant_min: f64, quant_max: f64)
-    -> Answer {
+pub fn quantize_clamped(
+    out: View,
+    x: View,
+    scale: View,
+    zero_point: Option<View>,
+    quant_min: f64,
+    quant_max: f64,
+) -> Answer {
     let mut operands = [Operand::ABSENT; 5];
     operands[0] = x.read();
     operands[1] = out.write();
@@ -1031,20 +1274,24 @@ pub fn quantize_clamped(out: View, x: View, scale: View, zero_point: Option<View
     if let Some(zero_point) = zero_point {
         operands[3] = zero_point.read();
     }
-    answered(Execute::execute(&QuantizeDescriptor::new(operands, [
-        scaling::ABSMAX,
-        bound(quant_max),
-        0,
-        bound(quant_min),
-    ])))
+    answered(Execute::execute(&QuantizeDescriptor::new(
+        operands,
+        [scaling::ABSMAX, bound(quant_max), 0, bound(quant_min)],
+    )))
 }
 
 /// `quantized_decomposed.quantize_per_tensor(x, scale, zero_point,
 /// quant_min, quant_max, dtype)`: one binary32 scale and one zero point for
 /// the whole tensor.
 #[inline(always)]
-pub fn quantize_per_tensor(out: View, x: View, scale: f64, zero_point: i64, quant_min: f64, quant_max: f64)
-    -> Answer {
+pub fn quantize_per_tensor(
+    out: View,
+    x: View,
+    scale: f64,
+    zero_point: i64,
+    quant_min: f64,
+    quant_max: f64,
+) -> Answer {
     let held = HeldSingle([scale as f32]);
     let zero = [zero_point];
     let scale = View::new(held.0.as_ptr() as usize as u64, code::F32, &[], &[]);
@@ -1055,7 +1302,12 @@ pub fn quantize_per_tensor(out: View, x: View, scale: f64, zero_point: i64, quan
 /// `quantized_decomposed.dequantize_per_tensor(q, scale, zero_point, ..)`:
 /// `out = (q − zero_point) · scale` with one binary32 scale.
 #[inline(always)]
-pub fn dequantize_per_tensor(out: View, q: View, scale: f64, zero_point: i64) -> Answer {
+pub fn dequantize_per_tensor(
+    out: View,
+    q: View,
+    scale: f64,
+    zero_point: i64,
+) -> Answer {
     let held = HeldSingle([scale as f32]);
     let zero = [zero_point];
     let scale = View::new(held.0.as_ptr() as usize as u64, code::F32, &[], &[]);
@@ -1066,7 +1318,12 @@ pub fn dequantize_per_tensor(out: View, q: View, scale: f64, zero_point: i64) ->
 /// ONNX `DequantizeLinear`, `dequantize_per_tensor`: `out = (q − zero_point)
 /// · scale`, blocked over `q` as [`quantize`] blocks it.
 #[inline(always)]
-pub fn dequantize(out: View, q: View, scale: View, zero_point: Option<View>) -> Answer {
+pub fn dequantize(
+    out: View,
+    q: View,
+    scale: View,
+    zero_point: Option<View>,
+) -> Answer {
     let mut operands = [Operand::ABSENT; 4];
     operands[0] = q.read().scaled(2);
     operands[1] = out.write();
@@ -1086,12 +1343,20 @@ pub fn dequantize(out: View, q: View, scale: View, zero_point: Option<View>) -> 
 /// with one index tensor): the result's axes are the table's before
 /// `axis`, the index's, then the table's after `axis`.
 #[inline(always)]
-pub fn index_select(out: View, table: View, axis: usize, index: View) -> Answer {
+pub fn index_select(
+    out: View,
+    table: View,
+    axis: usize,
+    index: View,
+) -> Answer {
     let mut operands = [Operand::ABSENT; 4];
     operands[0] = table.read();
     operands[1] = index.read();
     operands[2] = out.write();
-    let descriptor = GatherDescriptor::new(operands, [axis as u64, outside::FAULT, indexing::TAKE]);
+    let descriptor = GatherDescriptor::new(
+        operands,
+        [axis as u64, outside::FAULT, indexing::TAKE],
+    );
     answered(Execute::execute(&descriptor))
 }
 
@@ -1108,34 +1373,78 @@ pub fn gather(out: View, x: View, axis: usize, index: View) -> Answer {
     operands[0] = x.read();
     operands[1] = index.read();
     operands[2] = out.write();
-    let descriptor = GatherDescriptor::new(operands, [axis as u64, outside::FAULT, indexing::ELEMENTWISE]);
+    let descriptor = GatherDescriptor::new(
+        operands,
+        [axis as u64, outside::FAULT, indexing::ELEMENTWISE],
+    );
     answered(Execute::execute(&descriptor))
 }
 
 #[inline(always)]
-fn scatter_into(table: View, index: View, source: View, axis: usize, mode: u64, form: u64) -> Answer {
+fn scatter_into(
+    table: View,
+    index: View,
+    source: View,
+    axis: usize,
+    mode: u64,
+    form: u64,
+) -> Answer {
     let mut operands = [Operand::ABSENT; 3];
     operands[0] = table.operand(role::READ_WRITE);
     operands[1] = index.read();
     operands[2] = source.read();
-    answered(Execute::execute(&ScatterDescriptor::new(operands, [axis as u64, mode, form])))
+    answered(Execute::execute(&ScatterDescriptor::new(
+        operands,
+        [axis as u64, mode, form],
+    )))
 }
 
 /// `scatter(x, axis, index, source)` (`scatter_add` where `add`): `out`
 /// takes `x`, then `out[i with axis i_axis = index[i]] = source[i]`.
 #[inline(always)]
-pub fn scatter(out: View, x: View, axis: usize, index: View, source: View, add: bool) -> Answer {
+pub fn scatter(
+    out: View,
+    x: View,
+    axis: usize,
+    index: View,
+    source: View,
+    add: bool,
+) -> Answer {
     copy(out, x)?;
-    let mode = if add { kernel::combine::ADD } else { kernel::combine::ASSIGN };
-    scatter_into(out, index, source.lifted(index.rank), axis, mode, indexing::ELEMENTWISE)
+    let mode = if add {
+        kernel::combine::ADD
+    } else {
+        kernel::combine::ASSIGN
+    };
+    scatter_into(
+        out,
+        index,
+        source.lifted(index.rank),
+        axis,
+        mode,
+        indexing::ELEMENTWISE,
+    )
 }
 
 /// `scatter(x, axis, index, value)` for a scalar `value`.
 #[inline(always)]
-pub fn scatter_value(out: View, x: View, axis: usize, index: View, value: f64) -> Answer {
+pub fn scatter_value(
+    out: View,
+    x: View,
+    axis: usize,
+    index: View,
+    value: f64,
+) -> Answer {
     let held = Held([value]);
     copy(out, x)?;
-    scatter_into(out, index, held.view(&index), axis, kernel::combine::ASSIGN, indexing::ELEMENTWISE)
+    scatter_into(
+        out,
+        index,
+        held.view(&index),
+        axis,
+        kernel::combine::ASSIGN,
+        indexing::ELEMENTWISE,
+    )
 }
 
 /// `one_hot(x, num_classes)`: `out` (`[..x, num_classes]`) zeroed, then
@@ -1146,7 +1455,14 @@ pub fn one_hot(out: View, x: View) -> Answer {
     let held = Held([1.0]);
     let index = x.unsqueeze(x.rank);
     full(out, 0.0)?;
-    scatter_into(out, index, held.view(&index), x.rank, kernel::combine::ASSIGN, indexing::ELEMENTWISE)
+    scatter_into(
+        out,
+        index,
+        held.view(&index),
+        x.rank,
+        kernel::combine::ASSIGN,
+        indexing::ELEMENTWISE,
+    )
 }
 
 /// `index_put(x, indices, values, accumulate)` with one index tensor, at
@@ -1154,38 +1470,91 @@ pub fn one_hot(out: View, x: View) -> Answer {
 /// (broadcast to the table's axes before `axis`, the index's, then the
 /// table's after `axis`), added where `accumulate`.
 #[inline(always)]
-pub fn index_put(out: View, x: View, axis: usize, index: View, values: View, accumulate: bool) -> Answer {
+pub fn index_put(
+    out: View,
+    x: View,
+    axis: usize,
+    index: View,
+    values: View,
+    accumulate: bool,
+) -> Answer {
     copy(out, x)?;
     let mut layout = [1_usize; RANK];
     let mut rank = 0;
-    for extent in out.sizes()[..axis].iter().chain(index.sizes()).chain(&out.sizes()[axis + 1..]) {
+    for extent in out.sizes()[..axis]
+        .iter()
+        .chain(index.sizes())
+        .chain(&out.sizes()[axis + 1..])
+    {
         layout[rank] = *extent;
         rank += 1;
     }
     let source = values.expand(&layout[..rank]);
-    let mode = if accumulate { kernel::combine::ADD } else { kernel::combine::ASSIGN };
+    let mode = if accumulate {
+        kernel::combine::ADD
+    } else {
+        kernel::combine::ASSIGN
+    };
     scatter_into(out, index, source, axis, mode, indexing::TAKE)
 }
 
 /// `index_put` with a scalar value.
 #[inline(always)]
-pub fn index_put_scalar(out: View, x: View, axis: usize, index: View, value: f64, accumulate: bool) -> Answer {
+pub fn index_put_scalar(
+    out: View,
+    x: View,
+    axis: usize,
+    index: View,
+    value: f64,
+    accumulate: bool,
+) -> Answer {
     let held = Held([value]);
-    index_put(out, x, axis, index, View::new(held.0.as_ptr() as usize as u64, code::F64, &[], &[]), accumulate)
+    index_put(
+        out,
+        x,
+        axis,
+        index,
+        View::new(held.0.as_ptr() as usize as u64, code::F64, &[], &[]),
+        accumulate,
+    )
 }
 
 /// `index_copy_(table, axis, index, source)`: the rows `index` names along
 /// `axis` take `source`, in place (a static key and value cache's update).
 #[inline(always)]
-pub fn index_copy(table: View, axis: usize, index: View, source: View) -> Answer {
-    scatter_into(table, index, source, axis, kernel::combine::ASSIGN, indexing::TAKE)
+pub fn index_copy(
+    table: View,
+    axis: usize,
+    index: View,
+    source: View,
+) -> Answer {
+    scatter_into(
+        table,
+        index,
+        source,
+        axis,
+        kernel::combine::ASSIGN,
+        indexing::TAKE,
+    )
 }
 
 /// `index_add_(table, axis, index, source)`: the rows `index` names along
 /// `axis` add `source`, in place, in the table's encoding.
 #[inline(always)]
-pub fn index_add(table: View, axis: usize, index: View, source: View) -> Answer {
-    scatter_into(table, index, source, axis, kernel::combine::ADD, indexing::TAKE)
+pub fn index_add(
+    table: View,
+    axis: usize,
+    index: View,
+    source: View,
+) -> Answer {
+    scatter_into(
+        table,
+        index,
+        source,
+        axis,
+        kernel::combine::ADD,
+        indexing::TAKE,
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -1223,8 +1592,10 @@ pub fn scaled_dot_product_attention(
     if let Some(sinks) = sinks {
         operands[5] = sinks.read();
     }
-    let descriptor =
-        AttendDescriptor::new(operands, [scalar(scale), 0, window as u64, u64::from(causal)]);
+    let descriptor = AttendDescriptor::new(
+        operands,
+        [scalar(scale), 0, window as u64, u64::from(causal)],
+    );
     answered(Execute::execute(&descriptor))
 }
 
@@ -1273,7 +1644,12 @@ impl Tensor {
         let count: usize = held[..rank].iter().product();
         let (bytes, elements) = element(encoding);
         let words = (count * bytes).div_ceil(elements).div_ceil(8);
-        Self { words: heap::vec![0_u64; words], encoding, rank, extents: held }
+        Self {
+            words: heap::vec![0_u64; words],
+            encoding,
+            rank,
+            extents: held,
+        }
     }
 
     /// A tensor over `extents` whose storage the operator it is handed to
@@ -1287,7 +1663,12 @@ impl Tensor {
         let count: usize = held[..rank].iter().product();
         let (bytes, elements) = element(encoding);
         let words = (count * bytes).div_ceil(elements).div_ceil(8);
-        Self { words: empty(words), encoding, rank, extents: held }
+        Self {
+            words: empty(words),
+            encoding,
+            rank,
+            extents: held,
+        }
     }
 
     /// A tensor holding `values` in `encoding`'s storage bytes.
@@ -1324,13 +1705,21 @@ impl Tensor {
     /// The tensor as an operand the operator reads.
     #[must_use]
     pub fn view(&self) -> View {
-        View::dense(self.words.as_ptr() as usize as u64, self.encoding, self.sizes())
+        View::dense(
+            self.words.as_ptr() as usize as u64,
+            self.encoding,
+            self.sizes(),
+        )
     }
 
     /// The tensor as the operand the operator writes.
     #[must_use]
     pub fn out(&mut self) -> View {
-        View::dense(self.words.as_mut_ptr() as usize as u64, self.encoding, &self.extents[..self.rank])
+        View::dense(
+            self.words.as_mut_ptr() as usize as u64,
+            self.encoding,
+            &self.extents[..self.rank],
+        )
     }
 
     /// The extents.
@@ -1351,7 +1740,12 @@ impl Tensor {
         let count: usize = self.sizes().iter().product();
         let (bytes, elements) = element(self.encoding);
         // SAFETY: the words hold at least `count · bytes / elements` bytes.
-        unsafe { core::slice::from_raw_parts(self.words.as_ptr().cast::<u8>(), (count * bytes).div_ceil(elements)) }
+        unsafe {
+            core::slice::from_raw_parts(
+                self.words.as_ptr().cast::<u8>(),
+                (count * bytes).div_ceil(elements),
+            )
+        }
     }
 
     /// The storage bytes, writable.
@@ -1359,7 +1753,12 @@ impl Tensor {
         let count: usize = self.sizes().iter().product();
         let (bytes, elements) = element(self.encoding);
         // SAFETY: as above.
-        unsafe { core::slice::from_raw_parts_mut(self.words.as_mut_ptr().cast::<u8>(), (count * bytes).div_ceil(elements)) }
+        unsafe {
+            core::slice::from_raw_parts_mut(
+                self.words.as_mut_ptr().cast::<u8>(),
+                (count * bytes).div_ceil(elements),
+            )
+        }
     }
 
     /// The elements of a 64-bit integer tensor (`tolist`, `item`).
@@ -1367,7 +1766,12 @@ impl Tensor {
     pub fn integers(&self) -> &[i64] {
         let count: usize = self.sizes().iter().product();
         // SAFETY: the storage is eight-byte aligned and holds `count` words.
-        unsafe { core::slice::from_raw_parts(self.words.as_ptr().cast::<i64>(), count.min(self.words.len())) }
+        unsafe {
+            core::slice::from_raw_parts(
+                self.words.as_ptr().cast::<i64>(),
+                count.min(self.words.len()),
+            )
+        }
     }
 
     /// The elements as 16-bit words (bfloat16 or binary16 bits).
@@ -1375,6 +1779,11 @@ impl Tensor {
     pub fn halves(&self) -> &[u16] {
         let bytes = self.bytes();
         // SAFETY: the storage is eight-byte aligned and holds `len / 2` words.
-        unsafe { core::slice::from_raw_parts(bytes.as_ptr().cast::<u16>(), bytes.len() / 2) }
+        unsafe {
+            core::slice::from_raw_parts(
+                bytes.as_ptr().cast::<u16>(),
+                bytes.len() / 2,
+            )
+        }
     }
 }

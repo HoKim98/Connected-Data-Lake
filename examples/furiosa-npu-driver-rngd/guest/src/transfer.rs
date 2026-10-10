@@ -12,21 +12,21 @@
 //! line of `contrib/polytime-machine-npu/src/arch/furiosa/rngd/pcie.rs` that
 //! establishes it, and every register offset names the line of `pcie.rs` or
 //! `pcie_mapping.rs` that establishes it. Those two files state the RNGD
-//! 2026.3.1 contract; this module restates it for a target that reaches
-//! neither of them, because both are `std` sources of a crate a kernel module
-//! cannot link.
+//! 2026.3.1 interface; this module restates it for a target that reaches
+//! neither of them, because both are `std` sources of a crate outside a
+//! kernel module's link.
 //!
 //! The descriptor ring is wasm-direct-core's. [`Ring`] implements
 //! `SubmissionQueueRef`, `SubmissionQueue`, `SubmissionQueueTxRef`,
 //! `SubmissionQueueTx`, `CompletionQueueRef`, `CompletionQueue`,
 //! `CompletionQueueRxRef` and `CompletionQueueRx` over the DMA-coherent
 //! region the kernel half owns, so the tail advance, the head advance and the
-//! power-of-two masking are that crate's and not this file's. The address
+//! power-of-two masking are that crate's alone. The address
 //! register pair is `SplitPrimitive::high_half` and `low_half` of the same
 //! crate, so the two halves of a bus address are named rather than shifted.
 //!
-//! Every failure answers as a value. [`Refusal`] carries a distinct errno
-//! across the kernel boundary, so a caller reads which condition refused it
+//! Every failure answers as a value. [`Fault`] carries a distinct errno
+//! across the kernel boundary, so a caller reads which condition failed it
 //! instead of one collapsed code, and no path in this module ends in a panic.
 
 use core::{
@@ -46,112 +46,34 @@ use wasm_direct_core::{
     },
 };
 
+pub use crate::consts::transfer::{
+    ADDRESS_LIMIT, BAD_ADDRESS, BRIDGE, BUSY, CHANNEL_STRIDE,
+    CHANNEL_VECTOR_START, CHANNELS, COMBINED_START, DESCRIPTOR_ALIGNMENT,
+    DESCRIPTOR_BYTES, DMA_ADDRESS_BITS, DMA_INTERRUPT_MASK,
+    DOORBELL_VECTOR_START, ELEMENT_VECTOR_START, FAILED, FULL,
+    INITIAL_HOST_MASK, INVALID, IRQ_AT_END, IRQ_AT_ERROR, LOCAL_VECTOR_START,
+    LOCAL_VECTORS, LOST, MANAGEMENT_DOORBELLS, MAX_DESCRIPTOR_TRANSFER,
+    MAX_RING_DESCRIPTORS, MSI_VECTORS, MSIX, NO_INTERFACE,
+    PROCESSING_ELEMENT_SOURCES, PRODUCT_ID, START_PLAN, STOP_AT_ERROR,
+    STOP_AT_LENGTH, STOPPED, TOO_WIDE,
+};
+use crate::consts::transfer::{DEVICE_INTERFACE, HOST_INTERFACE};
 use crate::{Answer, Unserved};
 
-// The vendor contract. Each constant restates one `pcie.rs` declaration and
+// The vendor interface. Each constant restates one `pcie.rs` declaration and
 // names the line that carries it.
 
-/// BAR0 offset of the PLDA bridge register block, from `pcie.rs:7`.
-pub const BRIDGE: u64 = 0x4000_0000;
-
-/// BAR0 offset of the RNGD MSI-X interface block, from `pcie.rs:10`. It is a
-/// namespace of its own, not part of the PLDA bridge.
-pub const MSIX: u64 = 0x4002_0000;
-
-/// Physical DMA channels one function owns, from `pcie.rs:12`.
-pub const CHANNELS: usize = 8;
-
-/// Byte stride between two channel register blocks, from `pcie.rs:18`.
-pub const CHANNEL_STRIDE: u64 = 0x40;
-
-/// Address bits the coherent DMA mask supplies, from `pcie.rs:21`.
-pub const DMA_ADDRESS_BITS: u32 = 47;
-
-/// Bytes one packed PLDA descriptor occupies, from `pcie.rs:23`.
-pub const DESCRIPTOR_BYTES: usize = 32;
-
-/// Byte alignment the controller requires of a descriptor-list address, from
-/// `pcie.rs:25`.
-pub const DESCRIPTOR_ALIGNMENT: u64 = 32;
-
-/// Bytes one descriptor moves at its widest, from `pcie.rs:28`. The 24-bit
-/// page-size field with `PLDA_PAGE_SHIFT` of 24 carries this extent, and the
-/// zero encoding denotes it.
-pub const MAX_DESCRIPTOR_TRANSFER: u32 = 1 << 24;
-
-/// Host status and mask bits the DMA channels own, from `pcie.rs:37`: end
-/// bits 0-7 and error bits 8-15.
-pub const DMA_INTERRUPT_MASK: u32 = 0x0000_ffff;
-
-/// MSI-X vectors the driver requests at most, from `pcie.rs:40`.
-pub const MSI_VECTORS: usize = 32;
-
-/// First vector index the local interrupt sources occupy, from `pcie.rs:43`.
-pub const LOCAL_VECTOR_START: usize = 24;
-
-/// Local interrupt vectors, from `pcie.rs:45`.
-pub const LOCAL_VECTORS: usize = 8;
-
-/// Processing-element sources the MSI-X status word carries in bits 0-7, from
-/// `pcie.rs:48`.
-pub const PROCESSING_ELEMENT_SOURCES: usize = 8;
-
-/// Management doorbells the MSI-X status word carries in bits 8-23, from
-/// `pcie.rs:51`.
-pub const MANAGEMENT_DOORBELLS: usize = 16;
-
-/// Value the host interrupt mask holds after setup, from `pcie.rs:54`.
-pub const INITIAL_HOST_MASK: u32 = 0;
-
-/// Bridge product identity the driver expects, from `pcie.rs:34`.
-pub const PRODUCT_ID: u32 = 0x511;
-
-/// The address one beyond the widest the DMA mask admits.
-pub const ADDRESS_LIMIT: u64 = 1 << DMA_ADDRESS_BITS;
-
-/// Descriptors one page of the ring holds. The page size is wasm-direct-core's
-/// answer for this target, carried by the crate root, so a target with a
-/// different page holds a different ring and the constant follows it.
-pub const MAX_RING_DESCRIPTORS: usize = crate::PAGE / DESCRIPTOR_BYTES;
-
 // Errno values the kernel boundary carries. Each names the condition it
-// answers, so a caller distinguishes the refusals this module states rather
+// answers, so a caller distinguishes the faults this module states rather
 // than reading one collapsed code.
 
-/// `-EIO`, the channel status carries an error flag.
-pub const FAILED: i32 = -5;
-
-/// `-ENXIO`, the source has no contract in this driver.
-pub const NO_CONTRACT: i32 = -6;
-
-/// `-EFAULT`, a caller-supplied pointer is null or misaligned.
-pub const BAD_ADDRESS: i32 = -14;
-
-/// `-EBUSY`, the channel holds a running transfer.
-pub const BUSY: i32 = -16;
-
-/// `-EINVAL`, a field or an index stands outside its declared width.
-pub const INVALID: i32 = -22;
-
-/// `-ENOSPC`, the buffer or the ring holds no room for the answer.
-pub const FULL: i32 = -28;
-
-/// `-EOVERFLOW`, an address or an extent stands beyond forty-seven bits.
-pub const TOO_WIDE: i32 = -75;
-
-/// `-ETIMEDOUT`, the completion did not arrive within the caller's limit.
-pub const LOST: i32 = -110;
-
-/// `-ECANCELED`, the channel stopped before the transfer completed.
-pub const STOPPED: i32 = -125;
-
-/// One condition that refuses a transfer operation.
+/// One condition that fails a transfer operation.
 ///
-/// The variants are the complete refusal set of this module. Each carries one
-/// errno, so the kernel half reports the condition and not merely a failure,
-/// and each carries the contract text a log line prints.
+/// The variants are the complete fault set of this module. Each carries one
+/// errno, so the kernel half reports the condition itself beside the failure,
+/// and each carries the interface text a log line prints.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub enum Refusal {
+pub enum Fault {
     /// A channel index at or above [`CHANNELS`].
     Channel,
     /// A vector index at or above [`MSI_VECTORS`], or a source index above
@@ -162,8 +84,7 @@ pub enum Refusal {
     /// A transfer of zero bytes, or one wider than
     /// [`MAX_DESCRIPTOR_TRANSFER`].
     Length,
-    /// A descriptor-list address that does not start a
-    /// [`DESCRIPTOR_ALIGNMENT`] boundary.
+    /// A descriptor-list address off a [`DESCRIPTOR_ALIGNMENT`] boundary.
     Alignment,
     /// An address, or an address plus its extent, at or above
     /// [`ADDRESS_LIMIT`].
@@ -179,15 +100,15 @@ pub enum Refusal {
     Error,
     /// A channel that stopped before the transfer completed.
     Canceled,
-    /// A completion that did not arrive within the caller's own limit.
+    /// A completion absent past the caller's own limit.
     Timeout,
-    /// An interrupt source this driver holds no contract for.
-    Uncontracted,
+    /// An interrupt source this driver holds no interface for.
+    Uninterfaced,
     /// A descriptor whose host side no caller has filled in yet.
     Unattached,
 }
 
-impl Refusal {
+impl Fault {
     /// The errno the kernel boundary carries for this condition.
     #[must_use]
     pub const fn code(self) -> i32 {
@@ -205,13 +126,13 @@ impl Refusal {
             Self::Error => FAILED,
             Self::Canceled => STOPPED,
             Self::Timeout => LOST,
-            Self::Uncontracted => NO_CONTRACT,
+            Self::Uninterfaced => NO_INTERFACE,
         }
     }
 
-    /// The contract text a log line prints for this condition.
+    /// The interface text a log line prints for this condition.
     #[must_use]
-    pub const fn contract(self) -> &'static str {
+    pub const fn interface(self) -> &'static str {
         match self {
             Self::Channel => "pdma channel index outside the bridge",
             Self::Vector => "msi-x vector outside the requested block",
@@ -225,7 +146,7 @@ impl Refusal {
             Self::Error => "pdma channel status carries an error",
             Self::Canceled => "pdma channel stopped before completion",
             Self::Timeout => "pdma completion did not arrive",
-            Self::Uncontracted => "msi-x source has no driver contract",
+            Self::Uninterfaced => "msi-x source has no driver interface",
             Self::Unattached => "pdma descriptor carries no host address",
         }
     }
@@ -242,63 +163,33 @@ impl Refusal {
             FAILED => Some(Self::Error),
             STOPPED => Some(Self::Canceled),
             LOST => Some(Self::Timeout),
-            NO_CONTRACT => Some(Self::Uncontracted),
+            NO_INTERFACE => Some(Self::Uninterfaced),
             _ => None,
         }
     }
 }
 
-impl From<Refusal> for Unserved {
-    fn from(refusal: Refusal) -> Self {
-        Self::new(refusal.contract())
+impl From<Fault> for Unserved {
+    fn from(fault: Fault) -> Self {
+        Self::new(fault.interface())
     }
 }
 
 /// The answer shape every operation in this module carries.
-pub type Outcome<T> = Result<T, Refusal>;
+pub type Outcome<T> = Result<T, Fault>;
 
 /// Carries an outcome into the crate-wide answer vocabulary.
 ///
 /// # Errors
 ///
-/// Answers the refusal's contract text when the operation refused.
+/// Answers the fault's interface text when the operation failed.
 pub fn answer<T>(outcome: Outcome<T>) -> Answer<T> {
     outcome.map_err(Unserved::from)
 }
 
 // The MSI-X vector partition. The three source counts sum to exactly the
 // vector count, and the element and doorbell blocks sum to exactly the first
-// local vector, which is the whole support this partition rests on. The two
-// assertions below are that support, checked by the compiler.
-
-/// First vector a processing element occupies.
-pub const ELEMENT_VECTOR_START: usize = 0;
-
-/// First vector a management doorbell occupies.
-pub const DOORBELL_VECTOR_START: usize =
-    ELEMENT_VECTOR_START + PROCESSING_ELEMENT_SOURCES;
-
-/// First vector a DMA channel occupies, which is the local block
-/// [`LOCAL_VECTOR_START`] names.
-pub const CHANNEL_VECTOR_START: usize = LOCAL_VECTOR_START;
-
-const _: () = assert!(
-    DOORBELL_VECTOR_START + MANAGEMENT_DOORBELLS == CHANNEL_VECTOR_START,
-    "the element and doorbell blocks must fill the vectors below the local \
-block exactly"
-);
-const _: () = assert!(
-    CHANNEL_VECTOR_START + LOCAL_VECTORS == MSI_VECTORS,
-    "the local block must fill the vectors above the doorbells exactly"
-);
-const _: () = assert!(
-    LOCAL_VECTORS == CHANNELS,
-    "the local block must carry one vector per DMA channel"
-);
-const _: () = assert!(
-    MAX_RING_DESCRIPTORS.is_power_of_two(),
-    "a ring of one page of descriptors must mask with a power of two"
-);
+// local vector, which is the whole support this partition rests on.
 
 /// The direction one transfer carries.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -341,11 +232,9 @@ impl Direction {
     /// traffic class are zero and no ECRC forwarding is asked for.
     #[must_use]
     pub const fn parameters(self) -> [u32; 2] {
-        const DEVICE: u32 = 4;
-        const HOST: u32 = 0;
         match self {
-            Self::ToDevice => [HOST, DEVICE],
-            Self::FromDevice => [DEVICE, HOST],
+            Self::ToDevice => [HOST_INTERFACE, DEVICE_INTERFACE],
+            Self::FromDevice => [DEVICE_INTERFACE, HOST_INTERFACE],
         }
     }
 }
@@ -460,34 +349,21 @@ impl Register {
     }
 }
 
-/// The eight registers the start plan publishes, in the order `pcie.rs:601`
-/// establishes, with `Control` last because its bit zero is `START`.
-pub const START_PLAN: [Register; 8] = [
-    Register::SourceParameters,
-    Register::DestinationParameters,
-    Register::SourceLow,
-    Register::SourceHigh,
-    Register::DestinationLow,
-    Register::DestinationHigh,
-    Register::Length,
-    Register::Control,
-];
-
 /// The number of channels the bridge carries.
 ///
 /// # Errors
 ///
-/// This answer never refuses; the result shape matches its siblings.
+/// This answer always succeeds; the result shape matches its siblings.
 pub fn channels() -> Answer<usize> {
     answer(channel_count())
 }
 
 /// The number of channels the bridge carries, answering this module's own
-/// refusal rather than its crate-wide name.
+/// fault rather than its crate-wide name.
 ///
 /// # Errors
 ///
-/// This answer never refuses; the result shape matches its siblings.
+/// This answer always succeeds; the result shape matches its siblings.
 pub fn channel_count() -> Outcome<usize> {
     Ok(CHANNELS)
 }
@@ -500,7 +376,7 @@ pub fn channel_count() -> Outcome<usize> {
 ///
 /// # Errors
 ///
-/// Refuses a channel index at or above [`CHANNELS`].
+/// Fails on a channel index at or above [`CHANNELS`].
 pub fn channel_offset(channel: usize) -> Outcome<usize> {
     let stride = stride(channel)?;
     place(BRIDGE + Register::SourceParameters.offset() + stride)
@@ -510,7 +386,7 @@ pub fn channel_offset(channel: usize) -> Outcome<usize> {
 ///
 /// # Errors
 ///
-/// Refuses a channel index at or above [`CHANNELS`].
+/// Fails on a channel index at or above [`CHANNELS`].
 pub fn register(channel: usize, register: Register) -> Outcome<usize> {
     let stride = stride(channel)?;
     place(BRIDGE + register.offset() + stride)
@@ -519,22 +395,22 @@ pub fn register(channel: usize, register: Register) -> Outcome<usize> {
 /// The byte displacement of one channel's block from channel zero's.
 fn stride(channel: usize) -> Outcome<u64> {
     if channel >= CHANNELS {
-        return Err(Refusal::Channel);
+        return Err(Fault::Channel);
     }
-    let channel = u64::try_from(channel).map_err(|_| Refusal::Channel)?;
+    let channel = u64::try_from(channel).map_err(|_| Fault::Channel)?;
     Ok(channel * CHANNEL_STRIDE)
 }
 
 /// Carries a BAR0 offset into the width a mapping index holds.
 fn place(offset: u64) -> Outcome<usize> {
-    usize::try_from(offset).map_err(|_| Refusal::Address)
+    usize::try_from(offset).map_err(|_| Fault::Address)
 }
 
 /// The byte count one descriptor occupies.
 ///
 /// # Errors
 ///
-/// This answer never refuses; the result shape matches its siblings.
+/// This answer always succeeds; the result shape matches its siblings.
 pub fn descriptor_bytes() -> Outcome<usize> {
     Ok(DESCRIPTOR_BYTES)
 }
@@ -543,7 +419,7 @@ pub fn descriptor_bytes() -> Outcome<usize> {
 ///
 /// # Errors
 ///
-/// This answer never refuses; the result shape matches its siblings.
+/// This answer always succeeds; the result shape matches its siblings.
 pub fn descriptor_alignment() -> Outcome<usize> {
     place(DESCRIPTOR_ALIGNMENT)
 }
@@ -552,7 +428,7 @@ pub fn descriptor_alignment() -> Outcome<usize> {
 ///
 /// # Errors
 ///
-/// This answer never refuses; the result shape matches its siblings.
+/// This answer always succeeds; the result shape matches its siblings.
 pub fn address_bits() -> Outcome<u32> {
     Ok(DMA_ADDRESS_BITS)
 }
@@ -561,7 +437,7 @@ pub fn address_bits() -> Outcome<u32> {
 ///
 /// # Errors
 ///
-/// This answer never refuses; the result shape matches its siblings.
+/// This answer always succeeds; the result shape matches its siblings.
 pub fn ring_descriptors() -> Outcome<usize> {
     Ok(MAX_RING_DESCRIPTORS)
 }
@@ -570,23 +446,7 @@ pub fn ring_descriptors() -> Outcome<usize> {
 // control word, whose stop condition stands at bits 4-7 and whose interrupt
 // condition stands at bits 8-11 (`pcie.rs:424-435`). A descriptor carries the
 // same two nibbles at its own positions, so the vocabulary is shared; that
-// sharing is this module's derivation and not a recorded fact.
-
-/// Stop when the transfer reaches its requested length, bit one of the stop
-/// nibble, from `pcie.rs:424-425`.
-pub const STOP_AT_LENGTH: u8 = 1 << 1;
-
-/// Stop when the transfer errors, bit three of the stop nibble, from
-/// `pcie.rs:428-429`.
-pub const STOP_AT_ERROR: u8 = 1 << 3;
-
-/// Raise an interrupt at the end of the transfer, bit zero of the interrupt
-/// nibble, from `pcie.rs:430-431`.
-pub const IRQ_AT_END: u8 = 1 << 0;
-
-/// Raise an interrupt on error, bit one of the interrupt nibble, from
-/// `pcie.rs:432-433`.
-pub const IRQ_AT_ERROR: u8 = 1 << 1;
+// sharing is this module's derivation beside the recorded facts.
 
 /// One packed PLDA descriptor, field by field.
 ///
@@ -625,9 +485,9 @@ impl Descriptor {
     ///
     /// # Errors
     ///
-    /// Refuses a type above three bits, a condition nibble above four bits, a
+    /// Fails on a type above three bits, a condition nibble above four bits, a
     /// zero length, a length above [`MAX_DESCRIPTOR_TRANSFER`], a next
-    /// address that does not start a [`DESCRIPTOR_ALIGNMENT`] boundary, and
+    /// address off a [`DESCRIPTOR_ALIGNMENT`] boundary, and
     /// any address or extent at or above [`ADDRESS_LIMIT`]. The checks
     /// follow `pcie.rs:115-125`.
     pub fn encode(self) -> Outcome<[u8; DESCRIPTOR_BYTES]> {
@@ -635,28 +495,28 @@ impl Descriptor {
             || self.interrupt_condition > 15
             || self.stop_condition > 15
         {
-            return Err(Refusal::Field);
+            return Err(Fault::Field);
         }
         if self.length == 0 || self.length > MAX_DESCRIPTOR_TRANSFER {
-            return Err(Refusal::Length);
+            return Err(Fault::Length);
         }
-        if self.next_address % DESCRIPTOR_ALIGNMENT != 0 {
-            return Err(Refusal::Alignment);
+        if !self.next_address.is_multiple_of(DESCRIPTOR_ALIGNMENT) {
+            return Err(Fault::Alignment);
         }
         let extent = u64::from(self.length);
         for address in [self.next_address, self.source, self.destination] {
             if address >= ADDRESS_LIMIT {
-                return Err(Refusal::Address);
+                return Err(Fault::Address);
             }
         }
         for address in [self.source, self.destination] {
             match address.checked_add(extent) {
                 Some(end) if end <= ADDRESS_LIMIT => {}
-                _ => return Err(Refusal::Address),
+                _ => return Err(Fault::Address),
             }
         }
         // The zero encoding of the 24-bit length field denotes 16 MiB, which
-        // is why `MAX_DESCRIPTOR_TRANSFER` is admitted while zero is not.
+        // is why `MAX_DESCRIPTOR_TRANSFER` is admitted while zero fails.
         let control = u32::from(self.request_status)
             | (u32::from(self.descriptor_type) << 1)
             | (u32::from(self.interrupt_condition) << 4)
@@ -687,9 +547,9 @@ impl Descriptor {
     ///
     /// # Errors
     ///
-    /// Refuses a buffer shorter than [`DESCRIPTOR_BYTES`].
+    /// Fails on a buffer shorter than [`DESCRIPTOR_BYTES`].
     pub fn written_back(descriptor: &[u8]) -> Outcome<u32> {
-        let word = descriptor.get(..4).ok_or(Refusal::NoRoom)?;
+        let word = descriptor.get(..4).ok_or(Fault::NoRoom)?;
         Ok(u32::from_le_bytes([word[0], word[1], word[2], word[3]]))
     }
 }
@@ -712,7 +572,7 @@ pub struct Transfer {
     /// The byte count it carries.
     pub length: u32,
     /// The address of the next descriptor, or zero when this transfer ends the
-    /// chain. Address zero cannot hold a descriptor, so zero is free to name
+    /// chain. Address zero holds zero descriptors, so zero is free to name
     /// the end.
     pub next: u64,
 }
@@ -735,21 +595,21 @@ impl Transfer {
     /// control word itself carries (`pcie.rs:456-458`). An earlier descriptor
     /// stops only at error and raises an interrupt only on error, so an error
     /// in the middle of a chain reaches the handler while a completed
-    /// descriptor does not interrupt on its own. Every descriptor requests a
+    /// descriptor stays silent on its own. Every descriptor requests a
     /// status write-back, which is what makes the in-memory completion
     /// observation of [`Descriptor::written_back`] available.
     ///
     /// The descriptor type is zero. The record establishes the field and its
     /// three-bit width (`pcie.rs:91-92`) and names no type vocabulary, so the
-    /// driver writes the one value it can justify.
+    /// driver writes the one value it justifies.
     ///
     /// # Errors
     ///
-    /// Refuses a channel index at or above [`CHANNELS`], and carries every
-    /// refusal [`Descriptor::encode`] states.
+    /// Fails on a channel index at or above [`CHANNELS`], and carries every
+    /// fault [`Descriptor::encode`] states.
     pub fn descriptor(&self) -> Outcome<Descriptor> {
         if self.channel >= CHANNELS {
-            return Err(Refusal::Channel);
+            return Err(Fault::Channel);
         }
         let last = self.last();
         let (source, destination) = match self.direction {
@@ -800,19 +660,19 @@ pub const fn host_field(direction: Direction) -> (usize, usize) {
 ///
 /// # Errors
 ///
-/// Refuses a buffer shorter than [`DESCRIPTOR_BYTES`], and carries every
-/// refusal [`Transfer::descriptor`] and [`Descriptor::encode`] state.
+/// Fails on a buffer shorter than [`DESCRIPTOR_BYTES`], and carries every
+/// fault [`Transfer::descriptor`] and [`Descriptor::encode`] state.
 pub fn describe(transfer: Transfer, descriptor: &mut [u8]) -> Answer<usize> {
     answer(describe_into(transfer, descriptor))
 }
 
 /// Writes one transfer into a descriptor and answers the bytes written,
-/// answering this module's own refusal rather than its crate-wide name.
+/// answering this module's own fault rather than its crate-wide name.
 ///
 /// # Errors
 ///
-/// Refuses a buffer shorter than [`DESCRIPTOR_BYTES`], and carries every
-/// refusal [`Transfer::descriptor`] and [`Descriptor::encode`] state.
+/// Fails on a buffer shorter than [`DESCRIPTOR_BYTES`], and carries every
+/// fault [`Transfer::descriptor`] and [`Descriptor::encode`] state.
 pub fn describe_into(
     transfer: Transfer,
     descriptor: &mut [u8],
@@ -821,7 +681,7 @@ pub fn describe_into(
     let room: &mut [u8; DESCRIPTOR_BYTES] = descriptor
         .get_mut(..DESCRIPTOR_BYTES)
         .and_then(|room| room.try_into().ok())
-        .ok_or(Refusal::NoRoom)?;
+        .ok_or(Fault::NoRoom)?;
     *room = bytes;
     Ok(DESCRIPTOR_BYTES)
 }
@@ -830,7 +690,7 @@ pub fn describe_into(
 ///
 /// # Errors
 ///
-/// Refuses a buffer shorter than [`DESCRIPTOR_BYTES`] and a host address at
+/// Fails on a buffer shorter than [`DESCRIPTOR_BYTES`] and a host address at
 /// or above [`ADDRESS_LIMIT`].
 pub fn attach(
     descriptor: &mut [u8],
@@ -838,16 +698,16 @@ pub fn attach(
     host: u64,
 ) -> Outcome<()> {
     if host == 0 {
-        return Err(Refusal::Unattached);
+        return Err(Fault::Unattached);
     }
     if host >= ADDRESS_LIMIT {
-        return Err(Refusal::Address);
+        return Err(Fault::Address);
     }
     let (from, to) = host_field(direction);
     let field: &mut [u8; 8] = descriptor
         .get_mut(from..to)
         .and_then(|field| field.try_into().ok())
-        .ok_or(Refusal::NoRoom)?;
+        .ok_or(Fault::NoRoom)?;
     *field = host.to_le_bytes();
     Ok(())
 }
@@ -855,51 +715,26 @@ pub fn attach(
 /// Admits a packed descriptor for submission.
 ///
 /// A descriptor whose host side is still zero would move bytes to or from bus
-/// address zero, so it is refused here rather than published to a channel.
+/// address zero, so it fails here rather than published to a channel.
 ///
 /// # Errors
 ///
-/// Refuses a buffer shorter than [`DESCRIPTOR_BYTES`] and a descriptor whose
+/// Fails on a buffer shorter than [`DESCRIPTOR_BYTES`] and a descriptor whose
 /// host side no caller has filled in.
 pub fn submittable(descriptor: &[u8], direction: Direction) -> Outcome<()> {
     let (from, to) = host_field(direction);
     let field: &[u8; 8] = descriptor
         .get(from..to)
         .and_then(|field| field.try_into().ok())
-        .ok_or(Refusal::NoRoom)?;
+        .ok_or(Fault::NoRoom)?;
     if u64::from_le_bytes(*field) == 0 {
-        return Err(Refusal::Unattached);
+        return Err(Fault::Unattached);
     }
     Ok(())
 }
 
 // The channel control word. Its fields stand at the positions `pcie.rs:420-449`
 // declares and the packing follows `pcie.rs:466-484`.
-
-/// The control word that starts a combined scatter/gather transfer.
-///
-/// `START` stands at bit 0 (`pcie.rs:420-421, 467`), scatter/gather enable at
-/// bit 3 with its two-bit type at bits 24-25 (`pcie.rs:444-445, 481`), the
-/// combined type is three (`pcie.rs:497-499, 509`), stop-at-length at bit 5
-/// and stop-at-error at bit 7 (`pcie.rs:469, 471`), interrupt-at-end at bit 8
-/// and interrupt-at-error at bit 9 (`pcie.rs:472-473`), and routing to the
-/// host interface at bit 13 (`pcie.rs:476`). Both descriptor interfaces are
-/// the PCIe interface, whose identifier is zero, at bits 26-28 and 29-31
-/// (`pcie.rs:460-461, 478-479`), so both fields stay zero. Every reserved bit
-/// stays zero.
-pub const COMBINED_START: u32 = 0x0300_23a9;
-
-const _: () = assert!(
-    COMBINED_START
-        == 1 | (1 << 3)
-            | (1 << 5)
-            | (1 << 7)
-            | (1 << 8)
-            | (1 << 9)
-            | (1 << 13)
-            | (3 << 24),
-    "the combined start word must equal the sum of the fields it names"
-);
 
 /// The request one start plan publishes.
 ///
@@ -923,13 +758,13 @@ impl Request {
     ///
     /// # Errors
     ///
-    /// Refuses a channel at or above [`CHANNELS`], a zero length, a list
-    /// address at or above [`ADDRESS_LIMIT`], a list address that does not
-    /// start a [`DESCRIPTOR_ALIGNMENT`] boundary, and a register number at or
+    /// Fails on a channel at or above [`CHANNELS`], a zero length, a list
+    /// address at or above [`ADDRESS_LIMIT`], a list address off a
+    /// [`DESCRIPTOR_ALIGNMENT`] boundary, and a register number at or
     /// above the eight the plan publishes.
     pub fn value(&self, step: usize) -> Outcome<u32> {
         self.check()?;
-        let register = START_PLAN.get(step).ok_or(Refusal::Field)?;
+        let register = START_PLAN.get(step).ok_or(Fault::Field)?;
         let parameters = self.direction.parameters();
         Ok(match register {
             Register::SourceParameters => parameters[0],
@@ -945,7 +780,7 @@ impl Request {
             Register::Length => self.length,
             Register::Control => COMBINED_START,
             Register::Status | Register::Processed => {
-                return Err(Refusal::Field);
+                return Err(Fault::Field);
             }
         })
     }
@@ -954,10 +789,10 @@ impl Request {
     ///
     /// # Errors
     ///
-    /// Refuses a channel at or above [`CHANNELS`] and a register number at or
+    /// Fails on a channel at or above [`CHANNELS`] and a register number at or
     /// above the eight the plan publishes.
     pub fn offset(&self, step: usize) -> Outcome<usize> {
-        let register = START_PLAN.get(step).ok_or(Refusal::Field)?;
+        let register = START_PLAN.get(step).ok_or(Fault::Field)?;
         self::register(self.channel, *register)
     }
 
@@ -977,16 +812,16 @@ impl Request {
 
     fn check(&self) -> Outcome<()> {
         if self.channel >= CHANNELS {
-            return Err(Refusal::Channel);
+            return Err(Fault::Channel);
         }
         if self.length == 0 {
-            return Err(Refusal::Length);
+            return Err(Fault::Length);
         }
         if self.list >= ADDRESS_LIMIT {
-            return Err(Refusal::Address);
+            return Err(Fault::Address);
         }
-        if self.list % DESCRIPTOR_ALIGNMENT != 0 {
-            return Err(Refusal::Alignment);
+        if !self.list.is_multiple_of(DESCRIPTOR_ALIGNMENT) {
+            return Err(Fault::Alignment);
         }
         Ok(())
     }
@@ -1001,28 +836,28 @@ impl Request {
 ///
 /// # Errors
 ///
-/// Refuses a channel at or above [`CHANNELS`], a submission of no
+/// Fails on a channel at or above [`CHANNELS`], a submission of no
 /// descriptors, and a submission of more descriptors than a ring holds.
 pub fn submit(channel: usize, descriptors: usize) -> Answer<()> {
     answer(admit(channel, descriptors))
 }
 
 /// Admits a submission of `descriptors` entries on one channel, answering
-/// this module's own refusal rather than its crate-wide name.
+/// this module's own fault rather than its crate-wide name.
 ///
 /// # Errors
 ///
-/// Refuses a channel at or above [`CHANNELS`], a submission of no
+/// Fails on a channel at or above [`CHANNELS`], a submission of no
 /// descriptors, and a submission of more descriptors than a ring holds.
 pub fn admit(channel: usize, descriptors: usize) -> Outcome<()> {
     if channel >= CHANNELS {
-        return Err(Refusal::Channel);
+        return Err(Fault::Channel);
     }
     if descriptors == 0 {
-        return Err(Refusal::Length);
+        return Err(Fault::Length);
     }
     if descriptors > MAX_RING_DESCRIPTORS {
-        return Err(Refusal::NoRoom);
+        return Err(Fault::NoRoom);
     }
     Ok(())
 }
@@ -1030,19 +865,19 @@ pub fn admit(channel: usize, descriptors: usize) -> Outcome<()> {
 /// Admits a channel whose control word the caller has just read.
 ///
 /// `START` at bit zero stands while the controller holds a transfer open, and
-/// `pcie_mapping.rs:201-203` refuses a new plan on such a channel before it
+/// `pcie_mapping.rs:201-203` fails a new plan on such a channel before it
 /// publishes any register.
 ///
 /// # Errors
 ///
-/// Refuses a channel at or above [`CHANNELS`] and a channel whose `START` bit
+/// Fails on a channel at or above [`CHANNELS`] and a channel whose `START` bit
 /// stands.
 pub fn idle(channel: usize, control: u32) -> Outcome<()> {
     if channel >= CHANNELS {
-        return Err(Refusal::Channel);
+        return Err(Fault::Channel);
     }
     if control & 1 != 0 {
-        return Err(Refusal::Running);
+        return Err(Fault::Running);
     }
     Ok(())
 }
@@ -1133,11 +968,11 @@ impl Status {
 ///
 /// A channel that has neither ended nor errored answers zero, because a
 /// transfer still running has finished nothing; a caller polls again. That
-/// zero is the answer, never a wait and never a panic.
+/// zero is the answer, returned at once and without a panic.
 ///
 /// # Errors
 ///
-/// Refuses a channel at or above [`CHANNELS`], a submitted count of zero or
+/// Fails on a channel at or above [`CHANNELS`], a submitted count of zero or
 /// above a ring, a status carrying any error flag, and a channel a stop
 /// request ended before it completed.
 pub fn complete(
@@ -1149,22 +984,22 @@ pub fn complete(
 }
 
 /// Reads one channel's completion status and answers how many of `submitted`
-/// descriptors finished, answering this module's own refusal rather than its
+/// descriptors finished, answering this module's own fault rather than its
 /// crate-wide name.
 ///
 /// # Errors
 ///
-/// Refuses a channel at or above [`CHANNELS`], a submitted count of zero or
+/// Fails on a channel at or above [`CHANNELS`], a submitted count of zero or
 /// above a ring, a status carrying any error flag, and a channel a stop
 /// request ended before it completed.
 pub fn settle(channel: usize, status: u32, submitted: usize) -> Outcome<usize> {
     admit(channel, submitted)?;
     let status = Status(status);
     if status.has_error() {
-        return Err(Refusal::Error);
+        return Err(Fault::Error);
     }
     if status.stopped_by_user() {
-        return Err(Refusal::Canceled);
+        return Err(Fault::Canceled);
     }
     if status.ended() {
         return Ok(submitted);
@@ -1172,7 +1007,7 @@ pub fn settle(channel: usize, status: u32, submitted: usize) -> Outcome<usize> {
     Ok(0)
 }
 
-/// Admits one more poll for a completion that has not arrived.
+/// Admits one more poll for a completion still pending.
 ///
 /// The driver holds no reverse-engineered PDMA deadline: the vendor's
 /// management surface names `pe_ipc_timeout_ms` for the processing-element
@@ -1181,10 +1016,10 @@ pub fn settle(channel: usize, status: u32, submitted: usize) -> Outcome<usize> {
 ///
 /// # Errors
 ///
-/// Refuses once `attempts` reaches a nonzero `limit`.
+/// Fails on once `attempts` reaches a nonzero `limit`.
 pub fn expired(attempts: usize, limit: usize) -> Outcome<()> {
     if limit != 0 && attempts >= limit {
-        return Err(Refusal::Timeout);
+        return Err(Fault::Timeout);
     }
     Ok(())
 }
@@ -1223,20 +1058,20 @@ pub const fn doorbell_sources(status: u32) -> u32 {
     (status >> 8) & 0xffff
 }
 
-/// The bits of an MSI-X status word this driver holds no contract for.
+/// The bits of an MSI-X status word this driver holds no interface for.
 ///
 /// Bits 24-31 read zero on a bridge that obeys the declared layout
 /// (`pcie.rs:743-745`). A nonzero answer names a source the reverse
-/// engineering never reached. The driver reports it and leaves it standing,
+/// engineering leaves open. The driver reports it and leaves it standing,
 /// because clearing a bit whose meaning is unknown acknowledges an event no
-/// handler served. [`acknowledge`] cannot reach those bits: the widest mask
+/// handler served. [`acknowledge`] leaves those bits alone: the widest mask
 /// it produces stands at bit 23.
 #[must_use]
-pub const fn uncontracted_sources(status: u32) -> u32 {
+pub const fn uninterfaced_sources(status: u32) -> u32 {
     (status >> 24) & 0xff
 }
 
-/// True when the bridge version word names the PLDA bridge this contract
+/// True when the bridge version word names the PLDA bridge this interface
 /// describes, from `pcie.rs:697-703`.
 #[must_use]
 pub const fn recognized(version: u32) -> bool {
@@ -1250,19 +1085,18 @@ pub const fn recognized(version: u32) -> bool {
 /// `pcie.rs:740`), sixteen management doorbells at bits 8-23 (`pcie.rs:51`,
 /// `pcie.rs:742`), and the eight-vector local block from vector twenty-four
 /// (`pcie.rs:43`, `pcie.rs:45`) carrying the eight DMA channels
-/// (`pcie.rs:12`). The partition rests on that arithmetic alone, which the
-/// assertions beside [`CHANNEL_VECTOR_START`] check: eight plus sixteen is
-/// exactly the first local vector, and twenty-four plus eight is exactly the
-/// vector count. The source lines record no vector number, so the placement
-/// of each block is this module's derivation while every block's size and
-/// every status bit position is a recorded fact.
+/// (`pcie.rs:12`). The partition rests on that arithmetic alone: eight plus
+/// sixteen is exactly the first local vector, and twenty-four plus eight is
+/// exactly the vector count. The source lines record no vector number, so the
+/// placement of each block is this module's derivation while every block's size
+/// and every status bit position is a recorded fact.
 ///
 /// # Errors
 ///
-/// Refuses an index at or above the count its source carries.
+/// Fails on an index at or above the count its source carries.
 pub fn vector(source: Source, index: usize) -> Outcome<usize> {
     if index >= source.count() {
-        return Err(Refusal::Vector);
+        return Err(Fault::Vector);
     }
     Ok(match source {
         Source::Element => ELEMENT_VECTOR_START + index,
@@ -1275,8 +1109,8 @@ pub fn vector(source: Source, index: usize) -> Outcome<usize> {
 ///
 /// # Errors
 ///
-/// Refuses a vector at or above [`MSI_VECTORS`], which is a source this
-/// driver holds no contract for.
+/// Fails on a vector at or above [`MSI_VECTORS`], which is a source this
+/// driver holds no interface for.
 pub fn vector_source(vector: usize) -> Outcome<(Source, usize)> {
     if vector < DOORBELL_VECTOR_START {
         return Ok((Source::Element, vector - ELEMENT_VECTOR_START));
@@ -1287,14 +1121,14 @@ pub fn vector_source(vector: usize) -> Outcome<(Source, usize)> {
     if vector < MSI_VECTORS {
         return Ok((Source::Channel, vector - CHANNEL_VECTOR_START));
     }
-    Err(Refusal::Uncontracted)
+    Err(Fault::Uninterfaced)
 }
 
 /// The BAR0 offset of the bridge version register, from `pcie.rs:183-185`.
 ///
 /// # Errors
 ///
-/// Refuses an offset wider than a mapping index.
+/// Fails on an offset wider than a mapping index.
 pub fn bridge_version_offset() -> Outcome<usize> {
     place(BRIDGE)
 }
@@ -1303,7 +1137,7 @@ pub fn bridge_version_offset() -> Outcome<usize> {
 ///
 /// # Errors
 ///
-/// Refuses an offset wider than a mapping index.
+/// Fails on an offset wider than a mapping index.
 pub fn link_status_offset() -> Outcome<usize> {
     place(BRIDGE + 0x18)
 }
@@ -1313,7 +1147,7 @@ pub fn link_status_offset() -> Outcome<usize> {
 ///
 /// # Errors
 ///
-/// Refuses an offset wider than a mapping index.
+/// Fails on an offset wider than a mapping index.
 pub fn local_interrupt_mask_offset() -> Outcome<usize> {
     place(BRIDGE + 0x180)
 }
@@ -1323,7 +1157,7 @@ pub fn local_interrupt_mask_offset() -> Outcome<usize> {
 ///
 /// # Errors
 ///
-/// Refuses an offset wider than a mapping index.
+/// Fails on an offset wider than a mapping index.
 pub fn local_interrupt_status_offset() -> Outcome<usize> {
     place(BRIDGE + 0x184)
 }
@@ -1333,7 +1167,7 @@ pub fn local_interrupt_status_offset() -> Outcome<usize> {
 ///
 /// # Errors
 ///
-/// Refuses an offset wider than a mapping index.
+/// Fails on an offset wider than a mapping index.
 pub fn host_interrupt_mask_offset() -> Outcome<usize> {
     place(BRIDGE + 0x188)
 }
@@ -1343,7 +1177,7 @@ pub fn host_interrupt_mask_offset() -> Outcome<usize> {
 ///
 /// # Errors
 ///
-/// Refuses an offset wider than a mapping index.
+/// Fails on an offset wider than a mapping index.
 pub fn host_interrupt_status_offset() -> Outcome<usize> {
     place(BRIDGE + 0x18c)
 }
@@ -1352,7 +1186,7 @@ pub fn host_interrupt_status_offset() -> Outcome<usize> {
 ///
 /// # Errors
 ///
-/// Refuses an offset wider than a mapping index.
+/// Fails on an offset wider than a mapping index.
 pub fn management_status_offset() -> Outcome<usize> {
     place(MSIX + 0x2000)
 }
@@ -1362,7 +1196,7 @@ pub fn management_status_offset() -> Outcome<usize> {
 ///
 /// # Errors
 ///
-/// Refuses an offset wider than a mapping index.
+/// Fails on an offset wider than a mapping index.
 pub fn management_clear_offset() -> Outcome<usize> {
     place(MSIX + 0x2010)
 }
@@ -1376,7 +1210,7 @@ pub fn management_clear_offset() -> Outcome<usize> {
 ///
 /// # Errors
 ///
-/// Refuses a vector at or above [`MSI_VECTORS`].
+/// Fails on a vector at or above [`MSI_VECTORS`].
 pub fn acknowledge_offset(vector: usize) -> Outcome<usize> {
     match vector_source(vector)?.0 {
         Source::Channel => host_interrupt_status_offset(),
@@ -1391,14 +1225,14 @@ pub fn acknowledge_offset(vector: usize) -> Outcome<usize> {
 /// element owns one bit at its own index (`pcie.rs:767`) and a management
 /// doorbell one bit eight above its index (`pcie.rs:756`), both of the MSI-X
 /// source word. The widest bit any of these reaches is twenty-three, so no
-/// acknowledgement this driver produces touches an uncontracted source.
+/// acknowledgement this driver produces touches an uninterfaced source.
 ///
 /// # Errors
 ///
-/// Refuses a vector at or above [`MSI_VECTORS`].
+/// Fails on a vector at or above [`MSI_VECTORS`].
 pub fn acknowledge(vector: usize) -> Outcome<u32> {
     let (source, index) = vector_source(vector)?;
-    let index = u32::try_from(index).map_err(|_| Refusal::Vector)?;
+    let index = u32::try_from(index).map_err(|_| Fault::Vector)?;
     Ok(match source {
         Source::Channel => (1 << index) | (1 << (index + 8)),
         Source::Element => 1 << index,
@@ -1412,7 +1246,7 @@ pub fn acknowledge(vector: usize) -> Outcome<u32> {
 ///
 /// # Errors
 ///
-/// Refuses a channel at or above [`CHANNELS`].
+/// Fails on a channel at or above [`CHANNELS`].
 pub fn interrupt_mask(
     channel: usize,
     observed: u32,
@@ -1420,9 +1254,9 @@ pub fn interrupt_mask(
     error_enabled: bool,
 ) -> Outcome<u32> {
     if channel >= CHANNELS {
-        return Err(Refusal::Channel);
+        return Err(Fault::Channel);
     }
-    let channel = u32::try_from(channel).map_err(|_| Refusal::Channel)?;
+    let channel = u32::try_from(channel).map_err(|_| Fault::Channel)?;
     let end = 1 << channel;
     let error = 1 << (channel + 8);
     let mut value = observed & !(end | error);
@@ -1446,10 +1280,10 @@ pub type Slot = [u8; DESCRIPTOR_BYTES];
 /// completion drain from that module's `try_poll`, which is the one drain of
 /// the pair that needs no executor. The asynchronous `poll` of the same
 /// module busy-polls through a waker, and the kernel supplies none, so an
-/// interrupt handler uses `try_poll` and the driver never reaches the
+/// interrupt handler uses `try_poll` and the driver stays clear of the
 /// `Future` and `Stream` half of that module.
 ///
-/// The slots live in memory this structure does not own: the kernel half
+/// The slots live in memory the kernel half owns: the kernel half
 /// allocates a DMA-coherent region, hands its address in, and keeps it alive
 /// for as long as the ring stands.
 #[repr(C)]
@@ -1572,9 +1406,9 @@ impl Ring {
     ///
     /// # Errors
     ///
-    /// Refuses a null slot pointer, a slot address that does not start a
-    /// [`DESCRIPTOR_ALIGNMENT`] boundary, a capacity of zero, a capacity that
-    /// is not a power of two, a capacity above [`MAX_RING_DESCRIPTORS`], and
+    /// Fails on a null slot pointer, a slot address off a
+    /// [`DESCRIPTOR_ALIGNMENT`] boundary, a capacity of zero, a capacity off a
+    /// power of two, a capacity above [`MAX_RING_DESCRIPTORS`], and
     /// a device address, or the region's last byte, at or above
     /// [`ADDRESS_LIMIT`].
     ///
@@ -1590,29 +1424,29 @@ impl Ring {
         device: u64,
     ) -> Outcome<Self> {
         if slots.is_null() {
-            return Err(Refusal::Pointer);
+            return Err(Fault::Pointer);
         }
-        if slots.addr() % DESCRIPTOR_BYTES != 0 {
-            return Err(Refusal::Alignment);
+        if !slots.addr().is_multiple_of(DESCRIPTOR_BYTES) {
+            return Err(Fault::Alignment);
         }
         if capacity == 0 || capacity > MAX_RING_DESCRIPTORS {
-            return Err(Refusal::NoRoom);
+            return Err(Fault::NoRoom);
         }
         if !capacity.is_power_of_two() {
-            return Err(Refusal::Field);
+            return Err(Fault::Field);
         }
-        if device % DESCRIPTOR_ALIGNMENT != 0 {
-            return Err(Refusal::Alignment);
+        if !device.is_multiple_of(DESCRIPTOR_ALIGNMENT) {
+            return Err(Fault::Alignment);
         }
         let span = u64::try_from(capacity)
             .ok()
             .and_then(|count| {
                 count.checked_mul(u64::try_from(DESCRIPTOR_BYTES).ok()?)
             })
-            .ok_or(Refusal::Address)?;
+            .ok_or(Fault::Address)?;
         match device.checked_add(span) {
             Some(end) if end <= ADDRESS_LIMIT => {}
-            _ => return Err(Refusal::Address),
+            _ => return Err(Fault::Address),
         }
         Ok(Self {
             tail: UnsafeCell::new(0),
@@ -1639,21 +1473,21 @@ impl Ring {
     ///
     /// # Errors
     ///
-    /// Refuses a slot index at or above the capacity.
+    /// Fails on a slot index at or above the capacity.
     pub fn slot_address(&self, index: usize) -> Outcome<u64> {
         if index >= self.capacity {
-            return Err(Refusal::NoRoom);
+            return Err(Fault::NoRoom);
         }
-        let index = u64::try_from(index).map_err(|_| Refusal::Address)?;
+        let index = u64::try_from(index).map_err(|_| Fault::Address)?;
         let stride =
-            u64::try_from(DESCRIPTOR_BYTES).map_err(|_| Refusal::Address)?;
+            u64::try_from(DESCRIPTOR_BYTES).map_err(|_| Fault::Address)?;
         self.device
             .checked_add(index * stride)
             .filter(|address| *address < ADDRESS_LIMIT)
-            .ok_or(Refusal::Address)
+            .ok_or(Fault::Address)
     }
 
-    /// The descriptors submitted and not yet drained.
+    /// The descriptors submitted and still pending drain.
     #[must_use]
     pub fn outstanding(&self) -> usize {
         self.tail_ref().wrapping_sub(*self.head_ref())
@@ -1671,7 +1505,7 @@ impl Ring {
     ///
     /// # Errors
     ///
-    /// Refuses a ring with no free slot, and carries every refusal
+    /// Fails on a ring with no free slot, and carries every fault
     /// [`Transfer::descriptor`] and [`Descriptor::encode`] state.
     ///
     /// # Safety
@@ -1680,7 +1514,7 @@ impl Ring {
     /// other execution context writes the same slot while this call runs.
     pub unsafe fn push(&mut self, transfer: Transfer) -> Outcome<usize> {
         if self.free() == 0 {
-            return Err(Refusal::NoRoom);
+            return Err(Fault::NoRoom);
         }
         let bytes = transfer.descriptor()?.encode()?;
         // SAFETY: the free check above leaves at least one slot, and the
@@ -1697,9 +1531,9 @@ impl Ring {
     ///
     /// # Errors
     ///
-    /// Refuses an empty chain, a chain longer than the free slots, and
-    /// carries every refusal a single push states. A refusal leaves the tail
-    /// where it stood, so a chain is admitted whole or not at all.
+    /// Fails on an empty chain, a chain longer than the free slots, and
+    /// carries every fault a single push states. A fault leaves the tail
+    /// where it stood, so a chain is admitted whole or fails whole.
     ///
     /// # Safety
     ///
@@ -1709,13 +1543,13 @@ impl Ring {
         transfers: &[Transfer],
     ) -> Outcome<usize> {
         if transfers.is_empty() {
-            return Err(Refusal::Length);
+            return Err(Fault::Length);
         }
         if transfers.len() > self.free() {
-            return Err(Refusal::NoRoom);
+            return Err(Fault::NoRoom);
         }
         let first = self.tail();
-        // Resolve every descriptor before writing any slot, so a refusal in
+        // Resolve every descriptor before writing any slot, so a fault in
         // the middle of a chain leaves the ring as it stood.
         let mut step = 0;
         while step < transfers.len() {
@@ -1748,8 +1582,8 @@ impl Ring {
     ///
     /// # Errors
     ///
-    /// Refuses a channel at or above [`CHANNELS`], a zero length, and a list
-    /// address outside the descriptor contract.
+    /// Fails on a channel at or above [`CHANNELS`], a zero length, and a list
+    /// address outside the descriptor interface.
     pub fn request(
         &self,
         channel: usize,
@@ -1769,11 +1603,10 @@ impl Ring {
 
     /// Drains every slot the controller has written back and answers how many.
     ///
-    /// The drain is bounded by the outstanding count, so a slot the ring never
-    /// submitted is never consumed, and it stops at the first slot the
-    /// controller has not written back. A completion that never arrives
-    /// answers zero here on every call; the caller decides when to stop asking
-    /// through [`expired`].
+    /// The drain is bounded by the outstanding count, so it consumes submitted
+    /// slots alone, and it stops at the first slot the controller still holds.
+    /// A pending completion answers zero here on every call; the caller decides
+    /// when to stop asking through [`expired`].
     ///
     /// # Safety
     ///
@@ -1794,11 +1627,11 @@ impl Ring {
         drained
     }
 
-    /// Clears one slot's written-back status word so the slot can be reused.
+    /// Clears one slot's written-back status word so the slot serves again.
     ///
     /// # Errors
     ///
-    /// Refuses a slot index at or above the capacity.
+    /// Fails on a slot index at or above the capacity.
     ///
     /// # Safety
     ///
@@ -1806,7 +1639,7 @@ impl Ring {
     /// controller no longer owns the slot.
     pub unsafe fn clear(&mut self, index: usize) -> Outcome<()> {
         if index >= self.capacity {
-            return Err(Refusal::NoRoom);
+            return Err(Fault::NoRoom);
         }
         // SAFETY: the bound above keeps the offset inside the region the
         // caller states stays writable.
@@ -1822,14 +1655,14 @@ impl Ring {
 }
 
 // The kernel boundary. Every export answers a plain integer: a served
-// contract answers its value and a refused one answers that refusal's errno,
-// so the kernel half reports the condition and not merely a failure.
+// interface answers its value and a failed one answers that fault's errno,
+// so the kernel half reports the condition itself beside the failure.
 
 /// Carries a counted outcome across the kernel boundary.
 fn counted(outcome: Outcome<usize>) -> i32 {
     match outcome {
         Ok(value) => i32::try_from(value).unwrap_or(FULL),
-        Err(refusal) => refusal.code(),
+        Err(fault) => fault.code(),
     }
 }
 
@@ -1837,7 +1670,7 @@ fn counted(outcome: Outcome<usize>) -> i32 {
 fn wide(outcome: Outcome<usize>) -> i64 {
     match outcome {
         Ok(value) => i64::try_from(value).unwrap_or(i64::from(FULL)),
-        Err(refusal) => i64::from(refusal.code()),
+        Err(fault) => i64::from(fault.code()),
     }
 }
 
@@ -1845,7 +1678,7 @@ fn wide(outcome: Outcome<usize>) -> i64 {
 fn word(outcome: Outcome<u32>) -> i64 {
     match outcome {
         Ok(value) => i64::from(value),
-        Err(refusal) => i64::from(refusal.code()),
+        Err(fault) => i64::from(fault.code()),
     }
 }
 
@@ -1853,7 +1686,7 @@ fn word(outcome: Outcome<u32>) -> i64 {
 fn plain(outcome: Outcome<()>) -> i32 {
     match outcome {
         Ok(()) => 0,
-        Err(refusal) => refusal.code(),
+        Err(fault) => fault.code(),
     }
 }
 
@@ -1901,7 +1734,7 @@ pub extern "C" fn rngd_transfer_descriptor_alignment() -> i32 {
 pub extern "C" fn rngd_transfer_address_bits() -> i32 {
     match address_bits() {
         Ok(bits) => i32::try_from(bits).unwrap_or(INVALID),
-        Err(refusal) => refusal.code(),
+        Err(fault) => fault.code(),
     }
 }
 
@@ -2086,7 +1919,7 @@ pub extern "C" fn rngd_transfer_vector(source: u32, index: usize) -> i32 {
 pub extern "C" fn rngd_transfer_vector_source(vector: usize) -> i32 {
     match vector_source(vector) {
         Ok((source, _)) => i32::try_from(source.number()).unwrap_or(INVALID),
-        Err(refusal) => refusal.code(),
+        Err(fault) => fault.code(),
     }
 }
 
@@ -2124,10 +1957,10 @@ pub extern "C" fn rngd_transfer_interrupt_mask(
     ))
 }
 
-/// Carries [`uncontracted_sources`] to the kernel half.
+/// Carries [`uninterfaced_sources`] to the kernel half.
 #[unsafe(no_mangle)]
-pub extern "C" fn rngd_transfer_uncontracted(status: u32) -> i64 {
-    i64::from(uncontracted_sources(status))
+pub extern "C" fn rngd_transfer_uninterfaced(status: u32) -> i64 {
+    i64::from(uninterfaced_sources(status))
 }
 
 /// Carries [`dma_requests`] to the kernel half.
@@ -2214,10 +2047,10 @@ pub extern "C" fn rngd_transfer_link_offset() -> i64 {
     wide(link_status_offset())
 }
 
-/// Places the contract text one refusal errno names.
+/// Places the interface text one fault errno names.
 ///
 /// The answer is the number of bytes written, [`crate::NO_ROOM`] when the
-/// buffer holds fewer bytes than the text, and [`crate::REFUSED`] when this
+/// buffer holds fewer bytes than the text, and [`crate::UNSERVED`] when this
 /// module states no such errno. No terminator is appended.
 ///
 /// # Safety
@@ -2225,14 +2058,14 @@ pub extern "C" fn rngd_transfer_link_offset() -> i64 {
 /// `buffer` addresses at least `capacity` writable bytes, and no other thread
 /// reads or writes that range while this call runs.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn rngd_transfer_refusal(
+pub unsafe extern "C" fn rngd_transfer_fault(
     code: i32,
     buffer: *mut u8,
     capacity: usize,
 ) -> i32 {
-    let text = match Refusal::from_code(code) {
-        Some(refusal) => Ok(refusal.contract()),
-        None => Err(Unserved::new("transfer refusal")),
+    let text = match Fault::from_code(code) {
+        Some(fault) => Ok(fault.interface()),
+        None => Err(Unserved::new("transfer fault")),
     };
     // SAFETY: the caller states that `buffer` addresses `capacity` writable
     // bytes held by no other thread.
@@ -2241,7 +2074,7 @@ pub unsafe extern "C" fn rngd_transfer_refusal(
 
 /// Builds a ring in caller-supplied storage.
 ///
-/// The answer is zero on success and the refusal's errno otherwise.
+/// The answer is zero on success and the fault's errno otherwise.
 ///
 /// # Safety
 ///
@@ -2258,7 +2091,9 @@ pub unsafe extern "C" fn rngd_transfer_ring_new(
     capacity: usize,
     device: u64,
 ) -> i32 {
-    if control.is_null() || control.addr() % Ring::control_alignment() != 0 {
+    if control.is_null()
+        || !control.addr().is_multiple_of(Ring::control_alignment())
+    {
         return BAD_ADDRESS;
     }
     if bytes < Ring::control_bytes() {
@@ -2268,7 +2103,7 @@ pub unsafe extern "C" fn rngd_transfer_ring_new(
     // lifetime, which is what `Ring::new` requires of them.
     let ring = match unsafe { Ring::new(slots, capacity, device) } {
         Ok(ring) => ring,
-        Err(refusal) => return refusal.code(),
+        Err(fault) => return fault.code(),
     };
     // SAFETY: the size and alignment checks above admit a `Ring` at this
     // address, and the caller states the storage is writable and unshared.
@@ -2295,7 +2130,9 @@ pub unsafe extern "C" fn rngd_transfer_ring_push(
     let Some(direction) = Direction::from_number(direction) else {
         return INVALID;
     };
-    if control.is_null() || control.addr() % Ring::control_alignment() != 0 {
+    if control.is_null()
+        || !control.addr().is_multiple_of(Ring::control_alignment())
+    {
         return BAD_ADDRESS;
     }
     // SAFETY: the caller states that `control` addresses a built ring held by
@@ -2323,7 +2160,9 @@ pub unsafe extern "C" fn rngd_transfer_ring_slot(
     control: *const u8,
     index: usize,
 ) -> i64 {
-    if control.is_null() || control.addr() % Ring::control_alignment() != 0 {
+    if control.is_null()
+        || !control.addr().is_multiple_of(Ring::control_alignment())
+    {
         return i64::from(BAD_ADDRESS);
     }
     // SAFETY: the caller states that `control` addresses a built ring, and
@@ -2331,7 +2170,7 @@ pub unsafe extern "C" fn rngd_transfer_ring_slot(
     let ring = unsafe { &*control.cast::<Ring>() };
     match ring.slot_address(index) {
         Ok(address) => i64::try_from(address).unwrap_or(i64::from(TOO_WIDE)),
-        Err(refusal) => i64::from(refusal.code()),
+        Err(fault) => i64::from(fault.code()),
     }
 }
 
@@ -2344,7 +2183,9 @@ pub unsafe extern "C" fn rngd_transfer_ring_slot(
 pub unsafe extern "C" fn rngd_transfer_ring_outstanding(
     control: *const u8,
 ) -> i32 {
-    if control.is_null() || control.addr() % Ring::control_alignment() != 0 {
+    if control.is_null()
+        || !control.addr().is_multiple_of(Ring::control_alignment())
+    {
         return BAD_ADDRESS;
     }
     // SAFETY: the caller states that `control` addresses a built ring.
@@ -2361,7 +2202,9 @@ pub unsafe extern "C" fn rngd_transfer_ring_outstanding(
 /// writes visible to this context.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rngd_transfer_ring_drain(control: *mut u8) -> i32 {
-    if control.is_null() || control.addr() % Ring::control_alignment() != 0 {
+    if control.is_null()
+        || !control.addr().is_multiple_of(Ring::control_alignment())
+    {
         return BAD_ADDRESS;
     }
     // SAFETY: the caller states that `control` addresses a built ring held by
@@ -2381,7 +2224,9 @@ pub unsafe extern "C" fn rngd_transfer_ring_clear(
     control: *mut u8,
     index: usize,
 ) -> i32 {
-    if control.is_null() || control.addr() % Ring::control_alignment() != 0 {
+    if control.is_null()
+        || !control.addr().is_multiple_of(Ring::control_alignment())
+    {
         return BAD_ADDRESS;
     }
     // SAFETY: the caller states that `control` addresses a built ring held by

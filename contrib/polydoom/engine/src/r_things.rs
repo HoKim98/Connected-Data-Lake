@@ -92,7 +92,7 @@ impl Default for RThingsState {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 pub struct VisSprite {
     pub x1: i32,
     pub x2: i32,
@@ -283,8 +283,14 @@ pub fn init_sprite_defs(state: &mut GameState, namelist: &[&'static str]) {
     }
 }
 pub fn init_sprites(state: &mut GameState, namelist: &[&'static str]) {
-    for i in 0..(SCREENWIDTH as usize) {
-        state.render.r_things.negonearray[i] = -1_i16;
+    for negone in state
+        .render
+        .r_things
+        .negonearray
+        .iter_mut()
+        .take(SCREENWIDTH as usize)
+    {
+        *negone = -1_i16;
     }
     init_sprite_defs(state, namelist);
 }

@@ -60,13 +60,13 @@ if [ ! -f "${LINUX_KERNEL_CONFIG_PATH}" ]; then
     exit 1
 fi
 
-# Read
+# Read each `CONFIG_<name>=<value>` line whole, the value y/m/n/{number}/{string}
 declare -A BUILD_CONFIG_OVERRIDES=()
-for line in $(cat "${LINUX_KERNEL_CONFIG_PATH}"); do
-    key="${line%%=*}"
-    value="${line#*=}"  # y/m/n/{number}/{string}
-    BUILD_CONFIG_OVERRIDES+=(["${key}"]="${value}")
-done
+while IFS='=' read -r key value; do
+    if [[ "${key}" == CONFIG_* ]]; then
+        BUILD_CONFIG_OVERRIDES["${key}"]="${value}"
+    fi
+done <"${LINUX_KERNEL_CONFIG_PATH}"
 
 ###########################################################
 #   Detect and Check Host OS                              #
@@ -134,11 +134,11 @@ cd "${SRC_DIR}"
 #   Prepare for building a linux kernel                   #
 ###########################################################
 
-# Cleanup
+# Make the build scripts executable; the one `debian/rules clean` runs after
+# the patches below
 chmod a+x debian/rules
 chmod a+x debian/scripts/* 2>/dev/null || true
 chmod a+x debian/scripts/misc/* 2>/dev/null || true
-fakeroot debian/rules clean
 
 ###########################################################
 #   Patch the linux kernel                                #
@@ -214,10 +214,10 @@ if [ "x${LINUX_KERNEL_INCLUDE_TOOLS}" == 'x1' ]; then
     BUILD_TARGETS+=(binary-perarch)
 fi
 
-# Skip the `config-check` step; the patched config holds a valid configuration
-if [ -f "${BUILD_ANNO}" ] && ! grep -Posq '__CKSKIP__' "${BUILD_ANNO}"; then
-    sed -i '1a if "--check" in __import__("sys").argv: __import__("sys").exit(0)  # __CKSKIP__' "${BUILD_ANNO}"
-fi
+# Skip the `config-check` step; the patched config holds a valid configuration.
+# Every run unpacks a fresh source tree, so the annotations script takes this
+# line once.
+sed -i '1a if "--check" in __import__("sys").argv: __import__("sys").exit(0)' "${BUILD_ANNO}"
 
 # Specify python library
 if [ "x${LINUX_KERNEL_INCLUDE_TOOLS}" == 'x1' ]; then

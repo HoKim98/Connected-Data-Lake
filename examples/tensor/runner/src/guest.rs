@@ -1,106 +1,124 @@
-//! The guest library compiled into a PolyASM image by a PolyASM toolchain.
+//! The guest library built into the artifact `wasm-direct bench` opens:
+//! a PolyASM container for a PolyASM target, a shared object for the host.
 
-use std::{io::Write, path::PathBuf, process::Command};
+use std::{
+    path::{self, Path, PathBuf},
+    process::Command,
+};
 
-use clap::{Args, ValueEnum};
+use clap::ValueEnum;
 use wasm_direct_core::{error::bail, result::Result};
 
 use crate::consts::{
-    DEFAULT_GUEST_BUILD, DEFAULT_GUEST_DIRECTORY, DEFAULT_TOOLCHAIN,
-    GUEST_IMAGE, GUEST_PACKAGE,
+    GUEST_PACKAGE, GUEST_STEM, HOST_FEATURES, POLYASM_FEATURES, PROFILE,
 };
 
-/// PolyASM target triple.
-#[derive(Copy, Clone, Debug, ValueEnum)]
-enum Target {
-    /// 32-bit PolyASM.
-    #[value(name = "polyasm32-unknown-unknown")]
-    Polyasm32,
+/// Target of the guest build.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, ValueEnum)]
+pub(crate) enum Target {
     /// 64-bit PolyASM.
     #[value(name = "polyasm64-unknown-unknown")]
     Polyasm64,
+    /// 32-bit PolyASM.
+    #[value(name = "polyasm32-unknown-unknown")]
+    Polyasm32,
+    /// The host, as a native library.
+    Host,
 }
 
 impl Target {
-    /// The triple spelled for Cargo.
-    const fn triple(self) -> &'static str {
+    /// Answers the PolyASM triple of this target, for a PolyASM target.
+    const fn triple(self) -> Option<&'static str> {
         match self {
-            Self::Polyasm32 => "polyasm32-unknown-unknown",
-            Self::Polyasm64 => "polyasm64-unknown-unknown",
+            Self::Polyasm64 => Some("polyasm64-unknown-unknown"),
+            Self::Polyasm32 => Some("polyasm32-unknown-unknown"),
+            Self::Host => None,
+        }
+    }
+
+    /// Answers the guest features of this target.
+    const fn features(self) -> &'static str {
+        match self {
+            Self::Polyasm64 | Self::Polyasm32 => POLYASM_FEATURES,
+            Self::Host => HOST_FEATURES,
+        }
+    }
+
+    /// Answers the artifact file of this target.
+    fn file(self) -> String {
+        match self {
+            Self::Polyasm64 | Self::Polyasm32 => format!("{GUEST_STEM}.poly"),
+            Self::Host => format!("lib{GUEST_STEM}.so"),
         }
     }
 }
 
 /// Code generator of the PolyASM toolchain.
-#[derive(Copy, Clone, Debug, ValueEnum)]
-enum Backend {
-    /// Cranelift code generator.
-    Cranelift,
-    /// LLVM code generator.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, ValueEnum)]
+pub(crate) enum Backend {
+    /// The LLVM code generator.
     Llvm,
+    /// The Cranelift code generator.
+    Cranelift,
 }
 
 impl Backend {
-    /// The rustc flag selecting the code generator.
-    const fn flag(self) -> &'static str {
+    /// Answers the name `-Zcodegen-backend` takes.
+    const fn name(self) -> &'static str {
         match self {
-            Self::Cranelift => "-Zcodegen-backend=cranelift",
-            Self::Llvm => "-Zcodegen-backend=llvm",
+            Self::Llvm => "llvm",
+            Self::Cranelift => "cranelift",
         }
     }
 }
 
-/// Options of the guest build.
-#[derive(Clone, Debug, Args)]
-pub struct Guest {
-    /// Rust toolchain providing the PolyASM targets.
-    #[arg(long, env = "POLYASM_TOOLCHAIN", default_value = DEFAULT_TOOLCHAIN)]
-    toolchain: String,
-    /// PolyASM target of the image.
-    #[arg(long, value_enum, default_value = "polyasm64-unknown-unknown")]
-    target: Target,
-    /// Code generator of the toolchain.
-    #[arg(long, value_enum, default_value = "llvm")]
-    backend: Backend,
-    /// Cargo target directory of the guest build.
-    #[arg(long, default_value = DEFAULT_GUEST_BUILD)]
-    build_dir: PathBuf,
-    /// Directory receiving the image.
-    #[arg(long, default_value = DEFAULT_GUEST_DIRECTORY)]
-    artifact_dir: PathBuf,
+/// One guest build.
+#[derive(Copy, Clone, Debug)]
+pub(crate) struct Build<'a> {
+    /// Cargo program of the build; a toolchain proxy, so `+TOOLCHAIN` picks
+    /// the PolyASM one.
+    pub(crate) cargo: &'a Path,
+    /// Rust toolchain that builds the guest for a PolyASM target.
+    pub(crate) toolchain: &'a str,
+    /// Target of the build.
+    pub(crate) target: Target,
+    /// Code generator of a PolyASM build.
+    pub(crate) backend: Backend,
+    /// Cargo target directory of the build.
+    pub(crate) build_dir: &'a Path,
+    /// Directory receiving the artifact.
+    pub(crate) artifact_dir: &'a Path,
 }
 
-impl Guest {
-    /// Builds the image and writes its path.
-    pub fn run(&self, output: &mut dyn Write) -> Result<()> {
-        let triple = self.target.triple();
-        let status = Command::new("cargo")
-            .arg(format!("+{}", self.toolchain))
-            .args(["-Z", "unstable-options", "build", "--release", "--lib"])
-            .args(["--package", GUEST_PACKAGE, "--target", triple])
-            .arg("--config")
-            .arg(format!(
-                "target.{triple}.rustflags=[\"{}\"]",
-                self.backend.flag()
-            ))
-            .arg("--target-dir")
-            .arg(&self.build_dir)
-            .arg("--artifact-dir")
-            .arg(&self.artifact_dir)
-            .status()?;
-        if !status.success() {
-            bail!(
-                Other,
-                "the {} toolchain stopped on the guest",
-                self.toolchain
-            )
+impl Build<'_> {
+    /// Builds the guest and answers the absolute path of its artifact.
+    pub(crate) fn run(&self) -> Result<PathBuf> {
+        let mut command = Command::new(self.cargo);
+        if self.target.triple().is_some() {
+            command.arg(format!("+{}", self.toolchain));
         }
-        let image = self.artifact_dir.join(GUEST_IMAGE);
-        ::wasm_direct_core::tracing::info!(
-            image = %image.display(),
-            "the guest image stands"
-        );
-        writeln!(output, "{{\"image\":\"{}\"}}", image.display())?;
-        Ok(())
+        command
+            .args(["-Z", "unstable-options", "build", "--lib", "--package"])
+            .arg(GUEST_PACKAGE)
+            .args(["--profile", PROFILE, "--features", self.target.features()])
+            .arg("--target-dir")
+            .arg(self.build_dir)
+            .arg("--artifact-dir")
+            .arg(self.artifact_dir);
+        if let Some(triple) = self.target.triple() {
+            command
+                .args(["--target", triple])
+                .arg("--config")
+                .arg(format!(
+                    "target.{triple}.rustflags=[\"-Zcodegen-backend={}\"]",
+                    self.backend.name()
+                ));
+        }
+        ::wasm_direct_core::tracing::info!(?command, "building the guest");
+        let status = command.status()?;
+        if !status.success() {
+            bail!(Other, "the guest build ends with {status}")
+        }
+        Ok(path::absolute(self.artifact_dir.join(self.target.file()))?)
     }
 }

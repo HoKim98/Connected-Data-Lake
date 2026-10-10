@@ -7,7 +7,7 @@
 //! buffer into another element for element (its value is the loaded element
 //! itself on every input of its element width, by exhaustive evaluation)
 //! and a later operation of the same record stores rows into the copy at a
-//! position it loads, the copy can update the source in place once the
+//! position it loads, the copy updates the source in place once the
 //! source is dead after the call: a cache copy becomes a row scatter.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -63,7 +63,7 @@ pub fn pointer(read: &Read, affine: &Affine) -> Option<X> {
 
 /// One copy whose target a later operation updates at loaded positions.
 #[derive(Clone, Debug)]
-pub(crate) struct Donation {
+pub struct Donation {
     pub copy: u32,
     pub update: u32,
     pub source: X,
@@ -112,7 +112,7 @@ pub fn copies(read: &Read, op: &Op) -> Option<(X, Mem)> {
 }
 
 /// The donations of one record's operations.
-pub(crate) fn donations(read: &Read, ops: &[Op]) -> Vec<Donation> {
+pub fn donations(read: &Read, ops: &[Op]) -> Vec<Donation> {
     let mut found = Vec::new();
     for (index, copy) in ops.iter().enumerate() {
         let Some((source_address, _)) = copies(read, copy) else {

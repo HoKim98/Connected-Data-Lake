@@ -4,6 +4,7 @@ use clap::Parser;
 use wasm_direct_core::{
     RuntimeBuilder,
     dylib::{self, Symbol, handle::GuestWorkHandleExt},
+    edma::result::Return,
     error::{Error, bail},
     result::Result,
     runtime::LocalRuntime,
@@ -13,9 +14,9 @@ use wasm_direct_dylib_polytime as polytime;
 
 use crate::{guest::dispatch, watcher::module_type};
 
-/// An enumeration for the WebAssembly runtimes one guest can be run on.
+/// An enumeration for the WebAssembly runtimes one guest runs on.
 ///
-/// A verification run selects its engine the way a benchmark does (from the
+/// A run selects its engine the way a benchmark does (from the
 /// module the target produced), so the only choice left here is which of the
 /// WebAssembly runtimes claims a `.wasm`.
 #[derive(Copy, Clone, Debug, Parser)]
@@ -64,8 +65,7 @@ impl Driven for dylib::native::NativeWorkModule {
         // defines, and a work symbol of a native guest carries the work ABI
         // this binary's own bindings write.
         let template = unsafe { self.get(namespace, name) }?;
-        let instance = template.instantiate()?.typed()?;
-        EngineSet::run_with(rt, instance)
+        EngineSet::run_with(rt, symbol, template.instantiate()?)
     }
 
     /// Answers every work symbol the object publishes.
@@ -82,8 +82,7 @@ impl Driven for dylib::native::NativeWorkModule {
 impl Driven for polytime::PolytimeModule {
     #[inline]
     fn drive(&self, rt: &LocalRuntime, symbol: &Symbol<String>) -> Result<()> {
-        let instance = self.get(symbol)?.instantiate()?.typed()?;
-        EngineSet::run_with(rt, instance)
+        EngineSet::run_with(rt, symbol, self.get(symbol)?.instantiate()?)
     }
 
     /// Answers every work the container publishes.
@@ -96,7 +95,7 @@ impl Driven for polytime::PolytimeModule {
     }
 }
 
-/// The engines one verification run may load a guest onto.
+/// The engines one run loads a guest onto.
 struct EngineSet {
     name: Option<String>,
     namespace: Option<String>,
@@ -129,16 +128,56 @@ impl EngineSet {
     /// The runtime is handed in rather than read off the engine, because a
     /// run that drives a guest on more than one thread has one runtime per
     /// thread and a local runtime drives only the thread it was built on.
-    #[inline]
+    ///
+    /// The work's own layout names its results: a unit work runs as it is,
+    /// and a work answering one primitive word writes that answer to the
+    /// standard output beside its symbol.
     fn run_with<T: dylib::handle::GuestWorkHandle>(
         rt: &LocalRuntime,
-        mut instance: dylib::handle::TypedGuestWork<(), (), T>,
+        symbol: &Symbol<String>,
+        instance: T,
     ) -> Result<()> {
+        let layout = instance.layout();
+        let answers = |results: Result<::core::alloc::Layout>| results.is_ok();
+        if answers(layout.validate_typed::<(), Return<()>>()) {
+            return Self::run_typed::<(), T>(rt, symbol, instance);
+        }
+        if answers(layout.validate_typed::<(), Return<u8>>()) {
+            return Self::run_typed::<u8, T>(rt, symbol, instance);
+        }
+        if answers(layout.validate_typed::<(), Return<u16>>()) {
+            return Self::run_typed::<u16, T>(rt, symbol, instance);
+        }
+        if answers(layout.validate_typed::<(), Return<u32>>()) {
+            return Self::run_typed::<u32, T>(rt, symbol, instance);
+        }
+        if answers(layout.validate_typed::<(), Return<u64>>()) {
+            return Self::run_typed::<u64, T>(rt, symbol, instance);
+        }
+        Self::run_typed::<u128, T>(rt, symbol, instance)
+    }
+
+    /// Drives one work whose results are `R` to completion, exactly once.
+    fn run_typed<R, T>(
+        rt: &LocalRuntime,
+        symbol: &Symbol<String>,
+        instance: T,
+    ) -> Result<()>
+    where
+        R: Copy + ::core::fmt::Debug,
+        T: dylib::handle::GuestWorkHandle,
+    {
         ::wasm_direct_core::tracing::debug!(
             "Running one guest work to completion"
         );
 
-        rt.block_on(async move { instance().await })
+        let mut instance = instance.typed::<(), R>()?;
+        let answer = rt.block_on(async move { instance().await })?;
+        if size_of::<R>() != 0 {
+            let Symbol { namespace, name } = symbol;
+            println!("{namespace}/{name}: {answer:?}");
+        }
+        Ok(())
     }
 
     /// Answers which of a module's works this run drives, in the order they
@@ -321,8 +360,11 @@ impl EngineSet {
                 continue;
             }
             let template = module.get(namespace.into(), name.into())?;
-            let instance = template.instantiate()?.typed()?;
-            Self::run_with(&self.rt, instance)?;
+            let symbol = Symbol {
+                namespace: namespace.to_owned(),
+                name: name.to_owned(),
+            };
+            Self::run_with(&self.rt, &symbol, template.instantiate()?)?;
             ran += 1
         }
         Ok(ran)
@@ -342,6 +384,14 @@ impl EngineSet {
     fn run(
         &self,
         filename: ::std::path::PathBuf,
+        #[cfg_attr(
+            not(feature = "dylib-wasm-wasmtime"),
+            expect(
+                unused_variables,
+                reason = "the runtime choice reaches the WebAssembly arm, which \
+                          the wasmtime build compiles"
+            )
+        )]
         wasm: Option<WasmRuntimeType>,
     ) -> Result<()> {
         let display = filename.display().to_string();
@@ -357,13 +407,19 @@ impl EngineSet {
             ty,
             self.run_native(filename)?,
             self.run_polytime(filename)?,
-            match wasm {
-                #[cfg(feature = "dylib-wasm-wasmtime")]
-                Some(WasmRuntimeType::Wasmtime) | None =>
-                    self.run_wasmtime(filename, false)?,
-                #[cfg(not(feature = "dylib-wasm-wasmtime"))]
-                _ =>
-                    bail!(Unsupported, "this build has no WebAssembly runtime"),
+            cfg_select! {
+                feature = "dylib-wasm-wasmtime" => match wasm {
+                    Some(WasmRuntimeType::Wasmtime) | None => {
+                        self.run_wasmtime(filename, false)?
+                    }
+                },
+                _ => {
+                    let _ = wasm;
+                    bail!(
+                        Unsupported,
+                        "this build carries zero WebAssembly runtimes"
+                    )
+                }
             },
         );
         Self::ran(ran, &display)

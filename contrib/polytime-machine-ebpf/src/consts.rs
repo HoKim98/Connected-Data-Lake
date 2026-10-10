@@ -3,7 +3,7 @@
 //! All of it is the eBPF instruction encoding, which is a fixed sixty-four-bit
 //! word: an opcode byte, one byte holding two register nibbles, a signed
 //! sixteen-bit offset and a signed thirty-two-bit immediate. An opcode byte is
-//! not one number but three fields added together (a class in the low three
+//! three fields added together rather than one number (a class in the low three
 //! bits, a source selector, and an operation or a size and a mode in the high
 //! nibble), so the components are named here and each site adds the ones it
 //! means. Naming the combinations instead would hide which field a spelling
@@ -13,16 +13,16 @@
 //! reads comes from `polyasm-format`, which is where the bytecode
 //! specification lives.
 //!
-//! The module is public because the instruction set is not this machine's
-//! alone: userspace BPF runs the same words under none of the verifier's
+//! The module is public because the instruction set is shared beyond this
+//! machine: userspace BPF runs the same words free of the kernel checker's
 //! restrictions, so the crate that spells it reads these encodings from here
-//! rather than restating them, and the two machines cannot drift apart.
+//! rather than restating them, and the two machines stay in step.
 
 /// The instruction class of a thirty-two-bit arithmetic step.
 ///
 /// `BPF_ALU`. A thirty-two-bit step zero-extends its result into the whole
 /// register, which is what makes it the right spelling for a PolyASM
-/// thirty-two-bit family and not merely a narrower one.
+/// thirty-two-bit family rather than merely a narrower one.
 pub const ALU32: u8 = 0x04;
 
 /// The instruction class of a sixty-four-bit arithmetic step.
@@ -50,17 +50,17 @@ pub const ATOMIC_FETCH: i32 = 0x01;
 /// carries the fetch bit.
 pub const ATOMIC_XCHG: i32 = 0xe1;
 
-/// Whether the unconditional byte-swap word can be spelled at all.
+/// Whether the unconditional byte-swap word is spelled at all.
 ///
 /// False, for the reason [`SIGNED_DIVISION`] is false: `bswap` is
 /// [`ALU64`] with [`OP_END`] and [`SOURCE_IMMEDIATE`], and it arrived in the
 /// fourth instruction set revision, so a machine writing for whichever kernel
-/// a caller has cannot claim it.
+/// a caller has leaves it unclaimed.
 ///
-/// # What the two spellings are, and why this is not only a length
+/// # What the two spellings are, and why this is more than a length
 ///
 /// The gate [`SIGN_EXTENDING_LOADS`] opens buys instructions and changes no
-/// answer. This one is not that. `be` and `le` name the order the bytes are
+/// answer. This one differs. `be` and `le` name the order the bytes are
 /// to be **left in**, so each is a reversal on the host that reads numbers
 /// the other way and the register unchanged on the host that already reads
 /// them that way; `bswap` names the reversal itself and reverses on every
@@ -75,8 +75,8 @@ pub const BYTE_SWAP: bool = false;
 
 /// The source nibble a call carries when it enters another record.
 ///
-/// `BPF_PSEUDO_CALL`. It is what tells the verifier that the immediate is a
-/// relative instruction displacement to a body in the same program rather
+/// `BPF_PSEUDO_CALL`. It is what tells the kernel checker that the immediate is
+/// a relative instruction displacement to a body in the same program rather
 /// than a kernel helper number.
 pub const CALL_PSEUDO: u8 = 0x01;
 
@@ -100,8 +100,8 @@ pub const LITTLE_ENDIAN_TARGET: bool = cfg_select! {
 /// as a first and a count: the top end is already named, and a count beside
 /// it would be a third statement of where the file divides.
 ///
-/// It is here and not in the runtime beside this crate because it is the
-/// instruction set's convention and not one runtime's policy. That runtime
+/// It is here rather than in the runtime beside this crate because it is the
+/// instruction set's convention rather than one runtime's policy. That runtime
 /// preserved nothing across a call, and upstream's `call_local` is the case
 /// that says so: its callee clears these four and its caller reads one of
 /// them back afterwards.
@@ -109,8 +109,8 @@ pub const FIRST_PRESERVED: u8 = 6;
 
 /// The eBPF register that holds the frame pointer.
 ///
-/// Ten, and it is read-only: the verifier fails any instruction that writes
-/// it. That is why a guest register may never be mapped onto it, and why this
+/// Ten, and it is read-only: the kernel checker fails any instruction that
+/// writes it. That is why every guest register maps elsewhere, and why this
 /// machine holds ten rather than eleven guest registers.
 pub const FRAME_POINTER: u8 = 10;
 
@@ -146,7 +146,7 @@ pub const LDX: u8 = 0x01;
 /// The bytes the eBPF stack frame holds.
 ///
 /// Five hundred and twelve, which is `MAX_BPF_STACK`. It is the whole of the
-/// memory an eBPF program may address without a verifier-proven pointer, so it
+/// memory an eBPF program addresses without a kernel-checked pointer, so it
 /// is what this machine states as its stack window.
 pub const MAX_STACK_BYTES: u32 = 512;
 
@@ -179,8 +179,8 @@ pub const MODE_MEM: u8 = 0x60;
 /// [`crate::options::BpfMachineOptions::sign_extending_loads`]. The mode is
 /// named here because it is part of the encoding this
 /// crate is the single statement of, and because
-/// `polytime-machine-ubpf`'s decoder reads a program it did not write and has
-/// to be able to say what one of these words is.
+/// `polytime-machine-ubpf`'s decoder reads programs other writers produced and
+/// says what one of these words is.
 ///
 /// One, two and four bytes only. Eight bytes fill the register and have
 /// nothing above them to widen, so the instruction set spells no such word.
@@ -197,7 +197,7 @@ pub const NIBBLE: u8 = 4;
 /// eBPF spells a sixty-four bit constant as two instructions carrying a
 /// thirty-two bit immediate each, so the value is split rather than
 /// narrowed: this names the half the first instruction carries and the shift
-/// beside it names the other. It is a field width and not a bound, which is
+/// beside it names the other. It is a field width rather than a bound, which is
 /// why it is written as the mask it is.
 pub const LOW_WORD_MASK: u64 = 0xffff_ffff;
 
@@ -216,8 +216,8 @@ pub const OP_CALL: u8 = 0x80;
 /// The arithmetic operation `div`, which is unsigned and only unsigned.
 ///
 /// eBPF has no signed divide below the newer instruction set, which is the
-/// whole reason this machine's `integer_divide` capability is not simply
-/// `true`.
+/// whole reason this machine's `integer_divide` capability is something other
+/// than a plain `true`.
 pub const OP_DIV: u8 = 0x30;
 
 /// The byte-order operation `end`.
@@ -255,8 +255,8 @@ pub const OP_JNE: u8 = 0x50;
 ///
 /// The one eBPF comparison PolyASM's registry names no step for, so nothing
 /// above this machine asks for it and the emitter writes none. The runtime
-/// beside it reads a word it did not write, which is where the constant is
-/// needed.
+/// beside it reads words other writers produced, which is where the constant
+/// is needed.
 pub const OP_JSET: u8 = 0x40;
 
 /// The transfer operation `jsge`, a signed comparison.
@@ -300,7 +300,7 @@ pub const OP_XOR: u8 = 0xa0;
 
 /// How many registers eBPF names.
 ///
-/// Eleven, `r0` through `r10`, of which [`FRAME_POINTER`] is not writable. It
+/// Eleven, `r0` through `r10`, of which [`FRAME_POINTER`] is read-only. It
 /// is stated because every guest register has to land on one of the ten that
 /// are, and a directive naming a wider file ends with an error rather than
 /// truncated.
@@ -314,10 +314,11 @@ pub const REGISTERS: u8 = 11;
 /// `sdiv` from `div`.
 pub const SIGNED: i16 = 1;
 
-/// Whether a signed divide or remainder can be spelled at all.
+/// Whether a signed divide or remainder is spelled at all.
 ///
 /// False. Base eBPF has only an unsigned divide, so claiming otherwise would
-/// name an instruction the kernel this machine writes for may not carry. It
+/// name an instruction absent from the base revision of the kernel this
+/// machine writes for. It
 /// is the default of
 /// [`crate::options::BpfMachineOptions::signed_division`], which a caller
 /// raises only where it knows its kernel carries the newer instruction set.
@@ -371,8 +372,8 @@ pub const STX: u8 = 0x03;
 ///
 /// The one memory class this machine writes no word of: PolyASM's stores name
 /// a register, so a store of a constant is a constant placed and a register
-/// stored. The runtime beside this machine reads words it did not write, and
-/// this is the class it reads them out of.
+/// stored. The runtime beside this machine reads words other writers produced,
+/// and this is the class it reads them out of.
 pub const ST: u8 = 0x02;
 
 /// Whether a comparison is materialised as a branch-and-move run.
@@ -395,7 +396,7 @@ pub const WIDE_INSTRUCTION_BYTES: usize = 16;
 ///
 /// Zero, and it is a width: PolyASM's plain
 /// `PushFrame` opens a frame that holds nothing, which is a reservation of no
-/// bytes and not the lack of a reservation. It is also where an assembler's
+/// bytes rather than the lack of a reservation. It is also where an assembler's
 /// frame counters begin, because a record that has reserved nothing yet holds
 /// exactly this much.
 pub const NO_FRAME_BYTES: u32 = 0;
@@ -410,8 +411,8 @@ pub const SKIPS_ONE: i16 = 1;
 ///
 /// Thirty-two. A widening multiply builds its upper half out of the four
 /// partial products of its operands' halves, and this is the shift that
-/// separates them. A property of the register width and not of any
-/// instruction, which is why each of them is one name and never a number at
+/// separates them. A property of the register width rather than of any
+/// instruction, which is why each of them is one name rather than a number at
 /// the sites that shift by it.
 pub const HALF_WORD_BITS: i32 = 32;
 
@@ -424,9 +425,9 @@ pub const SIGN_SHIFT: i32 = 63;
 
 /// What a doubled-width step carries out of its low half.
 ///
-/// One, and it is the carry itself and not a count: a sum of two registers
+/// One, and it is the carry itself rather than a count: a sum of two registers
 /// wraps at most once, so what crosses into the high half is either this or
-/// nothing. Named so the increment reads as the carry and never as an
+/// nothing. Named so the increment reads as the carry rather than as an
 /// immediate that happens to be one.
 pub const CARRY: i32 = 1;
 
@@ -470,16 +471,16 @@ pub const WORD_BITS: i32 = 64;
 /// The displacement a transfer carries before its landing is known.
 ///
 /// Zero, and it is a placeholder: a directive
-/// stream names its landing by ordinal and the ordinal may not are
-/// directed yet, so the instruction is written with this and the real
-/// displacement is patched in once the record closes. A selection never carries
-/// it. There the whole record is in hand and the reach is resolved before the
-/// instruction is written at all.
+/// stream names its landing by ordinal and the ordinal is often still
+/// undirected, so the instruction is written with this and the real
+/// displacement is patched in once the record closes. A selection carries
+/// something else. There the whole record is in hand and the reach is resolved
+/// before the instruction is written at all.
 pub const UNRESOLVED_TRANSFER: i16 = 0;
 
 /// The status a program answers when it stops with an error.
 ///
-/// One, because eBPF has no trap instruction: a program that must not continue
+/// One, because eBPF has no trap instruction: a program that has to stop
 /// answers and exits, and zero is what a program that ran to the end and chose
 /// to answer nothing answers. PolyASM's `Trap` carries no operand (its schema
 /// names none), so the status is this machine's to state, and stating it here
@@ -491,20 +492,20 @@ pub const ERROR_STATUS: u32 = 1;
 ///
 /// Eight. `BPF_LDX` and `BPF_STX` read the whole base register as the address,
 /// and eBPF has no addressing mode that narrows one first, so an opcode forming
-/// a four-byte address is not something this machine can spell. It would have
-/// to drop the upper half of a register the verifier proved, silently, at every
-/// access. It is compared against
+/// a four-byte address lies outside what this machine spells. It would have
+/// to drop the upper half of a register the kernel checker accepted, silently,
+/// at every access. It is compared against
 /// [`::polyasm_format::access::Access::address_bytes`], which is the one place
 /// an address width is stated.
 pub const ADDRESS_BYTES: u8 = 8;
 
 /// The plugins this machine's emission stands on.
 ///
-/// The kernel verifier takes a body only where every loop is shown to end, and
+/// The kernel checker takes a body only where every loop is shown to end, and
 /// the reasoning that shows it belongs to the plugin whose whole subject that
 /// is. Naming it here keeps a second copy of that reasoning out of this crate:
 /// a chain assembled without it ends with an error once, by name, rather than
-/// once per record with nothing said about which proof is missing.
+/// once per record with nothing said about which plugin is missing.
 pub const REQUIRES: &[::polyasm_format::plugin::Role] =
     &[::polyasm_format::plugin::Role::Loops];
 
@@ -556,3 +557,36 @@ pub(crate) const RANGE_SLOTS: usize = 8;
 ///
 /// Sixty-four, which is [`MAX_STACK_BYTES`] over eight.
 pub(crate) const STACK_WORDS: usize = 64;
+
+/// The PolyASM registers this machine holds natively, in the order a
+/// register allocator colours values with them: X0..X8 occupy native R1..R9,
+/// and native R0 carries a helper's answer and the return value.
+pub const ALLOCATED_REGISTERS: &[::polyasm_format::register::Register] = &[
+    ::polyasm_format::register::Register::R0,
+    ::polyasm_format::register::Register::R1,
+    ::polyasm_format::register::Register::R2,
+    ::polyasm_format::register::Register::R3,
+    ::polyasm_format::register::Register::R4,
+    ::polyasm_format::register::Register::R5,
+    ::polyasm_format::register::Register::R6,
+    ::polyasm_format::register::Register::R7,
+    ::polyasm_format::register::Register::R8,
+];
+
+/// How many of [`ALLOCATED_REGISTERS`] carry a record's arguments at entry:
+/// the five argument registers of a kernel BPF call.
+pub const ARGUMENT_REGISTERS: usize = 5;
+
+/// Whether a call crosses a kernel program's boundary: the kernel loader
+/// holds one small combined call stack, a callee sees only the registers that
+/// carry its inputs, and a callee answering in more than one register is
+/// inlined at its call site.
+pub const KERNEL_CALLS: bool = true;
+
+/// The integer registers of the machine [`crate::BpfMachine`] holds by
+/// default.
+pub(crate) const OFFER_REGISTERS: usize = 9;
+
+/// The steps one record of the machine [`crate::BpfMachine`] holds by
+/// default.
+pub(crate) const OFFER_STEPS: usize = 4096;

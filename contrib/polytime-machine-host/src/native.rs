@@ -1,20 +1,20 @@
 //! What the compiling machine leaves behind besides the bytes.
 //!
 //! The bytes alone say nothing about themselves. A linker handed a text
-//! section cannot tell which stretch of it is which record, and a call whose
-//! callee is not in the same image is a displacement field the emitter had
+//! section sees one stretch of bytes with every record in it, and a call whose
+//! callee lives outside the image is a displacement field the emitter had
 //! nothing to write into. Both answers are recorded as the record is written,
 //! because that is the only point at which they are known, and both are read
 //! back after every record is written, because that is the first point at
-//! which they can be acted on.
+//! which they are acted on.
 //!
 //! [`Placed`] is the first answer and [`Pending`] the second. [`Entered`] is
 //! what a [`Pending`] names, and it is an enum rather than a number because
-//! the two things a call can enter are bound by different roads: a record
+//! the two things a call enters are bound by different roads: a record
 //! becomes a symbol this image defines, and a host operation becomes a symbol
 //! the process outside it does.
 //!
-//! # Why the slices carry [`Option`]
+//! # Why every cell is an `Option`
 //!
 //! A machine allocates nothing, so the room for both of these is lent by the
 //! caller, and lent room exists before anything is recorded into it. What a
@@ -22,7 +22,7 @@
 //! [`None`]. A filler value would have to be some [`Placed`] with a zero in
 //! every field, and a record genuinely placed at offset zero with no map
 //! entries is indistinguishable from it — the reader would be deciding, out
-//! of a number, a question the number cannot answer.
+//! of a number, a question the number leaves open.
 
 use ::alloc::vec::Vec;
 use ::polyasm_format::{
@@ -37,7 +37,7 @@ use crate::{
 };
 
 /// The linker-owned data placements used while emitting symbolic addresses.
-#[derive(Clone, Copy, Debug)]
+#[derive(Copy, Clone, Debug)]
 pub struct NativeDataBindings<'lent> {
     /// Guest offsets indexed by original data record identity.
     pub placements: &'lent [::polytime_core::portable::link::DataPlacement],
@@ -46,13 +46,13 @@ pub struct NativeDataBindings<'lent> {
 /// Everything the native machine borrows while emitting an image.
 #[derive(Debug)]
 pub struct NativeMachineInput<'lent> {
-    /// The instruction bytes the machine may fill.
+    /// The instruction bytes the machine fills.
     pub code: &'lent mut [u8],
     /// The capabilities the surrounding machine set promises.
     pub capabilities: Capabilities,
     /// The guest register file shared by every bank and native ABI pointer.
     pub register_file: &'lent mut [u64],
-    /// One byte offset for every step that may become a landing.
+    /// One byte offset for every step that becomes a landing.
     pub landings: &'lent mut [Option<usize>],
     /// The guest's linear memory.
     pub linear_memory: &'lent mut [u8],
@@ -65,7 +65,7 @@ pub struct NativeMachineInput<'lent> {
 }
 
 /// The native products visible without exposing an architecture assembler.
-#[derive(Clone, Copy, Debug)]
+#[derive(Copy, Clone, Debug)]
 pub struct NativeMachineOutput<'seen> {
     /// The code emitted through the current offset.
     pub code: &'seen [u8],
@@ -75,17 +75,17 @@ pub struct NativeMachineOutput<'seen> {
     pub pending_relocations: &'seen [Option<Pending>],
     /// The byte the code of the record that closed most recently began at.
     ///
-    /// A machine may spend bytes between one record and the next, so the
-    /// offset a caller reads before directing a body is not the byte that
-    /// body's first instruction stands at. This is that byte, and it is
-    /// absent until a record has closed.
+    /// A machine spends bytes between one record and the next at times, so
+    /// the offset a caller reads before directing a body differs from the
+    /// byte that body's first instruction stands at. This is that byte, and
+    /// it is absent until a record has closed.
     pub record_offset: Option<usize>,
     /// The object and stub layout required by this machine.
     pub stub_abi: NativeStubAbi,
 }
 
 /// Object-facing facts shared by every stub of one native machine.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct NativeStubAbi {
     /// The addend applied to a relative field ending its instruction.
     pub relative_relocation_addend: i64,
@@ -99,15 +99,15 @@ pub struct NativeStubAbi {
     ///
     /// The alignment required by the thread-local guest register file.
     ///
-    /// It is a page, and what a page buys was read off an artifact rather
+    /// It is a page, and what a page buys is read off an artifact rather
     /// than assumed: lowering it lets the object's thread-locals be reached
     /// without a call into the loader, which is worth two and a third
-    /// nanoseconds off every entry, and cost twenty-eight nanoseconds on the
+    /// nanoseconds off every entry, and costs twenty-eight nanoseconds on the
     /// body that enters once and runs a thousand times. Both a line and the
-    /// widest register were tried and the second reading did not move, so
-    /// what the page is holding is not the alignment of the file but where
-    /// the shorter entry stubs place every record after them. Until that is
-    /// measured with the placement held still, the page stays.
+    /// widest register hold the second reading where it stands, so what the
+    /// page holds is where the shorter entry stubs place every record after
+    /// them, apart from the alignment of the file. Until that is measured
+    /// with the placement held still, the page stays.
     pub register_file_alignment: usize,
     /// The bytes required by the thread-local guest register file.
     pub register_file_bytes: usize,
@@ -116,7 +116,7 @@ pub struct NativeStubAbi {
 }
 
 /// What one unresolved field in a native stub names.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum NativeStubTarget {
     /// The entry point that translates an indirect guest call.
     IndirectDispatcher,
@@ -135,7 +135,7 @@ pub enum NativeStubTarget {
 }
 
 /// One linker field left by a native stub.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct NativeStubRelocation {
     /// The field's byte offset from the beginning of the stub.
     pub offset: u64,
@@ -144,7 +144,7 @@ pub struct NativeStubRelocation {
 }
 
 /// One native stub and all linker fields it leaves unresolved.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct NativeStub {
     /// The native instructions in execution order.
     pub code: Vec<u8>,
@@ -153,14 +153,14 @@ pub struct NativeStub {
 }
 
 /// The command that emits the body every unavailable record is bound to.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct NativeTrapStub {}
 
 /// A resident accelerator call reached through the ordinary record ABI.
 ///
 /// An entry that answers [`crate::library::OFFLOAD_DECLINED`] leaves the
 /// call to `record`, the callee body, which the stub then enters in place.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct NativeOffloadStub {
     pub entry: u64,
     pub context: u64,
@@ -168,32 +168,32 @@ pub struct NativeOffloadStub {
 }
 
 /// The command that emits the indirect-call dispatcher.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct NativeIndirectStub {
     /// The number of sorted records the dispatcher searches.
     pub indexed_records: u32,
 }
 
 /// The command that emits a reader for one work's manifest address.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct NativeManifestPointerStub {}
 
 /// The command that emits a reader for one work's manifest length.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct NativeManifestLengthStub {
     /// The number of manifest bytes returned by the reader.
     pub byte_length: u32,
 }
 
 /// Calls one guest record with three host-supplied integer words.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct NativeRecordStub {
     pub record: u32,
     pub stack_pointer: u64,
 }
 
 /// The command that emits one guest-work lifecycle entry point.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct NativeEntryStub {
     /// The record that allocates the guest's layout scratch block.
     pub heap_record: u32,
@@ -209,7 +209,7 @@ pub struct NativeEntryStub {
 
 /// What one entry a body writes reaches.
 ///
-/// A body calls two kinds of thing it cannot see the address of while it is
+/// A body calls two kinds of thing whose address stays unknown while it is
 /// being written: another record of the same image, and an operation the host
 /// process serves. Both leave the same hole in the same instruction, and the
 /// hole is filled by different means, so what fills it is decided by which
@@ -222,12 +222,12 @@ pub struct NativeEntryStub {
 ///
 /// A row that *forms* an address rather than entering one leaves the same
 /// hole, and it is here for the same reason: `DataAddress` and
-/// `FunctionAddress` write the address of a thing the emitter cannot see
-/// either. They are two variants and not one with a flag, because a data
+/// `FunctionAddress` write the address of a thing the emitter leaves unknown
+/// too. They are two variants in place of one with a flag, because a data
 /// object and a function are numbered by two different tables of the image
 /// and a binder handed one number with a flag beside it would be reading the
 /// flag to decide which table to ask.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Entered {
     /// The data object of this number, at this many bytes into it.
     Data {
@@ -256,7 +256,7 @@ pub enum Entered {
     ///
     /// Unlike the dedicated variants in this enum, this enters the generic
     /// two-pointer adapter with the guest register file and linear-memory
-    /// base. Its typed identity cannot name a value outside the closed table.
+    /// base. Its typed identity names values of the closed table alone.
     Host(Id),
 
     /// The record of this number, as the program numbers its bodies.
@@ -307,17 +307,17 @@ pub enum Entered {
 ///
 /// Recorded where the entry is emitted, because the instruction's own
 /// displacement field is what the binder has to reach and only the emitter
-/// knows where it put it. The two bytes are the emitter's own answer and not
-/// a second reading of the encoding: the hole is where the emitter left it,
-/// and the byte the instruction ended at is what a relative displacement is
-/// measured from, which is the one thing about this encoding a reader gets
+/// knows where it put it. The two bytes are the emitter's own answer, apart
+/// from any second reading of the encoding: the hole is where the emitter left
+/// it, and the byte the instruction ended at is what a relative displacement
+/// is measured from, which is the one thing about this encoding a reader gets
 /// wrong.
 ///
-/// It carries bytes and not a map entry. A map entry names an instruction and
-/// leaves the binder to ask a second statement of the encoding how wide that
-/// instruction is and where inside it the field sits; the emitter knew both
-/// without asking, because it had just written them.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+/// It carries bytes in place of a map entry. A map entry names an instruction
+/// and leaves the binder to ask a second statement of the encoding how wide
+/// that instruction is and where inside it the field sits; the emitter knows
+/// both without asking, because it has just written them.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Pending {
     /// The hole the entry left, and where it is measured from.
     pub transfer: Transfer,
@@ -334,11 +334,11 @@ pub struct Pending {
 /// Where one record ended up, in both of the things this machine writes.
 ///
 /// A record occupies a stretch of the code and a stretch of the map, and the
-/// two stretches are not the same length or in the same units: the first is
-/// bytes and the second is instructions. Both are recorded, because a reader
-/// that had only the first could not walk the record's instructions and a
-/// reader that had only the second could not name its symbol's size.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+/// two stretches differ in length and in units: the first is bytes and the
+/// second is instructions. Both are recorded, because a reader holding only
+/// the first walks none of the record's instructions and a reader holding
+/// only the second names no size for its symbol.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Placed {
     /// The record this placement is of, as the program numbers its bodies.
     pub record: u32,

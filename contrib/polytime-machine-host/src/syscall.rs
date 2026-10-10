@@ -12,9 +12,9 @@ use crate::{portable::memory::PortableGuestMemory, value::Value};
 /// The directionally restricted guest-memory view for a syscall.
 #[derive(Debug)]
 pub enum SyscallBuffer<'memory> {
-    /// The host may read guest bytes for eDMA write or ePipe send.
+    /// The host reads guest bytes for eDMA write or ePipe send.
     GuestRead(&'memory [u8]),
-    /// The host may write guest bytes for eDMA read or ePipe receive.
+    /// The host writes guest bytes for eDMA read or ePipe receive.
     GuestWrite(&'memory mut [u8]),
 }
 
@@ -35,8 +35,8 @@ impl SyscallBuffer<'_> {
     }
 }
 
-/// A validated eDMA/ePipe request using guest-memory byte offsets.
-#[derive(Clone, Debug, Eq, PartialEq)]
+/// An admitted eDMA/ePipe request using guest-memory byte offsets.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SyscallRequest {
     /// `(endpoint, remote_offset, memory_offset, length) -> transferred`.
     Edma {
@@ -108,7 +108,7 @@ impl SyscallRequest {
         self.memory().len()
     }
 
-    /// Returns the validated guest-memory range.
+    /// Returns the admitted guest-memory range.
     #[inline]
     pub fn memory(&self) -> Range<usize> {
         match self {
@@ -131,7 +131,7 @@ impl SyscallRequest {
 
 /// An eDMA/ePipe syscall provider.
 pub trait Host {
-    /// Revokes every host operation that may still retain guest memory.
+    /// Revokes every host operation that still holds guest memory.
     ///
     /// This is called once after a live guest's `Drop` role and before its
     /// `Dealloc` role. [`ErrorKind::TerminationPending`] is the sole retryable
@@ -146,8 +146,8 @@ pub trait Host {
     /// Executes one linked PolyASM-machine call against fixed memory.
     ///
     /// The default maps the four transport IDs back to [`Self::syscall`]. A
-    /// hosted numeric provider can override this method while every graph
-    /// region and its PolyASM fallback continue sharing one host value.
+    /// hosted numeric provider overrides this method while every graph region
+    /// and its PolyASM fallback keep sharing one host value.
     fn portable_call(
         &mut self,
         id: PortableSyscall,
@@ -167,12 +167,12 @@ pub trait Host {
     ///
     /// # Safety
     ///
-    /// The caller has proven the provider serves `id`, that `args` carries
-    /// the arity and the scalar domain the descriptor for `id` declares, and
-    /// that `memory` is the guest memory whose extents every range in `args`
-    /// is validated against. Overriding this opens the authority to act on
-    /// those without looking, so a caller that has not looked hands an
-    /// implementor values nothing checked.
+    /// The caller has established that the provider serves `id`, that `args`
+    /// carries the arity and the scalar domain the descriptor for `id`
+    /// declares, and that `memory` is the guest memory whose extents every
+    /// range in `args` is checked against. Overriding this opens the authority
+    /// to act on those without looking, so a caller that skips the looking
+    /// hands an implementor unchecked values.
     #[inline(always)]
     unsafe fn portable_call_admitted(
         &mut self,
@@ -187,18 +187,18 @@ pub trait Host {
     /// Returns whether the provider implements one PolyASM-machine call.
     ///
     /// The default exposes only PolyASM's closed eDMA/ePipe transport ABI.
-    /// Hosted providers may override this method to expose the wider numeric
+    /// Hosted providers override this method to expose the wider numeric
     /// `wasm-direct-core` table without introducing dynamic imports.
     #[inline]
     fn supports_portable(&self, id: PortableSyscall) -> bool {
         crate::portable::supports_host(id)
     }
 
-    /// Executes one validated request without a dynamic import ABI.
+    /// Executes one admitted request without a dynamic import ABI.
     ///
     /// `memory` is exactly the range returned by `request.memory()`. Its
     /// variant enforces the transfer direction. The
-    /// returned transferred-byte count must not exceed `request.len()`.
+    /// returned transferred-byte count must stay within `request.len()`.
     fn syscall(
         &mut self,
         request: SyscallRequest,
@@ -256,7 +256,7 @@ where
 }
 
 /// A syscall provider that rejects all host operations.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Copy, Clone, Debug, Default)]
 pub struct UnsupportedHost;
 
 impl Host for UnsupportedHost {

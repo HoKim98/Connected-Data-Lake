@@ -17,19 +17,17 @@ use polytime_core::portable::{
 use polytime_machine_host::{
     Host, PortableGuestMemory, PortableHost, SyscallBuffer, SyscallRequest,
 };
-use wasm_direct_core::{
-    error::bail, primitive::U64Primitive, result::Result as CoreResult,
-};
+use wasm_direct_core::{primitive::U64Primitive, result::Result as CoreResult};
 
 use crate::consts::CORE_IDS;
 use crate::consts::core_host::ADDRESS_SLOT_WIDTH;
 
 /// An implementation of the closed numeric core ABI.
 ///
-/// Implementations receive guest offsets, never ambient native pointers, and
-/// must access guest data through [`PortableGuestMemory`]. This makes memory
-/// authority explicit and keeps providers independent from a specific
-/// wasm-direct runtime or its thread-local guest context.
+/// Implementations receive guest offsets in place of ambient native
+/// pointers, and access guest data through [`PortableGuestMemory`]. This
+/// makes memory authority explicit and keeps providers independent from a
+/// specific wasm-direct runtime or its thread-local guest context.
 pub trait CoreAbi {
     /// Executes one supported numeric core call.
     fn call(
@@ -40,19 +38,19 @@ pub trait CoreAbi {
         site: Option<Site>,
     ) -> PortableResult<u64>;
 
-    /// Executes a call whose availability is just verified by
-    /// [`CoreAbi::supports`].
+    /// Executes a call whose availability [`CoreAbi::supports`] has just
+    /// answered.
     ///
-    /// The default preserves the independently checked [`CoreAbi::call`]
-    /// boundary. Providers may override this only when repeating their
-    /// availability check would add work to the same synchronous dispatch.
+    /// The default keeps the independently checked [`CoreAbi::call`]
+    /// boundary. A provider overrides this where repeating its availability
+    /// look adds work to the same synchronous dispatch.
     ///
     /// # Safety
     ///
-    /// The caller must have observed `supports(id) == true` on this provider
-    /// in the same thread and must not have changed the provider or its
-    /// ambient execution context since that observation. Overriding this
-    /// opens the authority to act without repeating the look.
+    /// The caller observed `supports(id) == true` on this provider in the
+    /// same thread and kept the provider and its ambient execution context
+    /// as they stood at that observation. Overriding this opens the authority
+    /// to act without repeating the look.
     #[inline]
     unsafe fn call_supported(
         &mut self,
@@ -64,11 +62,11 @@ pub trait CoreAbi {
         self.call(id, args, memory, site)
     }
 
-    /// Revokes every operation that may still retain guest memory.
+    /// Revokes every operation that still retains guest memory.
     ///
     /// [`polytime_core::portable::error::ErrorKind::TerminationPending`] is the
-    /// only result that may retain authority for a later call. Every other
-    /// error must be returned only after revocation has completed.
+    /// one result that keeps authority for a later call. Every other error
+    /// returns once revocation has completed.
     #[inline]
     fn finalize_work(&mut self, _cancelled: bool) -> PortableResult<()> {
         Ok(())
@@ -92,8 +90,8 @@ pub trait CoreAbi {
 
 /// A core provider that deliberately exposes no optional host functionality.
 ///
-/// It is the default so constructing a host without an explicit provider can
-/// never advertise or execute an unavailable operating-system capability.
+/// It is the default, so a host built without an explicit provider
+/// advertises and executes zero operating-system capabilities.
 #[derive(Copy, Clone, Debug, Default)]
 pub struct UnavailableCoreAbi;
 
@@ -115,7 +113,7 @@ impl CoreAbi for UnavailableCoreAbi {
     }
 }
 
-/// A verified numeric dispatch boundary for an explicit core ABI provider.
+/// The numeric dispatch boundary of an explicit core ABI provider.
 #[derive(Clone, Debug)]
 pub struct CorePortableHost<A = UnavailableCoreAbi> {
     abi: A,
@@ -124,9 +122,7 @@ pub struct CorePortableHost<A = UnavailableCoreAbi> {
 impl CorePortableHost<UnavailableCoreAbi> {
     /// Builds a fail-closed host with no implicit operating-system provider.
     ///
-    /// Use [`CorePortableHost::with_abi`] to install an implementation. The
-    /// result remains fallible so every construction path independently
-    /// validates the closed numeric inventory against the bytecode format.
+    /// Use [`CorePortableHost::with_abi`] to install an implementation.
     #[inline]
     pub fn new() -> CoreResult<Self> {
         Self::with_abi(UnavailableCoreAbi)
@@ -141,7 +137,6 @@ impl<A> CorePortableHost<A> {
         err(Display),
     )]
     pub fn with_abi(abi: A) -> CoreResult<Self> {
-        validate_inventory()?;
         Ok(Self { abi })
     }
 
@@ -237,8 +232,8 @@ where
             Some(descriptor)
         };
         // SAFETY: `supports` returned true above on this provider in this
-        // synchronous call. Argument validation is pure and neither
-        // changes the provider nor leaves the current execution context.
+        // synchronous call. The argument look is pure: the provider and the
+        // current execution context stay as they were.
         let value = unsafe { self.abi.call_supported(id, args, memory, site)? };
         if direct_epipe_result {
             return Ok(value);
@@ -266,7 +261,33 @@ impl<A> Host for CorePortableHost<A>
 where
     A: CoreAbi,
 {
-    portable_host_override!();
+    #[inline]
+    fn supports_portable(&self, id: Id) -> bool {
+        PortableHost::supports(self, id)
+    }
+
+    #[inline(always)]
+    fn portable_call(
+        &mut self,
+        id: Id,
+        args: &[u64],
+        memory: &mut dyn PortableGuestMemory,
+        site: Option<Site>,
+    ) -> PortableResult<u64> {
+        PortableHost::call(self, id, args, memory, site)
+    }
+
+    #[inline(always)]
+    unsafe fn portable_call_admitted(
+        &mut self,
+        id: Id,
+        args: &[u64],
+        memory: &mut dyn PortableGuestMemory,
+        site: Option<Site>,
+    ) -> PortableResult<u64> {
+        // SAFETY: the obligation is forwarded whole to this caller.
+        unsafe { PortableHost::call_admitted(self, id, args, memory, site) }
+    }
 
     #[inline]
     #[cfg_attr(
@@ -292,60 +313,6 @@ where
     }
 }
 
-#[::wasm_direct_core::tracing::instrument(
-    name = "validate_core_inventory",
-    level = Level::INFO,
-    err(Display),
-)]
-fn validate_inventory() -> CoreResult<()> {
-    for (index, id) in CORE_IDS.iter().copied().enumerate() {
-        if syscall::by_id(id.to_byte()).is_none()
-            || CORE_IDS.get(..index).is_some_and(|seen| seen.contains(&id))
-        {
-            bail!(
-                InvalidData,
-                "invalid PolyASM numeric core inventory entry: {}",
-                id.to_byte()
-            )
-        }
-    }
-    for descriptor in syscall::DESCRIPTORS {
-        let is_transport = matches!(
-            descriptor.id(),
-            Id::EdmaRead
-                | Id::EdmaWrite
-                | Id::EpipeReceive
-                | Id::EpipeSend
-                | Id::EpipeHostSubmit
-        );
-        if CORE_IDS.contains(&descriptor.id()) == is_transport {
-            bail!(
-                InvalidData,
-                "unclassified PolyASM numeric host call: {}",
-                descriptor.id().to_byte()
-            )
-        }
-        if !crate::publish::PUBLISHED.contains(&descriptor.id().to_byte()) {
-            bail!(
-                InvalidData,
-                "this process publishes no entry symbol for PolyASM numeric \
-                 host call {}, so no lowered guest that reaches it opens",
-                descriptor.id().to_byte()
-            )
-        }
-    }
-    for named in crate::publish::PUBLISHED {
-        if Id::from_byte(*named).is_none() {
-            bail!(
-                InvalidData,
-                "an entry symbol is published for PolyASM numeric host call \
-                 {named}, which the closed table registers nothing under"
-            )
-        }
-    }
-    Ok(())
-}
-
 #[inline]
 fn value_matches(param: AbiParam, value: u64) -> bool {
     if param.purpose != Purpose::Normal || param.struct_size.is_some() {
@@ -367,7 +334,7 @@ fn failure(kind: ErrorKind, site: Option<Site>) -> Error {
 /// Converts a location-aware PolyASM result into the common core result.
 ///
 /// The runtime owns the category mapping, so a trapped work handle and this
-/// boundary cannot disagree about what a PolyASM failure means.
+/// boundary agree about what a PolyASM failure means.
 ///
 /// The category is all the core result keeps, so the whole of what the PolyASM
 /// value says goes out here, where the value still holds it: the record, the

@@ -5,9 +5,7 @@ use alloc::boxed::Box;
 use core::{hint::black_box, mem::MaybeUninit};
 
 use regex::bytes::Regex;
-use wasm_direct_core::{
-    builtins, epipe::EPipeCommand, export, future::yield_now, result::Result,
-};
+use wasm_direct_core::{builtins, export, future::yield_now, result::Result};
 
 use crate::{consts, kernels};
 
@@ -218,34 +216,19 @@ pub async fn malloc_4_kib_zeroed_1000_x() -> Result<()> {
     Ok(())
 }
 
-/// Compiles the regex pattern.
+/// Compiles the pattern.
 #[export(namespace = "yield", name = "regex-stage-1")]
 pub async fn regex_stage_1() -> Result<()> {
     black_box(Regex::new(black_box(consts::PATTERN))?);
     Ok(())
 }
 
-/// Compiles the regex pattern and counts every match in the haystack.
+/// Compiles the pattern and counts every match in the haystack.
 #[export(namespace = "yield", name = "regex-stage-2")]
 pub async fn regex_stage_2() -> Result<()> {
     let pattern = black_box(Regex::new(black_box(consts::PATTERN))?);
     black_box(pattern.captures_iter(black_box(&consts::HAYSTACK)).count());
     Ok(())
-}
-
-/// Opens an ePipe command.
-#[export(namespace = "yield", name = "epipe-stage-1")]
-pub async fn epipe_stage_1() -> Result<()> {
-    black_box(EPipeCommand::new());
-    Ok(())
-}
-
-/// Copies the source file into the sink file through one ePipe.
-#[export(namespace = "yield", name = "epipe-stage-2")]
-pub async fn epipe_stage_2() -> Result<()> {
-    black_box(EPipeCommand::new())
-        .eval(consts::COPY_PIPELINE)
-        .await
 }
 
 /// Answers CRC-32 of the input's first 256 bytes.

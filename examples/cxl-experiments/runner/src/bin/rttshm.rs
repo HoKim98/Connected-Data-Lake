@@ -25,7 +25,7 @@
 //! exp-rttbaseline)
 use std::{
     hint::{black_box, spin_loop},
-    io::{self, Write},
+    io,
     path::PathBuf,
     process::ExitCode,
     sync::atomic::{AtomicU64, Ordering},
@@ -35,7 +35,7 @@ use std::{
 
 use clap::Parser;
 use wasm_direct_example_cxl_experiments::{
-    consts::SPIN_CAP, execute, fnv1a32, output, pattern,
+    consts::SPIN_CAP, emit, execute, fnv1a32, pattern,
 };
 
 struct Slot {
@@ -114,9 +114,14 @@ struct Arguments {
     /// Round trips to time.
     #[arg(default_value_t = 2000)]
     count: u32,
-    /// File the result line appends to.
-    #[arg(long, default_value = "/dev/stdout")]
-    output: PathBuf,
+    /// File the result line appends to; the log when unset.
+    #[arg(long)]
+    output: Option<PathBuf>,
+
+    /// The log level and export of every event the tool records.
+    #[cfg(feature = "tracing")]
+    #[command(flatten)]
+    runtime: ::wasm_direct_core::RuntimeBuilder,
 }
 
 fn main() -> ExitCode {
@@ -124,10 +129,14 @@ fn main() -> ExitCode {
         payload,
         count,
         output: path,
+        #[cfg(feature = "tracing")]
+        runtime,
     } = Arguments::parse();
+    #[cfg(feature = "tracing")]
+    ::wasm_direct_core::edma::EDMABuilder::observe(runtime.edma.openark);
     execute(|| {
         let line = round_trips(payload, count)?;
-        writeln!(output(&path)?, "{line}")
+        emit(path.as_deref(), format_args!("{line}"))
     })
 }
 

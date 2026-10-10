@@ -93,7 +93,7 @@ impl Cell {
 /// The cells whose contents are known at one point of the program.
 ///
 /// A vector, because it stays small everywhere it is read, a linear scan
-/// beats hashing there, and its order keeps the promotion deterministic.
+/// beats a map there, and its order keeps the promotion deterministic.
 type Known = Vec<Cell>;
 
 /// One plain access a promotion reads: the access's address and offset.

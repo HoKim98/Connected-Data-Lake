@@ -27,10 +27,6 @@ kernels = ["wasm-direct-core/foreign-lang-items"]
 # `std` in every build. It forwards to the crates below.
 std = ["polytime-core/std", "wasm-direct-core/std"]
 
-# Switches the `wasm-direct-core` tracing facade on. A measured build leaves
-# it off, so every event, span and instrumented function costs nothing there.
-tracing = ["wasm-direct-core/tracing"]
-
 [dependencies]
 clap = { workspace = true, features = ["derive", "env", "std"] }
 libc = { workspace = true }

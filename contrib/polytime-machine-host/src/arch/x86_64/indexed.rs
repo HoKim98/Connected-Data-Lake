@@ -29,9 +29,10 @@ pub(super) struct IndexedIntegerLoad {
 }
 
 impl Assembler<'_> {
-    /// No instruction may intervene between remembering this index and
-    /// reusing it. Existing load history is discarded at labels and calls;
-    /// byte equality also rejects every intervening machine instruction.
+    /// Reusing this index requires that zero instructions intervene since it
+    /// was remembered. Existing load records are discarded at labels and
+    /// calls; byte equality also rejects every intervening machine
+    /// instruction.
     pub(super) fn adjacent_index(
         &self,
         index: Memory,
@@ -109,7 +110,7 @@ impl Assembler<'_> {
             displacement: store.displacement,
         })?;
         // The guest cells are unchanged. Forget cached reads and scratch
-        // histories so a following load observes this memory write.
+        // records so a following load observes this memory write.
         self.prefixed = None;
         self.held = None;
         self.loaded = None;
@@ -186,7 +187,7 @@ impl Assembler<'_> {
         }
         let cached_index = self.adjacent_index(index, load.address_size);
         // Keep the original row's address-width truncation. A narrow index
-        // can bypass its zero-extending copy only when its upper bits are
+        // bypasses its zero-extending copy only when its upper bits are
         // already known to be zero on this path.
         let (address_base, displacement) =
             match self.take_data_displacement(base, load.displacement) {

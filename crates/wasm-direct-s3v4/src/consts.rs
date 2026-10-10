@@ -8,7 +8,7 @@ pub(crate) const AUTHORIZATION_PREFIX: &str = "AWS4-HMAC-SHA256 ";
 
 /// The hexadecimal `SHA-256` of an empty payload, which every chunk
 /// signature carries for the headers a chunk leaves unsigned.
-pub(crate) const EMPTY_PAYLOAD_HASH: &str =
+pub(crate) const EMPTY_PAYLOAD_SHA256: &str =
     "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
 
 /// The `authorization` header name, lower-cased as every lookup spells it.

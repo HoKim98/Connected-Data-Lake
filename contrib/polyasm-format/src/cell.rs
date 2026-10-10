@@ -5,16 +5,16 @@
 //! Three rows carry sixty per cent of the allocator's four bodies —
 //! `XLoad32LeO32`, `XStore32LeO32` and `Xadd64U32` — against thirty-five per
 //! cent of the image they sit in. That is a density, and a density is a claim
-//! about **which cells** those steps reach, not about how often a mnemonic is
-//! spelled. A mnemonic count cannot tell a load that re-reads the cell the
-//! step before it already read from a load that reaches a cell nothing has
-//! touched, and those two are the whole difference between a body that can be
-//! forwarded and one that cannot.
+//! about **which cells** those steps reach, rather than about how often a
+//! mnemonic is spelled. A mnemonic count leaves a load that re-reads the cell
+//! the step before it already read alike with a load that reaches a cell
+//! every step left untouched, and those two are the whole difference between a
+//! body a forwarding pass shortens and one it leaves as it is.
 //!
 //! So the discriminator is the operands. This module is the operands read,
 //! once, in the words the schema declares.
 //!
-//! # Why the slots are not spelled by the caller
+//! # Why the slots are spelled here rather than by the caller
 //!
 //! [`crate::signature`] states that `AddressOffsetLoad` and
 //! `AddressOffsetStore` name the value at slot zero and the base at slot one,
@@ -46,14 +46,14 @@ use crate::{
 /// Equality is the whole reason this is a value: two steps reach one cell
 /// when they name one base and one displacement, and a reader holding two
 /// [`Cell`]s asks `==` rather than comparing two fields and forgetting the
-/// second. `PartialOrd` and `Ord` so a reader can group by cell without
-/// spelling a key of its own.
+/// second. `PartialOrd` and `Ord` so a reader groups by cell while
+/// spelling zero keys of its own.
 ///
-/// **A cell is not an address.** Whether the base register holds the same
+/// **A cell differs from an address.** Whether the base register holds the same
 /// number at two steps is a fact about the program between them, and this
-/// crate holds no program. What a reader gets here is the *spelling*, and the
-/// spelling is what a forwarding decision is made against once the reader has
-/// checked that nothing between wrote the base.
+/// crate holds zero programs. What a reader gets here is the *spelling*, and
+/// the spelling is what a forwarding decision is made against once the reader
+/// has checked that every step between left the base unwritten.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Cell {
     /// The register the address is formed from.
@@ -66,7 +66,7 @@ pub struct Cell {
 /// What one step does to the cell it addresses, and which register the value
 /// crosses in.
 ///
-/// Two variants and not a [`Direction`] beside a [`Cell`], because a reader
+/// Two variants rather than a [`Direction`] beside a [`Cell`], because a reader
 /// walking a body asks *did anything write this cell between the two reads*,
 /// and that question is answered by matching a variant. A struct carrying a
 /// direction lets a reader compare the cells and forget the direction, which
@@ -94,18 +94,18 @@ pub enum Touching {
 
 /// What one cell's base register reaches.
 ///
-/// **The distinction nothing in this crate handed out.** A load and a store
+/// **The distinction this crate kept to itself.** A load and a store
 /// of the guest's own data and a load and a store that spill a value to the
 /// frame are one row here — `XLoad32LeO32` names both — and the only thing
 /// that tells them apart is the base register. `Register::R30` is the stack
 /// pointer, this crate has always known it, and it kept it to itself: the
-/// constant is private and no reading was offered, so every consumer walking
-/// accesses counted an eviction as a read of guest data.
+/// constant is private and zero readings were offered, so every consumer
+/// walking accesses counted an eviction as a read of guest data.
 ///
 /// It matters because the two are different work. A read of guest data is
 /// the program; a read off the frame is a value the machine put there and
-/// could have kept in a register, and a walk that could name it can decide
-/// to.
+/// had the choice of keeping in a register, and a walk that names it decides
+/// so.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Reaching {
     /// The base is the guest's own data pointer, so the bytes are the
@@ -119,7 +119,7 @@ pub enum Reaching {
 impl Cell {
     /// Answers what this cell's base reaches.
     ///
-    /// Read against [`crate::consts::STACK_POINTER`] and never against a
+    /// Read against [`crate::consts::STACK_POINTER`] rather than against a
     /// number written here, so a specification that moves the stack pointer
     /// moves this with it.
     #[inline]
@@ -136,8 +136,8 @@ impl Cell {
 impl Touching {
     /// Answers the cell either variant names.
     ///
-    /// The reading a reader grouping by cell takes, so grouping does not have
-    /// to match a variant it is about to ignore.
+    /// The reading a reader grouping by cell takes, so grouping skips matching
+    /// a variant it is about to ignore.
     #[inline]
     #[must_use]
     pub const fn cell(&self) -> Cell {
@@ -154,9 +154,9 @@ impl Touching {
 /// compute the base the next one addresses through* needs and is exactly what
 /// it would otherwise spell as `registers[0]`.
 ///
-/// Nothing here says what the row computes. The schema is carried by
-/// additions and by bit operations alike, and a word that claimed *address*
-/// would be claiming a thing the registry never said.
+/// Every reading here stays silent about what the row computes. The schema is
+/// carried by additions and by bit operations alike, and a word that claimed
+/// *address* would be claiming a thing the registry left unsaid.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Carried {
     /// The constant the row carries in its unsigned field.
@@ -169,12 +169,12 @@ pub struct Carried {
     pub into: Register,
 }
 
-/// Answers the cell one step addresses, and nothing for every step that
-/// addresses none.
+/// Answers the cell one step addresses, and an absent cell for every step that
+/// addresses zero cells.
 ///
-/// The direction is [`crate::access`]'s own and never the schema's: the two
+/// The direction is [`crate::access`]'s own rather than the schema's: the two
 /// offset schemas are one shape and a load and a store are told apart by what
-/// the registry declares the access does, not by the name of the row.
+/// the registry declares the access does, rather than by the name of the row.
 #[inline]
 #[must_use]
 pub fn touching(step: &Fields<'_>) -> Option<Touching> {
@@ -202,7 +202,7 @@ pub fn touching(step: &Fields<'_>) -> Option<Touching> {
 }
 
 /// Answers the two registers and the constant one `TwoRegistersU32` step
-/// carries, and nothing for every other schema.
+/// carries, and an absent answer for every other schema.
 #[inline]
 #[must_use]
 pub fn carried(step: &Fields<'_>) -> Option<Carried> {

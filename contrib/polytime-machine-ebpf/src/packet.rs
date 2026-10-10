@@ -4,7 +4,7 @@
 //! PolyASM only writes its named answer. After branch relocation, a backward
 //! liveness fixed point identifies the other values that cross each packet
 //! load. Only those values are spilled: saving an uninitialized eBPF register
-//! would itself be rejected by the kernel verifier. The seven preservation
+//! would itself be rejected by the kernel checker. The seven preservation
 //! slots and one index slot occupy the bottom 64 bytes of the BPF frame,
 //! outside a guest's declared frame. No packet emitter chooses an origin or a
 //! width here.
@@ -12,27 +12,27 @@
 //! Data ABS offsets are representable from zero through `i32::MAX`. MAC and
 //! network ABS offsets are representable from zero through `0x000f_ffff`;
 //! each emitter encodes its own fixed Linux negative-offset origin. IND
-//! offsets need a dominating numeric range proof inside the same record.
+//! offsets need a dominating numeric range bound inside the same record.
 //! Constants, register moves, nonnegative immediate masks and logical right
-//! shifts provide that proof. Unproved control-flow joins and offsets outside
+//! shifts provide that bound. Unbounded control-flow joins and offsets outside
 //! the fixed origin's range end with an error, unrelocated and untruncated.
 //! The generic signed packet address space is wider than Linux's ABS/IND
 //! encoding, so these errors mark this machine's boundary.
 //!
 //! PacketDataStart and PacketDataEnd use the Linux XDP context ABI. They are
-//! emitted as the context-field loads the XDP verifier turns into full-width
-//! packet pointers. The skb-only ABS/IND family does not belong in an XDP
-//! program; the kernel-mode tests exercise both program-type boundaries.
+//! emitted as the context-field loads the XDP kernel checker turns into
+//! full-width packet pointers. The skb-only ABS/IND family belongs to skb
+//! programs alone, and an XDP program leaves it out.
 //!
 //! PacketDataRange compares the original full-width boundaries and a checked
 //! unsigned prefix in eight fixed instructions. Its private register holds
 //! the candidate end; only the named answer is overwritten. Native unsigned
 //! branches reject reversed windows, wrapping sums and short prefixes before
-//! writing canonical zero or one. Linux limits packet range proofs to 65535
+//! writing canonical zero or one. Linux limits packet range bounds to 65535
 //! bytes, so wider constants end with an error before any instruction is
 //! written. The caller retains the original pointer through native moves, typed
-//! stack spills and BPF calls. A scalar or reloaded pointer gains no verifier
-//! proof.
+//! stack spills and BPF calls. A scalar or reloaded pointer gains no kernel
+//! range bound.
 
 use ::polyasm_format::register::Register;
 use ::polytime_core::Result;
@@ -67,7 +67,7 @@ pub(crate) fn absolute(absolute: Absolute) -> Result<i32> {
     if !(0..=absolute.maximum).contains(&absolute.displacement) {
         bail!(
             Unsupported,
-            "the fixed packet origin cannot encode displacement {} with Linux ABS",
+            "displacement {} lies outside what the fixed packet origin encodes with Linux ABS",
             absolute.displacement
         )
     }
@@ -129,7 +129,7 @@ fn effects(instruction: Insn) -> Effects {
     let register_source = instruction.opcode & 8 != 0;
     let operation = instruction.opcode & 0xf0;
     let (reads, writes) = match instruction.opcode & 7 {
-        // The second word of LD_IMM64 is data, not a write to R0.
+        // The second word of LD_IMM64 is data rather than a write to R0.
         0 if instruction.opcode == 0 => (0, 0),
         0 if instruction.opcode & 0xe0 == 0 => (0, destination),
         0 => (bit(Register::R6) | source, 0x3f),
@@ -205,7 +205,7 @@ fn range_before(
             return None;
         }
         // A transfer from any earlier block into this straight-line suffix
-        // means that the preceding definition is not a dominance proof.
+        // means that the preceding definition fails to dominate it.
         if code[..index].iter().enumerate().any(|(at, instruction)| {
             matches!(instruction.opcode & 7, 5 | 6)
                 && !matches!(instruction.opcode & 0xf0, 0x80 | 0x90)
@@ -321,7 +321,7 @@ pub(crate) fn resolve<const SLOTS: usize>(
             else {
                 bail!(
                     Unsupported,
-                    "Linux IND needs a proven fixed-origin offset range; this register has no dominating numeric range proof"
+                    "Linux IND needs a bounded fixed-origin offset range; this register lacks a dominating numeric range bound"
                 )
             };
             if displacement.minimum < 0

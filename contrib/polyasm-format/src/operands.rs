@@ -2,12 +2,12 @@
 //!
 //! **A method whose operands are positional is a method whose operand order
 //! lives in the reader's memory.** Two `u8` parameters side by side accept
-//! each other's value, the compiler says nothing, and the module that hands
+//! each other's value, the compiler stays silent, and the module that hands
 //! the parameters out has already written down what such a mistake looks
 //! like: the indivisible store's three operands are the second register, the
 //! signed displacement and the third register, in that order, and *"a
-//! consumer assembling that call out of the schema alone has nothing to check
-//! the order against"*.
+//! consumer assembling that call out of the schema alone has zero facts to
+//! check the order against"*.
 //!
 //! [`crate::signature`] removed the *first* half of that — a consumer is
 //! handed the order rather than reading it off a schema — and left the
@@ -31,8 +31,8 @@
 //! })?;
 //! ```
 //!
-//! Swapping two lines of that is the same program. Naming a field that does
-//! not exist, or leaving one out, is a compile error at the call.
+//! Swapping two lines of that is the same program. Naming a field the row
+//! lacks, or leaving one out, is a compile error at the call.
 //!
 //! # The rows this is written for
 //!
@@ -41,28 +41,28 @@
 //! those: `AddressOffsetLoad` and `AddressOffsetStore` put `value: u8` next
 //! to `base: u8`; `AddressGuardedLoad` and `AddressGuardedStore` put four
 //! `u8` in a row (`value`, `memory`, `bound`, `address`); `ThreeRegisters`,
-//! `FourRegisters` and `SixRegisters` are nothing but same-typed slots.
+//! `FourRegisters` and `SixRegisters` are same-typed slots alone.
 //! `MemoryCompare` names four and the meaning of each is the whole of what
 //! the call does.
 //!
-//! # One statement, not two
+//! # One statement
 //!
 //! The structs are derived from [`crate::operand_signature`] — the same
 //! statement the parameter lists come from — so a row whose operands change
-//! changes its struct in the same edit and cannot drift from its own
+//! changes its struct in the same edit and stays one with its own
 //! signature. A hand-written struct beside the table would be the second
 //! statement this crate exists to remove, and it would put the order back
 //! into somebody's memory.
 //!
 //! # The one row that borrows
 //!
-//! `BrTable32` carries its landings as a slice, so its struct takes a
-//! lifetime and every other row's does not. That is one rule in the macro
-//! below rather than a lifetime on all five hundred and twenty-nine, because
-//! a lifetime no field uses does not compile and a `PhantomData` to satisfy
-//! it would be a field every caller had to fill for nothing.
+//! `BrTable32` carries its landings as a slice, so its struct alone takes a
+//! lifetime. That is one rule in the macro below rather than a lifetime on
+//! every row, because the compiler stops on a lifetime every field leaves
+//! unused and a `PhantomData` to satisfy it would be a field every caller had
+//! to fill for zero gain.
 //!
-//! A consumer writes the path without the lifetime — `operands::BrTable32` —
+//! A consumer writes the path minus the lifetime — `operands::BrTable32` —
 //! and the elision names it, so one spelling serves every row.
 
 /// Derives one row's operand struct from its signature.
@@ -70,29 +70,29 @@
 /// Two rules. The first matches the row whose landings are a slice and gives
 /// that row's struct a lifetime; the second is every other row.
 ///
-/// # Why the borrowed rule reads the source and not the type
+/// # Why the borrowed rule reads the source over the type
 ///
-/// A `ty` metavariable arrives here already parsed. `macro_rules` substitutes
-/// it as one opaque fragment, so a matcher spelling `&[$element:ty]` cannot
-/// take it apart — only another `$x:ty` can accept it, and that gives back
-/// the same unusable whole. The type is therefore useless as a
-/// discriminator.
+/// A `ty` metavariable arrives here already parsed. The macro substitutes it
+/// as one opaque fragment, so a matcher spelling `&[$element:ty]` leaves it
+/// whole — only another `$x:ty` accepts it, and that gives back the same
+/// unusable whole. The type is therefore useless as a discriminator.
 ///
-/// The **source** is not. `(arms)` is a token tree that travels as tokens,
+/// The **source** serves. `(arms)` is a token tree that travels as tokens,
 /// it is carried by exactly the rows whose landings are a slice, and
 /// [`crate::signature`] documents it as the landings a jump table holds. So
 /// the rule matches on that, and states `&'a [u32]` itself.
 ///
 /// That is the one place in this file where a type is written rather than
-/// handed over, and it is written because the language will not let it be
+/// handed over, and it is written because the language keeps it from being
 /// handed, and it is the type the signature names.
 ///
-/// The borrowed rule spells two operands and no repetition. A repetition
-/// before an `ident` is ambiguous to `macro_rules`, and being unable to
-/// repeat is the honest shape here anyway: one row borrows, it carries two
-/// operands, and a second borrowing row would fall through to the general
-/// rule and stop the build rather than pass quietly.
-macro_rules! row_operands {
+/// The borrowed rule spells two operands and zero repetitions. A repetition
+/// before an `ident` is ambiguous to the macro matcher, and a fixed shape is
+/// the honest one here anyway: one row borrows, it carries two operands, and
+/// a second borrowing row would fall through to the general rule and stop
+/// the build rather than pass quietly.
+#[rustc_macro_transparency = "semiopaque"]
+pub(crate) macro row_operands {
     ([$($carried:tt)*] $name:ident [$($banks:tt)*] [$($attributes:tt)*]
         [$parameter:ident: $kind:ty = $source:tt,
          $borrowed:ident: $borrowed_kind:ty = (arms)]) => {
@@ -105,18 +105,18 @@ macro_rules! row_operands {
             /// The landings this row holds.
             pub $borrowed: &'a [Option<u32>],
         }
-    };
+    },
 
     ([$($carried:tt)*] $name:ident [$($banks:tt)*] [$($attributes:tt)*]
         [$($parameter:ident: $kind:ty = $source:tt),* $(,)?]) => {
         /// The operands one registry row carries, one field per operand.
         ///
-        /// A row that carries none has no fields, which is what makes it
+        /// A row that carries zero operands has zero fields, which is what makes it
         /// spellable at every call and keeps one shape across the registry.
         ///
-        /// There is no default. A row's operands are what a decoder read or
-        /// what a producer chose, and a defaulted one would fill every
-        /// register slot with a name nobody wrote — the fill this crate spent
+        /// The type offers zero defaults. A row's operands are what a decoder
+        /// read or what a producer chose, and a defaulted one would fill every
+        /// register slot with a name every producer left unwritten — the fill this crate spent
         /// a whole module removing from the slots themselves.
         #[derive(Copy, Clone, Debug, PartialEq, Eq)]
         pub struct $name {
@@ -125,14 +125,15 @@ macro_rules! row_operands {
                 pub $parameter: $kind,
             )*
         }
-    };
+    },
 }
 
 /// Hands the whole registry to [`row_operands`].
-macro_rules! every_row {
+#[rustc_macro_transparency = "semiopaque"]
+pub(crate) macro every_row {
     ($($row:tt)*) => {
         $crate::operand_signatures!([row_operands] $($row)*);
-    };
+    },
 }
 
 crate::opcode_registry!(every_row);
@@ -142,15 +143,16 @@ crate::opcode_registry!(every_row);
 /// The variant name is the row name and its payload is that row's struct, so
 /// a value of this type is a whole instruction: which row, and every operand
 /// it needs, each under its own field name.
-macro_rules! carried_rows {
+#[rustc_macro_transparency = "semiopaque"]
+pub(crate) macro carried_rows {
     ($($name:ident = $tag:literal => $layout:ident $(($named:tt))?
         => $banks:tt => $immediate:expr
         $(, $packed:expr)? $(=> $family:ident ($($declared:tt)*))?;)+) => {
         /// One instruction of the registry, carrying its own operands.
         ///
-        /// **This is what an emitter is handed.** Not a tag and a list of
-        /// numbers beside it — the two travel together, so a value of this
-        /// type cannot name one row and carry another's operands.
+        /// **This is what an emitter is handed.** The tag and its operands
+        /// travel together, so a value of this type names one row and
+        /// carries exactly that row's operands.
         ///
         /// It is spelled `OpCode` and [`crate::executable::Opcode`] is a
         /// different thing: that one is the two bytes on the wire, this one
@@ -179,7 +181,7 @@ macro_rules! carried_rows {
             /// everything else the registry declares about the row.
             ///
             /// Written by this macro out of the one row list, so a row added
-            /// to the registry answers here without anything being added by
+            /// to the registry answers here with zero additions by
             /// hand.
             #[inline]
             #[must_use]
@@ -193,45 +195,49 @@ macro_rules! carried_rows {
                 }
             }
         }
-    };
+    },
 }
 
 /// Gives every row's struct the lifetime the enum needs.
 ///
-/// Five hundred and twenty-eight of the structs take no lifetime, and an
-/// enum variant holding `Nop<'a>` would not compile for them. Rather than
-/// split the enum into borrowed and unborrowed halves — which would be two
+/// Every struct but `BrTable32`'s takes zero lifetimes, and the compiler stops
+/// on an enum variant holding `Nop<'a>` for them. Rather than split the enum
+/// into borrowed and unborrowed halves — which would be two
 /// spellings of one instruction, and a consumer would have to know which
-/// before it could match — every struct is reached through an alias that
-/// takes the lifetime and drops it where the struct has none.
+/// before it matched — every struct is reached through an alias that takes
+/// the lifetime and drops it where the struct takes zero lifetimes.
 ///
 /// The alias carries the row's own name, so `OpCode::XDiv32S(XDiv32S { .. })`
-/// reads the same for a row that borrows and a row that does not.
-macro_rules! row_alias {
+/// reads the same for a row that borrows and a row that owns its operands.
+#[rustc_macro_transparency = "semiopaque"]
+pub(crate) macro row_alias {
     ([$($carried:tt)*] $name:ident [$($banks:tt)*] [$($attributes:tt)*]
         [$parameter:ident: $kind:ty = $source:tt,
          $borrowed:ident: $borrowed_kind:ty = (arms)]) => {
         /// One row's operands, reached with the lifetime the enum carries.
         pub type $name<'a> = super::$name<'a>;
-    };
+    },
 
     ([$($carried:tt)*] $name:ident [$($banks:tt)*] [$($attributes:tt)*]
         [$($parameter:ident: $kind:ty = $source:tt),* $(,)?]) => {
         /// One row's operands, reached with the lifetime the enum carries.
         pub type $name<'a> = super::$name;
-    };
+    },
 }
 
 /// The aliases the enum's variants are written from.
 ///
-/// A module of its own so the aliases may carry the row names without
-/// standing where the structs do.
+/// A module of its own so the aliases carry the row names while standing
+/// apart from the structs.
 pub mod carried {
+    use super::row_alias;
+
     /// Hands the whole registry to [`row_alias`].
-    macro_rules! every_alias {
+    #[rustc_macro_transparency = "semiopaque"]
+    pub(crate) macro every_alias {
         ($($row:tt)*) => {
             $crate::operand_signatures!([row_alias] $($row)*);
-        };
+        },
     }
 
     crate::opcode_registry!(every_alias);
@@ -241,18 +247,19 @@ crate::opcode_registry!(carried_rows);
 
 /// The token that keeps the distribution out of a consumer's reach.
 mod private {
-    /// Handed to [`super::Emitter::distribute`] and constructible nowhere
-    /// else.
+    /// Handed to [`super::Emitter::distribute`] and constructible inside this
+    /// crate alone.
     ///
-    /// A consumer cannot name this type, so it cannot call that method and
-    /// cannot write an `impl` whose body the trait would reach. That is what
-    /// makes "no machine writes its own distribution" a fact the compiler
-    /// holds rather than a rule somebody remembers.
+    /// The type is private to this crate, so a consumer stays clear of calling
+    /// that method and of writing an `impl` whose body the trait would reach.
+    /// That is what makes "every machine reads the one distribution" a fact the
+    /// compiler holds rather than a rule somebody remembers.
     pub struct Sealed;
 }
 
 /// Builds the one surface every machine implements.
-macro_rules! emitter_trait {
+#[rustc_macro_transparency = "semiopaque"]
+pub(crate) macro emitter_trait {
     ($($name:ident = $tag:literal => $layout:ident $(($named:tt))?
         => $banks:tt => $immediate:expr
         $(, $packed:expr)? $(=> $family:ident ($($declared:tt)*))?;)+) => {
@@ -261,32 +268,32 @@ macro_rules! emitter_trait {
         /// # One entry, and the branch is here
         ///
         /// **A caller holds a row as a value and knows one call**:
-        /// [`Emitter::emit`], handed an [`OpCode`]. It never names a row's
-        /// own method, so it never has a place to write a branch — the
+        /// [`Emitter::emit`], handed an [`OpCode`]. It names zero row
+        /// methods, so it holds zero places to write a branch — the
         /// branching happens once, in the default body below, and it is
         /// exhaustive. A row added to the registry is named by the compiler
         /// at that match and at the implementor, rather than answered by
         /// somebody's `_ =>`.
         ///
         /// Every method takes **one** argument, and that argument's fields
-        /// carry the operand names. Two `u8` in a row cannot be swapped in
-        /// silence, which is the whole reason the structs in this module
+        /// carry the operand names. Swapping two `u8` in a row is a compile
+        /// error at the call, which is the whole reason the structs in this module
         /// exist.
         ///
         /// # Why the methods are named for their rows
         ///
-        /// `emit_XDiv32S` would read better and cannot be built: joining
-        /// `emit_` to a row's identifier needs a proc macro this crate does
-        /// not carry, and writing five hundred and twenty-nine names by hand
-        /// to get the prefix would be the second table this file exists to
-        /// remove. The method is `XDiv32S`, the argument is `XDiv32S`, and
-        /// the entry is `emit`.
+        /// `emit_XDiv32S` would read better and stays out of reach: joining
+        /// `emit_` to a row's identifier needs a proc macro, this crate
+        /// carries zero, and writing every row's name by hand to get the
+        /// prefix would be the second table this file exists to remove. The
+        /// method is `XDiv32S`, the argument is `XDiv32S`, and the entry is
+        /// `emit`.
         ///
         /// # `#[inline]`
         ///
         /// Every implementation of every method here is `#[inline]`. A
-        /// required method carries no body, so the attribute belongs on the
-        /// implementor's side — and it is not left to memory there either:
+        /// required method carries zero bodies, so the attribute belongs on the
+        /// implementor's side — and there too it rests on code over memory:
         /// [`crate::operand_signature`] hands the attribute over with the
         /// operand list.
         ///
@@ -300,13 +307,14 @@ macro_rules! emitter_trait {
         ///
         /// So the entry takes `&OpCode` and each row's method takes a
         /// reference to its own operands. **The derivation decides this once
-        /// and five hundred and twenty-nine methods follow**; it is not a
-        /// thing each machine weighs for each row, which is how five
-        /// machines would end up with three answers.
+        /// and every row's method follows**; it stays out of each machine's
+        /// weighing for each row, which is how five machines would end up
+        /// with three answers.
         ///
         /// A row's operands are `Copy`, so an implementation that wants a
         /// value writes `*operands` and pays the copy where it wants it —
-        /// for one row, and never for the four hundred it does not.
+        /// for one row, and skips it for the four hundred it leaves by
+        /// reference.
         #[expect(
             non_snake_case,
             reason = "a method is named for the registry row it emits, and a \
@@ -328,58 +336,58 @@ macro_rules! emitter_trait {
             ///
             /// The only call a caller outside an implementation makes.
             ///
-            /// # Distribution is not a lease
+            /// # Distribution differs from a lease
             ///
-            /// **No `emit_*` may hand its row to a shared body.** A machine
+            /// **Each `emit_*` keeps its row in its own body.** A machine
             /// that writes `fn binary(&mut self, opcode: Opcode, ..)` and has
             /// forty rows call it has forty rows leasing one body, and that
             /// body then asks which row it is — which is the branch the
             /// registry was split into methods to remove. Parting the shared
-            /// body into three does not fix it; it makes three leases. The
+            /// body into three keeps the fault; it makes three leases. The
             /// body of an `emit_*` is the sentence that spells **its own
             /// row**.
             ///
-            /// This entry is the one thing that looks like it and is not, and
+            /// This entry is the one thing that looks like it and differs, and
             /// the difference is which way the knowledge runs:
             ///
             /// * **Distribution** starts from a value that *already knows*
             ///   which row it is — `OpCode::XDiv32S(..)` — and goes to that
-            ///   row's method. Nothing is asked, because nothing was lost.
+            ///   row's method. Zero questions arise, because every fact is kept.
             /// * **A lease** starts from a row that *gives up* knowing, hands
             ///   its identity to a shared body, and that body asks the
             ///   question back. The identity made a round trip and the
             ///   asking is the cost of it.
             ///
-            /// Calling a piece is neither. **A piece does not know the row
-            /// and the row chooses the piece**: a method that writes a
-            /// register byte, or folds a displacement, is handed no opcode
-            /// and has nothing to ask. That is how a body stays one sentence
-            /// without being one long one.
+            /// Calling a piece is a third thing. **A piece knows zero rows and the
+            /// row chooses the piece**: a method that writes a
+            /// register byte, or folds a displacement, is handed zero opcodes
+            /// and asks zero questions. That is how a body stays one sentence
+            /// while staying short.
             ///
-            /// # A default, and no machine may write its own
+            /// # A default, and the one every machine keeps
             ///
-            /// The methods above have no default on purpose: a machine that
-            /// has not answered a row must be named by the compiler. This one
-            /// is the opposite and for the same reason — it is not an answer,
-            /// it is the distribution, and there is nothing about it for a
-            /// machine to decide. An `impl` that wrote its own would be a
+            /// The methods above carry zero defaults on purpose: the compiler
+            /// names a machine that leaves a row unanswered. This one is the
+            /// opposite and for the same reason — it is the distribution
+            /// rather than an answer, and it leaves zero choices for a
+            /// machine to make. An `impl` that wrote its own would be a
             /// second statement of which row goes to which method, in a
-            /// place where nothing holds it to this one.
+            /// place where every check leaves it apart from this one.
             ///
             /// It is sealed rather than asked for: overriding it means
-            /// overriding [`Emitter::distribute`], which is not nameable
-            /// outside this crate, so no `impl` elsewhere can replace the
-            /// body — the rule is held by the type system and not by a
+            /// overriding [`Emitter::distribute`], which is nameable inside
+            /// this crate alone, so the body stays the one this crate writes
+            /// — the rule is held by the type system rather than by a
             /// sentence in this paragraph.
             ///
             /// `#[inline]` on both halves is what makes the distribution
             /// free. A caller builds `OpCode::XDiv32S(..)` and hands it
             /// straight over, so the variant is known where the match is
             /// expanded, the branch folds away, and what is left is the call
-            /// to that one row's method. Without it the five hundred and
-            /// twenty-nine arms would be a jump table at run time, and the
-            /// whole value of parting the rows into methods would be spent
-            /// again at every emission.
+            /// to that one row's method. Absent it, the arms, one per row,
+            /// would be a jump table at run time, and the whole value of
+            /// parting the rows into methods would be spent again at every
+            /// emission.
             #[inline]
             fn emit(&mut self, opcode: &OpCode<'_>) -> Self::Answer {
                 self.distribute(opcode, private::Sealed)
@@ -387,8 +395,8 @@ macro_rules! emitter_trait {
 
             /// The distribution itself, reachable only from [`Emitter::emit`].
             ///
-            /// Takes a token no consumer can name, so a consumer may neither
-            /// call this nor write an `impl` of it that the trait would use.
+            /// Takes a token private to this crate, so a consumer stays clear of
+            /// calling this and of writing an `impl` of it that the trait would use.
             #[inline]
             fn distribute(
                 &mut self,
@@ -401,7 +409,7 @@ macro_rules! emitter_trait {
                 }
             }
         }
-    };
+    },
 }
 
 crate::opcode_registry!(emitter_trait);

@@ -1,57 +1,59 @@
 [package]
 name = "wasm-direct-example-lakehouse-q6-guest"
-workspace = "../../.."
 
-edition.workspace = true
-rust-version.workspace = true
-version.workspace = true
+authors = { workspace = true }
+description = { workspace = true }
+documentation = { workspace = true }
+edition = { workspace = true }
+include = { workspace = true }
+keywords = { workspace = true }
+license = { workspace = true }
+readme = { workspace = true }
+repository = { workspace = true }
+rust-version = { workspace = true }
+version = { workspace = true }
+
+[lints]
+workspace = true
 
 [lib]
 crate-type = ["cdylib", "rlib"]
-test = false
 
 [features]
 default = []
-# `std` gates no item: `src/lib.rs` is `#![no_std]` and draws on
+# `std` gates zero items: `src/lib.rs` is `#![no_std]` and draws on
 # `wasm-direct-core` and `wasm-direct-http` through the per-functionality
-# features listed below.  The `std` suite is never forwarded.
+# features listed below.
 std = []
-# The lakehouse-q6 pods as wasm-direct works (`src/works.rs`), which the
-# polylogy node agent runs; the Q6 runner's artifact leaves them out and
-# publishes its one work.
+# The lakehouse-q6 pods as wasm-direct works (`src/works.rs`); the Q6
+# runner's artifact publishes its one work alone.
 works = [
     "wasm-direct-core/builtins-clock",
     "wasm-direct-core/builtins-time",
 ]
-# Q6 over a wasm-direct-fs table (`src/columns.rs`, `src/scan.rs`): the
-# works `lakehouse/import-fs` and `lakehouse/q6-fs`.
-fs = ["dep:wasm-direct-fs", "works"]
+# Q6 over the column extents of a wasm-direct-fs table (`src/columns.rs`,
+# `src/scan.rs`): the works `lakehouse/generate-fs`, `lakehouse/import-fs`
+# and `lakehouse/q6-fs`.
+fs = ["works"]
 # The gateway route `/q6-fs` (`src/route.rs`) in place of `/q6`: Q6 over a
 # wasm-direct-fs table whose column buffers stay resident between queries,
 # keyed by object key (`src/content.rs`).
-gateway-fs = ["dep:spin", "fs"]
-# The Q6 scan's call site names the NPU (`marker::<Accelerator, arch::Npu, _>`)
-# in place of the host: a runtime with an RNGD card serves it there.
-npu = []
+gateway-fs = ["fs"]
 
 [dependencies]
 arrow-array = { workspace = true }
 arrow-schema = { workspace = true }
 bytes = { workspace = true }
 parquet = { workspace = true, features = ["arrow", "snap"] }
-# `marker::<Accelerator, arch::Host, _>` on the Q6 scan (`src/scan.rs`).
-polyasm = { workspace = true }
-polyasm-format = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 serde-json = { workspace = true, features = ["alloc"] }
-spin = { workspace = true, optional = true, features = ["mutex", "spin_mutex"] }
+spin = { workspace = true, features = ["mutex", "spin_mutex"] }
 wasm-direct-core = { workspace = true, features = [
     "alloc",
-    "builtins-fs",
     "builtins-pipe",
     "macros",
 ] }
-wasm-direct-fs = { workspace = true, optional = true }
+wasm-direct-fs = { workspace = true }
 wasm-direct-http = { workspace = true, features = [
     "macros",
     "serde-urlencoded",

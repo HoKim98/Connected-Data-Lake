@@ -36,6 +36,12 @@ struct furiosa_user_map {
 	enum dma_data_direction direction;
 };
 
+/*
+ * A protection change (mprotect, NUMA hinting, the write protection fork
+ * puts on a private range, soft-dirty tracking) keeps every page the range
+ * maps, and a pinned page stays in place. Every other event marks the map
+ * stale, and the next request over the range pins it again.
+ */
 static bool furiosa_user_map_invalidate(
 	struct mmu_interval_notifier *interval,
 	const struct mmu_notifier_range *range, unsigned long cur_seq)
@@ -43,15 +49,51 @@ static bool furiosa_user_map_invalidate(
 	struct furiosa_user_map *map = container_of(interval,
 					struct furiosa_user_map, interval);
 
-	(void)range;
 	(void)cur_seq;
-	WRITE_ONCE(map->invalidated, true);
-	return true;
+	switch (range->event) {
+	case MMU_NOTIFY_PROTECTION_VMA:
+	case MMU_NOTIFY_PROTECTION_PAGE:
+	case MMU_NOTIFY_SOFT_DIRTY:
+		return true;
+	default:
+		WRITE_ONCE(map->invalidated, true);
+		return true;
+	}
 }
 
 static const struct mmu_interval_notifier_ops furiosa_user_map_ops = {
 	.invalidate = furiosa_user_map_invalidate,
 };
+
+/*
+ * Device-written anonymous folios take the dirty bit as the atomic flag
+ * anonymous memory keeps; file-backed folios take it under the folio lock,
+ * as unpin_user_pages_dirty_lock marks them.
+ */
+static void furiosa_user_map_unpin(struct page **pages, unsigned int count,
+				   bool written)
+{
+	unsigned int index;
+
+	for (index = 0; written && index < count; index++) {
+		struct folio *folio = page_folio(pages[index]);
+
+		if (folio_test_dirty(folio))
+			continue;
+		if (folio_test_anon(folio))
+			folio_mark_dirty(folio);
+		else
+			folio_mark_dirty_lock(folio);
+	}
+	unpin_user_pages(pages, count);
+}
+
+int furiosa_user_map_valid(void *opaque)
+{
+	struct furiosa_user_map *map = opaque;
+
+	return map && map->interval_registered && !READ_ONCE(map->invalidated);
+}
 
 void furiosa_user_map_destroy(void *opaque)
 {
@@ -63,8 +105,8 @@ void furiosa_user_map_destroy(void *opaque)
 		mmu_interval_notifier_remove(&map->interval);
 	dma_unmap_sgtable(map->device, &map->table, map->direction, 0);
 	sg_free_table(&map->table);
-	unpin_user_pages_dirty_lock(map->pages, map->page_count,
-				    map->direction == DMA_FROM_DEVICE);
+	furiosa_user_map_unpin(map->pages, map->page_count,
+			       map->direction == DMA_FROM_DEVICE);
 	kvfree(map->pages);
 	kvfree(map->segments);
 	mmdrop(map->mm);
@@ -79,12 +121,16 @@ int furiosa_user_map_matches(void *opaque)
 		!READ_ONCE(map->invalidated);
 }
 
+/*
+ * Syncs the pinned pages for the device. A kept map answers its range
+ * through furiosa_user_map_matches before a request takes it, and a fresh
+ * map holds the pages its own pin found.
+ */
 int furiosa_user_map_sync_for_device(void *opaque)
 {
 	struct furiosa_user_map *map = opaque;
 
-	if (!map || map->mm != current->mm ||
-	    READ_ONCE(map->invalidated))
+	if (!map)
 		return -EINVAL;
 	dma_sync_sgtable_for_device(map->device, &map->table,
 				    map->direction);
@@ -219,6 +265,15 @@ static int furiosa_user_map_create_owned(struct device *device, unsigned long us
 			size -= piece;
 		}
 	}
+	/*
+	 * The pin itself raises events on its own range: unsharing a page a
+	 * fork left shared, breaking copy-on-write for a device write, moving
+	 * a page out of a movable zone. Each page the pin answers is the page
+	 * the range maps once the pin returns, so the map matches its range
+	 * from here on.
+	 */
+	if (cached)
+		WRITE_ONCE(map->invalidated, false);
 	*answer = map;
 	return map->segment_count;
 
@@ -268,22 +323,12 @@ int furiosa_user_map_segment(void *opaque, unsigned int index,
 	return 0;
 }
 
-/* Park an idle PE worker with a wakeup-safe condition check. The enqueue
- * path publishes outstanding before wake_up_process(), so a request arriving
- * between TASK_INTERRUPTIBLE and schedule_timeout() resumes this worker. */
-void furiosa_pe_idle_wait(const u32 *outstanding)
-{
-	unsigned long ticks = msecs_to_jiffies(1);
-
-	if (!ticks)
-		ticks = 1;
-	set_current_state(TASK_INTERRUPTIBLE);
-	if (!smp_load_acquire(outstanding))
-		schedule_timeout(ticks);
-	__set_current_state(TASK_RUNNING);
-}
-
-/* A module-owned queue joins every channel completion before code release. */
+/*
+ * A module-owned queue joins every channel completion before code release.
+ * Its workers run at high priority, as the vendor's per-channel completion
+ * queues do (npu_pdma.c:1021,1038): a completion poll beside spinning
+ * submission threads keeps its processor.
+ */
 static struct workqueue_struct *furiosa_pdma_completion_wq;
 
 struct furiosa_pdma_work {
@@ -304,7 +349,7 @@ static void furiosa_pdma_work_run(struct work_struct *work)
 int furiosa_pdma_async_init(void)
 {
 	furiosa_pdma_completion_wq = alloc_workqueue("rngd-pdma",
-					WQ_UNBOUND | WQ_MEM_RECLAIM, 0);
+					WQ_UNBOUND | WQ_HIGHPRI | WQ_MEM_RECLAIM, 0);
 	return furiosa_pdma_completion_wq ? 0 : -ENOMEM;
 }
 

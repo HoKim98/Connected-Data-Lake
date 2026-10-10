@@ -84,7 +84,7 @@ pub(super) fn rewrite(named: Rewriting<'_>) -> Result<Rewritten> {
         if step.regs.contains(&Some(STACK_POINTER)) {
             bail!(
                 Unsupported,
-                "an expanded callee cannot observe its native frame"
+                "an expanded callee would observe its native frame"
             )
         }
         match step.opcode {

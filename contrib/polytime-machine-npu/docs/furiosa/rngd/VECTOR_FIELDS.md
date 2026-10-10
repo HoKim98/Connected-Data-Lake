@@ -58,7 +58,7 @@ Reader operation byte의 bits0..1은 operation, bit2는 proceed, bit3은 indexer
 
 ## 연산 코드와 조건 실행
 
-`benchmarks/rngd-vector-decode-*`가 연산 word 하나를 Main 하나로 시험값에 적용해 읽은 값이다. Scalar 피연산자 word는 `0xf000_0100 | arg<<4 | op`(comparator 0 True), scalar 0은 unit offset `+8`, scalar 1은 `+12`다. arg 0은 stream∘s, arg 2는 s∘stream이다.
+`benchmarks/rngd-vector-decode-*`가 연산 word 하나를 Main 하나로 입력값에 적용해 읽은 값이다. Scalar 피연산자 word는 `0xf000_0100 | arg<<4 | op`(comparator 0 True), scalar 0은 unit offset `+8`, scalar 1은 `+12`다. arg 0은 stream∘s, arg 2는 s∘stream이다.
 
 | Unit                                                                            | op: 결과                                                                                       |
 | ------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |

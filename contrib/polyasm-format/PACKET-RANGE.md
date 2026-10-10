@@ -1,6 +1,6 @@
 # Packet range
 
-`PacketDataRange` is tag **5396** (`0x1514`). It tests one constant prefix of
+`PacketDataRange` is tag **5396** (`0x1514`). It checks one constant prefix of
 one contiguous packet window, and leaves packet bytes and the packet action
 to other rows.
 
@@ -22,7 +22,7 @@ Register fields use the register enum; their byte form is the wire encoding.
 `PacketDataEnd` pointer. Both keep the full 64-bit address and one live
 context's provenance. Their contiguous window covers the packet data alone,
 apart from separately allocated fragments and the headroom before it. A
-proof comes from a valid packet environment with matching provenance.
+range fact comes from a valid packet environment with matching provenance.
 
 For that window, the instruction writes **1** exactly when `start <= end`,
 unsigned `start + length` stays in range, and the sum is at or before `end`;
@@ -35,12 +35,12 @@ zero termination.
 
 Both predicate outcomes continue execution, and the caller selects
 `Drop = 1`, another result or another path. The opcode's packet effect is
-`Action::DataRange`, `Reads::StartAndEnd`, `Control::ContinueWithRangeProof`
+`Action::DataRange`, `Reads::StartAndEnd`, `Control::ContinueWithRangeFact`
 and `Written::One(Field::Answer)`. It works on registers alone and always
 completes.
 
-A true answer proves exactly `[start, start + length)` readable through the
-original pointer. The proof follows the precise boolean and the original
+A true answer establishes exactly `[start, start + length)` readable through the
+original pointer. The range fact follows the precise boolean and the original
 pointer through branches, moves, spills and calls; a false answer leaves the
 known ranges as they were. Register allocation keeps native packet pointer types in spills.
 
@@ -95,14 +95,14 @@ result zero-extended to the whole integer file.
 
 `Always<XDP, arch::Xdp>` analysis follows the actual entry or filter function
 or closure. It recognizes the opaque context and window provenance, the fixed
-unsigned prefix, and byte-array loads dominated by the true proof. The
-ordinary `filter(&[u8; 14])` carries its own callable proof, and a machine's
+unsigned prefix, and byte-array loads dominated by the true answer. The
+ordinary `filter(&[u8; 14])` carries its own callable range fact, and a machine's
 encoding capabilities are checked before `Always` is granted.
 
 ## Native lowering
 
 A machine emitter writes a fixed sequence of native conditional instructions
 in a direct, inline, single-opcode `emit_PacketDataRange`. The exact predicate
-and path-sensitive proof hold under aliases among the answer and operand
+and path-sensitive range fact hold under aliases among the answer and operand
 registers. Every other machine implements the same unsigned overflow and range
 behaviour with its native operations.

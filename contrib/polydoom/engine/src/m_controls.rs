@@ -1,3 +1,6 @@
+use crate::consts::d_main::{
+    HUSTR_KEYBROWN, HUSTR_KEYGREEN, HUSTR_KEYINDIGO, HUSTR_KEYRED,
+};
 pub use crate::consts::m_controls::{
     KEY_BACKSPACE, KEY_CAPSLOCK, KEY_DEL, KEY_DOWNARROW, KEY_END, KEY_ENTER,
     KEY_EQUALS, KEY_ESCAPE, KEY_F1, KEY_F2, KEY_F3, KEY_F4, KEY_F5, KEY_F6,
@@ -5,9 +8,6 @@ pub use crate::consts::m_controls::{
     KEY_INS, KEY_LEFTARROW, KEY_MINUS, KEY_PAUSE, KEY_PGDN, KEY_PGUP, KEY_RALT,
     KEY_RIGHTARROW, KEY_RSHIFT, KEY_SCRLCK, KEY_STRAFE_L, KEY_STRAFE_R,
     KEY_TAB, KEY_UPARROW, KEY_USE,
-};
-use crate::consts::d_main::{
-    HUSTR_KEYBROWN, HUSTR_KEYGREEN, HUSTR_KEYINDIGO, HUSTR_KEYRED,
 };
 
 pub struct MControlsState {

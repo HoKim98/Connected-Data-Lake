@@ -5,16 +5,11 @@
 exclude = [
     "guest",
     "runner",
-    # A vendored, cargo-normalized copy of the published
-    # `iceberg-storage-opendal` crate.  It enters the graph through the
-    # `[patch.crates-io]` table below.
-    "vendor-iceberg-storage-opendal",
 ]
 members = [
     "analysis",
     "client",
-    "evidence",
-    "fixture",
+    "dossier",
     "materializer",
     "server",
 ]
@@ -27,8 +22,6 @@ version = "0.1.0"
 
 [workspace.dependencies]
 anyhow = { version = "=1.0.104", default-features = false }
-arrow-array = { version = "=58.1.0", default-features = false }
-arrow-schema = { version = "=58.1.0", default-features = false }
 chrono = { version = "=0.4.45", default-features = false }
 clap = { version = "=4.6", default-features = false }
 csv = { version = "=1.4.0", default-features = false }
@@ -36,16 +29,13 @@ datafusion = { version = "=53.1.0", default-features = false }
 futures = { version = "=0.3.33", default-features = false }
 iceberg = { version = "=0.10.0", default-features = false }
 iceberg-storage-opendal = { version = "=0.10.0", default-features = false }
-lakehouse-q6-evidence = { path = "evidence" }
+lakehouse-q6-dossier = { path = "dossier" }
 libc = { version = "=0.2.189", default-features = false }
 parquet = { version = "=58.1.0", default-features = false }
-polyasm = { path = "../../contrib/polyasm" }
-polytime = { path = "../../contrib/polytime" }
 reqwest = { version = "=0.12.28", default-features = false }
 serde = { version = "=1.0.228", default-features = false }
 serde_json = { version = "=1.0.151", default-features = false }
 sha2 = { version = "=0.10.9", default-features = false }
-tempfile = { version = "=3.27.0", default-features = false }
 tokio = { version = "=1.53.1", default-features = false }
 wasm-direct-core = { path = "../../crates/wasm-direct-core", default-features = false }
 wasm-direct-dylib-polytime = { path = "../../crates/wasm-direct-dylib-polytime" }
@@ -55,9 +45,8 @@ wasm-direct-http = { path = "../../crates/wasm-direct-http", default-features = 
 # Matches the repository-root `[profile.bench]`: fully optimised and fully
 # profileable at once. `debug = true` and `strip = false` keep the symbols and
 # line tables a flamegraph needs; `lto = "fat"` and `opt-level = 3` keep the
-# optimisation. Without this table these crates would fall back to Cargo's
-# built-in `bench`, which inherits `[profile.release]` below and would strip
-# them.
+# optimisation. This table keeps these crates off the built-in `bench` of
+# Cargo, which inherits the stripping `[profile.release]` below.
 debug = true
 lto = "fat"
 opt-level = 3
@@ -72,7 +61,11 @@ strip = true
 [patch.crates-io]
 cranelift-codegen = { path = "../../3rd/wasmtime/cranelift/codegen" }
 cranelift-frontend = { path = "../../3rd/wasmtime/cranelift/frontend" }
-iceberg-storage-opendal = { path = "vendor-iceberg-storage-opendal" }
+# The `iceberg` and `iceberg-storage-opendal` crates of the polyasm fork of
+# `apache/iceberg-rust`, whose storage layer gives every io attempt a
+# 180-second timeout.
+iceberg = { path = "../../3rd/iceberg-rust/crates/iceberg" }
+iceberg-storage-opendal = { path = "../../3rd/iceberg-rust/crates/storage/opendal" }
 openark-core = { path = "../../3rd/smartx-k8s/crates/openark-core" }
 ring = { path = "../../3rd/ring" }
 wasmtime = { path = "../../3rd/wasmtime/crates/wasmtime" }

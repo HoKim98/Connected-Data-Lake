@@ -16,20 +16,32 @@
 
 `offload/discover.rs` roots every record a direct call enters and every record only an indirect call enters whose closure carries an operator row (`source::addressed_records`, `source::computes_rows`): a model's `forward`, which the guest's program table calls through a function pointer, roots its own candidate. Such a root takes every indirect call site of the image (`SourcePlan::of_entered_roots`). The trace of `forward` steps through the model call and the LM head, so one stage answers a whole decode or prefill step. A buffer the call returns inside a returned buffer (each tensor of the `Vec<Storage>` that `forward` answers) is a fresh port of its own: its place names the containing port's word past the call's words (`trace::FreshTrace::inside`, `fresh_layout`); the runtime allocates every fresh port before it writes their addresses, the capture reads a nested address once its container's is known, and admission clears each side's nested address slots.
 
+## Profile
+
+The warm-up profile (`offload/profile.rs`) times each bound call from its arrival to the arrival of a call outside its closure, a host call or the work's answer. An operator row returns every innermost open call whose closure carries zero operator rows (`profile::row`, entered from `operator.rs`), so a row's host kernel time joins the call that computes it. The time an observation spends tracing and capturing a call leaves every open call's clock (`profile::exclude`), so the profile the warm-up stores again at its end ranks by CPU-lane time and the next process binds the same candidates.
+
+## Observation
+
+- A selected candidate whose closure computes zero operator rows keeps its CPU body untraced: a command schedule holds rows.
+- A traced bucket that differs from every held bucket of its variant in two or more value words carries call data in its key (a prompt's token ids, for one): a runtime word stands for one value word alone, so the callee yields, its buckets leave the plan and the calls inside it take their own observation (`offload.rs::yields`).
+- A stop whose cause lies in the rows the stopped call computes (row-written bytes, a row the units leave unlowered: `ENCLOSED_STOPS`) is the verdict of every untraced candidate enclosing that call (`enclose_stop`).
+
 ## Records
 
 - `artifacts/fxb/<poly key>/phase.json`: each phase with its offset from open, `answers`, `device_calls`, `cpu_calls`, `read_only_h2d_bytes`, `other_h2d_bytes`; written per phase and per power-of-two served work.
 - stderr: `Polytime phase <name> after <s> s`; per served work its device calls, CPU-body calls and H2D bytes.
-- `benchmarks/serve-*/reproduce.py` measures its gateway block at `serving` or `cpu`.
+- The runner `experiment --goal 3` measures its gateway arm at `serving`.
 
 ## Planning and device state
 
 - A plan that writes zero ports keeps its CPU body; a load fault naming `polytime-<ordinal>.edf` takes every stage of its callee variant and the rest compile again.
+- A lowering stop naming `stage-<ordinal>` takes that stage, one naming `device callable <record>` takes every stage entered at that record (the root's stages where zero stages enter it), and any other stop takes the stages entered at its root (`failed_stages`); each stop takes every stage of the same callee variant, and the rest compile again.
 - Admission replays each capture twice; inputs of 64 KiB or more whose live bytes equal the capture read the first replay's device copy. A stage serves when both agree and the faster call beats the CPU body's call.
 - A host-updated input of 64 KiB or more that two calls meet unchanged seals; later calls read its device copy until a host write.
 - A fresh port's device tensor stands for its guest allocation (identity = guest address): a fresh port holding no other fresh buffer's address stays on the device like a guest output, and the next call's input of the same allocation (a KV cache the guest keeps in its state map) reads the device tensor. A guest free of a device-held allocation retires its tensor; retired buffers join a spare pool the next tensor of a fitting size takes before the arena grows (`ResidentProgram::retire`).
 - Each plan group queues its own device calls; the end of an answered work completes every queue side by side (`offload/groups.rs`). `ResidentProgram::moved` counts H2D bytes by declared residency.
 - A replica's pages open after its replay; the last work on an observed guest memory stops the deployment at its next phase and joins its thread.
+- A device call the PE answers with `rows::TRAPPED` (a row guard outside its range) runs its CPU body: the device bytes its ports cover come back to the host and every identity the call writes leaves the device (`offload.rs::hand_back`). The resident runtime carries the PE answer as the OS error of its status beside the PE report.
 
 ## Entry and allocations
 

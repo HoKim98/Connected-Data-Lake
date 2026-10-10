@@ -1,54 +1,107 @@
-//! One `.poly`, one chosen combination, and nothing else.
+//! One program, one chosen combination of components, and every polytime
+//! component crate redistributed in one place.
 //!
-//! This crate is the facade of the polytime crates. It defines no execution,
-//! no encoding and no policy: choosing how a program is reached belongs to a
-//! `polytime-backend-*`, the assembly and the running state of a device
-//! belong to a `polytime-machine-*`, deciding which record goes to which
-//! device belongs to [`::polytime_core::placement::Placement`], and checking
-//! and rewriting the IR belongs to a `polytime-plugin-*`. What is left over
-//! is the act of naming four of those together and walking them in order, and
-//! that is the whole of [`Runtime`].
+//! A program runs `source -> Frontend -> Plugin -> Backend -> Machine`, and a
+//! placement decides which record goes to which machine. Each boundary is one
+//! `polytime-core` trait, and each component crate implements its own:
+//! `polytime-frontend-*` implement [`::polytime_core::frontend::Frontend`],
+//! `polytime-plugin-*` implement [`::polytime_core::plugin::Plugin`],
+//! `polytime-backend-*` implement [`::polytime_core::backend::Backend`],
+//! `polylogy-graph` implements [`::polytime_core::placement::Placement`], and
+//! `polytime-machine-*` implement [`::polytime_core::machine::Machine`] or
+//! [`::polytime_core::environment::Environment`]. [`Runtime`] is the
+//! combination of those components, written as types.
 //!
-//! Which is why nothing but [`Runtime`] lives here. A name that appears both
-//! in a facade and in the crate that defines it has two definitions, one of
-//! them stale, and a feature combination decides which one a build gets. So
-//! this crate re-exports nothing: a caller that needs
-//! [`::polytime_core::backend::Reach`] or `polytime-machine-host`'s virtual
-//! memory names the crate that owns it, and there is one place to read when
-//! it changes.
+//! # Redistribution
+//!
+//! Every component crate is an optional dependency behind a feature named
+//! after its role, and the crate is re-exported as a module of the same name,
+//! so a consumer names one dependency and reaches every component through it:
+//!
+//! | Feature | Module | Crate | Boundary |
+//! |---|---|---|---|
+//! | (always) | [`core`] | `polytime-core` | the traits, their shared types and the `()` identities |
+//! | `frontend-c` | `frontend_c` | `polytime-frontend-c` | `Frontend` for C and C++ |
+//! | `frontend-cranelift` | `frontend_cranelift` | `polytime-frontend-cranelift` (`polysrc`) | `Frontend` for polysrc |
+//! | `frontend-llvm` | `frontend_llvm` | `polytime-frontend-llvm` | `Frontend` for LLVM IR |
+//! | `frontend-polyasm` | `frontend_polyasm` | `polytime-frontend-polyasm` | `Frontend` for `.poly` |
+//! | `plugin-admission` | `plugin_admission` | `polytime-plugin-admission` | `Plugin` |
+//! | `plugin-bounds` | `plugin_bounds` | `polytime-plugin-bounds` | `Plugin` |
+//! | `plugin-cost` | `plugin_cost` | `polytime-plugin-cost` | `Plugin` |
+//! | `plugin-fuel` | `plugin_fuel` | `polytime-plugin-fuel` | `Plugin` |
+//! | `plugin-loops` | `plugin_loops` | `polytime-plugin-loops` | `Plugin` |
+//! | `placement` | `placement` | `polylogy-graph` | `Placement` |
+//! | `backend-aot` | `backend_aot` | `polytime-backend-aot` | `Backend` |
+//! | `backend-interpret` | `backend_interpret` | `polytime-backend-interpret` | `Backend` |
+//! | `backend-jit` | `backend_jit` | `polytime-backend-jit` | `Backend` |
+//! | `machine-device` | `machine_device` | `polytime-machine-device` | `Environment` |
+//! | `machine-dpu` | `machine_dpu` | `polytime-machine-dpu` | `Machine` |
+//! | `machine-ebpf` | `machine_ebpf` | `polytime-machine-ebpf` | `Machine` |
+//! | `machine-gpu` | `machine_gpu` | `polytime-machine-gpu` | `Machine` |
+//! | `machine-host` | `machine_host` | `polytime-machine-host` | `Machine`, `Environment` |
+//! | `machine-linux` | `machine_linux` | `polytime-machine-linux` | `Environment` |
+//! | `machine-npu` | `machine_npu`, `rngd` | `polytime-machine-npu` | `Machine`, and the card a deployment opens |
+//! | `machine-polyasm` | `machine_polyasm` | `polytime-machine-polyasm` | `Machine` |
+//! | `machine-qemu` | `machine_qemu` | `polytime-machine-qemu` | `Environment` |
+//! | `machine-shader` | `machine_shader` | `polytime-machine-shader` | `Machine` |
+//! | `machine-shader-engine` | `machine_shader` | `polytime-machine-shader` (`engine`) | `Machine` and its wgpu engine |
+//! | `machine-ubpf` | `machine_ubpf` | `polytime-machine-ubpf` | `Machine` |
+//! | `machine-verilog` | `machine_verilog` | `polytime-machine-verilog` | `Machine` |
+//! | `machine-wasm` | `machine_wasm` | `polytime-machine-wasm` | `Machine` |
+//!
+//! Three lane features name the lanes a host runs: `runtime-interpreter`
+//! steps a record where it stands (the interpret backend over the host
+//! machine's stepped environment, guarded by the admission plugin),
+//! `runtime-jit` compiles every record ahead of time (the ahead-of-time
+//! backend), and `runtime-portable` opens a `.poly` that publishes works on the
+//! host (the host machine, the PolyASM frontend and the placement crate).
 //!
 //! # A combination is a type
 //!
-//! `Runtime<F, G, B, L>` is the combination, written down. `()` implements
-//! every boundary as the no-op, [`::polytime_core::plugin::ChainPlugin`]
-//! carries order, and every type parameter here defaults to `()`, so
-//! `Runtime::default()` is the baseline that moves nothing and checks nothing,
-//! the measurement every other combination has to beat. Building up from it is
-//! [`Runtime::with_frontend`] and its three siblings, each of which answers a
-//! `Runtime` of a *different type*: the combination is not a field to
-//! set, it is the type the compiler now holds, and a combination that does not
-//! fit together fails to compile rather than failing to run.
+//! `Runtime<F, G, B, L>` names a frontend, a plugin, a backend and a
+//! placement, in the order the pipeline runs. `()` implements every boundary
+//! as the identity and every type parameter defaults to `()`, so
+//! `Runtime::default()` is the baseline that moves and checks nothing, the
+//! measurement every other combination is held against. [`Runtime::new`]
+//! names a whole combination at once, and [`Runtime::with_frontend`] and its
+//! three siblings answer a `Runtime` of a new type, so the compiler checks
+//! that the four components fit together.
 //!
-//! # Why the machine is an argument and not a parameter
+//! # The machine arrives at the call
 //!
-//! A machine borrows the buffers it emits into (`NativeMachine::new(.., &mut
-//! code, &mut map, ..)`), so a `Runtime` that held one would carry that borrow
-//! for its whole life and could not be built before the buffers it will write.
-//! The design's answer to a set of unlike machines is the `Machines<P>` tuple,
-//! which [`::polytime_core::backend::Backend::place`] does not yet take: that
-//! method is written against `&mut [&mut M]`, one machine type at a time. Until
-//! the tuple lands, the machine is handed to [`Runtime::reach`] and
-//! [`Runtime::run`] at the call, which is the same shape the backend boundary
-//! itself has.
+//! A machine borrows the buffers it emits into, so it arrives at the call:
+//! [`Runtime::reach`] and [`Runtime::run`] take one machine, and
+//! [`Runtime::compile`] takes the backend's `Machines` tuple, which the
+//! backend directs record by record under this runtime's placement.
 //!
-//! # Features
+//! # A machine names the plugins it stands on
 //!
-//! The `cfg` branches here are the only ones the design allows anywhere, and
-//! each is the feature-or-no-op selection and nothing more:
-//! `runtime-interpreter` links the stepping backend, `runtime-jit` the
-//! ahead-of-time one, `runtime-portable` the host machine. A feature that is
-//! off leaves `()` in the type parameter it would have filled, so no caller
-//! asks with a `cfg` whether a boundary exists.
+//! [`::polytime_core::capability::Capabilities::requires`] names the plugin
+//! roles a machine's emission depends on. Every call that meets a machine
+//! checks those roles against [`::polytime_core::plugin::Guard::names`] of the
+//! runtime's plugin once, and a role the chain lacks stops the call with that
+//! role named.
+//!
+//! # The stepping lane
+//!
+//! [`RuntimeWorkModule`] runs a `.poly` that publishes works on the host. The
+//! PolyASM frontend reads the image, `polylogy_graph::placement::Stepping`
+//! decides which records the lane runs and the admission plugin denies the
+//! rest at entry, the interpret backend prepares the
+//! program once per module through [`Runtime::compile`], and every record is
+//! entered through [`Runtime::reach`] over the host machine's stepped
+//! environment.
+//!
+//! # The warm-up
+//!
+//! A machine that lowers a record whole reads the calls the record takes.
+//! `warming` answers the observer factory a process names through `observe`
+//! before `warm_up` steps every work of a container once on the stepping
+//! lane: each entry into a record the placement leaves to that machine
+//! reaches it through [`::polytime_core::machine::Machine::warmed`], and a
+//! [`Runtime::compile`] that follows lowers those records from the entries
+//! they took. With `machine-npu`, `rngd::open` opens the RNGD card's machine
+//! from what a deployment states about it.
 
 #![feature(macro_attr)]
 #![no_std]
@@ -59,57 +112,147 @@ extern crate std;
 
 mod consts;
 mod global;
+#[cfg(all(feature = "machine-npu", feature = "std"))]
+pub mod rngd;
+#[cfg(all(feature = "runtime-interpreter", feature = "std"))]
+mod warm;
 
-#[cfg(feature = "runtime-portable")]
-use ::polyasm_format::SectionKind;
-#[cfg(feature = "runtime-portable")]
-use ::polyasm_format::ir::Program as _;
+#[cfg(feature = "placement")]
+pub use ::polylogy_graph as placement;
+#[cfg(feature = "backend-aot")]
+pub use ::polytime_backend_aot as backend_aot;
+#[cfg(feature = "backend-interpret")]
+pub use ::polytime_backend_interpret as backend_interpret;
+#[cfg(feature = "backend-jit")]
+pub use ::polytime_backend_jit as backend_jit;
+pub use ::polytime_core as core;
+#[cfg(feature = "frontend-c")]
+pub use ::polytime_frontend_c as frontend_c;
+#[cfg(feature = "frontend-cranelift")]
+pub use ::polytime_frontend_cranelift as frontend_cranelift;
+#[cfg(feature = "frontend-llvm")]
+pub use ::polytime_frontend_llvm as frontend_llvm;
+#[cfg(feature = "frontend-polyasm")]
+pub use ::polytime_frontend_polyasm as frontend_polyasm;
+#[cfg(feature = "machine-device")]
+pub use ::polytime_machine_device as machine_device;
+#[cfg(feature = "machine-dpu")]
+pub use ::polytime_machine_dpu as machine_dpu;
+#[cfg(feature = "machine-ebpf")]
+pub use ::polytime_machine_ebpf as machine_ebpf;
+#[cfg(feature = "machine-gpu")]
+pub use ::polytime_machine_gpu as machine_gpu;
+#[cfg(feature = "machine-host")]
+pub use ::polytime_machine_host as machine_host;
+#[cfg(feature = "machine-linux")]
+pub use ::polytime_machine_linux as machine_linux;
+#[cfg(feature = "machine-npu")]
+pub use ::polytime_machine_npu as machine_npu;
+#[cfg(feature = "machine-polyasm")]
+pub use ::polytime_machine_polyasm as machine_polyasm;
+#[cfg(feature = "machine-qemu")]
+pub use ::polytime_machine_qemu as machine_qemu;
+#[cfg(feature = "machine-shader")]
+pub use ::polytime_machine_shader as machine_shader;
+#[cfg(feature = "machine-ubpf")]
+pub use ::polytime_machine_ubpf as machine_ubpf;
+#[cfg(feature = "machine-verilog")]
+pub use ::polytime_machine_verilog as machine_verilog;
+#[cfg(feature = "machine-wasm")]
+pub use ::polytime_machine_wasm as machine_wasm;
+#[cfg(feature = "plugin-admission")]
+pub use ::polytime_plugin_admission as plugin_admission;
+#[cfg(feature = "plugin-bounds")]
+pub use ::polytime_plugin_bounds as plugin_bounds;
+#[cfg(feature = "plugin-cost")]
+pub use ::polytime_plugin_cost as plugin_cost;
+#[cfg(feature = "plugin-fuel")]
+pub use ::polytime_plugin_fuel as plugin_fuel;
+#[cfg(feature = "plugin-loops")]
+pub use ::polytime_plugin_loops as plugin_loops;
+
+#[cfg(all(feature = "runtime-interpreter", feature = "std"))]
+pub use self::global::observe;
+#[cfg(all(feature = "runtime-interpreter", feature = "std"))]
+pub use self::warm::{warm_up, warming};
+#[cfg(all(feature = "runtime-interpreter", feature = "std"))]
+pub use ::polytime_core::warm::ObserverFactory;
+
+use ::alloc::vec::Vec;
+
+#[cfg(any(
+    feature = "backend-aot",
+    feature = "backend-jit",
+    feature = "runtime-interpreter"
+))]
+use ::polyasm_format::ir::Program;
+use ::polyasm_format::plugin::Role as PluginRole;
 #[cfg(feature = "runtime-portable")]
 use ::polyasm_format::work::{Role, Work};
-use ::polyasm_format::{Header, syscall::Id, work::Table};
-/// Named only where a body is entered, which is the one place a failure
-/// has a record to name. A build with no portable lane enters none, so
-/// importing it unconditionally would name a type this crate never spells.
-#[cfg(feature = "runtime-portable")]
-use ::polytime_core::portable::error::InFunction;
 use ::polytime_core::{
     Result,
-    backend::{Backend, Directing, Extending, Extent, Reach},
+    backend::{Backend, Compiling, Directing, Extending, Extent, Reach},
     capability::Capabilities,
-    environment::Environment,
     frontend::Frontend,
-    machine::Machine,
+    machine::{Machine, Machines},
     placement::Placement,
-    plugin::{Plugin, Transforming},
-    portable::{
-        container, decode,
-        error::{Error, ErrorKind, Result as PortableResult},
-        link::{self, LinkedImage},
-    },
+    plugin::{Guard, Plugin, Transforming},
 };
+#[cfg(feature = "runtime-portable")]
+use ::polytime_core::{
+    ir::Image,
+    portable::error::{Error, ErrorKind, InFunction, Result as PortableResult},
+};
+use ::wasm_direct_core::error::bail;
 
-/// One combination of the four boundaries, and the only item this crate has.
+/// Answers the width every guest address of one `.poly` container is
+/// spelled at, read from its executable section.
+///
+/// A caller that links a container states the heap ceiling of that width
+/// (`::polytime_core::geometry::stack_base_for`), so it reads the width
+/// here before it names a frontend.
+#[cfg(feature = "frontend-polyasm")]
+#[track_caller]
+pub fn pointer_width(
+    bytes: &[u8],
+) -> ::polytime_core::portable::error::Result<
+    ::polyasm_format::syscall::PointerWidth,
+> {
+    let origin = ::core::panic::Location::caller();
+    ::polytime_core::portable::container::decode(bytes)?
+        .sections
+        .iter()
+        .find(|section| {
+            section.standardized_kind()
+                == ::polyasm_format::SectionKind::PolytimeExecutable
+        })
+        .and_then(|section| ::polyasm_format::executable::decode(section).ok())
+        .and_then(|image| image.pointer_width())
+        .ok_or_else(|| {
+            ::polytime_core::portable::error::Error::in_module(
+                ::polytime_core::portable::error::ErrorKind::InvalidModule,
+            )
+            .from_origin(origin)
+        })
+}
+
+/// One combination of the four boundaries the facade composes.
 ///
 /// The four type parameters are the four arrows of
-/// `source -> Frontend -> Plugin -> Backend -> Machine`, minus the machine,
-/// which is handed over at the call for the reason the module documentation
-/// gives. They are ordered as the pipeline runs so that a combination reads
-/// in the direction it executes.
+/// `source -> Frontend -> Plugin -> Backend -> Machine` with the placement
+/// beside the backend, ordered as the pipeline runs, and the machine arrives
+/// at the call for the reason the module documentation gives.
 ///
-/// Every parameter defaults to `()`, which is the no-op implementation of
-/// each boundary itself: `Runtime::default()`
-/// translates nothing, checks nothing, reaches nothing and moves no record
-/// off the default machine. That is a runnable baseline and not an error
-/// state, which is what lets a caller assemble a combination one
-/// [`Runtime::with_frontend`] at a time from something that
-/// type-checks on its own.
+/// Every parameter defaults to `()`, the identity of each boundary:
+/// `Runtime::default()` translates, checks and reaches the empty program and
+/// keeps every record on the default machine. That is a runnable baseline, and
+/// a caller assembles a combination one [`Runtime::with_frontend`] at a time
+/// from it.
 ///
-/// `Copy` and `Clone` are derived because a combination is a description and
-/// not a resource: nothing here owns a buffer, a mapping or a file, so
-/// handing the same combination to two compilations must not require
-/// building it twice. The derives carry their own bounds, so a boundary that
-/// is not `Copy` simply makes this `Runtime` not `Copy` rather than failing
-/// to compile.
+/// `Copy` and `Clone` are derived because a combination is a description: it
+/// owns options and policies, and handing one combination to two compilations
+/// copies those. The derives carry their own bounds, so a component that is
+/// `Clone` alone makes this `Runtime` `Clone` alone.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Runtime<F = (), G = (), B = (), L = ()> {
     /// The execution strategy every record is reached through.
@@ -121,18 +264,13 @@ pub struct Runtime<F = (), G = (), B = (), L = ()> {
     /// The policy that answers which machine each record runs on.
     placement: L,
 
-    /// The check-and-rewrite stage, which is also what the backend reads as
-    /// its [`::polytime_core::plugin::Guard`].
+    /// The check-and-rewrite stage, which the backend also reads as its
+    /// [`::polytime_core::plugin::Guard`].
     plugin: G,
 }
 
 impl<F, G, B, L> Runtime<F, G, B, L> {
-    /// Names one combination of the four boundaries.
-    ///
-    /// The arguments are in pipeline order, because
-    /// the order they run in is the one thing a reader has to get right
-    /// about a combination and a call site is where it is easiest to get
-    /// wrong.
+    /// Names one combination of the four boundaries, in pipeline order.
     #[inline]
     pub const fn new(frontend: F, plugin: G, backend: B, placement: L) -> Self {
         Self {
@@ -144,11 +282,7 @@ impl<F, G, B, L> Runtime<F, G, B, L> {
     }
 
     /// Answers the execution strategy this combination reaches records
-    /// through.
-    ///
-    /// Borrowed rather than copied: a backend may carry its options, and a
-    /// caller that wants to read `AheadOfTime::triple` should not have to
-    /// clone the whole strategy to do it.
+    /// through, borrowed so a caller reads its options in place.
     #[inline]
     pub const fn backend(&self) -> &B {
         &self.backend
@@ -158,55 +292,6 @@ impl<F, G, B, L> Runtime<F, G, B, L> {
     #[inline]
     pub const fn frontend(&self) -> &F {
         &self.frontend
-    }
-
-    /// Reads one `.poly` the whole way down to the records a walk directs.
-    ///
-    /// Four steps and no shortcut: the envelope, the section table, the linker,
-    /// the instruction decoder. Stopping earlier answers something that looks
-    /// like a program and is not one (relocations unapplied, bodies still
-    /// per-record byte strings, calls naming a relocation target where a
-    /// program counter belongs), so a walk over it reaches nothing a real
-    ///
-    /// It is a method of `Runtime` and not a free function because reading a
-    /// `.poly` is the whole of what this crate does. It carries no
-    /// bound on the four boundaries, since a container is a container before
-    /// any of them is chosen: a caller may read an image to inspect it and
-    /// never reach it at all.
-    ///
-    /// The failure type is the decoder's own, which carries the record and
-    /// the program counter it happened at. A stop the decoder raised and
-    /// one a machine raised are then the same type and compare as one, which
-    /// is the whole point of that type living in `polytime-core` rather than
-    /// in either end.
-    #[inline]
-    #[::wasm_direct_core::tracing::instrument(
-        name = "runtime_image",
-        level = "debug"
-    )]
-    pub fn image(
-        &self,
-        bytes: &[u8],
-        heap_end: Option<u64>,
-    ) -> PortableResult<RuntimeImage> {
-        let container::ExecutableContainer { header, sections } =
-            container::decode(bytes)?;
-        let linked = link::link(link::Linkable {
-            header,
-            heap_end,
-            sections: &sections,
-        })?;
-        let program = decode::decode_linked(&linked)?;
-        for id in program.host_calls() {
-            if !linked.imports.contains(&id) {
-                return Err(module_error(ErrorKind::InvalidModule));
-            }
-        }
-        Ok(RuntimeImage {
-            header,
-            linked,
-            program,
-        })
     }
 
     /// Answers the policy that decides where each record runs.
@@ -221,12 +306,11 @@ impl<F, G, B, L> Runtime<F, G, B, L> {
         &self.plugin
     }
 
-    /// Answers the same combination with a different execution strategy.
+    /// Answers the same combination with another execution strategy.
     ///
-    /// The answer is a `Runtime` of a different type, which is the point: a
-    /// strategy is not a field to reassign, it is part of the name of
-    /// the combination, so swapping it renames the whole thing and the
-    /// compiler rechecks that the four still fit together.
+    /// The answer is a `Runtime` of a new type: a strategy is part of the
+    /// name of the combination, so the compiler rechecks that the four fit
+    /// together.
     #[inline]
     pub fn with_backend<T>(self, backend: T) -> Runtime<F, G, T, L> {
         Runtime {
@@ -237,7 +321,7 @@ impl<F, G, B, L> Runtime<F, G, B, L> {
         }
     }
 
-    /// Answers the same combination reading a different source language.
+    /// Answers the same combination reading another source language.
     #[inline]
     pub fn with_frontend<T>(self, frontend: T) -> Runtime<T, G, B, L> {
         Runtime {
@@ -248,7 +332,7 @@ impl<F, G, B, L> Runtime<F, G, B, L> {
         }
     }
 
-    /// Answers the same combination under a different placement policy.
+    /// Answers the same combination under another placement policy.
     #[inline]
     pub fn with_placement<T>(self, placement: T) -> Runtime<F, G, B, T> {
         Runtime {
@@ -259,13 +343,11 @@ impl<F, G, B, L> Runtime<F, G, B, L> {
         }
     }
 
-    /// Answers the same combination under a different check-and-rewrite
-    /// stage.
+    /// Answers the same combination under another check-and-rewrite stage.
     ///
-    /// A chain of stages is one value, because
     /// [`::polytime_core::plugin::ChainPlugin`] is itself a plugin and `()`
-    /// is its identity. So this method installs a whole chain as readily as
-    /// one stage, and this crate needs no separate way to add one.
+    /// is its identity, so this installs a whole chain as readily as one
+    /// stage.
     #[inline]
     pub fn with_plugin<T>(self, plugin: T) -> Runtime<F, T, B, L> {
         Runtime {
@@ -279,18 +361,48 @@ impl<F, G, B, L> Runtime<F, G, B, L> {
 
 impl<F, G, B, L> Runtime<F, G, B, L>
 where
+    G: Guard,
+{
+    /// Stops where a machine names a plugin role this combination lacks.
+    ///
+    /// [`Capabilities::requires`] names the roles a machine's emission stands
+    /// on, and [`Guard::names`] visits every role of the chain in chain
+    /// order, so one walk of the chain answers every role at once. The stop
+    /// names the role and the machine's instruction set, which tells the
+    /// caller exactly which plugin to add.
+    pub fn require(&self, capabilities: &Capabilities) -> Result<()> {
+        if capabilities.requires.is_empty() {
+            return Ok(());
+        }
+        let mut named: Vec<PluginRole> = Vec::new();
+        self.plugin.names(&mut |role| named.push(role));
+        for role in capabilities.requires {
+            if !named.contains(role) {
+                bail!(
+                    Unsupported,
+                    "the {:?} machine stands on the {} plugin, and this \
+                     combination chains {named:?}",
+                    capabilities.arch,
+                    role.as_str()
+                );
+            }
+        }
+        Ok(())
+    }
+}
+
+impl<F, G, B, L> Runtime<F, G, B, L>
+where
     F: Frontend,
     G: Plugin<F::Output>,
     B: Backend<F::Output>,
     L: Placement<F::Output>,
 {
-    /// Answers exactly what [`Runtime::reach`] would ask of a machine.
+    /// Answers exactly what [`Runtime::reach`] asks of a machine.
     ///
-    /// Forwarded rather than derived, because only the backend knows how many
-    /// records and directives survive its own decisions and only the machine
-    /// knows what a directive costs it. A caller sizes the buffers it lends a
-    /// machine from this, so an answer this crate invented would be an
-    /// invented allocation.
+    /// Forwarded to the backend, which knows how many records and directives
+    /// survive its own decisions; a caller sizes the buffers it lends a
+    /// machine from this answer.
     #[inline]
     pub fn extent(
         &self,
@@ -308,10 +420,10 @@ where
 
     /// Makes whatever `reach` names runnable on one machine.
     ///
-    /// The IR is taken translated and rewritten, because a
-    /// caller that reaches record by record (which is what a lazy backend is)
-    /// must not retranslate the program on every entry. [`Runtime::run`] is the
-    /// whole path for a caller that enters once.
+    /// The IR arrives translated and rewritten, so a caller that reaches
+    /// record by record, which is what a lazy or a stepping backend is,
+    /// translates the program once. [`Runtime::run`] is the whole path for a
+    /// caller that enters once.
     #[inline]
     pub fn reach<M>(
         &self,
@@ -322,6 +434,7 @@ where
     where
         M: Machine + ?Sized,
     {
+        self.require(&machine.capabilities())?;
         self.backend.reach_ir(Directing {
             machine,
             plugin: &self.plugin,
@@ -332,15 +445,9 @@ where
 
     /// Runs one source unit through the whole combination.
     ///
-    /// This is the method the crate exists for, and it is three delegations:
-    /// the frontend answers the IR, the plugin checks and rewrites it, the
-    /// backend reaches it on the machine. Nothing is decided here.
-    ///
-    /// The capabilities handed to the plugin are the machine's own answer and
-    /// not an argument. A plugin's one window onto the target is
-    /// [`Capabilities`], so letting a caller state them separately would let
-    /// a rewrite be checked against a target that is not the one the backend
-    /// then emits for.
+    /// Three delegations: the frontend answers the IR, the plugin checks and
+    /// rewrites it against the machine's own capabilities, and the backend
+    /// reaches it on the machine.
     #[inline]
     #[::wasm_direct_core::tracing::instrument(
         name = "runtime_run",
@@ -363,9 +470,8 @@ where
 
     /// Answers the PolyASM program one source unit means.
     ///
-    /// Separate from [`Runtime::run`] because a `.poly` translated once is
-    /// entered many times, and because a caller that only wants to inspect
-    /// the IR should not have to name a machine to get it.
+    /// A program translated once is entered many times, and a caller that
+    /// inspects the IR reads it here with no machine named.
     #[inline]
     pub fn translate(&self, source: &[u8]) -> Result<F::Output> {
         self.frontend.translate(source)
@@ -373,11 +479,9 @@ where
 
     /// Checks and rewrites one program in place, before any of it is lowered.
     ///
-    /// Held mutably and answering nothing, exactly as
-    /// [`Plugin::transform`] is, so a stage that has nothing to rewrite costs
-    /// no copy. An `Err` stops the whole compilation; a stop at one site
-    /// inside a body is [`::polytime_core::plugin::Stop`] and reaches the
-    /// caller from the walk instead.
+    /// An `Err` stops the whole compilation; a stop at one site inside a
+    /// body is [`::polytime_core::plugin::Stop`] and reaches the caller from
+    /// the walk.
     #[inline]
     pub fn transform(
         &self,
@@ -391,20 +495,186 @@ where
     }
 }
 
+impl<F, G, B, L> Runtime<F, G, B, L>
+where
+    F: Frontend,
+    G: Plugin<F::Output>,
+    B: Backend<F::Output, Placement = L>,
+    L: Placement<F::Output>,
+{
+    /// Shapes the whole program once and directs it at the backend's
+    /// machines under this runtime's placement.
+    ///
+    /// The backend settles where every record goes with this runtime's own
+    /// placement, then directs each record at the machine it settled on, so a
+    /// combination's placement reaches the walk through this one call. Every
+    /// machine of the tuple meets the requirement check first.
+    #[::wasm_direct_core::tracing::instrument(
+        name = "runtime_compile",
+        level = "debug",
+        skip_all
+    )]
+    pub fn compile(
+        &self,
+        program: &F::Output,
+        machines: &mut B::Machines,
+    ) -> Result<B::Artifact> {
+        for index in 0..<B::Machines as Machines<F::Output>>::COUNT {
+            if let Some(capabilities) = machines.capabilities(index) {
+                self.require(&capabilities)?;
+            }
+        }
+        self.backend.compile(Compiling {
+            machines,
+            placement: &self.placement,
+            plugin: &self.plugin,
+            program,
+        })
+    }
+}
+
+#[cfg(feature = "backend-jit")]
+impl<F, G, M, L> Runtime<F, G, ::polytime_backend_jit::JitBackend<M, L>, L>
+where
+    F: Frontend,
+    G: Plugin<F::Output>,
+    L: Placement<F::Output>,
+{
+    /// Answers where every record of `program` goes among `offers`, under
+    /// this runtime's placement and plugin, before any machine is built.
+    ///
+    /// The offers are what each available machine says of itself, in the
+    /// order an answer of [`::polytime_core::placement::Placed::Machine`]
+    /// indexes. The program is shaped once under the backend's policy, so the
+    /// placement weighs the bodies a machine would be handed, and the walk is
+    /// the one [`Runtime::compile`] settles through.
+    pub fn place(
+        &self,
+        program: &F::Output,
+        offers: &[Capabilities],
+    ) -> Result<Vec<::polytime_core::placement::Placed>> {
+        let bodies = self.backend.shape_ir(program)?;
+        let mut placed = ::alloc::vec![
+            ::polytime_core::placement::Placed::Interpreted;
+            ::wasm_direct_core::primitive::ShortPrimitive::to_usize(
+                program.records()
+            )
+        ];
+        ::polytime_backend_jit::settle_offered(
+            ::polytime_backend_jit::Offering {
+                bodies: &bodies,
+                program,
+                offers,
+                placement: &self.placement,
+                plugin: &self.plugin,
+                into: &mut placed,
+            },
+        )?;
+        Ok(placed)
+    }
+}
+
+#[cfg(feature = "backend-aot")]
+impl<F, G, M, L>
+    Runtime<
+        F,
+        G,
+        ::polytime_backend_aot::AotBackend<
+            ::polytime_backend_aot::JitBackend<M, L>,
+        >,
+        L,
+    >
+where
+    F: Frontend,
+    G: Plugin<F::Output>,
+{
+    /// Answers the program shaped once under the ahead-of-time backend's
+    /// policy.
+    ///
+    /// The encoded container where the program carries one, and the IR
+    /// itself otherwise, so a `.poly` and a frontend's own IR shape alike.
+    /// A caller that rewrites the shape for its machine (a register
+    /// allocation over the machine's own map) rewrites this answer and hands
+    /// it to [`Runtime::lay`].
+    pub fn shape(
+        &self,
+        program: &F::Output,
+    ) -> Result<::polytime_backend_jit::analysis::Bodies> {
+        match program.encoded() {
+            Some(encoded) => self.backend.jit().shape(encoded),
+            None => self.backend.jit().shape_ir(program),
+        }
+    }
+
+    /// Lays every record a call reaches from `entry` into one machine, in
+    /// the order the calls reach them.
+    ///
+    /// The ahead-of-time backend collects the call closure of `entry` over
+    /// the shaped program and lays each record of it under the backend's
+    /// stopping option; a strict backend stops at the first record the
+    /// machine stops. This is the walk a machine that takes one entry and
+    /// its callees (a kernel program, a device image, a synthesised design,
+    /// a standalone executable) is built from. The machine meets the
+    /// requirement check first.
+    pub fn lay<D>(
+        &self,
+        laying: Laying<'_, '_, D>,
+    ) -> Result<::polytime_backend_aot::Laid>
+    where
+        D: ::polytime_core::machine::Emitter + ?Sized,
+    {
+        let Laying {
+            bodies,
+            entry,
+            machine,
+        } = laying;
+        self.require(&machine.capabilities())?;
+        let records =
+            self.backend.reachable(::polytime_backend_aot::Reaching {
+                addressed: false,
+                bodies,
+                entry,
+            })?;
+        self.backend.lay(::polytime_backend_aot::Laying {
+            bodies,
+            here: ::wasm_direct_core::primitive::ShortPrimitive::to_usize(
+                ::polytime_core::consts::DEFAULT_MACHINE,
+            ),
+            keeping: &mut (),
+            machine,
+            placed: &[],
+            plugin: &self.plugin,
+            records: ::polytime_backend_aot::Records::Listed(&records),
+            trial: &mut (),
+        })
+    }
+}
+
+/// What [`Runtime::lay`] lays: a shaped program, the record its closure
+/// starts at, and the machine it lays into.
+#[cfg(feature = "backend-aot")]
+pub struct Laying<'a, 'm, D: ?Sized> {
+    /// The program, shaped by [`Runtime::shape`] and rewritten as the
+    /// machine asks.
+    pub bodies: &'a ::polytime_backend_jit::analysis::Bodies,
+
+    /// The record the call closure starts at.
+    pub entry: u32,
+
+    /// The machine every record of the closure is laid into.
+    pub machine: &'m mut D,
+}
+
 #[cfg(feature = "runtime-jit")]
 impl Runtime<(), (), ::polytime_backend_aot::AheadOfTime, ()> {
     /// Names the combination that compiles every record before any is
     /// entered.
     ///
-    /// The frontend, the plugin and the placement are `()`, which is the
-    /// baseline the benchmarks are taken under: no stage rewrites, and every
-    /// record stays on the default machine. A caller that wants any of the
-    /// three names it with [`Runtime::with_frontend`] and its siblings, so
-    /// what a measurement had turned on is read off one type.
-    ///
-    /// This constructor is the whole of what the `runtime-jit` feature does
-    /// here. Without it the crate never names `polytime-backend-aot`, and
-    /// `Runtime::default()` is still a runnable combination.
+    /// The frontend, the plugin and the placement are `()`, the baseline the
+    /// benchmarks are taken under: no stage rewrites, and every record stays
+    /// on the default machine. A caller names any of the three with
+    /// [`Runtime::with_frontend`] and its siblings, so what a measurement
+    /// turned on reads off one type.
     #[inline]
     pub fn ahead_of_time() -> Self {
         Self::new((), (), ::polytime_backend_aot::AheadOfTime::default(), ())
@@ -415,11 +685,8 @@ impl Runtime<(), (), ::polytime_backend_aot::AheadOfTime, ()> {
 impl Runtime<(), (), ::polytime_backend_interpret::InterpretBackend, ()> {
     /// Names the combination that steps a record where it stands.
     ///
-    /// The final fallback of the design, and the one combination whose
-    /// machine is `()`: an interpreter needs an
-    /// [`::polytime_core::environment::Environment`] and emits nothing, which
-    /// is why it is reached with the no-op machine rather than with a
-    /// lowering that would never be asked to spell an instruction.
+    /// The final fallback of the design: an interpreter reads the
+    /// environment half of the machine it is handed and emits nothing.
     #[inline]
     pub fn interpreting() -> Self {
         Self::new(
@@ -431,302 +698,168 @@ impl Runtime<(), (), ::polytime_backend_interpret::InterpretBackend, ()> {
     }
 }
 
-/// One `.poly`, decoded and linked, as [`Runtime::image`] answers it.
-///
-/// Held as one value, because a linked image and a decoded program are only
-/// correct together: the record table indexes bodies
-/// the linker laid out, so a caller holding one without the other can index
-/// into the wrong layout and never learn that it did.
-///
-/// Nothing is copied out of it. Every accessor borrows, because the data
-/// image is the guest's whole address space and the record table is one entry
-/// per instruction of the program: a `.poly` of four thousand records would
-/// pay for the copy on every read.
-#[derive(Clone, Debug)]
-pub struct RuntimeImage {
-    /// The container header, which is where the guest's page count is said.
+#[cfg(feature = "frontend-polyasm")]
+impl Runtime<::polytime_frontend_polyasm::PolyasmFrontend> {
+    /// Names the combination that reads a `.poly` through the PolyASM
+    /// frontend, linked against the heap ceiling `heap_end`.
     ///
-    /// Kept whole rather than copied field by field: the header is the
-    /// artifact's own statement about itself, and a reader that needs a
-    /// second field of it should not have to change this struct to get one.
-    header: Header,
-
-    /// The relocated image: data, entry, imports, bodies at their counters.
-    linked: LinkedImage,
-
-    /// The record table a walk indexes, decoded from the linked bodies.
-    program: decode::Program,
-}
-
-impl RuntimeImage {
-    /// Answers the guest data image, at the offsets the guest addresses it by.
-    ///
-    /// This is what a caller copies into the reservation an ahead-of-time
-    /// guest runs in: the image addresses its memory by absolute constant, so
-    /// the bytes go where the linker put them and nowhere else.
+    /// [`Runtime::translate`] answers the linked
+    /// [`::polytime_core::ir::Image`], the program every lane of a host
+    /// steps, lays or lowers. The plugin, the backend and the placement are
+    /// `()`, and a caller names any of them with [`Runtime::with_plugin`] and
+    /// its siblings.
     #[inline]
-    pub fn data(&self) -> &[u8] {
-        &self.linked.data
-    }
-
-    /// Answers the record the image names as its entry, if it names one.
-    ///
-    /// `Option`, because a library image names no entry and record zero is a
-    /// real record.
-    #[inline]
-    pub fn entry(&self) -> Option<u32> {
-        self.linked.entry
-    }
-
-    /// Answers every host operation this image reaches for.
-    ///
-    /// Read by a caller that has to decide whether the environment it is
-    /// about to run the guest in can serve it, which is a question that has
-    /// to be answered before the guest is entered, and long before the first
-    /// call that fails.
-    #[inline]
-    pub fn imports(&self) -> &[Id] {
-        &self.linked.imports
-    }
-
-    /// Answers the work lifecycle table, where the image publishes one.
-    ///
-    /// An image compiled as a plain program publishes none, so this is
-    /// `Option`, because "this artifact declares no works"
-    /// and "this artifact declares zero works" are different facts, and a
-    /// caller looking for a work to serve has to tell them apart.
-    #[inline]
-    pub fn lifecycle(&self) -> Option<&Table> {
-        self.linked.lifecycle.as_ref()
-    }
-
-    /// Answers how many bytes of linear memory the guest asks for.
-    ///
-    /// Read from the container header rather than from the data image,
-    /// because a guest that reserves memory it has not initialised asks for
-    /// more than its data occupies and an allocation sized from the data
-    /// would be short by exactly that.
-    #[inline]
-    pub fn memory_bytes(&self) -> u64 {
-        self.header.memory_bytes
-    }
-
-    /// Answers the width every guest address of this image is spelled at.
-    ///
-    /// The guest heap grows from the placed data up to the stack window this
-    /// width selects, so a caller bounding the heap reads both from here.
-    #[inline]
-    pub fn pointer_width(&self) -> ::polyasm_format::syscall::PointerWidth {
-        self.linked.pointer_width
-    }
-
-    /// Answers every byte range of the image a store may not write.
-    ///
-    /// Borrowed from the linker's answer, which is the only place that knows:
-    /// read-only-ness is a property of the section a datum belongs to
-    /// and is lost once the image is one flat vector.
-    #[inline]
-    pub fn read_only(&self) -> &[::core::ops::Range<usize>] {
-        &self.linked.read_only
-    }
-
-    /// Answers the record table a walk indexes.
-    ///
-    /// Borrowed and not owned, so that one image serves every walk over it, an
-    /// ahead-of-time compilation opens every record from the same table a later
-    /// inspection reads.
-    #[inline]
-    pub fn program(&self) -> &decode::Program {
-        &self.program
-    }
-
-    /// Answers the name the compiler gave one record of this image.
-    ///
-    /// The linker keeps a body's name beside its bytes, so this is the one
-    /// place a compiler-visible symbol survives into a loaded image. A caller
-    /// asks for it to name what a work is entered under: a work's numeric
-    /// identity is a hash of its namespace and its name and cannot be read
-    /// back, and its manifest is whatever the guest declared there rather than
-    /// a name. The records a lifecycle points at are named after the work, so
-    /// the name is read off one of them.
-    ///
-    /// Answers nothing for a record the image does not define, and an empty
-    /// name for one the compiler left unnamed.
-    #[inline]
-    pub fn record_name(&self, record: u32) -> Option<&str> {
-        self.linked
-            .functions
-            .iter()
-            .find(|function| function.record == record)
-            .map(|function| function.name.as_str())
-    }
-
-    /// Answers every function start a relocation resolved to: the complete
-    /// set of program counters an indirect call can name.
-    #[inline]
-    pub fn addressed(&self) -> &[u32] {
-        &self.linked.addressed
+    pub const fn polyasm(heap_end: Option<u64>) -> Self {
+        Self::new(
+            ::polytime_frontend_polyasm::PolyasmFrontend::new(
+                ::polytime_frontend_polyasm::PolyasmFrontendOptions {
+                    heap_end,
+                },
+            ),
+            (),
+            (),
+            (),
+        )
     }
 }
 
-/// The stop this crate raises where a container does not hold together.
+/// The combination the stepping lane runs every record of a module through.
 ///
-/// It carries no record and no program counter because no body is
-/// entered yet: a container that does not decode fails before any body has a
-/// counter to name, and inventing one would put a location in a report that
-/// no instruction ever occupied.
+/// The PolyASM frontend reads the image, the admission plugin is the guard
+/// that keeps the records the lane leaves to another target out of a capture,
+/// the interpret backend steps every record over the host machine's stepped
+/// environment, and `polylogy_graph::placement::Stepping` is the lane's
+/// placement.
+#[cfg(feature = "runtime-interpreter")]
+type Lane = Runtime<
+    ::polytime_frontend_polyasm::PolyasmFrontend,
+    ::polytime_plugin_admission::AdmissionPlugin,
+    ::polytime_backend_interpret::InterpretBackend<
+        ::polylogy_graph::placement::Stepping,
+    >,
+    ::polylogy_graph::placement::Stepping,
+>;
+
+/// The stop this crate raises where a container fails to hold together.
 ///
-/// What it does carry is the coordinate of whoever asked. A kind alone names
-/// the category and never the question: every reader of a stop raised here
-/// saw one and the same conversion site, and a single call site could not be
-/// told from any of the others. [`::core::panic::Location::caller`] under
-/// `#[track_caller]` answers that with the line that asked and costs the
-/// caller nothing when it does not fail.
+/// It carries no record and no program counter, because it arises before any
+/// body is entered. It carries the coordinate of the line that asked, which
+/// [`::core::panic::Location::caller`] under `#[track_caller]` answers at no
+/// cost to a call that succeeds.
+#[cfg(feature = "runtime-portable")]
 #[inline]
 #[track_caller]
 fn module_error(kind: ErrorKind) -> Error {
     Error::in_module(kind).from_origin(::core::panic::Location::caller())
 }
 
-/// A `.poly` that publishes works, bound to the host they will reach.
+/// Reads one `.poly` through the PolyASM frontend, linked against the heap
+/// ceiling the caller names.
+#[cfg(feature = "runtime-portable")]
+#[track_caller]
+fn translated(bytes: &[u8], heap_end: Option<u64>) -> PortableResult<Image> {
+    let origin = ::core::panic::Location::caller();
+    Runtime::polyasm(heap_end).translate(bytes).map_err(|_| {
+        Error::in_module(ErrorKind::InvalidModule).from_origin(origin)
+    })
+}
+
+/// A `.poly` that publishes works, bound to the host they reach.
 ///
-/// The module is the pairing and nothing else: an image on its own cannot be
-/// run, because the host operations it imports have to be served by something,
-/// and a host on its own serves nothing. Binding them is what
-/// [`RuntimeWorkModule::with_host`] does, and it is the point at which an
-/// unserved import is stopped, before a work is instantiated and long before
-/// the first call that reaches for it.
-///
-/// The image is shared by [`::alloc::sync::Arc`] because every template and
-/// every work made from this module reads the same relocated bytes and the
-/// same record table. Copying them per work would repeat the decode for every
-/// instance of one guest.
-/// What a caller decides about a stepped run of this module is carried here
-/// rather than defaulted where a body is entered: a backend assembled at the
-/// instance would answer whatever this crate was compiled to prefer, and no
-/// caller could ask a run to shape a body differently.
+/// The module pairs an image with a host: [`RuntimeWorkModule::with_host`]
+/// binds a host that serves every import, before a work is instantiated.
+/// The image and the lane are shared by [`::alloc::sync::Arc`], so every
+/// template and every work of one module reads the same relocated bytes and
+/// steps the same prepared program.
 #[cfg(feature = "runtime-portable")]
 #[derive(Clone)]
 pub struct RuntimeWorkModule<
     H = ::polytime_machine_host::UnsupportedPortableHost,
 > {
-    /// The backend every record of every work of this module is entered
-    /// through.
-    ///
-    /// Held from the decode onward, because which policy shaped a body is a
-    /// property of the module a caller asked for: two modules read from the
-    /// same bytes under two policies are two different runs, and a backend
-    /// built where the memory is allocated could not tell them apart.
-    #[cfg(feature = "runtime-interpreter")]
-    backend: ::polytime_backend_interpret::InterpretBackend,
-
     /// The host every work of this module reaches for an imported operation.
     host: H,
 
     /// The decoded, linked `.poly` every template and work of this module
     /// reads.
-    image: ::alloc::sync::Arc<RuntimeImage>,
-}
+    image: ::alloc::sync::Arc<Image>,
 
-/// Answers how many guest pages a declared linear memory of `bytes` occupies.
-///
-/// The wire format declares a memory in bytes and the host allocates in guest
-/// pages, so the byte count is rounded up to the page that holds its last
-/// byte. A declaration too large to be counted in pages answers nothing rather
-/// than a wrapped count.
-#[cfg(feature = "runtime-portable")]
-#[inline]
-fn guest_pages(bytes: u64) -> Option<u32> {
-    use ::wasm_direct_core::primitive::{BigPrimitive, Primitive};
-
-    let page_bytes =
-        u64::from_usize(::polytime_machine_host::fixed::guest_page_bytes());
-    bytes.div_ceil(page_bytes).try_to_u32()
+    /// The combination every record of every work of this module is entered
+    /// through, prepared once when the module is read.
+    #[cfg(feature = "runtime-interpreter")]
+    lane: ::alloc::sync::Arc<Lane>,
 }
 
 #[cfg(feature = "runtime-portable")]
 impl RuntimeWorkModule<::polytime_machine_host::UnsupportedPortableHost> {
-    /// Reads one `.poly` that must publish a work lifecycle table.
+    /// Reads one `.poly` that publishes a work lifecycle table.
     ///
-    /// An artifact with no table is stopped here, and never answered as a
-    /// module with no works: "this is not a module" and "this module
-    /// publishes nothing" are different facts, and a caller looking for a
-    /// work to serve has to tell them apart.
+    /// An artifact with no table stops here with
+    /// [`ErrorKind::InvalidModule`]: "this is a module with zero works" and
+    /// "this artifact publishes no work table" are two facts, and a caller
+    /// looking for a work to serve tells them apart.
     ///
     /// The host it starts bound to serves nothing, so a module read this way
-    /// can be inspected but not run until [`RuntimeWorkModule::with_host`]
-    /// gives it one. That is the no-op standing where a real implementation
-    /// has not been named, which is what keeps the absence of a host out of
-    /// the type.
-    ///
-    /// What the shape passes decide is this crate's own preference, which is
-    /// the answer a caller that has not stated one asks for.
-    /// [`RuntimeWorkModule::decode_shaped`] is the door for a caller that has.
+    /// is inspected until [`RuntimeWorkModule::with_host`] gives it one. The
+    /// shape passes run under this crate's preference;
+    /// [`RuntimeWorkModule::decode_shaped`] carries a caller's own.
     pub fn decode(bytes: &[u8]) -> PortableResult<Self> {
+        let image = Self::opened(bytes, true)?;
         Ok(Self {
-            #[cfg(feature = "runtime-interpreter")]
-            backend: ::polytime_backend_interpret::InterpretBackend::default(),
             host: ::polytime_machine_host::UnsupportedPortableHost,
-            image: Self::opened(bytes, true)?,
+            #[cfg(feature = "runtime-interpreter")]
+            lane: lane(
+                &image,
+                ::polytime_backend_interpret::InterpretOptions::default(),
+            )?,
+            image,
         })
     }
 
     /// Reads one `.poly` whose bodies are shaped the way `shape` asks.
     ///
-    /// The same container and the same checks as [`RuntimeWorkModule::decode`],
-    /// and one difference: the policy the shape passes run under is the
-    /// caller's rather than this crate's. A caller measuring what one pass
-    /// decides needs exactly that difference and nothing else, so the two
-    /// doors share the reading and part only over the backend they carry.
+    /// The same container and the same checks as
+    /// [`RuntimeWorkModule::decode`], with the shape passes under the
+    /// caller's policy: a caller measuring what one pass decides changes
+    /// exactly that.
     #[cfg(feature = "runtime-interpreter")]
     pub fn decode_shaped(
         bytes: &[u8],
         shape: ::polytime_backend_interpret::analysis::ShapeOptions,
     ) -> PortableResult<Self> {
-        use ::polytime_backend_interpret::{
-            InterpretBackend, InterpretOptions,
-        };
-
+        let image = Self::opened(bytes, true)?;
         Ok(Self {
-            backend: InterpretBackend::new(InterpretOptions {
-                shape,
-                ..InterpretOptions::default()
-            }),
             host: ::polytime_machine_host::UnsupportedPortableHost,
-            image: Self::opened(bytes, true)?,
+            lane: lane(
+                &image,
+                ::polytime_backend_interpret::InterpretOptions {
+                    shape,
+                    ..::polytime_backend_interpret::InterpretOptions::default()
+                },
+            )?,
+            image,
         })
     }
 
-    /// Decodes, links and checks one container, and answers the image.
+    /// Reads, links and checks one container, and answers the image.
     ///
-    /// Shared by both doors so that what makes a container a module is
-    /// answered in one place: a second reading would be a second opinion on
-    /// whether an artifact publishes works.
+    /// Both doors share this, so what makes a container a module is answered
+    /// in one place. The heap ceiling is the stack boundary of the image's
+    /// own width, capped at the 32-bit guest window.
     fn opened(
         bytes: &[u8],
         require_lifecycle: bool,
-    ) -> PortableResult<::alloc::sync::Arc<RuntimeImage>> {
-        let envelope = container::decode(bytes)?;
-        let width = envelope
-            .sections
-            .iter()
-            .find(|section| {
-                section.standardized_kind() == SectionKind::PolytimeExecutable
-            })
-            .and_then(|section| {
-                ::polyasm_format::executable::decode(section).ok()
-            })
-            .and_then(|image| image.pointer_width())
-            .ok_or_else(|| module_error(ErrorKind::InvalidModule))?;
+    ) -> PortableResult<::alloc::sync::Arc<Image>> {
+        let width = pointer_width(bytes)?;
         let heap_end =
             ::polytime_machine_host::portable::memory::stack_base_for(width)
                 .map(|edge| edge.min(u64::from(u32::MAX)));
-        let runtime = Runtime::<(), (), (), ()>::default();
-        let image = runtime.image(bytes, heap_end)?;
+        let image = translated(bytes, heap_end)?;
         if require_lifecycle && image.lifecycle().is_none() {
             return Err(module_error(ErrorKind::InvalidModule));
         }
-        let Some(pages) = guest_pages(image.memory_bytes()) else {
+        let Some(pages) = ::polytime_machine_host::portable::guest_pages(
+            image.memory_bytes(),
+        ) else {
             return Err(module_error(ErrorKind::InvalidModule));
         };
         if !::polytime_machine_host::portable::memory::private_stack_pages_for(
@@ -737,9 +870,10 @@ impl RuntimeWorkModule<::polytime_machine_host::UnsupportedPortableHost> {
         Ok(::alloc::sync::Arc::new(image))
     }
 
-    /// Bind a host directly to an offline record capture. The capture object
-    /// alone receives an image containing accelerator requests; normal work
-    /// instantiation retains its accelerator admission rule.
+    /// Binds a host straight to an offline record capture.
+    ///
+    /// The capture alone receives an image that carries accelerator
+    /// requests; a normal work keeps the lane's admission rule.
     #[cfg(feature = "runtime-interpreter")]
     pub fn record_capture_with_host<T>(
         self,
@@ -751,16 +885,19 @@ impl RuntimeWorkModule<::polytime_machine_host::UnsupportedPortableHost> {
             + ::polytime_machine_host::PortableHost,
     {
         RuntimeWorkModule {
-            backend: self.backend,
             host,
             image: self.image,
+            lane: self.lane,
         }
         .record_capture()
     }
 
-    /// Open an offline constructor snapshot directly from a PolyASM image.
-    /// Constructor-only images need no published work lifecycle. This entry
-    /// creates only a guarded record capture and never a normal work module.
+    /// Opens an offline constructor snapshot straight from a PolyASM image.
+    ///
+    /// A constructor-only image publishes no work lifecycle, so this entry
+    /// opens a guarded record capture over the low guest window, with the
+    /// guest allocator owning the low quarter and capture spans reserved
+    /// downward from the top.
     #[cfg(feature = "runtime-interpreter")]
     pub fn decode_for_record_capture(
         bytes: &[u8],
@@ -768,27 +905,18 @@ impl RuntimeWorkModule<::polytime_machine_host::UnsupportedPortableHost> {
         RuntimeRecordCapture<::polytime_machine_host::UnsupportedPortableHost>,
     > {
         let image = Self::opened_capture(bytes)?;
-        let width = image.linked.pointer_width;
         let ceiling =
-            ::polytime_machine_host::portable::memory::stack_base_for(width)
-                .ok_or_else(|| module_error(ErrorKind::MemoryUnavailable))?
-                .min(u64::from(u32::MAX) + 1);
-        let floor = (ceiling / 4).max(image.memory_bytes());
-        let instance = RuntimeInstance::new_from_parts(
-            image,
-            ::polytime_machine_host::UnsupportedPortableHost,
-            ::polytime_backend_interpret::InterpretBackend::default(),
-        )?;
-        Ok(RuntimeRecordCapture {
-            instance,
-            heap_alloc: None,
-            capture_top: ceiling,
-            capture_floor: floor,
-        })
+            ::polytime_machine_host::portable::memory::stack_base_for(
+                image.pointer_width(),
+            )
+            .ok_or_else(|| module_error(ErrorKind::MemoryUnavailable))?
+            .min(u64::from(u32::MAX) + 1);
+        RuntimeRecordCapture::over(image, ceiling)
     }
 
-    /// Keep the full PolyASM64 guest aperture for checkpoint shards larger
-    /// than four gigabytes. All returned capture addresses use u64.
+    /// Opens an offline constructor snapshot over the full PolyASM64 guest
+    /// aperture, for checkpoint shards wider than four gigabytes. Every
+    /// capture address this answers is a `u64`.
     #[cfg(feature = "runtime-interpreter")]
     pub fn decode_for_wide_record_capture(
         bytes: &[u8],
@@ -798,53 +926,65 @@ impl RuntimeWorkModule<::polytime_machine_host::UnsupportedPortableHost> {
         let image = Self::opened_capture(bytes)?;
         let ceiling =
             ::polytime_machine_host::portable::memory::stack_base_for(
-                image.linked.pointer_width,
+                image.pointer_width(),
             )
             .ok_or_else(|| module_error(ErrorKind::MemoryUnavailable))?;
-        let floor = (ceiling / 4).max(image.memory_bytes());
-        let instance = RuntimeInstance::new_from_parts(
-            image,
-            ::polytime_machine_host::UnsupportedPortableHost,
-            ::polytime_backend_interpret::InterpretBackend::default(),
-        )?;
-        Ok(RuntimeRecordCapture {
-            instance,
-            heap_alloc: None,
-            capture_top: ceiling,
-            capture_floor: floor,
-        })
+        RuntimeRecordCapture::over(image, ceiling)
     }
 
+    /// Reads one constructor image for a capture, linked with its heap
+    /// ceiling at the top of the guest allocator's low quarter.
     #[cfg(feature = "runtime-interpreter")]
     fn opened_capture(
         bytes: &[u8],
-    ) -> PortableResult<::alloc::sync::Arc<RuntimeImage>> {
-        let envelope = container::decode(bytes)?;
+    ) -> PortableResult<::alloc::sync::Arc<Image>> {
         let low_ceiling =
             ::polytime_machine_host::portable::memory::stack_base_for(
                 ::polyasm_format::syscall::PointerWidth::Bits32,
             )
             .ok_or_else(|| module_error(ErrorKind::MemoryUnavailable))?;
-        // The guest allocator owns the low quarter. Offline capture reserves
-        // checkpoint spans downward from the high three quarters.
         let heap_end = low_ceiling / 4;
-        let runtime = Runtime::<(), (), (), ()>::default();
-        let image = runtime.image(bytes, Some(heap_end))?;
-        if image.memory_bytes() > heap_end
-            || envelope.header.memory_bytes > heap_end
-        {
+        let image = translated(bytes, Some(heap_end))?;
+        if image.memory_bytes() > heap_end {
             return Err(module_error(ErrorKind::InvalidModule));
         }
-        let width = image.linked.pointer_width;
-        let pages = guest_pages(image.memory_bytes())
-            .ok_or_else(|| module_error(ErrorKind::InvalidModule))?;
+        let pages = ::polytime_machine_host::portable::guest_pages(
+            image.memory_bytes(),
+        )
+        .ok_or_else(|| module_error(ErrorKind::InvalidModule))?;
         if !::polytime_machine_host::portable::memory::private_stack_pages_for(
-            pages, width,
+            pages,
+            image.pointer_width(),
         ) {
             return Err(module_error(ErrorKind::InvalidModule));
         }
         Ok(::alloc::sync::Arc::new(image))
     }
+}
+
+/// Prepares the stepping lane of one image once.
+///
+/// [`Runtime::compile`] hands the program to the interpret backend, which
+/// shapes it, settles the lane's placement over it and keeps the prepared
+/// program for every later [`Runtime::reach`].
+#[cfg(feature = "runtime-interpreter")]
+#[track_caller]
+fn lane(
+    image: &Image,
+    options: ::polytime_backend_interpret::InterpretOptions,
+) -> PortableResult<::alloc::sync::Arc<Lane>> {
+    let origin = ::core::panic::Location::caller();
+    let lane = Runtime::new(
+        ::polytime_frontend_polyasm::PolyasmFrontend::default(),
+        ::polytime_plugin_admission::AdmissionPlugin::default(),
+        ::polytime_backend_interpret::InterpretBackend::new(options)
+            .placed_by::<::polylogy_graph::placement::Stepping>(),
+        ::polylogy_graph::placement::Stepping,
+    );
+    lane.compile(image, &mut ()).map_err(|_| {
+        Error::in_module(ErrorKind::InvalidModule).from_origin(origin)
+    })?;
+    Ok(::alloc::sync::Arc::new(lane))
 }
 
 #[cfg(feature = "runtime-portable")]
@@ -854,18 +994,16 @@ where
 {
     /// Answers every host operation this module's code reaches for.
     ///
-    /// What an installer inspects before [`RuntimeWorkModule::with_host`]
-    /// stops a provider, so the stop can be anticipated rather than
-    /// only reported.
+    /// An installer reads this before [`RuntimeWorkModule::with_host`], so
+    /// it anticipates a stop as well as reporting one.
     #[inline]
-    pub fn imports(&self) -> &[Id] {
+    pub fn imports(&self) -> &[::polyasm_format::syscall::Id] {
         self.image.imports()
     }
 
     /// Answers every execution-authoritative numeric work identity.
     ///
-    /// PolyASM deleted `export` and `import`, so a work carries neither a
-    /// namespace nor a name: the table is addressed by number alone.
+    /// A work carries a number alone, so the table is addressed by number.
     #[inline]
     pub fn ids(&self) -> impl ExactSizeIterator<Item = u32> + '_ {
         self.image
@@ -877,10 +1015,11 @@ where
 
     /// Answers this module bound to a host that serves every import.
     ///
-    /// The check is here and not at the call, because a guest that reaches an
-    /// unserved operation runs part of itself first: stopping at binding
-    /// time is what makes "this host serves this module" a fact the type
-    /// carries, with no hope left for each call to test.
+    /// The check runs at binding time, so "this host serves this module" is
+    /// a fact the type carries before a guest runs any part of itself. The
+    /// lane's placement is asked about every record with the instruction
+    /// sets the stepping lane stands in for, and a record it leaves to a
+    /// device class stops the binding with [`ErrorKind::LaneUnavailable`].
     pub fn with_host<T>(self, host: T) -> PortableResult<RuntimeWorkModule<T>>
     where
         T: ::polytime_machine_host::Host
@@ -889,17 +1028,16 @@ where
         if self.image.imports().iter().any(|id| !host.supports(*id)) {
             return Err(module_error(ErrorKind::UnsupportedSyscall));
         }
-        if self.image.program().records().any(|record| {
-            self.image.program().request(record).architecture()
-                == Some(::polyasm_format::ir::Architecture::Npu)
-        }) {
+        if !::polylogy_graph::placement::Stepping
+            .keeps_every(&self.image, &self::consts::STEPPED_OFFERS)
+        {
             return Err(module_error(ErrorKind::LaneUnavailable));
         }
         Ok(RuntimeWorkModule {
-            #[cfg(feature = "runtime-interpreter")]
-            backend: self.backend,
             host,
             image: self.image,
+            #[cfg(feature = "runtime-interpreter")]
+            lane: self.lane,
         })
     }
 }
@@ -913,10 +1051,8 @@ where
 {
     /// Answers the template for one published work.
     ///
-    /// A template and not an instance, because a module publishes one work
-    /// per offloadable graph unit and a caller looking for one of them has to
-    /// read every manifest. Allocating a fixed memory for each candidate only
-    /// to discard it is a cost the reader does not owe.
+    /// A template holds no guest memory, so a caller reads every manifest of
+    /// a module at the cost of reading it.
     pub fn get(&self, id: u32) -> PortableResult<RuntimeWorkTemplate<H>> {
         let table = self
             .image
@@ -927,12 +1063,12 @@ where
             .cloned()
             .ok_or_else(|| module_error(ErrorKind::InvalidModule))?;
         Ok(RuntimeWorkTemplate {
-            #[cfg(feature = "runtime-interpreter")]
-            backend: self.backend.clone(),
             heap_alloc: table.heap_alloc,
             heap_dealloc: table.heap_dealloc,
             host: self.host.clone(),
             image: self.image.clone(),
+            #[cfg(feature = "runtime-interpreter")]
+            lane: self.lane.clone(),
             work,
         })
     }
@@ -940,32 +1076,28 @@ where
 
 /// One published work, ready to be instantiated as many times as asked.
 ///
-/// It holds no guest memory, which is the whole reason it exists apart from
-/// [`RuntimeWork`]: a manifest is a property of the work and not of a running
-/// instance of it, so reading one must not cost an allocation.
+/// It holds no guest memory: a manifest is a property of the work, so
+/// reading one costs no allocation, and [`RuntimeWorkTemplate::instantiate`]
+/// allocates the memory of one running instance.
 #[cfg(feature = "runtime-portable")]
 #[derive(Clone)]
 pub struct RuntimeWorkTemplate<H> {
-    /// The backend every record of every work cut from this template is
-    /// entered through.
-    ///
-    /// Carried from the module rather than assembled here, so every work of
-    /// one module is entered under the one policy that module was read
-    /// under.
-    #[cfg(feature = "runtime-interpreter")]
-    backend: ::polytime_backend_interpret::InterpretBackend,
-
     /// The record the guest's own allocator answers an allocation from.
     heap_alloc: u32,
 
     /// The record the guest's own allocator returns an allocation to.
     heap_dealloc: u32,
 
-    /// The host this work will reach for an imported operation.
+    /// The host this work reaches for an imported operation.
     host: H,
 
     /// The image this work's records are read from.
-    image: ::alloc::sync::Arc<RuntimeImage>,
+    image: ::alloc::sync::Arc<Image>,
+
+    /// The combination every record of every work cut from this template is
+    /// entered through, shared with the module.
+    #[cfg(feature = "runtime-interpreter")]
+    lane: ::alloc::sync::Arc<Lane>,
 
     /// The lifecycle roles this work publishes.
     work: Work,
@@ -980,9 +1112,9 @@ where
 {
     /// Answers the work's published manifest, where it publishes one.
     ///
-    /// A `CStr` because the manifest is published as the guest wrote it, with
-    /// its terminator, and reinterpreting those bytes is the caller's to do:
-    /// this crate has no opinion on whether a manifest is JSON.
+    /// A `CStr`, because the guest publishes the manifest with its
+    /// terminator and the caller reads its bytes in whatever format it
+    /// expects.
     #[inline]
     pub fn manifest_str(&self) -> Option<&::core::ffi::CStr> {
         let manifest = &self.work.manifest;
@@ -995,26 +1127,26 @@ where
 
     /// Answers the name the image gave the record one lifecycle role enters.
     ///
-    /// The five records a work names are named after the work, so this is what
-    /// a caller reads to learn the symbol a work is entered under. It asks for
-    /// a role rather than answering one name, because which record carries the
-    /// spelling is the caller's to decide and every one of the five carries it.
+    /// The five records a work names are named after the work, so this is
+    /// the symbol a work is entered under. The answer is `None` for a record
+    /// the image leaves undefined.
     #[inline]
-    pub fn record_name(
-        &self,
-        role: ::polyasm_format::work::Role,
-    ) -> Option<&str> {
-        self.image.record_name(self.work.function(role))
+    pub fn record_name(&self, role: Role) -> Option<&str> {
+        let record = self.work.function(role);
+        self.image
+            .functions()
+            .iter()
+            .find(|function| function.record == record)
+            .map(|function| function.name.as_str())
     }
 
     /// Creates one work over a newly allocated, permanently fixed memory.
     ///
-    /// The allocation is made here and never grown, because the guest
-    /// addresses it by offset from a fixed base: a memory that moved would
-    /// invalidate every pointer the guest holds.
+    /// The allocation stays at its base for the work's whole life, because
+    /// the guest addresses it by offset from a fixed base.
     pub fn instantiate(&self) -> PortableResult<RuntimeWork<H>> {
         let instance = RuntimeInstance::new(self)?;
-        let width = self.image.linked.pointer_width;
+        let width = self.image.pointer_width();
         RuntimeWork::open(
             instance,
             self.heap_alloc,
@@ -1026,33 +1158,27 @@ where
 }
 
 /// One offline snapshot of an unmarked PolyASM constructor invocation.
-/// Guest memory belongs to this object and retains all allocations after
-/// each call so a compiler can inspect the resulting object graph.
+///
+/// Guest memory belongs to this object and keeps every allocation after each
+/// call, so a compiler inspects the resulting object graph. Every record this
+/// enters runs on a lane whose guard stops the records the lane's placement
+/// leaves to another target.
 #[cfg(feature = "runtime-interpreter")]
 pub struct RuntimeRecordCapture<H>
 where
     H: ::polytime_machine_host::Host + ::polytime_machine_host::PortableHost,
 {
+    /// The guest the capture runs.
     instance: RuntimeInstance<H>,
+
+    /// The guest's own allocator record, where the image publishes one.
     heap_alloc: Option<u32>,
+
+    /// The lowest address a capture span has taken so far.
     capture_top: u64,
+
+    /// The address capture spans stay above.
     capture_floor: u64,
-}
-
-#[cfg(feature = "runtime-interpreter")]
-struct CaptureAdmission {
-    denied: ::alloc::collections::BTreeSet<u32>,
-}
-
-#[cfg(feature = "runtime-interpreter")]
-impl ::polytime_core::plugin::Guard for CaptureAdmission {
-    fn name(&self) -> ::polyasm_format::plugin::Role {
-        ::polyasm_format::plugin::Role::Noop
-    }
-
-    fn admits_record(&self, record: u32) -> bool {
-        !self.denied.contains(&record)
-    }
 }
 
 #[cfg(feature = "runtime-interpreter")]
@@ -1062,14 +1188,20 @@ where
         + ::polytime_machine_host::Host
         + ::polytime_machine_host::PortableHost,
 {
-    /// Allocate an offline guest snapshot using the image's own allocator.
-    /// Record entry remains separately guarded by its reachable call closure.
+    /// Allocates an offline guest snapshot through the image's own allocator.
+    ///
+    /// The lane's placement is asked about every record once, here, and the
+    /// records it leaves to another target stop at entry for the whole
+    /// capture.
     pub fn record_capture(&self) -> PortableResult<RuntimeRecordCapture<H>> {
         let id = self
             .ids()
             .next()
             .ok_or_else(|| module_error(ErrorKind::InvalidModule))?;
-        let template = self.get(id)?;
+        let template = RuntimeWorkTemplate {
+            lane: capturing(&self.lane, &self.image),
+            ..self.get(id)?
+        };
         Ok(RuntimeRecordCapture {
             instance: RuntimeInstance::new(&template)?,
             heap_alloc: Some(template.heap_alloc),
@@ -1079,12 +1211,51 @@ where
     }
 }
 
+/// Answers the lane a capture runs on: the module's prepared lane, guarded
+/// against every record the lane's placement leaves to another target.
+#[cfg(feature = "runtime-interpreter")]
+fn capturing(lane: &Lane, image: &Image) -> ::alloc::sync::Arc<Lane> {
+    ::alloc::sync::Arc::new(lane.clone().with_plugin(
+        ::polytime_plugin_admission::AdmissionPlugin::denying(
+            ::polylogy_graph::placement::Stepping.left(image, &[]),
+        ),
+    ))
+}
+
+#[cfg(feature = "runtime-interpreter")]
+impl RuntimeRecordCapture<::polytime_machine_host::UnsupportedPortableHost> {
+    /// Opens a capture over one constructor image, with capture spans
+    /// reserved downward from `ceiling` and kept above the image and the
+    /// guest allocator's quarter.
+    fn over(
+        image: ::alloc::sync::Arc<Image>,
+        ceiling: u64,
+    ) -> PortableResult<Self> {
+        let floor = (ceiling / 4).max(image.memory_bytes());
+        let prepared = lane(
+            &image,
+            ::polytime_backend_interpret::InterpretOptions::default(),
+        )?;
+        let instance = RuntimeInstance::new_from_parts(Parts {
+            host: ::polytime_machine_host::UnsupportedPortableHost,
+            lane: capturing(&prepared, &image),
+            image,
+        })?;
+        Ok(Self {
+            instance,
+            heap_alloc: None,
+            capture_top: ceiling,
+            capture_floor: floor,
+        })
+    }
+}
+
 #[cfg(feature = "runtime-interpreter")]
 impl<H> RuntimeRecordCapture<H>
 where
     H: ::polytime_machine_host::Host + ::polytime_machine_host::PortableHost,
 {
-    /// Allocate an object whose pointer can be passed to a PolyASM record.
+    /// Allocates an object whose pointer a PolyASM record receives.
     pub fn allocate(
         &mut self,
         bytes: usize,
@@ -1095,8 +1266,8 @@ where
             .map_err(|_| module_error(ErrorKind::NumericOverflow))
     }
 
-    /// Reserve a guest object using the image pointer width. This permits
-    /// source checkpoint captures whose one file exceeds four gigabytes.
+    /// Reserves a guest object at the image's pointer width, which admits a
+    /// source checkpoint capture whose one file exceeds four gigabytes.
     pub fn allocate_wide(
         &mut self,
         bytes: usize,
@@ -1122,7 +1293,7 @@ where
         Ok(start)
     }
 
-    /// Write exact guest bytes into the snapshot before constructor entry.
+    /// Writes exact guest bytes into the snapshot before constructor entry.
     pub fn write_guest(
         &mut self,
         address: u32,
@@ -1131,13 +1302,14 @@ where
         self.write_guest_wide(u64::from(address), value)
     }
 
+    /// Writes exact guest bytes at a guest address of the image's width.
     pub fn write_guest_wide(
         &mut self,
         address: u64,
         value: &[u8],
     ) -> PortableResult<()> {
         let target = ::polytime_machine_host::PortableGuestMemory::write(
-            self.instance.memory_mut(),
+            &mut self.instance.memory,
             address,
             value.len(),
             None,
@@ -1146,7 +1318,7 @@ where
         Ok(())
     }
 
-    /// Read the constructor's return object or one of its referenced fields.
+    /// Reads the constructor's return object or one of its referenced fields.
     pub fn read_guest(
         &mut self,
         address: u32,
@@ -1155,13 +1327,14 @@ where
         self.read_guest_wide(u64::from(address), bytes)
     }
 
+    /// Reads guest bytes at a guest address of the image's width.
     pub fn read_guest_wide(
         &mut self,
         address: u64,
         bytes: usize,
     ) -> PortableResult<::alloc::vec::Vec<u8>> {
         let source = ::polytime_machine_host::PortableGuestMemory::read(
-            self.instance.memory_mut(),
+            &self.instance.memory,
             address,
             bytes,
             None,
@@ -1169,32 +1342,34 @@ where
         Ok(source.to_vec())
     }
 
-    /// Enter a record only when its complete direct-call closure carries no
-    /// accelerator request. The marked model invocation therefore stays on
-    /// its NPU path while ordinary setup code runs during compilation.
+    /// Enters a record when its whole direct-call closure stays on the
+    /// stepping lane.
+    ///
+    /// A closure that reaches a record the lane's placement leaves to
+    /// another target answers [`ErrorKind::LaneUnavailable`] before anything
+    /// runs, so the marked model invocation stays on its device path while
+    /// ordinary setup code runs during compilation.
     pub fn invoke(&mut self, record: u32, args: &[u64]) -> PortableResult<u64> {
         let program = self.instance.image.program();
+        let admission = self.instance.lane.plugin();
         let mut pending = ::alloc::vec![record];
         let mut seen = ::alloc::collections::BTreeSet::new();
         while let Some(next) = pending.pop() {
             if !seen.insert(next) {
                 continue;
             }
+            if !admission.admits_record(next) {
+                return Err(module_error(ErrorKind::LaneUnavailable));
+            }
             let function = program
                 .function_by_record(next)
                 .ok_or_else(|| module_error(ErrorKind::InvalidModule))?;
-            if function.requested().architecture().is_some() {
-                return Err(module_error(ErrorKind::LaneUnavailable));
-            }
             for index in 0..function.count {
                 let step = function
                     .first
                     .checked_add(index)
                     .and_then(|at| program.at(at))
                     .ok_or_else(|| module_error(ErrorKind::InvalidModule))?;
-                if step.requested.architecture().is_some() {
-                    return Err(module_error(ErrorKind::LaneUnavailable));
-                }
                 if matches!(
                     step.opcode,
                     ::polyasm_format::executable::Opcode::Call
@@ -1216,66 +1391,32 @@ where
                 }
             }
         }
-        self.instance.invoke_record_capture(record, args)
+        self.instance.invoke_record_kind(record, args, true)
     }
+}
+
+/// The parts one instance opens over.
+#[cfg(feature = "runtime-portable")]
+struct Parts<H> {
+    /// The host every imported operation reaches.
+    host: H,
+
+    /// The image the instance's records are read from.
+    image: ::alloc::sync::Arc<Image>,
+
+    /// The combination every record of the instance is entered through.
+    #[cfg(feature = "runtime-interpreter")]
+    lane: ::alloc::sync::Arc<Lane>,
 }
 
 /// One `.poly` running over one fixed allocation and one host.
 ///
-/// This is where the two halves of the design meet, and the only place in
-/// this crate that names both: the machine answers the guest's state through
-/// [`::polytime_machine_host::portable::stepped::Stepped`], and the backend
-/// answers what entering a record means. Neither names the other, which is
-/// why the composition has to live in the facade rather than in either of
-/// them.
-#[cfg(all(feature = "runtime-portable", target_os = "linux"))]
-type RuntimeLinear = ::polytime_machine_host::fixed::SparseGuestMemory;
-#[cfg(all(feature = "runtime-portable", not(target_os = "linux")))]
-type RuntimeLinear = ::alloc::boxed::Box<[u8]>;
-
-/// Makes the observer one stepped instance of an image reports to.
-#[cfg(all(feature = "runtime-interpreter", feature = "std"))]
-pub type ObserverFactory = ::alloc::boxed::Box<
-    dyn Fn(
-            &RuntimeImage,
-        )
-            -> ::alloc::boxed::Box<dyn ::polytime_core::observe::Observer + Send>
-        + Send
-        + Sync,
->;
-
-#[cfg(all(feature = "runtime-interpreter", feature = "std"))]
-static OBSERVE: ::std::sync::OnceLock<ObserverFactory> =
-    ::std::sync::OnceLock::new();
-
-/// Has every stepped instance this process opens report to an observer
-/// `make` answers for its image, and answers whether this call installed it:
-/// a process observes through one factory, the first one named.
-#[cfg(all(feature = "runtime-interpreter", feature = "std"))]
-pub fn observe(make: ObserverFactory) -> bool {
-    OBSERVE.set(make).is_ok()
-}
-
+/// The host machine answers the guest's state through
+/// [`::polytime_machine_host::portable::Stepped`], and the stepping lane
+/// answers what entering a record means; this is where the two meet.
 #[cfg(feature = "runtime-portable")]
 struct RuntimeInstance<H> {
-    /// Immutable instructions prepared on the first record invocation.
-    #[cfg(feature = "runtime-interpreter")]
-    execution: Option<::polytime_backend_interpret::Prepared>,
-
-    /// The backend every record of this instance is entered through.
-    ///
-    /// Held rather than named at the call, because which backend ran a guest
-    /// is a property of the instance: a work whose start role steps and
-    /// whose poll role compiles reports two lanes under one name.
-    #[cfg(feature = "runtime-interpreter")]
-    backend: ::polytime_backend_interpret::InterpretBackend,
-
     /// The geometry every stepped invocation of this instance runs under.
-    ///
-    /// Carried under the same feature as the backend that reads it, because
-    /// only [`Self::invoke_record`] asks for it and only a build with the
-    /// switch loop has that method. A field standing where nothing reads it
-    /// looks alive and is the shape a later pass turns into a lie.
     #[cfg(feature = "runtime-interpreter")]
     capabilities: Capabilities,
 
@@ -1283,10 +1424,16 @@ struct RuntimeInstance<H> {
     host: H,
 
     /// The image this instance's records are read from.
-    image: ::alloc::sync::Arc<RuntimeImage>,
+    image: ::alloc::sync::Arc<Image>,
+
+    /// The combination every record of this instance is entered through.
+    #[cfg(feature = "runtime-interpreter")]
+    lane: ::alloc::sync::Arc<Lane>,
 
     /// The guest's linear memory and private stack.
-    memory: ::polytime_machine_host::portable::memory::Memory<RuntimeLinear>,
+    memory: ::polytime_machine_host::portable::memory::Memory<
+        ::polytime_machine_host::portable::Linear,
+    >,
 
     /// What every stepped invocation of this instance reports to, where a
     /// process asked for one through [`observe`].
@@ -1301,170 +1448,119 @@ impl<H> RuntimeInstance<H>
 where
     H: ::polytime_machine_host::Host + ::polytime_machine_host::PortableHost,
 {
-    /// Opens one instance over a freshly allocated guest memory.
+    cfg_select! {
+        feature = "runtime-interpreter" => {
+            /// Enters one record and answers what it returned.
+            ///
+            /// The record ordinal is the one the lifecycle table names,
+            /// which is what the stepping lane enters by. The arguments land
+            /// and the result reads back through the entered body's own
+            /// declared signature ([`::polytime_core::portable::abi`]), so a
+            /// float argument lands in a float register and a result reads
+            /// from the bank the body leaves it in.
+            ///
+            /// The private stack is cleared down to the lowest mark the last
+            /// entry reached, so one work's stack bytes stay with that work.
+            /// Every stop carries the line that entered.
+            #[track_caller]
+            fn invoke_record(
+                &mut self,
+                record: u32,
+                args: &[u64],
+            ) -> PortableResult<u64> {
+                self.invoke_record_kind(record, args, false)
+            }
+        }
+        _ => {
+            /// Stops with [`ErrorKind::LaneUnavailable`], because this build
+            /// links the stepping lane out.
+            ///
+            /// A module still decodes and a manifest still reads; entering a
+            /// body names the lane it needs. The ahead-of-time lane enters a
+            /// guest once its bytes are a loaded object, which is a door
+            /// above this crate, so each lane reports under its own name.
+            #[track_caller]
+            fn invoke_record(
+                &mut self,
+                record: u32,
+                _args: &[u64],
+            ) -> PortableResult<u64> {
+                let _image_held = &self.image;
+                Err(Error::in_function(InFunction {
+                    function: record,
+                    kind: ErrorKind::LaneUnavailable,
+                })
+                .from_origin(::core::panic::Location::caller()))
+            }
+        }
+    }
+
+    /// Opens one instance over a freshly allocated guest window.
     ///
-    /// The template and not its parts, because everything an instance is
-    /// entered with is the template's answer: the image, the host, and the
-    /// backend the module was read under. Handing the parts over one at a
-    /// time is what let a backend be defaulted here, and a backend assembled
-    /// where the memory is allocated answers this crate's preference rather
-    /// than the caller's.
-    ///
-    /// The window is every page below the boundary and not the pages the
-    /// header declares. The header counts the bytes the image *writes down* —
-    /// its data and its bss — while [`RuntimeWorkModule::decode`] links the
-    /// image against
-    /// [`::polytime_machine_host::portable::memory::stack_base`] and hands the
-    /// guest that address as the ceiling of its heap. A guest allocator
-    /// therefore forms addresses between the two, and a window cut at the
-    /// declared bytes stops the very first allocation the guest makes. The
-    /// compiled lane already lends the whole span, so cutting it short here
-    /// would be one lane disagreeing with the other about where a guest's
-    /// heap ends.
-    ///
-    /// A declaration that reaches past the boundary is stopped rather than
-    /// clamped: the two windows would overlap, and a guest whose linear
-    /// extent covered its own stack has no stack.
-    ///
-    /// The allocation is not cleared, because the span is wider than the
-    /// resident memory this host has and a fill would fault every page of it
-    /// in. A fresh zeroed allocation is already what a cleared one would be,
-    /// and the image is written over its head either way.
+    /// Everything an instance is entered with is the template's answer: the
+    /// image, the host and the module's prepared lane.
     fn new(template: &RuntimeWorkTemplate<H>) -> PortableResult<Self>
     where
         H: Clone,
     {
-        Self::new_from_parts(
-            template.image.clone(),
-            template.host.clone(),
+        Self::new_from_parts(Parts {
+            host: template.host.clone(),
+            image: template.image.clone(),
             #[cfg(feature = "runtime-interpreter")]
-            template.backend.clone(),
-        )
+            lane: template.lane.clone(),
+        })
     }
 
-    fn new_from_parts(
-        image: ::alloc::sync::Arc<RuntimeImage>,
-        host: H,
-        #[cfg(feature = "runtime-interpreter")]
-        backend: ::polytime_backend_interpret::InterpretBackend,
-    ) -> PortableResult<Self> {
-        let width = image.linked.pointer_width;
-        let declared = guest_pages(image.memory_bytes())
-            .ok_or_else(|| module_error(ErrorKind::NumericOverflow))?;
-        let Some(maximum) =
-            ::polytime_machine_host::portable::memory::max_memory_pages_for(
-                width,
-            )
-            .filter(|below| *below >= declared)
-        else {
-            return Err(module_error(ErrorKind::InvalidModule));
-        };
-        let pages = maximum;
-        let bytes =
-            ::wasm_direct_core::primitive::ShortPrimitive::to_usize(pages)
-                .checked_mul(::polytime_machine_host::fixed::guest_page_bytes())
-                .ok_or_else(|| module_error(ErrorKind::NumericOverflow))?;
-        #[cfg(target_os = "linux")]
-        let linear = ::polytime_machine_host::fixed::SparseGuestMemory::map(
-            pages, width,
-        )
-        .map_err(|_| module_error(ErrorKind::MemoryUnavailable))?;
-        #[cfg(not(target_os = "linux"))]
-        let linear: ::alloc::boxed::Box<[u8]> =
-            ::alloc::vec![0_u8; bytes].into_boxed_slice();
-        let memory =
-            ::polytime_machine_host::portable::memory::Memory::preserving_with_width(
-                linear,
-                pages,
-                image.data(),
-                image.read_only(),
-                ::polytime_machine_host::portable::memory::PrivateStack::Present,
-                width,
-            )?;
-        #[cfg(feature = "runtime-interpreter")]
-        let capabilities = {
-            let mut capabilities = Capabilities::NATIVE;
-            capabilities.windows.linear_bytes =
-                ::wasm_direct_core::primitive::BigPrimitive::from_usize(bytes);
-            capabilities
-        };
+    /// Opens one instance over the guest window the host machine lays the
+    /// image into.
+    fn new_from_parts(parts: Parts<H>) -> PortableResult<Self> {
+        let Parts {
+            host,
+            image,
+            #[cfg(feature = "runtime-interpreter")]
+            lane,
+        } = parts;
+        let ::polytime_machine_host::portable::Window {
+            memory,
+            capabilities,
+        } = ::polytime_machine_host::portable::window(
+            ::polytime_machine_host::portable::Windowing {
+                data: image.data(),
+                memory_bytes: image.memory_bytes(),
+                read_only: image.read_only(),
+                width: image.pointer_width(),
+            },
+        )?;
+        #[cfg(not(feature = "runtime-interpreter"))]
+        let _stepped_geometry = capabilities;
         Ok(Self {
-            #[cfg(feature = "runtime-interpreter")]
-            backend,
-            #[cfg(feature = "runtime-interpreter")]
-            execution: None,
             #[cfg(feature = "runtime-interpreter")]
             capabilities,
             host,
             #[cfg(all(feature = "runtime-interpreter", feature = "std"))]
-            observer: OBSERVE.get().map(|make| make(&image)),
+            observer: self::global::observer(&image),
             image,
+            #[cfg(feature = "runtime-interpreter")]
+            lane,
             memory,
         })
     }
 
-    /// Answers the guest memory, so a caller can resolve one guest offset.
-    #[inline]
-    fn memory_mut(
-        &mut self,
-    ) -> &mut ::polytime_machine_host::portable::memory::Memory<RuntimeLinear>
-    {
-        &mut self.memory
-    }
-
-    /// Enters one record and answers what it returned.
-    ///
-    /// The record ordinal is the one the lifecycle table names, and the
-    /// stepping loop indexes bodies by exactly that, so nothing here
-    /// translates an ordinal into a program counter and back.
-    ///
-    /// The arguments are landed and the result is read back through the
-    /// entered body's own declared signature, which is
-    /// [`::polytime_core::portable::abi`]'s statement and not one restated
-    /// here. Placing them by position instead would land a float argument in
-    /// an integer register, leave a narrow argument's upper bits on it, accept
-    /// an argument count the body never declared, and read every result out of
-    /// integer register zero whatever bank the body left it in.
-    ///
-    /// The private stack is cleared before the body is entered, and only as
-    /// far down as the last entry reached: the memory lowers its own mark on
-    /// every stack write it serves, so what is zeroed here is exactly what a
-    /// previous call left behind and never the whole window. An entry that
-    /// skipped it would hand one work's stack bytes to the next.
-    ///
-    /// Every stop leaves here carrying the line that entered, because a
-    /// record ordinal names which body and never which of this crate's seven
-    /// entries asked for it: an allocation, a deallocation, a start and a poll
-    /// all name the same table and fail as the same ordinal.
+    /// Enters one record, its arguments landed the way a capture or a work
+    /// call lands them.
     #[cfg(feature = "runtime-interpreter")]
     #[track_caller]
-    fn invoke_record(
-        &mut self,
-        record: u32,
-        args: &[u64],
-    ) -> PortableResult<u64> {
-        self.invoke_record_kind(record, args, false)
-    }
-
-    #[cfg(feature = "runtime-interpreter")]
-    fn invoke_record_capture(
-        &mut self,
-        record: u32,
-        args: &[u64],
-    ) -> PortableResult<u64> {
-        self.invoke_record_kind(record, args, true)
-    }
-
-    #[cfg(feature = "runtime-interpreter")]
     fn invoke_record_kind(
         &mut self,
         record: u32,
         args: &[u64],
         capture_sret: bool,
     ) -> PortableResult<u64> {
+        use ::polytime_machine_host::portable::{Stepped, SteppedMachine};
+
         let entered = ::core::panic::Location::caller();
-        let program = self.image.program();
-        let Some(function) = program.function_by_record(record) else {
+        let image = &*self.image;
+        let Some(function) = image.program().function_by_record(record) else {
             return Err(module_error(ErrorKind::InvalidModule));
         };
         self.memory.reset_stack(None).map_err(|stopped| {
@@ -1474,12 +1570,11 @@ where
             })
             .from_origin(entered)
         })?;
-        let mut environment =
-            ::polytime_machine_host::portable::stepped::Stepped::opened_over(
-                &mut self.memory,
-                &mut self.host,
-                self.capabilities,
-            );
+        let mut environment = Stepped::opened_over(
+            &mut self.memory,
+            &mut self.host,
+            self.capabilities,
+        );
         let initialized = if capture_sret {
             environment.initialize_capture(function, args)
         } else {
@@ -1499,120 +1594,62 @@ where
             })
             .from_origin(entered)
         };
-        if self.execution.is_none() {
-            self.execution =
-                Some(self.backend.prepare(program).map_err(|_| trapped())?);
-        }
-        let execution = self.execution.as_ref().ok_or_else(trapped)?;
+        let reach = Reach::Entered(record);
+        let lane = &*self.lane;
         #[cfg(feature = "std")]
-        let observer = self.observer.as_deref_mut();
-        #[cfg(not(feature = "std"))]
-        let observer: Option<
-            &mut (dyn ::polytime_core::observe::Observer + Send),
-        > = None;
-        let run = if capture_sret {
-            let mut denied = ::alloc::collections::BTreeSet::new();
-            for candidate in program.records() {
-                let function = program
-                    .function_by_record(candidate)
-                    .ok_or_else(trapped)?;
-                let requested = function.requested().architecture().is_some()
-                    || (0..function.count).any(|index| {
-                        function
-                            .first
-                            .checked_add(index)
-                            .and_then(|at| program.at(at))
-                            .is_some_and(|step| {
-                                step.requested.architecture().is_some()
-                            })
-                    });
-                if requested {
-                    denied.insert(candidate);
-                }
-            }
-            execution.perform_under(
-                ::polytime_core::backend::Reach::Entered(record),
-                &mut environment,
-                &CaptureAdmission { denied },
-            )
-        } else if let Some(observer) = observer {
-            execution.perform(
-                ::polytime_core::backend::Reach::Entered(record),
-                &mut ::polytime_core::observe::Observed {
-                    inner: &mut environment,
-                    observer,
-                },
-            )
-        } else {
-            execution.perform(
-                ::polytime_core::backend::Reach::Entered(record),
-                &mut environment,
-            )
+        let observer = self.observer.as_deref_mut().filter(|_| !capture_sret);
+        let run = cfg_select! {
+            feature = "std" => match observer {
+                Some(observer) => lane.reach(
+                    image,
+                    reach,
+                    &mut SteppedMachine::new(
+                        &mut ::polytime_core::observe::Observed {
+                            inner: &mut environment,
+                            observer,
+                        },
+                    ),
+                ),
+                None => lane.reach(
+                    image,
+                    reach,
+                    &mut SteppedMachine::new(&mut environment),
+                ),
+            },
+            _ => lane.reach(
+                image,
+                reach,
+                &mut SteppedMachine::new(&mut environment),
+            ),
         };
         if run.is_err() {
             return Err(trapped());
         }
         environment.result(result).map_err(|_| trapped())
     }
-
-    /// Stops, because this build compiled no lane that enters a record.
-    ///
-    /// The stop is the whole of what the absent feature costs: a module
-    /// still decodes, a manifest still reads, and only entering a body says
-    /// that the lane it needs is absent.
-    ///
-    /// `runtime-jit` does not fill this in, and the reason is what that lane
-    /// answers rather than a gap in it. An ahead-of-time compilation answers
-    /// `Vec<u8>`, the bytes of every record laid down together, and the
-    /// machine that wrote them wrote into a buffer: neither hands back
-    /// anything this call could enter. A guest reached that way is entered
-    /// after those bytes are an object and that object is loaded, which is a
-    /// door outside this crate and not a second arm behind this one.
-    ///
-    /// Nor does the feature turn the stepping lane on to fill it. The two
-    /// lanes are what a measurement is *of*, so a build that names the
-    /// compiled one and steps a body instead reports stepped time under the
-    /// compiled lane's name. Stopping is the honest answer, and the whole of
-    /// what is owed on top of it is saying who asked.
-    #[cfg(not(feature = "runtime-interpreter"))]
-    #[track_caller]
-    fn invoke_record(
-        &mut self,
-        record: u32,
-        _args: &[u64],
-    ) -> PortableResult<u64> {
-        let _image_held = &self.image;
-        Err(Error::in_function(InFunction {
-            function: record,
-            kind: ErrorKind::LaneUnavailable,
-        })
-        .from_origin(::core::panic::Location::caller()))
-    }
 }
 
-/// How far one work has got, which is what decides what the next poll does.
+/// How far one work has got, which decides what the next poll does.
 ///
-/// An enumeration and not a pair of flags: "started", "finished" and
-/// "trapped, and its `Drop` still owes a cancellation" are three states of
-/// one thing, and spelling them as booleans would make "finished and not
-/// started" representable.
+/// One enumeration of the three states "started", "finished" and "trapped,
+/// with a cancellation owed", so every combination it spells is a real one.
 #[cfg(feature = "runtime-portable")]
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 enum Lifecycle {
-    /// Started and not yet finished, so a poll enters the poll role.
+    /// Started and running, so a poll enters the poll role.
     Pending,
 
     /// Finished, so every further poll answers the same value.
     Ready,
 
     /// Trapped. `live` says whether the guest still holds a future that its
-    /// drop role has to be given a chance to cancel.
+    /// drop role cancels.
     Trapped {
         /// Whether a cancellation is still owed to the guest.
         live: bool,
     },
 
-    /// Allocated and not entered, so a poll before a start is a stop.
+    /// Allocated and waiting for its start, so a poll here is a stop.
     Unstarted,
 }
 
@@ -1627,29 +1664,23 @@ impl Lifecycle {
 
 /// One instantiated work, with its guest state allocated and its roles bound.
 ///
-/// The poll protocol is the whole of what this type adds over
-/// [`RuntimeInstance`]: a guest future is entered once through its start role
-/// and then driven through its poll role until it answers ready, and the
-/// state that says which of those is next is [`Lifecycle`].
+/// The poll protocol is what this type adds over [`RuntimeInstance`]: a guest
+/// future is entered once through its start role and then driven through its
+/// poll role until it answers ready, and [`Lifecycle`] says which is next.
 #[cfg(feature = "runtime-portable")]
 pub struct RuntimeWork<H>
 where
     H: ::polytime_machine_host::Host + ::polytime_machine_host::PortableHost,
 {
-    /// Whether the guest's deallocate role is run.
-    ///
-    /// A guest that deallocated twice would return one allocation to its own
-    /// allocator twice, so this is remembered rather than re-derived.
+    /// Whether the guest's deallocate role has run, so the state block
+    /// returns to the guest's allocator once.
     deallocated: bool,
 
     /// The record the guest's own allocator answers an allocation from.
     heap_alloc: u32,
 
-    /// Whether the host holds word that the work is over.
-    ///
-    /// A finalised provider gives up its authority over the
-    /// guest's memory, and telling it twice is a second revocation of
-    /// something outside its hold.
+    /// Whether the host holds word that the work is over, so the host's
+    /// authority over guest memory ends once.
     host_finalized: bool,
 
     /// The guest running this work.
@@ -1661,11 +1692,8 @@ where
     /// How far this work has got.
     lifecycle: Lifecycle,
 
-    /// The manifest bytes this work publishes, copied once.
-    ///
-    /// Copied because the caller reads it through a raw pointer that has to
-    /// stay valid for as long as the work does, and the table it came from is
-    /// shared by every work of the module.
+    /// The manifest bytes this work publishes, copied once, so the pointer a
+    /// caller reads stays valid for as long as the work does.
     manifest: ::alloc::vec::Vec<u8>,
 
     /// The host address of the guest's own state block.
@@ -1674,10 +1702,8 @@ where
     /// The guest address of the guest's own state block.
     state_virt: u32,
 
-    /// The exact failure that produced the current trapped lifecycle.
-    ///
-    /// The generic guest bridge reports only a category, so this is where the
-    /// record and the program counter a guest actually failed at survive.
+    /// The exact failure that produced the current trapped lifecycle, with
+    /// the record and the program counter the guest failed at.
     trap: Option<Error>,
 
     /// The lifecycle roles this work publishes.
@@ -1692,11 +1718,10 @@ where
     /// Allocates the guest's state block and reads back the layout it
     /// published.
     ///
-    /// Three guest calls and no shortcut: the guest's allocator answers a
-    /// block for the layout descriptor, the work's allocate role fills it and
-    /// answers its own state, and the descriptor block is returned. Reading
-    /// the layout from anywhere but the guest would make this crate assert a
-    /// shape the guest is free to change.
+    /// Three guest calls: the guest's allocator answers a block for the
+    /// layout descriptor, the work's allocate role fills it and answers its
+    /// own state, and the descriptor block returns. The layout is the
+    /// guest's own statement, read from the guest.
     fn open(
         mut instance: RuntimeInstance<H>,
         heap_alloc: u32,
@@ -1760,11 +1785,9 @@ where
     /// Allocates one uninitialised host-visible object of `V` through the
     /// guest's own heap.
     ///
-    /// The size and the alignment are `V`'s, so a caller that names a type
-    /// cannot ask the guest for a block that does not hold it. The answer is
-    /// the guest address and the host pointer together, because the guest
-    /// stores the first and the host writes through the second, and reading
-    /// one back from the other would repeat the resolution this one makes.
+    /// The size and the alignment are `V`'s, so the block holds a `V`. The
+    /// answer is the guest address and the host pointer together: the guest
+    /// stores the first and the host writes through the second.
     pub fn alloc_uninit<V>(&mut self) -> PortableResult<(u32, *mut V)> {
         let size = u32::try_from(::core::mem::size_of::<V>())
             .map_err(|_| module_error(ErrorKind::NumericOverflow))?;
@@ -1775,11 +1798,7 @@ where
     }
 
     /// Allocates one block of the named size and alignment through the
-    /// guest's own heap.
-    ///
-    /// Named beside [`RuntimeWork::alloc_uninit`] because a caller that carries
-    /// a layout it computed elsewhere (a slice whose length is only known at
-    /// run time) has no type to name.
+    /// guest's own heap, for a caller that computes a layout at run time.
     pub fn alloc_raw(
         &mut self,
         size: u32,
@@ -1815,11 +1834,10 @@ where
         self.manifest.len()
     }
 
-    /// Answers the manifest bytes, or null where there are none.
+    /// Answers the manifest bytes, or null where the work publishes none.
     ///
-    /// Null and not an empty pointer into the vector, because the caller
-    /// reads the length beside it and a pointer to a zero-length allocation
-    /// is not a pointer it may dereference.
+    /// Null for an empty manifest, because the caller reads the length beside
+    /// it and dereferences a pointer to real bytes alone.
     #[inline]
     pub fn manifest_ptr(&mut self) -> *const u8 {
         if self.manifest.is_empty() {
@@ -1832,17 +1850,16 @@ where
     /// Answers the host address of the guest's parameter slot.
     #[inline]
     pub fn params(&mut self) -> *mut ::core::ffi::c_void {
-        // SAFETY: `open` validated the layout against the whole state block
-        // and stopped the work where the block did not hold it, so the offset
-        // this applies lies inside an allocation that is still alive.
+        // SAFETY: `open` checked the layout against the whole state block and
+        // stopped the work where the block held less, so the offset this
+        // applies lies inside an allocation that is still alive.
         unsafe { self.layout.params_unchecked(self.state_phy) }
     }
 
     /// Drives one started future one step further.
     ///
-    /// A poll before a start traps rather than starting for the caller: a
-    /// future polled without being started is a caller's error, and
-    /// starting it here hides which of the two runs.
+    /// A poll before a start traps: a future polled before its start is a
+    /// caller's error, and the trap names which of the two ran.
     pub fn poll(&mut self) -> ::wasm_direct_core::dylib::abi::GuestPoll {
         match self.lifecycle {
             Lifecycle::Pending => self.enter(Role::Poll),
@@ -1862,17 +1879,16 @@ where
     /// Answers the host address of the guest's return slot.
     #[inline]
     pub fn ret(&self) -> *const ::core::ffi::c_void {
-        // SAFETY: as in `params`, the layout holds against the whole
-        // state block, checked before this work reaches a caller.
+        // SAFETY: as in `params`, the layout holds against the whole state
+        // block, checked before this work reaches a caller.
         unsafe { self.layout.ret_unchecked(self.state_phy) }
     }
 
     /// Enters the future for the first time.
     ///
-    /// A start on a work that reaches its end starts it again, because a
-    /// ready future that is started once more is a new invocation of the same
-    /// work; a start on one that is still pending answers pending without
-    /// re-entering, because entering twice would run the body twice.
+    /// A start on a finished work starts a new invocation of the same work;
+    /// a start on a pending work answers pending and keeps the one body
+    /// running.
     pub fn start(&mut self) -> ::wasm_direct_core::dylib::abi::GuestPoll {
         match self.lifecycle {
             Lifecycle::Pending => {
@@ -1885,10 +1901,8 @@ where
         }
     }
 
-    /// Answers the exact failure that trapped this work, with its location.
-    ///
-    /// The generic guest bridge can only report a category, so a caller that
-    /// knows it is driving PolyASM reads the failing record here.
+    /// Answers the exact failure that trapped this work, with its location,
+    /// for a caller that reads more than the bridge's category.
     #[inline]
     pub const fn trap(&self) -> Option<Error> {
         self.trap
@@ -1896,9 +1910,9 @@ where
 
     /// Runs one lifecycle role over the guest's own state block.
     ///
-    /// The lifecycle is set to trapped-and-live *before* the call and moved
-    /// on afterwards, so a role that never returns leaves the work owing a
-    /// cancellation rather than looking as though it had not run.
+    /// The lifecycle reads trapped-and-live while the role runs and moves on
+    /// once it returns, so a role that runs forever leaves the work owing a
+    /// cancellation.
     fn enter(
         &mut self,
         role: Role,
@@ -1909,7 +1923,7 @@ where
             .instance
             .invoke_record(record, &[u64::from(self.state_virt)])
         {
-            Ok(answer) if answer == 0 => {
+            Ok(0) => {
                 self.lifecycle = Lifecycle::Pending;
                 ::wasm_direct_core::dylib::abi::GuestPoll::Pending
             }
@@ -1926,9 +1940,8 @@ where
 
     /// Tells the host the work is over, once.
     ///
-    /// A provider that answers `TerminationPending` still holds authority, so
-    /// that one result is reported without being recorded and the caller may
-    /// ask again.
+    /// A provider that answers `TerminationPending` still holds authority,
+    /// so that one result reaches the caller and the next call asks again.
     fn finalize_host(&mut self, cancelled: bool) -> PortableResult<()> {
         if self.host_finalized {
             return Ok(());
@@ -1956,11 +1969,9 @@ where
     /// Cancels a live future, finalises the host, then returns the guest's
     /// state block to the guest's own allocator, in that order.
     ///
-    /// The order is the whole of it. A guest that still holds a live future has
-    /// to be given its drop role before its state is freed, and a host that
-    /// still holds authority over the guest's memory must not have that memory
-    /// freed under it, which is why a provider that never finalises costs the
-    /// deallocation rather than the other way round.
+    /// A guest with a live future runs its drop role before its state is
+    /// freed, and the state is freed once the host gives up its authority
+    /// over the guest's memory.
     fn drop(&mut self) {
         let cancelled = self.lifecycle.is_live();
         if cancelled {
@@ -1992,9 +2003,8 @@ where
 
 /// Asks the guest's own allocator for one block, and resolves it.
 ///
-/// The guest allocates its own memory because only the guest knows where its
-/// allocator places things; a host that carved the block out
-/// itself would hand back an address the guest believes is free.
+/// The guest allocates its own memory, because the guest's allocator knows
+/// where it places things.
 #[cfg(feature = "runtime-portable")]
 fn allocate<H>(
     instance: &mut RuntimeInstance<H>,
@@ -2019,8 +2029,7 @@ where
 /// Reads the six words the guest wrote into its layout descriptor block.
 ///
 /// Little-endian and field by field, because the block is an ABI the guest
-/// writes and this side reads: transmuting it would make the two agree by
-/// accident of the host's alignment rules rather than by the encoding.
+/// writes and this side reads, and the encoding is what the two agree on.
 #[cfg(feature = "runtime-portable")]
 fn decode_layout(
     bytes: &[u8],
@@ -2084,9 +2093,8 @@ where
 
 /// Stops where the guest's state block overlaps the descriptor block.
 ///
-/// The guest answers both addresses itself, so an allocator that handed back
-/// the same block twice would have this side write the layout descriptor over
-/// the state it just described.
+/// The guest answers both addresses itself, and the two blocks hold two
+/// different things, so they stand apart.
 #[cfg(feature = "runtime-portable")]
 fn ensure_disjoint(
     first_virt: u32,
@@ -2112,11 +2120,8 @@ fn ensure_disjoint(
     Ok(())
 }
 
-/// Resolves one guest address to a host pointer, alignment checked.
-///
-/// The alignment is checked against the guest address and not against the
-/// host one, because the guest's allocator promised that alignment in its own
-/// address space and the mapping to the host preserves it.
+/// Resolves one guest address to a host pointer, alignment checked against
+/// the guest address the guest's allocator promised it for.
 #[cfg(feature = "runtime-portable")]
 fn pointer<H>(
     instance: &mut RuntimeInstance<H>,
@@ -2131,7 +2136,7 @@ where
         return Err(module_error(ErrorKind::InvalidModule));
     }
     let bytes = ::polytime_machine_host::PortableGuestMemory::write(
-        instance.memory_mut(),
+        &mut instance.memory,
         u64::from(virt),
         layout.size(),
         None,
@@ -2150,7 +2155,7 @@ where
     H: ::polytime_machine_host::Host + ::polytime_machine_host::PortableHost,
 {
     let bytes = ::polytime_machine_host::PortableGuestMemory::read(
-        instance.memory_mut(),
+        &instance.memory,
         u64::from(virt),
         ::polytime_core::consts::guest_layout_bytes(width),
         None,
@@ -2160,10 +2165,9 @@ where
 
 /// The generic guest bridge, answered by the work this crate runs.
 ///
-/// Implemented here rather than left to each consumer, because every one of
-/// them would write the same seven delegations and the seventh would be the
-/// one that drifted. A caller that wants more than a category out of a trap
-/// still reads [`RuntimeWork::trap`], which the bridge has no room for.
+/// Implemented once here, so every consumer reaches the same seven
+/// delegations. A caller that reads more than a category out of a trap reads
+/// [`RuntimeWork::trap`].
 #[cfg(feature = "runtime-portable")]
 impl<H> ::wasm_direct_core::dylib::handle::GuestWorkHandle for RuntimeWork<H>
 where
@@ -2181,7 +2185,7 @@ where
         Self::manifest_len(self)
     }
 
-    /// Answers the manifest bytes, or null where there are none.
+    /// Answers the manifest bytes, or null where the work publishes none.
     #[inline]
     fn manifest_ptr(&mut self) -> *const u8 {
         Self::manifest_ptr(self)

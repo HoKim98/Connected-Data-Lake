@@ -80,7 +80,7 @@ pub struct PEnemyState {
     pub easy: i32,
 }
 
-#[derive(Clone, Copy, Eq, PartialEq)]
+#[derive(Copy, Clone, PartialEq, Eq)]
 pub enum DirType {
     East,
     Northeast,
@@ -282,10 +282,7 @@ pub fn check_missile_range(state: &mut GameState, actor: MobjId) -> bool {
     {
         dist = Fixed(160);
     }
-    if p_random(&mut state.world.m_random) < dist.to_bits() {
-        return false;
-    }
-    true
+    p_random(&mut state.world.m_random) >= dist.to_bits()
 }
 pub static XSPEED: [Fixed; 8] = [
     FRACUNIT,
@@ -1140,10 +1137,7 @@ pub fn vile_check(state: &mut GameState, thing_id: MobjId) -> bool {
         state.world.p_mobj.mo(thing).y,
     );
     state.world.p_mobj.mo_mut(thing).height >>= 2;
-    if !check {
-        return true;
-    }
-    false
+    !check
 }
 pub fn vile_chase(state: &mut GameState, id: MobjId) {
     let actor = id;

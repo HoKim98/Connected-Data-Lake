@@ -1,6 +1,6 @@
 /// The difficulty levels. The values 0..=4 are what demo files, savegames and
 /// net game settings store, so `Baby = 0` is spelled out.
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum SkillType {
     Baby = 0,
     Easy,
@@ -31,7 +31,7 @@ impl SkillType {
 pub fn skill_from_raw(v: i32) -> SkillType {
     SkillType::from_raw(v).unwrap_or_else(|| panic!("invalid skill level {v}"))
 }
-#[derive(Clone, Copy, Eq, PartialEq)]
+#[derive(Copy, Clone, PartialEq, Eq)]
 pub enum GameMission {
     Doom,
     Doom2,
@@ -56,7 +56,7 @@ impl GameMission {
         }
     }
 }
-#[derive(Clone, Copy, Eq, PartialEq)]
+#[derive(Copy, Clone, PartialEq, Eq)]
 pub enum GameMode {
     Shareware,
     Registered,
@@ -65,7 +65,7 @@ pub enum GameMode {
     Indetermined,
 }
 
-#[derive(Clone, Copy, Eq, PartialEq)]
+#[derive(Copy, Clone, PartialEq, Eq)]
 pub enum GameVersion {
     Doom12,
     Doom1666,

@@ -21,7 +21,7 @@ pub struct WorkRecord {
     /// The number the work is known by.
     pub id: u32,
 
-    /// The manifest bytes, with no NUL of their own.
+    /// The manifest bytes, carrying zero NUL bytes of their own.
     pub manifest: Vec<u8>,
 
     /// The record that advances the work.

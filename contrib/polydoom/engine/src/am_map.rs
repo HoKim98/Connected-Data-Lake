@@ -1,3 +1,4 @@
+use crate::console::doom_eprint;
 use crate::d_event::EvType;
 use crate::d_event::Event;
 use crate::filesystem::DoomFileSystem;
@@ -165,22 +166,22 @@ impl Default for AmMapState {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 pub struct MPoint {
     pub x: Fixed,
     pub y: Fixed,
 }
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 pub struct MLine {
     pub a: MPoint,
     pub b: MPoint,
 }
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 pub struct FLine {
     pub a: FPoint,
     pub b: FPoint,
 }
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 pub struct FPoint {
     pub x: i32,
     pub y: i32,
@@ -188,7 +189,7 @@ pub struct FPoint {
 bitflags::bitflags! {
     /// The sides of a rectangle a point lies outside of (a Cohen-Sutherland
     /// "outcode"); [`clip_mline`] uses it to clip automap lines to the screen.
-    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    #[derive(Copy, Clone, Debug, PartialEq, Eq)]
     struct Outcode: u8 {
         const LEFT = 1;
         const RIGHT = 2;
@@ -530,8 +531,7 @@ pub fn find_min_max_boundaries(am_map: &mut AmMapState, p_setup: &PSetupState) {
     am_map.min_x = am_map.min_y;
     am_map.max_y = Fixed(-INT_MAX);
     am_map.max_x = am_map.max_y;
-    for i in 0..p_setup.numvertexes.idx() {
-        let v = p_setup.vertexes[i];
+    for &v in p_setup.vertexes.iter().take(p_setup.numvertexes.idx()) {
         if v.x < am_map.min_x {
             am_map.min_x = v.x;
         } else if v.x > am_map.max_x {
@@ -617,23 +617,21 @@ pub fn load_pics(
     fs: &dyn DoomFileSystem,
     w_wad: &mut WWadState,
 ) {
-    for i in 0..10 {
+    for (i, marknum) in am_map.marknums.iter_mut().enumerate().take(10) {
         let namebuf = format!("AMMNUM{i}");
         let lumpnum = get_num_for_name(w_wad, &namebuf);
         lump_bytes(fs, w_wad, lumpnum);
-        am_map.marknums[i] = Some(lumpnum);
+        *marknum = Some(lumpnum);
     }
 }
 pub fn unload_pics(am_map: &AmMapState, w_wad: &WWadState) {
-    for i in 0..10 {
-        if let Some(lumpnum) = am_map.marknums[i] {
-            release_lump_num(w_wad, lumpnum);
-        }
+    for &lumpnum in am_map.marknums.iter().take(10).flatten() {
+        release_lump_num(w_wad, lumpnum);
     }
 }
 pub fn clear_marks(am_map: &mut AmMapState) {
-    for i in 0..AM_NUMMARKPOINTS {
-        am_map.markpoints[i].x = Fixed(-1);
+    for markpoint in am_map.markpoints.iter_mut().take(AM_NUMMARKPOINTS) {
+        markpoint.x = Fixed(-1);
     }
     am_map.markpointnum = 0;
 }
@@ -1111,8 +1109,8 @@ pub fn draw_grid(state: &mut GameState, color: i32) {
         );
     }
 }
-/// The automap colour of the map line `line`, or `None` when it is not drawn: a
-/// wall, a secret door (shown as a wall until cheating), a floor or ceiling
+/// The automap colour of the map line `line`, or `None` when the map skips it:
+/// a wall, a secret door (shown as a wall until cheating), a floor or ceiling
 /// step, or a line the map shows only with the computer map power-up.
 fn wall_color(state: &mut GameState, line: Line) -> Option<i32> {
     let cheating = state.ui.am_map.cheating != 0;

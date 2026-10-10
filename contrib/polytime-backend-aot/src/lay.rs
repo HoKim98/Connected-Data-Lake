@@ -151,7 +151,7 @@ pub struct Laid {
 
 impl Laid {
     /// Counts one record left out for `cause`.
-    fn tally(&mut self, cause: String) {
+    pub(crate) fn tally(&mut self, cause: String) {
         match self.stopped.iter_mut().find(|(held, _)| *held == cause) {
             Some((_, records)) => *records += 1,
             None => self.stopped.push((cause, 1)),
@@ -476,7 +476,10 @@ impl<M, L> AotBackend<JitBackend<M, L>> {
     /// ends the lay. So [`Extent::widest`] is the widest record
     /// the kept machine is handed, and a caller sizing a throwaway machine for
     /// a [`Trial`] reads it here, over the shape it lays.
-    pub fn measure<G>(&self, measuring: Measuring<'_, G>) -> Result<Extent>
+    pub(crate) fn measure<G>(
+        &self,
+        measuring: Measuring<'_, G>,
+    ) -> Result<Extent>
     where
         G: Guard + ?Sized,
     {
@@ -739,7 +742,7 @@ impl<M, L> AotBackend<JitBackend<M, L>> {
 }
 
 /// One shaped program, asked what laying it would cost.
-pub struct Measuring<'a, G: ?Sized> {
+pub(crate) struct Measuring<'a, G: ?Sized> {
     /// The program, shaped once.
     pub bodies: &'a Bodies,
     /// The composed plugin.

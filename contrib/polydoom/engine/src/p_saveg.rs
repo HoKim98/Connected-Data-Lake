@@ -1,3 +1,4 @@
+use crate::console::doom_eprintln;
 use crate::d_main::DMainState;
 use crate::d_mode::skill_from_raw;
 use crate::d_player::CheatFlags;
@@ -71,12 +72,12 @@ pub struct PSavegState {
     pub temp_savegame_filename: Option<String>,
 }
 
-#[derive(Clone, Copy, Eq, PartialEq)]
+#[derive(Copy, Clone, PartialEq, Eq)]
 pub enum ThinkerClass {
     End,
     Mobj,
 }
-#[derive(Clone, Copy, Eq, PartialEq)]
+#[derive(Copy, Clone, PartialEq, Eq)]
 pub enum SpecialThinkerClass {
     Ceiling,
     Door,
@@ -367,8 +368,8 @@ fn saveg_read_player_t(state: &mut PSavegState, str: &mut Player) {
         str.cards[i] = saveg_read32(state) != 0;
     }
     str.backpack = saveg_read32(state) != 0;
-    for i in 0..MAXPLAYERS {
-        str.frags[i] = saveg_read32(state);
+    for frag in str.frags.iter_mut().take(MAXPLAYERS) {
+        *frag = saveg_read32(state);
     }
     str.readyweapon = weapontype_from_raw(saveg_read32(state));
     str.pendingweapon = weapontype_from_raw(saveg_read32(state));
@@ -397,8 +398,8 @@ fn saveg_read_player_t(state: &mut PSavegState, str: &mut Player) {
     str.extralight = saveg_read32(state);
     str.fixedcolormap = saveg_read32(state);
     str.colormap = saveg_read32(state);
-    for i in 0..NUMPSPRITES {
-        saveg_read_pspdef_t(state, &mut str.psprites[i]);
+    for psprite in str.psprites.iter_mut().take(NUMPSPRITES) {
+        saveg_read_pspdef_t(state, psprite);
     }
     str.didsecret = saveg_read32(state) != 0;
 }
@@ -423,8 +424,8 @@ fn saveg_write_player_t(state: &mut PSavegState, str: &Player) {
         saveg_write32(state, i32::from(str.cards[i]));
     }
     saveg_write32(state, i32::from(str.backpack));
-    for i in 0..MAXPLAYERS {
-        saveg_write32(state, str.frags[i]);
+    for &frag in str.frags.iter().take(MAXPLAYERS) {
+        saveg_write32(state, frag);
     }
     saveg_write32(state, str.readyweapon as i32);
     saveg_write32(state, str.pendingweapon as i32);
@@ -451,8 +452,8 @@ fn saveg_write_player_t(state: &mut PSavegState, str: &Player) {
     saveg_write32(state, str.extralight);
     saveg_write32(state, str.fixedcolormap);
     saveg_write32(state, str.colormap);
-    for i in 0..NUMPSPRITES {
-        saveg_write_pspdef_t(state, &str.psprites[i]);
+    for psprite in str.psprites.iter().take(NUMPSPRITES) {
+        saveg_write_pspdef_t(state, psprite);
     }
     saveg_write32(state, i32::from(str.didsecret));
 }
@@ -912,15 +913,14 @@ pub fn archive_thinkers(world: &mut World) {
 pub fn un_archive_thinkers(state: &mut GameState) {
     let mut cursor = state.world.p_tick.head();
     while let Some(id) = cursor {
-        // Unlike the raw-pointer version this replaces, `next` lives in our
-        // own node table, not inside the payload memory Z_Free/deallocate
-        // below may free -- capturing it first just mirrors the original
-        // ordering, not a use-after-free workaround.
+        // `next` lives in the node table, apart from the payload memory
+        // deallocate frees below; capturing it first mirrors the original
+        // ordering.
         let next = state.world.p_tick.next(id);
         // Dispatch on the node's recorded kind, as run_thinkers' reaper does. A
         // live mobj is retired first (unlinked from its sector and the
-        // blockmap); retiring never frees it, and init_thinkers below
-        // wipes the thinker list before the reaper could, so it is freed here.
+        // blockmap); retiring keeps its memory, and init_thinkers below wipes
+        // the thinker list ahead of the reaper, so it is freed here.
         let kind = state.world.p_tick.kind(id);
         if let ThinkerPayload::Mobj(mobj_id) = state.world.p_tick.payload(id) {
             remove_mobj(state, mobj_id);
@@ -937,7 +937,7 @@ pub fn un_archive_thinkers(state: &mut GameState) {
                 saveg_read_pad(&mut state.world.p_saveg);
                 // spawn() assigns a fresh MobjId and moves this placeholder
                 // onto the heap; saveg_read_mobj_t overwrites every field
-                // except `.id` (never part of the on-disk format), so the id
+                // except `.id` (outside the on-disk format), so the id
                 // spawn() just assigned survives the read untouched below.
                 let placeholder = state.world.p_mobj.dummy_mobj;
                 let mobj_arena_id = state.world.p_mobj.spawn(placeholder);

@@ -9,8 +9,8 @@ cfg_select! {
             WasmWork, WasmWorkInstance, WasmWorkModule, WasmWorkPool,
             WasmWorkTemplate,
         };
-    },
-    _ => {},
+    }
+    _ => {}
 }
 
 mod linker;

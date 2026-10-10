@@ -27,9 +27,6 @@ std = ["cdl/std"]
 export = []
 unwind = ["cdl/unwind"]
 
-# Tracing
-tracing = ["cdl/tracing"]
-
 [dependencies]
 cdl = { workspace = true, features = ["serde-xml"] }
 wasm-direct-core = { workspace = true }

@@ -1,8 +1,8 @@
 //! Every build decision the Verilog machine reads.
 //!
-//! Cycle costs do not live here.  They are immutable properties of the exact
-//! FPGA board named by [`VerilogMachineOptions::target`] and come from the
-//! shared PolyASM board ABI.
+//! Cycle costs live outside this struct.  They are immutable properties of the
+//! exact FPGA board named by [`VerilogMachineOptions::target`] and come from
+//! the shared PolyASM board ABI.
 
 use alloc::string::String;
 
@@ -31,14 +31,15 @@ pub struct VerilogMachineOptions {
     /// Whether the emitted reset is asserted high.
     pub reset_active_high: bool,
 
-    /// How many bytes at the top of linear memory the guest stack may take.
+    /// How many bytes at the top of linear memory the guest stack takes at
+    /// most.
     pub stack_bytes: u64,
 
     /// The exact FPGA board this design is synthesized for.
     ///
-    /// A generic FPGA is deliberately not a target: each board has its own
-    /// clock table and mandatory atomic implementation in the shared PolyASM
-    /// board ABI.
+    /// A generic FPGA is deliberately absent from the targets: each board has
+    /// its own clock table and mandatory atomic implementation in the
+    /// shared PolyASM board ABI.
     pub target: String,
 }
 
@@ -61,11 +62,11 @@ impl Default for VerilogMachineOptions {
 impl VerilogMachineOptions {
     /// Resolves the exact board ABI this option names.
     #[inline]
-    pub fn board(&self) -> Result<&'static FpgaBoard> {
+    pub(crate) fn board(&self) -> Result<&'static FpgaBoard> {
         from_target(&self.target).ok_or_else(|| {
             error!(
                 InvalidInput,
-                "{} is not a registered FPGA target", self.target
+                "{} lies outside the registered FPGA targets", self.target
             )
         })
     }

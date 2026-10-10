@@ -1,14 +1,31 @@
-//! The statics this crate owns, of which there are none.
+//! The statics this crate owns.
 //!
 //! [`crate::Runtime`] holds its four boundaries by value and hands each one
 //! on by generic parameter, so a combination is reached through the value the
-//! caller built and never through ambient state. That is what lets two
-//! combinations run in one process without either seeing the other, and a
-//! `static` here would take that back: process-wide state is shared by every
-//! caller, so one measurement would be able to change what another one
-//! measured.
-//!
-//! The module stands although it is empty because the workspace convention
-//! places every `static` in exactly one file per crate. A static that appears
-//! in this crate later appears here, so a reader looking for one never has to
-//! ask whether the file simply goes unwritten.
+//! caller built. The one process-wide value is the observer factory of the
+//! stepping lane: a process that watches its stepped guests names one factory
+//! once, and every stepped instance it opens afterwards reports to an
+//! observer that factory makes.
+
+/// The observer factory a process names once.
+#[cfg(all(feature = "runtime-interpreter", feature = "std"))]
+static OBSERVE: ::std::sync::OnceLock<::polytime_core::warm::ObserverFactory> =
+    ::std::sync::OnceLock::new();
+
+/// Has every stepped instance this process opens report to an observer
+/// `make` answers for its image, and answers whether this call installed it:
+/// a process observes through one factory, the first one named.
+#[cfg(all(feature = "runtime-interpreter", feature = "std"))]
+pub fn observe(make: ::polytime_core::warm::ObserverFactory) -> bool {
+    OBSERVE.set(make).is_ok()
+}
+
+/// Answers the observer one stepped instance of `image` reports to, where
+/// the process named a factory.
+#[cfg(all(feature = "runtime-interpreter", feature = "std"))]
+pub(crate) fn observer(
+    image: &::polytime_core::ir::Image,
+) -> Option<::alloc::boxed::Box<dyn ::polytime_core::observe::Observer + Send>>
+{
+    OBSERVE.get().map(|make| make(image))
+}

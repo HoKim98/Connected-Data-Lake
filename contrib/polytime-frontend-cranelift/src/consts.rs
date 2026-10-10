@@ -1,69 +1,174 @@
 //! Every constant this crate defines.
 //!
-//! The crate answers two source languages, and each keeps its numbers in a
-//! module of its own. [`interchange`] names the language of the compiler's
-//! relocatable objects and the Pulley spellings the reframe reads; the object
-//! format's own numbers are `polyasm`'s. [`polysrc`] fixes how the textual
-//! source frontend spells Cranelift IR and the surface syntax
-//! [`crate::source`] reads. Each name is re-exported from the module that
-//! owns its subject.
+//! The crate reads Cranelift IR in two spellings, and each keeps its numbers
+//! in a module of its own. [`interchange`] names the compiler's relocatable
+//! objects and the Pulley spellings the reframe reads; the object format's
+//! own numbers are `polyasm`'s. [`polysrc`] fixes how the textual source
+//! spells Cranelift IR and the surface syntax its reader takes.
+
+/// The name of the language this frontend accepts.
+///
+/// `clif`, the name Cranelift gives its own IR: the compiler's objects carry
+/// bodies Cranelift compiled, and a textual unit is raised through Cranelift
+/// IR, so both spellings this frontend reads are Cranelift IR.
+pub(crate) const LANGUAGE: &str = "clif";
 
 /// The interchange language: the compiler's relocatable objects and the
 /// Pulley byte stream inside them.
 pub(crate) mod interchange {
-    /// The name of the language the interchange frontend accepts.
+    /// The pointer width a run of objects is linked at unless the compiler
+    /// names another.
     ///
-    /// `pobj`, the magic every relocatable object opens with, spelled the way
-    /// a language is named.
-    pub const LANGUAGE: &str = "pobj";
+    /// Thirty-two bits, the width of `polyasm32-unknown-unknown`, the tuple
+    /// every guest is built for first; the compiler names the width of the
+    /// session it publishes from.
+    #[cfg(all(feature = "polysrc", not(feature = "hosted")))]
+    pub(crate) const WIDTH: ::polyasm_format::syscall::PointerWidth =
+        ::polyasm_format::syscall::PointerWidth::Bits32;
+
+    /// The compile side of the interchange: the Cranelift module the Rust
+    /// compiler defines one codegen unit into.
+    #[cfg(feature = "hosted")]
+    pub(crate) mod module {
+        /// How many constant offsets stand between a symbol and a load of it.
+        ///
+        /// `iadd_imm` is the one shape the compiler puts there and it puts at
+        /// most one, so the bound only makes the walk end; a longer chain
+        /// answers as a non-constant in place of being followed.
+        pub(crate) const CONSTANT_ADDRESS_STEPS: u32 = 4;
+
+        /// The namespace `cranelift-module` gives a data object in a user
+        /// external name.
+        ///
+        /// `Module::declare_data_in_func` writes this number and
+        /// `DataId::from_name` reads it back, so a symbol carrying any other
+        /// namespace names a function and the function table answers for it.
+        pub(crate) const DATA_NAMESPACE: u32 = 1;
+
+        /// How many forwarding blocks one branch destination is walked
+        /// through.
+        ///
+        /// A `jump` cycle among empty blocks is a body that stays inside
+        /// them, so the walk is bounded in place of running to a fixed point.
+        /// The chains the compiler emits are one block long, a MIR arm the
+        /// inliner emptied leaving a single `goto`, and the bound only makes
+        /// the walk end.
+        pub(crate) const FORWARDED_BLOCK_LIMIT: usize = 16;
+
+        /// The namespace a function reference carries in a user external
+        /// name.
+        pub(crate) const FUNCTION_NAMESPACE: u32 = 0;
+
+        /// The bit of a Cranelift source location that marks a MIR call
+        /// site, beside the MIR block number the low bits carry.
+        pub(crate) const MIR_CALL_LOCATION: u32 = 0x8000_0000;
+
+        /// The widest atomic access `polyasm-unknown-unknown` publishes, in
+        /// bits.
+        ///
+        /// The target takes `max_atomic_width: Some(64)` from the Wasm base
+        /// options, so the helpers spell one, two, four and eight byte
+        /// accesses, eight bytes being the widest.
+        pub(crate) const MAX_ATOMIC_BITS: u32 = 64;
+
+        /// The callee the compiler names for an eight-byte memory copy.
+        pub(crate) const MEMORY_COPY8_INTRINSIC: &str =
+            "__rustc_polyasm_memory_copy8";
+
+        /// The callee the compiler names for a sixty-four-byte memory copy.
+        pub(crate) const MEMORY_COPY64_INTRINSIC: &str =
+            "__rustc_polyasm_memory_copy64";
+
+        /// The namespace a packet range's constant length rides in through
+        /// instruction selection.
+        pub(crate) const PACKET_RANGE_NAMESPACE: u32 = 2;
+
+        /// The callee the compiler declares for a packet range predicate.
+        pub(crate) const PACKET_RANGE_SYMBOL: &str =
+            "__polyasm_packet_data_range";
+
+        /// The prefix of every packet access callee the compiler names; an
+        /// absolute access carries its displacement after a `.`.
+        pub(crate) const PACKET_SYMBOL_PREFIX: &str = "__rustc_polyasm_packet_";
+
+        /// The user trap the compiler writes where MIR states a place is
+        /// unreachable.
+        pub(crate) const UNREACHABLE_TRAP_CODE: u8 = 1;
+    }
+
+    /// How the reframe carries one 128-bit vector access at a 64-bit base.
+    ///
+    /// Every PolyASM vector access names a 32-bit base, and a `polyasm64`
+    /// guest holds its stack and its upper heap past four gibibytes, so on
+    /// `polyasm64` the access crosses memory as two eight-byte halves through
+    /// the integer rows with an O64 base, each half landing in or leaving its
+    /// lane through the lane rows.
+    pub(crate) mod halves {
+        /// The integer register each half crosses through.
+        ///
+        /// `x7`: the compact interchange bank keeps it out of allocation as
+        /// the temporary of an indirect return call alone, so it holds zero
+        /// live values at a vector access.
+        pub(crate) const LANE_REGISTER: u8 = 7;
+
+        /// The bytes one half spans, which is also how far the upper half
+        /// sits from the lower one.
+        pub(crate) const HALF_BYTES: i32 = 8;
+
+        /// The lane the lower half fills.
+        pub(crate) const LOW_LANE: u8 = 0;
+
+        /// The lane the upper half fills.
+        pub(crate) const HIGH_LANE: u8 = 1;
+    }
 
     /// The extended Pulley payloads the reframe restates as PolyASM vector
     /// rows.
     pub(crate) mod pulley {
         /// `vband128`.
-        pub const VBAND128: u16 = 166;
+        pub(crate) const VBAND128: u16 = 166;
 
         /// `vbitmask8x16`.
-        pub const VBITMASK8X16: u16 = 171;
+        pub(crate) const VBITMASK8X16: u16 = 171;
 
         /// `vbor128`.
-        pub const VBOR128: u16 = 167;
+        pub(crate) const VBOR128: u16 = 167;
 
         /// `veq8x16`.
-        pub const VEQ8X16: u16 = 240;
+        pub(crate) const VEQ8X16: u16 = 240;
 
         /// `vload128_o32`.
-        pub const VLOAD128_O32: u16 = 36;
+        pub(crate) const VLOAD128_O32: u16 = 36;
 
         /// `vload128_z`.
-        pub const VLOAD128_Z: u16 = 38;
+        pub(crate) const VLOAD128_Z: u16 = 38;
 
         /// `vmov`.
-        pub const VMOV: u16 = 43;
+        pub(crate) const VMOV: u16 = 43;
 
         /// `vshli8x16`.
-        pub const VSHLI8X16: u16 = 142;
+        pub(crate) const VSHLI8X16: u16 = 142;
 
         /// `vshri8x16_s`.
-        pub const VSHRI8X16_S: u16 = 146;
+        pub(crate) const VSHRI8X16_S: u16 = 146;
 
         /// `vshri8x16_u`.
-        pub const VSHRI8X16_U: u16 = 150;
+        pub(crate) const VSHRI8X16_U: u16 = 150;
 
         /// `vshuffle`.
-        pub const VSHUFFLE: u16 = 291;
+        pub(crate) const VSHUFFLE: u16 = 291;
 
         /// `vsplatx8`.
-        pub const VSPLATX8: u16 = 154;
+        pub(crate) const VSPLATX8: u16 = 154;
 
         /// `vstore128_le_o32`.
-        pub const VSTORE128_LE_O32: u16 = 37;
+        pub(crate) const VSTORE128_LE_O32: u16 = 37;
 
         /// `vstore128_le_z`.
-        pub const VSTORE128_LE_Z: u16 = 39;
+        pub(crate) const VSTORE128_LE_Z: u16 = 39;
 
         /// `vswizzlei8x16`.
-        pub const VSWIZZLEI8X16: u16 = 292;
+        pub(crate) const VSWIZZLEI8X16: u16 = 292;
     }
 }
 
@@ -78,20 +183,21 @@ pub(crate) mod polysrc {
     /// `heap`, because a guest access reaches linear memory and
     /// `AliasRegion::Heap` is the region Cranelift's alias analysis reserves
     /// for exactly that. Naming it is what lets the mid-end forward a load
-    /// from a store it can prove reached it: accesses in one region are
-    /// compared against each other, and accesses in none are compared against
-    /// everything. [`crate::build::flags`] holds the four spellings this maps
-    /// onto, and a name outside them ends the translation there.
-    pub const ALIAS_REGION: &str = "heap";
+    /// from a store it shows reached it: accesses in one region are
+    /// compared against each other, and accesses outside every region are
+    /// compared against everything. [`crate::build::flags`] holds the four
+    /// spellings this maps onto, and a name outside them ends the
+    /// translation there.
+    pub(crate) const ALIAS_REGION: &str = "heap";
 
     /// The local every record's first parameter is bound to.
     ///
     /// A record is entered with one argument, the base of the memory it
     /// addresses, and the reader binds it before it reads a single statement
     /// so that `base` is local zero in every body. That is what lets a source
-    /// unit write `load word base 0` with no declaration form for parameters:
-    /// the one parameter has a spelling every record agrees on.
-    pub const BASE_LOCAL: &str = "base";
+    /// unit write `load word base 0` with zero declaration forms for
+    /// parameters: the one parameter has a spelling every record agrees on.
+    pub(crate) const BASE_LOCAL: &str = "base";
 
     /// Bytes moved by one lowered word copy.
     ///
@@ -99,38 +205,39 @@ pub(crate) mod polysrc {
     /// loads and stores. A length that is a multiple of this is the length a
     /// copy takes, so the two values agree: changing one alone ends every
     /// copy's translation.
-    pub const COPY_WORD_BYTES: u32 = 8;
+    pub(crate) const COPY_WORD_BYTES: u32 = 8;
 
     /// The register file width a record is lowered against unless another is
     /// named.
     ///
     /// Thirty-two matches [`REGISTER_LIMIT`], the widest file the PolyASM
-    /// record format can name, so the default lowering always has the whole
+    /// record format names, so the default lowering always has the whole
     /// file to allocate from. A caller that wants to see spilling asks for a
     /// narrower file explicitly.
-    pub const DEFAULT_REGISTERS: usize = 32;
+    pub(crate) const DEFAULT_REGISTERS: usize = 32;
 
     /// The token that closes a record or a repeat.
     ///
     /// One keyword closes both, because the reader tracks which construct it
-    /// is inside and the closer carries no name. Keeping it a shared spelling
-    /// is what lets a `repeat` nest in a record with one vocabulary.
-    pub const END_KEYWORD: &str = "end";
+    /// is inside and the closer carries zero names. Keeping it a shared
+    /// spelling is what lets a `repeat` nest in a record with one
+    /// vocabulary.
+    pub(crate) const END_KEYWORD: &str = "end";
 
     /// The record ordinal the emitted image is entered at.
     ///
     /// Zero, the first record a unit declares, because the surface syntax
-    /// marks no entry and a unit is a flat sequence of records. A unit whose
-    /// entry stands elsewhere names it through the option.
-    pub const ENTRY_RECORD: u32 = 0;
+    /// marks zero entries and a unit is a flat sequence of records. A unit
+    /// whose entry stands elsewhere names it through the option.
+    pub(crate) const ENTRY_RECORD: u32 = 0;
 
-    /// The token that declares a host record a `call` may name.
+    /// The token that declares a host record a `call` names.
     ///
-    /// A host record resolves outside the unit and carries no body, so it
+    /// A host record resolves outside the unit and carries zero bodies, so it
     /// takes a declaration form of its own beside [`RECORD_KEYWORD`]. This is
-    /// that form, and it is what makes the set of host calls a unit may make
+    /// that form, and it is what makes the set of host calls a unit makes
     /// readable from the head of the source rather than from its call sites.
-    pub const HOST_KEYWORD: &str = "host";
+    pub(crate) const HOST_KEYWORD: &str = "host";
 
     /// The Cranelift ISA whose mid-end pipeline a raised function is
     /// optimized under.
@@ -141,14 +248,7 @@ pub(crate) mod polysrc {
     /// so the one whose mid-end behaviour is the most predictable; naming
     /// another changes which rewrites fire and therefore what the emitted
     /// PolyASM looks like.
-    pub const ISA: &str = "x86_64";
-
-    /// The name of the language this frontend accepts.
-    ///
-    /// It is carried into the emitted artifact so a consumer can say which
-    /// frontend produced a record. `polysrc` is the spelling every other lane
-    /// in the tree uses for this surface syntax, so it is written once here.
-    pub const LANGUAGE: &str = "polysrc";
+    pub(crate) const ISA: &str = "x86_64";
 
     /// How many bytes of linear memory the emitted container declares.
     ///
@@ -160,31 +260,22 @@ pub(crate) mod polysrc {
     ///
     /// It is spelled in bytes because the header is: the wire format carries
     /// one unit for the size of a memory.
-    pub const MEMORY_BYTES: u64 = 65_536;
+    pub(crate) const MEMORY_BYTES: u64 = 65_536;
 
-    /// Whether a guest access is lowered as one the machine may not trap on.
+    /// Whether a guest access is lowered as one the machine keeps free of
+    /// traps.
     ///
-    /// True, because an access that may fault is a barrier: Cranelift keeps
-    /// its order and forwards no load across it. The flag is a statement
-    /// about this lowering, so a build that cannot make that promise turns it
-    /// off and pays for it in the mid-end.
-    pub const NOTRAP_ACCESSES: bool = true;
-
-    /// The virtual bytes one opcode tag advances a record's program counter.
-    ///
-    /// The opcode tag is one byte on the wire, so the counter moves by one
-    /// before the operands are read. It is named because the same value is
-    /// added by the lowering that emits a frame and by any reader that walks
-    /// one, and the two agree exactly.
-    pub const OPCODE_ADVANCE: u16 = 1;
+    /// True, because an access that faults at times is a barrier: Cranelift
+    /// keeps its order and forwards zero loads across it. The flag is a
+    /// statement about this lowering, so a build that withholds that
+    /// promise turns it off and pays for it in the mid-end.
+    pub(crate) const NOTRAP_ACCESSES: bool = true;
 
     /// The wire offset every operand sequence starts at inside its frame.
     ///
     /// One, because exactly one byte (the opcode tag) precedes the operands in
-    /// a frame. It is the same distance [`OPCODE_ADVANCE`] moves the counter,
-    /// named separately because one is a position within a frame and the other
-    /// is a step of the program counter.
-    pub const OPERAND_OFFSET: u16 = 1;
+    /// a frame.
+    pub(crate) const OPERAND_OFFSET: u16 = 1;
 
     /// The Cranelift optimization level the mid-end runs at.
     ///
@@ -193,15 +284,15 @@ pub(crate) mod polysrc {
     /// translation is a property of what the mid-end left. The three spellings
     /// Cranelift takes are `none`, `speed` and `speed_and_size`, and
     /// [`crate::build`] hands this to the settings builder.
-    pub const OPT_LEVEL: &str = "speed";
+    pub(crate) const OPT_LEVEL: &str = "speed";
 
     /// Whether the ISA is asked for a stack probe on entry.
     ///
     /// Off, because what this frontend emits is PolyASM and a PolyASM frame is
     /// taken by a directive whose size the emitter states. A probe touches the
     /// guard pages of a native stack that grows under the machine's feet; a
-    /// PolyASM frame has none, so the prologue stays the emitter's.
-    pub const PROBESTACK: bool = false;
+    /// PolyASM frame has zero guard pages, so the prologue stays the emitter's.
+    pub(crate) const PROBESTACK: bool = false;
 
     /// The alignment every emitted record declares.
     ///
@@ -209,15 +300,15 @@ pub(crate) mod polysrc {
     /// ordinal rather than by a computed address and this frontend's output
     /// reads the same wherever a record's bytes begin. A larger value is a
     /// request passed through to the emitter.
-    pub const RECORD_ALIGNMENT: u32 = 1;
+    pub(crate) const RECORD_ALIGNMENT: u32 = 1;
 
     /// The token that opens a record body.
     ///
     /// The head of the one statement that declares a body, followed by the
     /// name the record answers to. It is spelled apart from [`HOST_KEYWORD`]
-    /// because a host record resolves outside the unit and carries no body, so
-    /// the reader settles which of the two it holds from the head alone.
-    pub const RECORD_KEYWORD: &str = "record";
+    /// because a host record resolves outside the unit and carries zero bodies,
+    /// so the reader settles which of the two it holds from the head alone.
+    pub(crate) const RECORD_KEYWORD: &str = "record";
 
     /// The Cranelift external-name namespace every record reference is named
     /// in.
@@ -226,45 +317,45 @@ pub(crate) mod polysrc {
     /// every record in namespace zero and uses the index as the record number,
     /// so a reference carries one encoding. Zero because exactly one namespace
     /// is in use.
-    pub const RECORD_NAMESPACE: u32 = 0;
+    pub(crate) const RECORD_NAMESPACE: u32 = 0;
 
-    /// The widest register file a PolyASM record may name.
+    /// The widest register file a PolyASM record names.
     ///
     /// Thirty-two is the format's own ceiling, set by the width of the
     /// register field in an operand byte. It is what [`DEFAULT_REGISTERS`] is
     /// set to and what a narrower request is checked against, so a record
     /// naming a thirty-third register ends its lowering with an error, ahead
-    /// of an operand the format cannot encode.
-    pub const REGISTER_LIMIT: usize = 32;
+    /// of an operand outside what the format encodes.
+    pub(crate) const REGISTER_LIMIT: usize = 32;
 
     /// What a line has to begin with to be read as a remark.
     ///
     /// A semicolon, which is what Cranelift IR itself marks a comment with, so
     /// a source unit and the CLIF this frontend raises it into are annotated
-    /// the same way. It is tested against the trimmed line, so a remark
+    /// the same way. It is matched against the trimmed line, so a remark
     /// indents to the depth of the statements around it. The reader drops such
     /// a line whole, which is why this is a prefix of a line and always a
     /// whole line: a statement carrying a trailing remark would make every
     /// operand position depend on where the remark began.
-    pub const REMARK_PREFIX: &str = ";";
+    pub(crate) const REMARK_PREFIX: &str = ";";
 
     /// The token that opens a repeated block.
     ///
     /// Followed by a trip count, and closed by [`END_KEYWORD`] like a record
     /// is. A repeat is the surface syntax's only construct that carries a body
-    /// inside another body, and it is what lets a unit ask for a loop with no
+    /// inside another body, and it is what lets a unit ask for a loop with zero
     /// branch spelled out, so the reader holds a record's shape to what the
     /// source declared.
-    pub const REPEAT_KEYWORD: &str = "repeat";
+    pub(crate) const REPEAT_KEYWORD: &str = "repeat";
 
     /// The register one record answers its result in, and takes its first
     /// argument in.
     ///
     /// Zero, because the PolyASM convention this frontend lowers to passes the
     /// first argument and the result in the same register, and register zero
-    /// is the one both ends of a call name with nothing else agreed. The
+    /// is the one both ends of a call name with that one fact agreed. The
     /// allocator reads this to keep the answer where a caller looks.
-    pub const RESULT_REGISTER: &str = "0";
+    pub(crate) const RESULT_REGISTER: &str = "0";
 
     /// How many registers at the top of the file the lowering keeps back.
     ///
@@ -274,7 +365,7 @@ pub(crate) mod polysrc {
     /// register. Both are reserved for every record, because the allocator
     /// learns which records need them only while it allocates. Zero is taken
     /// as well, and a record with a cycle then ends its lowering with an error.
-    pub const SCRATCH_REGISTERS: u8 = 2;
+    pub(crate) const SCRATCH_REGISTERS: u8 = 2;
 
     /// The largest repeat count still raised as straight-line IR.
     ///
@@ -282,15 +373,15 @@ pub(crate) mod polysrc {
     /// its trip count; at it and above, the repeat is raised as a loop and the
     /// record's length stays the same whatever the count: a thousand-iteration
     /// repeat and a million-iteration one emit the same instructions.
-    pub const UNROLL_LIMIT: u64 = 8;
+    pub(crate) const UNROLL_LIMIT: u64 = 8;
 
-    /// Whether Cranelift's own IR verifier runs over the raised function.
+    /// Whether Cranelift's own IR checks run over the raised function.
     ///
-    /// Off, because it checks the IR this frontend has just built and leaves
-    /// the PolyASM it emits alone: what it catches is a malformed
+    /// Off, because they check the IR this frontend has just built and leave
+    /// the PolyASM it emits alone: what they catch is a malformed
     /// `cranelift-frontend` construction, a defect of this crate and a
-    /// property of no guest. A build chasing one turns it on.
-    pub const VERIFIER: bool = false;
+    /// property of zero guests. A build chasing one turns them on.
+    pub(crate) const IR_CHECKS: bool = false;
 
     /// The Cranelift type every local carries.
     ///
@@ -298,650 +389,202 @@ pub(crate) mod polysrc {
     /// and this frontend gives every local a register's worth. One type for
     /// every local is what lets `cranelift-frontend` build the SSA form with
     /// every width decided here, and it keeps every local out of the frame.
-    pub const WORD: types::Type = types::I64;
+    pub(crate) const WORD: types::Type = types::I64;
+
+    /// How many source records the emitted container holds.
+    ///
+    /// Zero: a textual unit lowers into executable records alone, so the
+    /// container's source table stays empty.
+    pub(crate) const NO_SOURCES: u32 = 0;
 }
 
-/// The guest bodies [`crate::scenario`] names: one source unit per shape a
-/// frontend lowers.
+/// The target half: how PolyASM IR is carried on through Cranelift into a
+/// target's code, and the terms that code shares with the host process that
+/// loads it.
+///
+/// The host terms are the guest library's: the symbols a library imports,
+/// the entries it publishes and the statuses those entries answer are the
+/// ones the host machine defines, so every library one image becomes opens in
+/// the same process the same way.
 #[cfg(feature = "polysrc")]
-pub(crate) mod scenario {
-    use crate::scenario::Scenario;
-
-    /// The `allocate-zero-bytes-uninitialized` guest body: an allocation of
-    /// zero bytes.
+pub(crate) mod target {
+    /// The Cranelift optimization level target code is compiled at.
     ///
-    /// A zero-byte request is the degenerate one: nothing is
-    /// returned to write to, so what it isolates is the allocator's bookkeeping
-    /// and the call around it, with no cost from the block itself.
-    /// It asks `host-allocate`, so the block comes back with whatever is in it.
-    /// It is held as source text, so a reader reaches the exact body it
-    /// translates.
-    const MALLOC_0_UNINIT: &str = "\
-host host-allocate
+    /// `speed`, because a frontend carries PolyASM IR to a target in order to
+    /// run there, and the run is what the level is chosen for.
+    pub(crate) const OPT_LEVEL: &str = "speed";
 
-record allocate-zero-bytes-uninitialized
-  const bytes 0
-  call block host-allocate bytes
-  ret block
-end
-";
-
-    /// The `allocate-zero-bytes-uninitialized-in-loop` guest body: an
-    /// allocation of zero bytes.
+    /// The ISA flags target code is compiled with beyond Cranelift's own
+    /// defaults, each `name=value`.
     ///
-    /// A zero-byte request is the degenerate one: nothing is
-    /// returned to write to, so what it isolates is the allocator's bookkeeping
-    /// and the call around it, with no cost from the block itself.
-    /// It asks `host-allocate`, so the block comes back with whatever is in it.
-    ///
-    /// The body repeats the request a thousand times, so the measurement
-    /// divides out the fixed cost of entering the record and leaves the
-    /// per-call cost. It is held as source text, so a reader reaches the
-    /// exact body it translates.
-    const MALLOC_0_UNINIT_1000X: &str = "\
-host host-allocate
-
-record allocate-zero-bytes-uninitialized-in-loop
-  const bytes 0
-  repeat 1000
-    call block host-allocate bytes
-  end
-  ret block
-end
-";
-
-    /// The `allocate-zero-bytes-zeroed` guest body: an allocation of zero
-    /// bytes.
-    ///
-    /// A zero-byte request is the degenerate one: nothing is
-    /// returned to write to, so what it isolates is the allocator's bookkeeping
-    /// and the call around it, with no cost from the block itself.
-    /// It asks `host-allocate-zeroed`, so the allocator owes the block a write
-    /// before it answers; paired against the `uninit` body of the same size,
-    /// the difference is what zeroing costs.
-    /// It is held as source text, so a reader reaches the exact body it
-    /// translates.
-    const MALLOC_0_ZEROED: &str = "\
-host host-allocate-zeroed
-
-record allocate-zero-bytes-zeroed
-  const bytes 0
-  call block host-allocate-zeroed bytes
-  ret block
-end
-";
-
-    /// The `allocate-zero-bytes-zeroed-in-loop` guest body: an allocation of
-    /// zero bytes.
-    ///
-    /// A zero-byte request is the degenerate one: nothing is
-    /// returned to write to, so what it isolates is the allocator's bookkeeping
-    /// and the call around it, with no cost from the block itself.
-    /// It asks `host-allocate-zeroed`, so the allocator owes the block a write
-    /// before it answers; paired against the `uninit` body of the same size,
-    /// the difference is what zeroing costs.
-    ///
-    /// The body repeats the request a thousand times, so the measurement
-    /// divides out the fixed cost of entering the record and leaves the
-    /// per-call cost. It is held as source text, so a reader reaches the
-    /// exact body it translates.
-    const MALLOC_0_ZEROED_1000X: &str = "\
-host host-allocate-zeroed
-
-record allocate-zero-bytes-zeroed-in-loop
-  const bytes 0
-  repeat 1000
-    call block host-allocate-zeroed bytes
-  end
-  ret block
-end
-";
-
-    /// The `allocate-one-word-uninitialized` guest body: an allocation of eight
-    /// bytes.
-    ///
-    /// Eight bytes is one word, the smallest request that still
-    /// carries a value, so the cost is almost entirely the allocator's fixed
-    /// path rather than work on the block.
-    /// It asks `host-allocate`, so the block comes back with whatever is in it.
-    /// It is held as source text, so a reader reaches the exact body it
-    /// translates.
-    const MALLOC_8_UNINIT: &str = "\
-host host-allocate
-
-record allocate-one-word-uninitialized
-  const bytes 8
-  call block host-allocate bytes
-  ret block
-end
-";
-
-    /// The `allocate-one-word-uninitialized-in-loop` guest body: an allocation
-    /// of eight bytes.
-    ///
-    /// Eight bytes is one word, the smallest request that still
-    /// carries a value, so the cost is almost entirely the allocator's fixed
-    /// path rather than work on the block.
-    /// It asks `host-allocate`, so the block comes back with whatever is in it.
-    ///
-    /// The body repeats the request a thousand times, so the measurement
-    /// divides out the fixed cost of entering the record and leaves the
-    /// per-call cost. It is held as source text, so a reader reaches the
-    /// exact body it translates.
-    const MALLOC_8_UNINIT_1000X: &str = "\
-host host-allocate
-
-record allocate-one-word-uninitialized-in-loop
-  const bytes 8
-  repeat 1000
-    call block host-allocate bytes
-  end
-  ret block
-end
-";
-
-    /// The `allocate-one-word-zeroed` guest body: an allocation of eight bytes.
-    ///
-    /// Eight bytes is one word, the smallest request that still
-    /// carries a value, so the cost is almost entirely the allocator's fixed
-    /// path rather than work on the block.
-    /// It asks `host-allocate-zeroed`, so the allocator owes the block a write
-    /// before it answers; paired against the `uninit` body of the same size,
-    /// the difference is what zeroing costs.
-    /// It is held as source text, so a reader reaches the exact body it
-    /// translates.
-    const MALLOC_8_ZEROED: &str = "\
-host host-allocate-zeroed
-
-record allocate-one-word-zeroed
-  const bytes 8
-  call block host-allocate-zeroed bytes
-  ret block
-end
-";
-
-    /// The `allocate-one-word-zeroed-in-loop` guest body: an allocation of
-    /// eight bytes.
-    ///
-    /// Eight bytes is one word, the smallest request that still
-    /// carries a value, so the cost is almost entirely the allocator's fixed
-    /// path rather than work on the block.
-    /// It asks `host-allocate-zeroed`, so the allocator owes the block a write
-    /// before it answers; paired against the `uninit` body of the same size,
-    /// the difference is what zeroing costs.
-    ///
-    /// The body repeats the request a thousand times, so the measurement
-    /// divides out the fixed cost of entering the record and leaves the
-    /// per-call cost. It is held as source text, so a reader reaches the
-    /// exact body it translates.
-    const MALLOC_8_ZEROED_1000X: &str = "\
-host host-allocate-zeroed
-
-record allocate-one-word-zeroed-in-loop
-  const bytes 8
-  repeat 1000
-    call block host-allocate-zeroed bytes
-  end
-  ret block
-end
-";
-
-    /// The `allocate-one-cache-line-uninitialized` guest body: an allocation of
-    /// sixty-four bytes.
-    ///
-    /// Sixty-four bytes is one cache line, the point at
-    /// which a request first costs a whole line to bring in.
-    /// It asks `host-allocate`, so the block comes back with whatever is in it.
-    /// It is held as source text, so a reader reaches the exact body it
-    /// translates.
-    const MALLOC_64_UNINIT: &str = "\
-host host-allocate
-
-record allocate-one-cache-line-uninitialized
-  const bytes 64
-  call block host-allocate bytes
-  ret block
-end
-";
-
-    /// The `allocate-one-cache-line-uninitialized-in-loop` guest body: an
-    /// allocation of sixty-four bytes.
-    ///
-    /// Sixty-four bytes is one cache line, the point at
-    /// which a request first costs a whole line to bring in.
-    /// It asks `host-allocate`, so the block comes back with whatever is in it.
-    ///
-    /// The body repeats the request a thousand times, so the measurement
-    /// divides out the fixed cost of entering the record and leaves the
-    /// per-call cost. It is held as source text, so a reader reaches the
-    /// exact body it translates.
-    const MALLOC_64_UNINIT_1000X: &str = "\
-host host-allocate
-
-record allocate-one-cache-line-uninitialized-in-loop
-  const bytes 64
-  repeat 1000
-    call block host-allocate bytes
-  end
-  ret block
-end
-";
-
-    /// The `allocate-one-cache-line-zeroed` guest body: an allocation of
-    /// sixty-four bytes.
-    ///
-    /// Sixty-four bytes is one cache line, the point at
-    /// which a request first costs a whole line to bring in.
-    /// It asks `host-allocate-zeroed`, so the allocator owes the block a write
-    /// before it answers; paired against the `uninit` body of the same size,
-    /// the difference is what zeroing costs.
-    /// It is held as source text, so a reader reaches the exact body it
-    /// translates.
-    const MALLOC_64_ZEROED: &str = "\
-host host-allocate-zeroed
-
-record allocate-one-cache-line-zeroed
-  const bytes 64
-  call block host-allocate-zeroed bytes
-  ret block
-end
-";
-
-    /// The `allocate-one-cache-line-zeroed-in-loop` guest body: an allocation
-    /// of sixty-four bytes.
-    ///
-    /// Sixty-four bytes is one cache line, the point at
-    /// which a request first costs a whole line to bring in.
-    /// It asks `host-allocate-zeroed`, so the allocator owes the block a write
-    /// before it answers; paired against the `uninit` body of the same size,
-    /// the difference is what zeroing costs.
-    ///
-    /// The body repeats the request a thousand times, so the measurement
-    /// divides out the fixed cost of entering the record and leaves the
-    /// per-call cost. It is held as source text, so a reader reaches the
-    /// exact body it translates.
-    const MALLOC_64_ZEROED_1000X: &str = "\
-host host-allocate-zeroed
-
-record allocate-one-cache-line-zeroed-in-loop
-  const bytes 64
-  repeat 1000
-    call block host-allocate-zeroed bytes
-  end
-  ret block
-end
-";
-
-    /// The `allocate-one-page-uninitialized` guest body: an allocation of four
-    /// kibibytes.
-    ///
-    /// Four kibibytes is one page, the point at which a
-    /// request is large enough that the allocator may go to the host for it.
-    /// It asks `host-allocate`, so the block comes back with whatever is in it.
-    /// It is held as source text, so a reader reaches the exact body it
-    /// translates.
-    const MALLOC_4KIB_UNINIT: &str = "\
-host host-allocate
-
-record allocate-one-page-uninitialized
-  const bytes 4096
-  call block host-allocate bytes
-  ret block
-end
-";
-
-    /// The `allocate-one-page-uninitialized-in-loop` guest body: an allocation
-    /// of four kibibytes.
-    ///
-    /// Four kibibytes is one page, the point at which a
-    /// request is large enough that the allocator may go to the host for it.
-    /// It asks `host-allocate`, so the block comes back with whatever is in it.
-    ///
-    /// The body repeats the request a thousand times, so the measurement
-    /// divides out the fixed cost of entering the record and leaves the
-    /// per-call cost. It is held as source text, so a reader reaches the
-    /// exact body it translates.
-    const MALLOC_4KIB_UNINIT_1000X: &str = "\
-host host-allocate
-
-record allocate-one-page-uninitialized-in-loop
-  const bytes 4096
-  repeat 1000
-    call block host-allocate bytes
-  end
-  ret block
-end
-";
-
-    /// The `allocate-one-page-zeroed` guest body: an allocation of four
-    /// kibibytes.
-    ///
-    /// Four kibibytes is one page, the point at which a
-    /// request is large enough that the allocator may go to the host for it.
-    /// It asks `host-allocate-zeroed`, so the allocator owes the block a write
-    /// before it answers; paired against the `uninit` body of the same size,
-    /// the difference is what zeroing costs.
-    /// It is held as source text, so a reader reaches the exact body it
-    /// translates.
-    const MALLOC_4KIB_ZEROED: &str = "\
-host host-allocate-zeroed
-
-record allocate-one-page-zeroed
-  const bytes 4096
-  call block host-allocate-zeroed bytes
-  ret block
-end
-";
-
-    /// The `allocate-one-page-zeroed-in-loop` guest body: an allocation of four
-    /// kibibytes.
-    ///
-    /// Four kibibytes is one page, the point at which a
-    /// request is large enough that the allocator may go to the host for it.
-    /// It asks `host-allocate-zeroed`, so the allocator owes the block a write
-    /// before it answers; paired against the `uninit` body of the same size,
-    /// the difference is what zeroing costs.
-    ///
-    /// The body repeats the request a thousand times, so the measurement
-    /// divides out the fixed cost of entering the record and leaves the
-    /// per-call cost. It is held as source text, so a reader reaches the
-    /// exact body it translates.
-    const MALLOC_4KIB_ZEROED_1000X: &str = "\
-host host-allocate-zeroed
-
-record allocate-one-page-zeroed-in-loop
-  const bytes 4096
-  repeat 1000
-    call block host-allocate-zeroed bytes
-  end
-  ret block
-end
-";
-
-    /// Every source unit the benchmarks and the emission checks translate.
-    ///
-    /// Each entry names a shape a frontend has to lower, and every entry is
-    /// reached by its own name. A position in this slice names nothing: it
-    /// carries no record number, no guest export and no ordering any caller
-    /// relies on, so an entry added anywhere in it leaves every other entry's
-    /// meaning as it stands.
-    ///
-    /// The shapes carry names of their own, and a guest export name stays the
-    /// guest's. What `contrib/polyasm-bench-guest` declares is a workload set
-    /// of its own (`copy-8`, `malloc-64-uninit-1000x`, `regex-stage-1`),
-    /// which this slice shares no name with. Each entry's `record` names a
-    /// record its own `source` defines.
-    pub const SCENARIOS: &[Scenario] = &[
-        Scenario {
-            name: "constant-return",
-            record: "constant-return",
-            source: "\
-record constant-return
-  const status 0
-  ret status
-end
-",
-        },
-        Scenario {
-            name: "host-call-zero-immediate",
-            record: "host-call-zero-immediate",
-            source: "\
-host host-op
-
-record host-call-zero-immediate
-  const zero 0
-  call status host-op zero
-  ret status
-end
-",
-        },
-        Scenario {
-            name: "host-call-nonzero-immediate",
-            record: "host-call-nonzero-immediate",
-            source: "\
-host host-timed-op
-
-record host-call-nonzero-immediate
-  const nanoseconds 1
-  call status host-timed-op nanoseconds
-  ret status
-end
-",
-        },
-        Scenario {
-            name: "copy-one-word",
-            record: "copy-one-word",
-            source: "\
-record copy-one-word
-  copy base 4096 base 0 8
-  const status 0
-  ret status
-end
-",
-        },
-        Scenario {
-            name: "copy-one-word-in-loop",
-            record: "copy-one-word-in-loop",
-            source: "\
-record copy-one-word-in-loop
-  repeat 1000
-    copy base 4096 base 0 8
-  end
-  const status 0
-  ret status
-end
-",
-        },
-        Scenario {
-            name: "copy-one-cache-line",
-            record: "copy-one-cache-line",
-            source: "\
-record copy-one-cache-line
-  copy base 4096 base 0 64
-  const status 0
-  ret status
-end
-",
-        },
-        Scenario {
-            name: "copy-one-cache-line-in-loop",
-            record: "copy-one-cache-line-in-loop",
-            source: "\
-record copy-one-cache-line-in-loop
-  repeat 1000
-    copy base 4096 base 0 64
-  end
-  const status 0
-  ret status
-end
-",
-        },
-        Scenario {
-            name: "copy-one-page",
-            record: "copy-one-page",
-            source: "\
-record copy-one-page
-  copy base 8192 base 0 4096
-  const status 0
-  ret status
-end
-",
-        },
-        Scenario {
-            name: "copy-one-page-in-loop",
-            record: "copy-one-page-in-loop",
-            source: "\
-record copy-one-page-in-loop
-  repeat 1000
-    copy base 8192 base 0 4096
-  end
-  const status 0
-  ret status
-end
-",
-        },
-        Scenario {
-            name: "allocate-zero-bytes-uninitialized",
-            record: "allocate-zero-bytes-uninitialized",
-            source: MALLOC_0_UNINIT,
-        },
-        Scenario {
-            name: "allocate-zero-bytes-uninitialized-in-loop",
-            record: "allocate-zero-bytes-uninitialized-in-loop",
-            source: MALLOC_0_UNINIT_1000X,
-        },
-        Scenario {
-            name: "allocate-zero-bytes-zeroed",
-            record: "allocate-zero-bytes-zeroed",
-            source: MALLOC_0_ZEROED,
-        },
-        Scenario {
-            name: "allocate-zero-bytes-zeroed-in-loop",
-            record: "allocate-zero-bytes-zeroed-in-loop",
-            source: MALLOC_0_ZEROED_1000X,
-        },
-        Scenario {
-            name: "allocate-one-word-uninitialized",
-            record: "allocate-one-word-uninitialized",
-            source: MALLOC_8_UNINIT,
-        },
-        Scenario {
-            name: "allocate-one-word-uninitialized-in-loop",
-            record: "allocate-one-word-uninitialized-in-loop",
-            source: MALLOC_8_UNINIT_1000X,
-        },
-        Scenario {
-            name: "allocate-one-word-zeroed",
-            record: "allocate-one-word-zeroed",
-            source: MALLOC_8_ZEROED,
-        },
-        Scenario {
-            name: "allocate-one-word-zeroed-in-loop",
-            record: "allocate-one-word-zeroed-in-loop",
-            source: MALLOC_8_ZEROED_1000X,
-        },
-        Scenario {
-            name: "allocate-one-cache-line-uninitialized",
-            record: "allocate-one-cache-line-uninitialized",
-            source: MALLOC_64_UNINIT,
-        },
-        Scenario {
-            name: "allocate-one-cache-line-uninitialized-in-loop",
-            record: "allocate-one-cache-line-uninitialized-in-loop",
-            source: MALLOC_64_UNINIT_1000X,
-        },
-        Scenario {
-            name: "allocate-one-cache-line-zeroed",
-            record: "allocate-one-cache-line-zeroed",
-            source: MALLOC_64_ZEROED,
-        },
-        Scenario {
-            name: "allocate-one-cache-line-zeroed-in-loop",
-            record: "allocate-one-cache-line-zeroed-in-loop",
-            source: MALLOC_64_ZEROED_1000X,
-        },
-        Scenario {
-            name: "allocate-one-page-uninitialized",
-            record: "allocate-one-page-uninitialized",
-            source: MALLOC_4KIB_UNINIT,
-        },
-        Scenario {
-            name: "allocate-one-page-uninitialized-in-loop",
-            record: "allocate-one-page-uninitialized-in-loop",
-            source: MALLOC_4KIB_UNINIT_1000X,
-        },
-        Scenario {
-            name: "allocate-one-page-zeroed",
-            record: "allocate-one-page-zeroed",
-            source: MALLOC_4KIB_ZEROED,
-        },
-        Scenario {
-            name: "allocate-one-page-zeroed-in-loop",
-            record: "allocate-one-page-zeroed-in-loop",
-            source: MALLOC_4KIB_ZEROED_1000X,
-        },
-        Scenario {
-            name: "host-call-result-returned",
-            record: "host-call-result-returned",
-            source: "\
-host host-producer
-
-record host-call-result-returned
-  const pattern 0
-  call program host-producer pattern
-  ret program
-end
-",
-        },
-        Scenario {
-            name: "host-call-then-scan",
-            record: "host-call-then-scan",
-            source: "\
-host host-producer
-
-record host-call-then-scan
-  const pattern 0
-  call program host-producer pattern
-  scan hits base 0 4096 112
-  ret hits
-end
-",
-        },
-        Scenario {
-            name: "host-call-handle-returned",
-            record: "host-call-handle-returned",
-            source: "\
-host host-open
-
-record host-call-handle-returned
-  const zero 0
-  call command host-open zero
-  ret command
-end
-",
-        },
-        Scenario {
-            name: "chained-host-calls",
-            record: "chained-host-calls",
-            source: "\
-host host-consume
-host host-open
-
-record chained-host-calls
-  const zero 0
-  call command host-open zero
-  call status host-consume command
-  ret status
-end
-",
-        },
-        Scenario {
-            name: "forwarded-load",
-            record: "forwarded-load",
-            source: "\
-; A store the load beneath it reaches: the load should never be emitted.
-record forwarded-load
-  const written 42
-  store base 0 written
-  load read base 0
-  ret read
-end
-",
-        },
-        Scenario {
-            name: "invariant-load",
-            record: "invariant-load",
-            source: "\
-; A read that never changes inside a repeat: it should leave the loop.
-record invariant-load
-  repeat 1000
-    load word base 0
-    store base 4096 word
-  end
-  const status 0
-  ret status
-end
-",
-        },
+    /// The x86-64 baseline every host this tree runs on carries: the
+    /// rounding, population count and byte shuffles a lowering spells
+    /// inline in place of a call.
+    pub(crate) const ISA_FLAGS: &[&str] = &[
+        "has_sse3=true",
+        "has_ssse3=true",
+        "has_sse41=true",
+        "has_sse42=true",
+        "has_popcnt=true",
     ];
+
+    /// The shared Cranelift settings every target is compiled under, each a
+    /// name and its value.
+    ///
+    /// Position-independent code with general-dynamic thread locals, because
+    /// the code is linked into a shared library that a host process opens;
+    /// the library carries zero unwind tables and zero stack probes, so
+    /// Cranelift is asked for neither.
+    pub(crate) const SHARED_FLAGS: &[(&str, &str)] = &[
+        ("is_pic", "true"),
+        ("tls_model", "elf_gd"),
+        ("unwind_info", "false"),
+        ("enable_probestack", "false"),
+    ];
+
+    /// The host entry every elementary row is answered by: the prefix, then
+    /// the registry name of the row.
+    pub(crate) const ELEMENTARY_SYMBOL_PREFIX: &str =
+        "wasm-direct::runtime::polytime::elementary::";
+
+    /// The host entry a dedicated `EpipeRunHost` instruction calls, with the
+    /// C ABI `fn(*mut Return, *const u8, u64) -> WorkId`.
+    ///
+    /// The symbol names the official eDMA builtin
+    /// `wasm-direct::interface::e-pipe::run-host-raw` that `wasm-direct-core`
+    /// declares in `src/builtins/epipe.rs`.
+    pub(crate) const EPIPE_RUN_HOST_SYMBOL: &str =
+        "wasm-direct::interface::e-pipe::run-host-raw";
+
+    /// What every host operation target code enters is named under.
+    ///
+    /// The registered numeric identity of the operation follows the prefix,
+    /// and the entry has the C ABI `fn(*mut [u64], *mut u8) -> u64`: the
+    /// argument words in, the answer in the first word, and the base of guest
+    /// linear memory beside them.
+    pub(crate) const HOST_CALL_SYMBOL_PREFIX: &str =
+        "wasm-direct::runtime::polytime::host-call::";
+
+    /// The thread-local word target code reads its linear memory base from.
+    ///
+    /// The host defines it and the library imports it, so a library opens
+    /// only in a process that publishes the base.
+    pub(crate) const LINEAR_MEMORY_BASE_SYMBOL: &str =
+        "wasm-direct::runtime::polytime::linear-memory-base";
+
+    /// What every operator host entry is named under: the prefix, then the
+    /// registry name of the row it answers.
+    ///
+    /// The entry has the C ABI `fn(descriptor: u64, memory: u64) -> u64`.
+    pub(crate) const OPERATOR_SYMBOL_PREFIX: &str =
+        "wasm-direct::runtime::polytime::operator::";
+
+    /// The host entry a dedicated `RuntimeWorkAbort` instruction calls, with
+    /// the C ABI `fn(WorkId)`.
+    pub(crate) const RUNTIME_WORK_ABORT_SYMBOL: &str =
+        "wasm-direct::runtime::abort";
+
+    /// The host entry a dedicated `RuntimeWorkRead` instruction calls, with
+    /// the C ABI `fn() -> WorkId`.
+    pub(crate) const RUNTIME_WORK_READ_SYMBOL: &str =
+        "wasm-direct::runtime::current::id";
+
+    /// The host entry a dedicated `RuntimeWorkWakeCurrent` instruction calls,
+    /// with the C ABI `fn()`.
+    pub(crate) const RUNTIME_WORK_WAKE_CURRENT_SYMBOL: &str =
+        "wasm-direct::runtime::current::wake";
+
+    /// The host entry a dedicated `RuntimeWorkWake` instruction calls, with
+    /// the C ABI `fn(WorkId)`.
+    pub(crate) const RUNTIME_WORK_WAKE_SYMBOL: &str =
+        "wasm-direct::runtime::wake";
+
+    /// The library entry the host's heap allocation enters, with the C ABI
+    /// `fn(*mut [u64; 3]) -> u32`.
+    pub(crate) const HEAP_ALLOC_ENTRY: &str = "polytime_heap_alloc";
+
+    /// The library entry the host's heap release enters, with the C ABI
+    /// `fn(*mut [u64; 3]) -> u32`.
+    pub(crate) const HEAP_DEALLOC_ENTRY: &str = "polytime_heap_dealloc";
+
+    /// The C library's byte copy, which a counted copy enters.
+    pub(crate) const MEMORY_COPY_SYMBOL: &str = "memcpy";
+
+    /// The C library's overlapping byte copy, which a counted move enters.
+    pub(crate) const MEMORY_MOVE_SYMBOL: &str = "memmove";
+
+    /// The C library's byte fill, which a counted fill enters.
+    pub(crate) const MEMORY_SET_SYMBOL: &str = "memset";
+
+    /// The C library's byte comparison, which a counted comparison enters.
+    pub(crate) const MEMORY_COMPARE_SYMBOL: &str = "memcmp";
+
+    /// What every record of an image is named in the object it becomes: the
+    /// prefix, then the record's own number.
+    pub(crate) const RECORD_SYMBOL_PREFIX: &str = "polytime.cranelift.record.";
+
+    /// The local function an indirect call enters, which answers the record
+    /// a program counter names.
+    pub(crate) const DISPATCH_SYMBOL: &str = "polytime.cranelift.dispatch";
+
+    /// What the published manifest of each work is named under: the prefix,
+    /// then the work's ordinal.
+    pub(crate) const MANIFEST_SYMBOL_PREFIX: &str = ".guest.work.manifest.";
+
+    /// The slot of an access row that names the value crossing memory.
+    pub(crate) const VALUE_SLOT: usize = 0;
+
+    /// The slot of an access row that names the base of the address.
+    pub(crate) const ADDRESS_SLOT: usize = 1;
+
+    /// The status a record answers where it returned.
+    pub(crate) const STATUS_RETURNED: u32 = 0;
+
+    /// The status a record answers where it stopped.
+    pub(crate) const STATUS_TRAPPED: u32 = 1;
+
+    /// What a start or poll entry answers where its record stopped.
+    pub(crate) const POLL_STOPPED: i64 = 2;
+
+    /// How many integer registers the file holds.
+    pub(crate) const INTEGER_REGISTERS: u8 = 32;
+
+    /// How many floating registers the file holds.
+    pub(crate) const FLOAT_REGISTERS: u8 = 32;
+
+    /// How many bytes one register of the file occupies.
+    pub(crate) const REGISTER_BYTES: i32 = 8;
+
+    /// Where the floating registers begin in the file, in bytes.
+    ///
+    /// Right past the integer registers, which fill the file's head.
+    pub(crate) const FLOAT_FILE_OFFSET: i32 = 256;
+
+    /// How many bytes the whole register file occupies.
+    pub(crate) const FILE_BYTES: u32 = 512;
+
+    /// The alignment of the register file and of every argument array, as
+    /// a power of two.
+    pub(crate) const FILE_ALIGNMENT_SHIFT: u8 = 3;
+
+    /// The widest argument or answer list any registered host call names.
+    ///
+    /// Read from the closed syscall table rather than named again here, so a
+    /// call the table grows a longer signature for is still served by a fixed
+    /// array.
+    pub(crate) const HOST_CALL_WIDTH: usize = {
+        let mut widest = 0;
+        let mut index = 0;
+        while index < ::polyasm_format::syscall::DESCRIPTORS.len() {
+            let descriptor = ::polyasm_format::syscall::DESCRIPTORS[index];
+            if descriptor.params().len() > widest {
+                widest = descriptor.params().len();
+            }
+            if descriptor.returns().len() > widest {
+                widest = descriptor.returns().len();
+            }
+            index += 1;
+        }
+        widest
+    };
 }

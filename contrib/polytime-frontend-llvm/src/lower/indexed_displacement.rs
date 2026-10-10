@@ -1,12 +1,12 @@
-//! Disjoint constant OR indices can share their unshifted input.
+//! Disjoint constant OR indices share their unshifted input.
 
 use super::*;
 
 /// The caller has proved an inbounds, NUW GEP with a full pointer-width
 /// index and a stride of two, four or eight. A disjoint OR is addition
-/// without carry. Removing a nonnegative constant therefore decreases both
+/// with zero carries. Removing a nonnegative constant therefore decreases both
 /// the unsigned index and its scaled offset, so the indexed instruction's
-/// intermediate sums cannot wrap before reaching the same final address.
+/// intermediate sums stay unwrapped up to the same final address.
 pub(super) fn disjoint(
     index: BasicValueEnum<'_>,
     stride: i64,
@@ -15,7 +15,8 @@ pub(super) fn disjoint(
 
     let instruction = index.as_instruction_value()?;
     if instruction.get_opcode() != InstructionOpcode::Or
-        // SAFETY: the accessor is only valid for a possibly-disjoint OR.
+        // SAFETY: the accessor is valid for an OR, the one opcode that
+        // carries the disjoint flag.
         || unsafe {
             ::llvm_sys::core::LLVMGetIsDisjoint(instruction.as_value_ref())
         } == 0

@@ -120,7 +120,7 @@ impl PtxOptimization {
     }
 }
 
-/// A DPA/DPU AArch64 instruction contract.
+/// A DPA/DPU AArch64 instruction set revision.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub enum DpuArchitecture {
     Armv8A,
@@ -130,7 +130,7 @@ pub enum DpuArchitecture {
 }
 
 impl DpuArchitecture {
-    /// GNU assembler argument for this exact contract.
+    /// GNU assembler argument for this exact revision.
     #[inline]
     pub const fn assembler_argument(self) -> &'static str {
         match self {
@@ -141,7 +141,7 @@ impl DpuArchitecture {
     }
 }
 
-/// A P4 control-plane/data-plane contract.
+/// A P4 control-plane/data-plane architecture.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum P4Architecture {
     Bmv2V1Model,
@@ -168,7 +168,7 @@ pub enum ExecutionPlace {
     BareMetal,
 }
 
-/// A child status contract; nonzero succeeds only when named explicitly.
+/// The child status a run expects; nonzero succeeds only when named explicitly.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub enum ExpectedExit {
     #[default]
@@ -194,7 +194,7 @@ impl ExpectedExit {
 pub struct Identifier(String);
 
 impl Identifier {
-    /// Validates the conservative identifier common to Verilog, PTX and P4.
+    /// Checks the conservative identifier common to Verilog, PTX and P4.
     pub fn checked(text: &str) -> Option<Self> {
         let mut bytes = text.bytes();
         let first = bytes.next()?;
@@ -207,7 +207,7 @@ impl Identifier {
         Some(Self(String::from(text)))
     }
 
-    /// The validated spelling.
+    /// The checked spelling.
     #[inline]
     pub fn as_str(&self) -> &str {
         &self.0

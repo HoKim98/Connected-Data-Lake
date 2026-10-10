@@ -1,6 +1,12 @@
 //! Streaming ERROR filter.
 
-use std::io::{Read, Write};
+#![no_std]
+
+extern crate alloc;
+
+use alloc::{format, string::String, vec::Vec};
+
+use wasm_direct_core::primitive::U64Primitive;
 
 use self::consts::MAX_LINE_BYTES;
 
@@ -16,7 +22,7 @@ struct LineFilter {
 }
 
 impl LineFilter {
-    /// Starts with no pending record.
+    /// Starts with an empty pending record.
     fn new() -> Self {
         Self {
             pending: Vec::new(),
@@ -58,8 +64,8 @@ impl LineFilter {
         Ok(())
     }
 
-    /// Emits the last record when it lacks a line feed and contains
-    /// `ERROR`.
+    /// Emits the last record, closed by the end of the input, when it
+    /// contains `ERROR`.
     fn finish(
         mut self,
         mut emit: impl FnMut(&[u8]) -> AppResult<()>,
@@ -84,32 +90,25 @@ fn contains_literal(haystack: &[u8], needle: &[u8]) -> bool {
 }
 
 /// Copies every record of `input` containing `ERROR` to `output`, reading
-/// `chunk` bytes at a time, and answers the byte sum of the copied records.
+/// `chunk` bytes at a time, and answers the bytes it copied.
 pub fn filter(
-    mut input: impl Read,
-    mut output: impl Write,
+    input: &[u8],
+    output: &mut Vec<u8>,
     chunk: usize,
 ) -> AppResult<u64> {
     if !(1..=1048576).contains(&chunk) {
         return Err("chunk size must be 1..1048576".into());
     }
-    let mut buffer = vec![0; chunk];
     let mut filter = LineFilter::new();
-    let mut checksum = 0u64;
+    let mut copied = 0u64;
     let mut emit = |line: &[u8]| {
-        for byte in line {
-            checksum = checksum.wrapping_add(u64::from(*byte));
-        }
-        output.write_all(line).map_err(|e| e.to_string())
+        copied += line.len().to_u64();
+        output.extend_from_slice(line);
+        Ok(())
     };
-    loop {
-        let n = input.read(&mut buffer).map_err(|e| e.to_string())?;
-        if n == 0 {
-            break;
-        }
-        filter.push(&buffer[..n], &mut emit)?;
+    for piece in input.chunks(chunk) {
+        filter.push(piece, &mut emit)?;
     }
     filter.finish(&mut emit)?;
-    output.flush().map_err(|e| e.to_string())?;
-    Ok(checksum)
+    Ok(copied)
 }

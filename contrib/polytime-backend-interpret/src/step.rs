@@ -225,7 +225,7 @@ where
     environment.entered(record);
     loop {
         let Some(body) = bodies.bodies().get(here) else {
-            bail!(InvalidData, "a run entered a body that is not here")
+            bail!(InvalidData, "a run entered a body outside this program")
         };
         if !plugin.admits_steps(answer.steps) {
             plugin.stopped(Stopped {
@@ -353,7 +353,7 @@ fn entered(records: &BTreeMap<u32, usize>, record: u32) -> Result<usize> {
     let Some(&at) = records.get(&record) else {
         bail!(
             InvalidData,
-            "a run entered record {record}, which is not here"
+            "a run entered record {record}, outside this program"
         )
     };
     Ok(at)
@@ -581,7 +581,7 @@ where
         Opcode::EpipeRunHost => bail!(
             Unsupported,
             "`EpipeRunHost` at {} requires the ePipe host interface, which an \
-             interpreter environment does not carry",
+             interpreter environment lacks",
             step.pc
         ),
         Opcode::RuntimeWorkRead => {
@@ -1806,7 +1806,7 @@ where
             "`XmovLr` at {} reads the return address into a register, and \
              this lane keeps a return in a frame of its own that names the \
              record and the step to come back to and no counter a guest \
-             register could carry",
+             register carries",
             step.pc
         ),
         Opcode::PushFrame
@@ -1881,7 +1881,7 @@ where
                 bail!(
                     PermissionDenied,
                     "an eight-byte copy writes {destination}, which this \
-                     environment lends for reading and not for writing"
+                     environment lends for reading alone"
                 )
             } else {
                 bail!(
@@ -1931,7 +1931,7 @@ where
                 bail!(
                     PermissionDenied,
                     "a sixty-four-byte copy writes {destination}, which this \
-                     environment lends for reading and not for writing"
+                     environment lends for reading alone"
                 )
             } else {
                 bail!(
@@ -2086,8 +2086,8 @@ where
         let Some(register) = Register::named(number) else {
             bail!(
                 InvalidData,
-                "a call places an argument in a register this format does \
-                 not spell"
+                "a call places an argument in a register outside this \
+                 format's spelling"
             )
         };
         write(environment, Some(register), *value)?;
@@ -2336,7 +2336,7 @@ fn compared(opcode: Opcode, left: u64, right: u64) -> Result<bool> {
     let Some(family) = comparison(opcode) else {
         bail!(
             Unsupported,
-            "{opcode:?} is not a comparison this interpreter performs"
+            "{opcode:?} lies outside the comparisons this interpreter performs"
         )
     };
     let Some(at) = width(opcode) else {
@@ -2634,23 +2634,23 @@ where
         | OperandLayout::Atomic => read(environment, step.regs[2])?,
         OperandLayout::EpipeRunHost => bail!(
             Unsupported,
-            "`EpipeRunHost` cannot borrow the interpreter's arithmetic path"
+            "`EpipeRunHost` stays off the interpreter's arithmetic path"
         ),
         OperandLayout::RuntimeWorkRead => bail!(
             Unsupported,
-            "`RuntimeWorkRead` cannot borrow the interpreter's arithmetic path"
+            "`RuntimeWorkRead` stays off the interpreter's arithmetic path"
         ),
         OperandLayout::RuntimeWorkAbort => bail!(
             Unsupported,
-            "`RuntimeWorkAbort` cannot borrow the interpreter's arithmetic path"
+            "`RuntimeWorkAbort` stays off the interpreter's arithmetic path"
         ),
         OperandLayout::RuntimeWorkWake => bail!(
             Unsupported,
-            "`RuntimeWorkWake` cannot borrow the interpreter's arithmetic path"
+            "`RuntimeWorkWake` stays off the interpreter's arithmetic path"
         ),
         OperandLayout::RuntimeWorkWakeCurrent => bail!(
             Unsupported,
-            "`RuntimeWorkWakeCurrent` cannot borrow the interpreter's \
+            "`RuntimeWorkWakeCurrent` stays off the interpreter's \
              arithmetic path"
         ),
         OperandLayout::IntegerSpill
@@ -2701,8 +2701,8 @@ where
     let Some(answer) = paired(opcode, left, right)? else {
         bail!(
             Unsupported,
-            "{opcode:?} is not a step this interpreter performs: it holds one \
-             register file and PolyASM names two"
+            "{opcode:?} lies outside the steps this interpreter performs: it \
+             holds one register file and PolyASM names two"
         )
     };
     write(environment, step.regs[0], answer)?;
@@ -2978,7 +2978,7 @@ where
         }) else {
             bail!(
                 InvalidInput,
-                "{opcode:?} is handed a value its destination cannot hold, \
+                "{opcode:?} is handed a value past its destination's range, \
                  and this spelling stops rather than saturates"
             )
         };
@@ -3390,7 +3390,7 @@ fn placed_whole(narrowing: Narrowing, whole: i128) -> Result<u64> {
     held.ok_or_else(|| {
         error!(
             InvalidInput,
-            "a conversion answered a number its destination does not hold"
+            "a conversion answered a number outside its destination's range"
         )
     })
 }
@@ -3511,7 +3511,7 @@ fn rounded(
     else {
         bail!(
             InvalidData,
-            "a whole number whose exponent this precision does not name"
+            "a whole number whose exponent lies outside this precision"
         )
     };
     let Some(place) = significand.checked_sub(u32::ONE) else {
@@ -4500,7 +4500,7 @@ where
             bail!(
                 InvalidData,
                 "a frame promises bit {bit}, which names no register a body \
-                 may keep a value in across a call"
+                 keeps a value in across a call"
             )
         };
         let Some(displacement) = saved::slot(ordinal) else {
@@ -4565,7 +4565,7 @@ where
         bail!(
             InvalidInput,
             "a step reads a register slot its own row leaves unnamed, and an \
-             unnamed slot is not register zero"
+             unnamed slot differs from register zero"
         )
     };
     let Some(value) = environment.registers().get(usize::from(named.number()))
@@ -4612,7 +4612,7 @@ where
                 bail!(
                     Unsupported,
                     "{:?} reads its operand {slot} from the floating file, \
-                     which this environment does not carry",
+                     which this environment lacks",
                     step.opcode
                 )
             };
@@ -4620,7 +4620,7 @@ where
                 bail!(
                     InvalidInput,
                     "a step reads a floating slot its own row leaves \
-                     unnamed, and an unnamed slot is not register zero"
+                     unnamed, and an unnamed slot differs from register zero"
                 )
             };
             let Some(value) = file.get(usize::from(named.number())) else {
@@ -4666,7 +4666,7 @@ where
                 bail!(
                     Unsupported,
                     "{:?} writes its operand {slot} into the floating file, \
-                     which this environment does not carry",
+                     which this environment lacks",
                     step.opcode
                 )
             };
@@ -4674,7 +4674,7 @@ where
                 bail!(
                     InvalidInput,
                     "a step writes a floating slot its own row leaves \
-                     unnamed, and an unnamed slot is not register zero"
+                     unnamed, and an unnamed slot differs from register zero"
                 )
             };
             let Some(cell) = file.get_mut(usize::from(named.number())) else {
@@ -4720,7 +4720,7 @@ where
         bail!(
             InvalidInput,
             "a step writes a register slot its own row leaves unnamed, and an \
-             unnamed slot is not register zero"
+             unnamed slot differs from register zero"
         )
     };
     let Some(slot) =
@@ -4792,7 +4792,7 @@ where
         bail!(
             PermissionDenied,
             "a store of {len} bytes reaches {at}, which this environment \
-             lends for reading and not for writing: the image marked that \
+             lends for reading alone: the image marked that \
              span non-writable"
         )
     }
@@ -5180,8 +5180,8 @@ fn reordered(value: u64, span: Span, order: Option<ByteOrder>) -> Result<u64> {
         Span::Sixteen | Span::ThirtyTwo | Span::SixtyFour => bail!(
             Unsupported,
             "a big-endian access wider than a register has no reversal a \
-             register-wide value can carry: the bytes to reverse are not all \
-             here"
+             register-wide value carries: the bytes to reverse lie partly \
+             elsewhere"
         ),
     })
 }

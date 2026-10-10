@@ -1,3 +1,6 @@
+//! uBPF machine: is the target `ubpf`, under the Machine impl of
+//! [`UbpfMachine`].
+//!
 //! The independent Rust userspace BPF machine.
 //!
 //! Adopted Linux/uBPF words execute in this crate's fixed register file and
@@ -8,8 +11,8 @@
 //! mutable guest memory. Linux ABS/IND instructions resolve their skb token in
 //! `r6`; native PolyASM packet instructions name the context explicitly and
 //! preserve full-width offsets and boundary addresses. Their encoding carries
-//! the existing PolyASM opcode tag in a userspace-only instruction envelope.
-//! It is not a Linux kernel BPF artifact or an eBPF helper call.
+//! the existing PolyASM opcode tag in a userspace-only instruction envelope,
+//! apart from Linux kernel BPF artifacts and eBPF helper calls.
 //!
 //! Failed ABS/IND reads end the complete invocation with `r0 = 0`. Effects
 //! before the failed read remain; no caller resumes afterwards. Missing or
@@ -19,43 +22,43 @@
 //! register nibbles, offset `0x1500 | end`, and an unsigned u32 immediate. Its
 //! false result continues the caller. A true result grants exactly that prefix
 //! to the original start pointer, its full-width spills and its call copies.
-//! Reloading a boundary creates a new origin and cannot inherit that proof.
+//! Reloading a boundary creates a new origin, which starts with an empty
+//! grant.
 //!
-//! All execution storage is borrowed or const-generic. Tracing is feature
-//! gated. The optional eBPF [`Helper`] namespace remains separate from the
+//! All execution storage is borrowed or const-generic. Tracing goes through
+//! `::wasm_direct_core::tracing`. The optional eBPF [`Helper`] namespace
+//! remains separate from the
 //! closed PolyASM host-operation namespace.
 
+#![allow(
+    clippy::as_conversions,
+    reason = "every cast is the eBPF conversion the instruction set defines: \
+              the 32-bit subregister, the sign reinterpretation and the \
+              immediate extension the machine steps"
+)]
 #![feature(const_trait_impl)]
 #![feature(macro_attr)]
 #![no_std]
 
 extern crate std;
 
-pub mod consts;
+mod consts;
 mod copy;
-pub mod elf;
 mod frame;
-pub mod machine;
-pub mod options;
+mod machine;
+mod options;
 mod packet;
 mod private;
 mod product;
-pub mod run;
+mod run;
 mod selection;
 
-pub use ::polytime_core::{
-    Result,
-    capability::Capabilities,
-    environment::Environment,
-    machine::{Emitter, Machine},
-};
-
+// `wasm-direct`'s machine route allocates registers against this machine's
+// register map and lends it the stack, the packets and the data symbols a
+// run reads: it names these here.
 pub use self::{
-    machine::{
-        DataSymbol, DataSymbols, Helper, HelperCalling, Return, Stack,
-        UbpfMachine,
-    },
+    consts::{ALLOCATED_REGISTERS, ARGUMENT_REGISTERS, KERNEL_CALLS},
+    machine::{DataSymbol, DataSymbols, Stack, UbpfMachine},
     options::UbpfMachineOptions,
     packet::Packets,
-    selection::Selected,
 };

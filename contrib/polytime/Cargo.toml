@@ -16,54 +16,140 @@ version = { workspace = true }
 [lints]
 workspace = true
 
-# Every feature below decides which crate is linked in and nothing else. A
-# feature that is off leaves the unit type in the type parameter it would have
-# filled, so the code above reads one shape in every build.
+# Every feature below decides which crate is linked in. Each component crate
+# is an optional dependency behind a feature named after its role, and the
+# crate is re-exported as a module of the same name; a feature that is off
+# leaves the unit type in the type parameter it would have filled, so the code
+# reads one shape in every build.
 [features]
 default = []
 
 # Forwards command-line parsing to a host consumer that asks for it.
 clap = ["polytime-backend-interpret?/clap"]
 
-# A check is reached through `polytime-core`'s `Guard`, so naming one links the
-# crate that answers it. A build that names none assembles the identity, which
-# admits everything, and every measurement runs that build.
+# Frontends: `Frontend`, from a source language to PolyASM.
+frontend-c = ["dep:polytime-frontend-c"]
+frontend-cranelift = [
+    "dep:polytime-frontend-cranelift",
+    "polytime-frontend-cranelift/polysrc",
+]
+frontend-llvm = ["dep:polytime-frontend-llvm"]
+frontend-polyasm = ["dep:polytime-frontend-polyasm"]
+
+# Plugins: `Plugin`, the checks a backend reads through `Guard`. A build that
+# names none assembles the identity, which admits everything, and every
+# measurement runs that build.
+plugin-admission = ["dep:polytime-plugin-admission"]
 plugin-bounds = ["dep:polytime-plugin-bounds"]
+plugin-cost = ["dep:polytime-plugin-cost"]
 plugin-fuel = ["dep:polytime-plugin-fuel"]
 plugin-loops = ["dep:polytime-plugin-loops"]
 
-runtime-interpreter = ["dep:polytime-backend-interpret", "runtime-portable"]
+# Placement: `Placement`, the policies of `polylogy-graph`.
+placement = ["dep:polylogy-graph"]
 
-# Names the ahead-of-time backend alone. `AotBackend::Artifact` is the bytes
-# of every record laid down together, entered once those bytes are a loaded
-# object above this crate, so the compiled lane and the stepping lane stay two
-# lanes and a measurement names exactly the one it runs.
-runtime-jit = ["dep:polytime-backend-aot"]
+# Backends: `Backend`, how a program is reached.
+backend-aot = ["backend-jit", "dep:polytime-backend-aot"]
+backend-interpret = ["dep:polytime-backend-interpret"]
+backend-jit = ["dep:polytime-backend-jit"]
 
-# The execution half of the portable lane belongs to the machine that runs it,
-# so this links `polytime-machine-host`.
-runtime-portable = ["dep:polytime-machine-host"]
+# Machines: `Machine` and `Environment`, where a record runs.
+machine-device = ["dep:polytime-machine-device"]
+machine-dpu = ["dep:polytime-machine-dpu"]
+machine-ebpf = ["dep:polytime-machine-ebpf"]
+machine-gpu = ["dep:polytime-machine-gpu"]
+machine-host = ["dep:polytime-machine-host"]
+machine-linux = ["dep:polytime-machine-linux"]
+machine-npu = ["dep:polytime-machine-npu"]
+machine-polyasm = ["dep:polytime-machine-polyasm"]
+machine-qemu = ["dep:polytime-machine-qemu"]
+machine-shader = ["dep:polytime-machine-shader"]
+# The shader machine with its engine, the device runner that compiles a
+# fragment program into a wgpu pipeline.
+machine-shader-engine = ["machine-shader", "polytime-machine-shader/engine"]
+machine-ubpf = ["dep:polytime-machine-ubpf"]
+machine-verilog = ["dep:polytime-machine-verilog"]
+machine-wasm = ["dep:polytime-machine-wasm"]
 
+# The stepping lane: the interpret backend steps every record of a work
+# module over the host machine's stepped environment.
+runtime-interpreter = [
+    "backend-interpret",
+    "plugin-admission",
+    "runtime-portable",
+]
+
+# The compiled lane: the ahead-of-time backend lays every record down
+# together, and the guest is entered once those bytes are a loaded object
+# above this crate, so the compiled lane and the stepping lane stay two lanes
+# and a measurement names exactly the one it runs.
+runtime-jit = ["backend-aot"]
+
+# The work modules of the host: the PolyASM frontend reads a `.poly`, the
+# placement crate decides which records the lane runs, and the host machine
+# holds the guest window.
+runtime-portable = ["frontend-polyasm", "machine-host", "placement"]
 std = [
-    "polyasm-format/std",
     "polyasm/std",
+    "polyasm-format/std",
+    "polylogy-graph?/std",
     "polytime-backend-aot?/std",
     "polytime-backend-interpret?/std",
+    "polytime-backend-jit?/std",
     "polytime-core/std",
+    "polytime-frontend-c?/std",
+    "polytime-frontend-cranelift?/std",
+    "polytime-frontend-llvm?/std",
+    "polytime-frontend-polyasm?/std",
+    "polytime-machine-device?/std",
+    "polytime-machine-dpu?/std",
+    "polytime-machine-ebpf?/std",
+    "polytime-machine-gpu?/std",
     "polytime-machine-host?/std",
+    "polytime-machine-linux?/std",
+    "polytime-machine-npu?/std",
+    "polytime-machine-polyasm?/std",
+    "polytime-machine-qemu?/std",
+    "polytime-machine-shader?/std",
+    "polytime-machine-ubpf?/std",
+    "polytime-machine-verilog?/std",
+    "polytime-machine-wasm?/std",
+    "polytime-plugin-admission?/std",
+    "polytime-plugin-bounds?/std",
+    "polytime-plugin-cost?/std",
+    "polytime-plugin-fuel?/std",
+    "polytime-plugin-loops?/std",
     "wasm-direct-core/std",
 ]
-tracing = ["wasm-direct-core/tracing"]
-tracing-debug = ["tracing", "wasm-direct-core/tracing-debug"]
 
 [dependencies]
 polyasm = { workspace = true }
 polyasm-format = { workspace = true }
+polylogy-graph = { workspace = true, optional = true }
 polytime-backend-aot = { workspace = true, optional = true }
 polytime-backend-interpret = { workspace = true, optional = true }
+polytime-backend-jit = { workspace = true, optional = true }
 polytime-core = { workspace = true }
+polytime-frontend-c = { workspace = true, optional = true }
+polytime-frontend-cranelift = { workspace = true, optional = true }
+polytime-frontend-llvm = { workspace = true, optional = true }
+polytime-frontend-polyasm = { workspace = true, optional = true }
+polytime-machine-device = { workspace = true, optional = true }
+polytime-machine-dpu = { workspace = true, optional = true }
+polytime-machine-ebpf = { workspace = true, optional = true }
+polytime-machine-gpu = { workspace = true, optional = true }
 polytime-machine-host = { workspace = true, optional = true }
+polytime-machine-linux = { workspace = true, optional = true }
+polytime-machine-npu = { workspace = true, optional = true }
+polytime-machine-polyasm = { workspace = true, optional = true }
+polytime-machine-qemu = { workspace = true, optional = true }
+polytime-machine-shader = { workspace = true, optional = true }
+polytime-machine-ubpf = { workspace = true, optional = true }
+polytime-machine-verilog = { workspace = true, optional = true }
+polytime-machine-wasm = { workspace = true, optional = true }
+polytime-plugin-admission = { workspace = true, optional = true }
 polytime-plugin-bounds = { workspace = true, optional = true }
+polytime-plugin-cost = { workspace = true, optional = true }
 polytime-plugin-fuel = { workspace = true, optional = true }
 polytime-plugin-loops = { workspace = true, optional = true }
 wasm-direct-core = { workspace = true, features = ["alloc"] }

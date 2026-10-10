@@ -12,6 +12,7 @@
 
 use ::alloc::string::{String, ToString};
 use ::clap::{ArgAction, Args, ValueEnum, builder::FalseyValueParser};
+use ::std::path::PathBuf;
 
 use crate::consts;
 
@@ -136,6 +137,24 @@ pub struct AotBackendOptions {
         default_value_t = consts::PROGRESS
     )]
     pub progress: bool,
+
+    /// The compiler driver that links every part a frontend translated into
+    /// target code into one shared object.
+    #[arg(
+        long = "aot-linker",
+        env = "POLYTIME_AOT_LINKER",
+        default_value = consts::LINKER
+    )]
+    pub linker: String,
+
+    /// The directory every linked object is kept in, under the stamp of its
+    /// parts.
+    #[arg(
+        long = "aot-directory",
+        env = "POLYTIME_AOT_DIRECTORY",
+        default_value = consts::DIRECTORY
+    )]
+    pub directory: PathBuf,
 }
 
 impl Default for AotBackendOptions {
@@ -153,6 +172,8 @@ impl Default for AotBackendOptions {
             triple: consts::TRIPLE.to_string(),
             stopping: consts::STOPPING,
             progress: consts::PROGRESS,
+            linker: consts::LINKER.to_string(),
+            directory: PathBuf::from(consts::DIRECTORY),
         }
     }
 }

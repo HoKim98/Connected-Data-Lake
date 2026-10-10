@@ -12,13 +12,14 @@ use crate::w_wad::LumpNum;
 use alloc::vec::Vec;
 pub type LightTable = u8;
 
-// A sprite/wall vertical-clip array, always one of these fixed i16 arrays --
-// never an independently-allocated buffer. `Openings(i)` is an index into
-// r_plane's openings scratch array (i can be used as a base that, added to
-// an in-range screen x, is always non-negative even though the base itself
-// may briefly go negative, mirroring the original `lastopening.offset(-start)`
+// A sprite/wall vertical-clip array, always one of these fixed i16 arrays in
+// place of an independently-allocated buffer. `Openings(i)` is an index into
+// r_plane's openings scratch array (i serves as a base that, added to an
+// in-range screen x, is always non-negative even though the base itself
+// briefly goes negative at times, mirroring the original
+// `lastopening.offset(-start)`
 // pointer arithmetic).
-#[derive(Clone, Copy, Eq, PartialEq)]
+#[derive(Copy, Clone, PartialEq, Eq)]
 pub enum ClipArray {
     Openings(isize),
     ScreenHeightArray,
@@ -59,7 +60,7 @@ impl ClipArray {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 pub struct Side {
     pub textureoffset: Fixed,
     pub rowoffset: Fixed,
@@ -69,7 +70,7 @@ pub struct Side {
     pub sector: SectorId,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 pub struct Seg {
     pub v1: VertexId,
     pub v2: VertexId,
@@ -81,7 +82,7 @@ pub struct Seg {
     pub backsector: Option<SectorId>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 pub struct Node {
     pub x: Fixed,
     pub y: Fixed,
@@ -91,7 +92,7 @@ pub struct Node {
     pub children: [u16; 2],
 }
 
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 pub struct DrawSeg {
     pub curline: SegId,
     pub x1: i32,
@@ -126,7 +127,7 @@ impl DrawSeg {
 /// element at each end (index `x + 1` holds column `x`), because the span
 /// builder deliberately reads/writes columns -1 and 320 (the sentinels around
 /// the plane's real columns).
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 pub struct VisPlane {
     pub height: Fixed,
     pub picnum: i32,
@@ -173,7 +174,7 @@ impl VisPlane {
 /// A sprite lump's position among the sprite lumps: its lump number minus
 /// `firstspritelump`. It indexes `spritewidth`, `spriteoffset` and
 /// `spritetopoffset`.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct SpriteLump(pub u16);
 
 impl SpriteLump {
@@ -187,8 +188,8 @@ impl SpriteLump {
     }
 }
 
-/// One picture of a sprite frame: a sprite lump, drawn mirrored or not.
-#[derive(Clone, Copy)]
+/// One picture of a sprite frame: a sprite lump, drawn plain or mirrored.
+#[derive(Copy, Clone)]
 pub struct SpriteImage {
     pub lump: SpriteLump,
     pub flip: bool,
@@ -196,7 +197,7 @@ pub struct SpriteImage {
 
 /// The pictures of one animation frame of a sprite, as `R_InitSprites` collects
 /// them from the lump names (`TROOA1`, `TROOA2A8`, ...).
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 pub enum SpriteFrame {
     /// No lump names this frame yet.
     Unset,

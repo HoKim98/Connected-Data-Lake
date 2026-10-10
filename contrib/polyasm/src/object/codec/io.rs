@@ -12,9 +12,8 @@ pub(super) struct Writer(pub(super) Vec<u8>);
 impl Writer {
     pub(super) fn blob(&mut self, value: &[u8]) -> Result<(), String> {
         if value.len() > MAX_BLOB {
-            return Err(
-                "compiler-private PolyASM object blob limit exceeded".to_owned()
-            );
+            return Err("compiler-private PolyASM object blob limit exceeded"
+                .to_owned());
         }
         let length = u32::try_from(value.len()).map_err(|_| {
             "compiler-private PolyASM object blob exceeds u32".to_owned()
@@ -113,9 +112,8 @@ impl<'a> Reader<'a> {
     pub(super) fn blob(&mut self) -> Result<Vec<u8>, String> {
         let length = self.length()?;
         if length > MAX_BLOB {
-            return Err(
-                "compiler-private PolyASM object blob limit exceeded".to_owned()
-            );
+            return Err("compiler-private PolyASM object blob limit exceeded"
+                .to_owned());
         }
         Ok(self.bytes(length)?.to_vec())
     }
@@ -124,9 +122,10 @@ impl<'a> Reader<'a> {
         match self.byte()? {
             0 => Ok(false),
             1 => Ok(true),
-            _ => Err(
-                "invalid boolean in compiler-private PolyASM object".to_owned()
-            ),
+            _ => {
+                Err("invalid boolean in compiler-private PolyASM object"
+                    .to_owned())
+            }
         }
     }
 
@@ -209,9 +208,8 @@ impl<'a> Reader<'a> {
 
     /// Reads one fixed-width field.
     fn array<const N: usize>(&mut self) -> Result<[u8; N], String> {
-        <[u8; N]>::try_from(self.bytes(N)?).map_err(|_| {
-            "truncated compiler-private PolyASM object".to_owned()
-        })
+        <[u8; N]>::try_from(self.bytes(N)?)
+            .map_err(|_| "truncated compiler-private PolyASM object".to_owned())
     }
 
     /// Reads one `u32` length as a host count.

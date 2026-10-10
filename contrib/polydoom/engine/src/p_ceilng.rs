@@ -25,7 +25,7 @@ use crate::s_sound::SoundOrigin;
 use crate::s_sound::s_start_sound;
 use crate::sounds::SfxName;
 
-#[derive(Clone, Copy, Eq, PartialEq)]
+#[derive(Copy, Clone, PartialEq, Eq)]
 pub enum CeilingE {
     LowerToFloor,
     RaiseToHighest,
@@ -36,7 +36,7 @@ pub enum CeilingE {
 }
 
 // Generation-checked handle into PCeilngState's arena -- mirrors DoorId.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct CeilingId {
     index: u32,
     generation: u32,
@@ -327,9 +327,9 @@ pub fn do_ceiling(
     rtn
 }
 pub fn add_active_ceiling(state: &mut PCeilngState, id: ThinkerId) {
-    for i in 0..MAXCEILINGS {
-        if state.activeceilings[i].is_none() {
-            state.activeceilings[i] = Some(id);
+    for ceiling in state.activeceilings.iter_mut().take(MAXCEILINGS) {
+        if ceiling.is_none() {
+            *ceiling = Some(id);
             return;
         }
     }

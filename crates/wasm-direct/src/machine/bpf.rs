@@ -1,24 +1,27 @@
-//! eBPF call/data relocation and real Linux verifier/test-run execution.
+//! eBPF artifacts and their execution through the Linux kernel loader.
 
 use super::*;
 use polyasm_format::register::Register;
-use polytime_backend_jit::allocation::{self, Allocating};
 
-pub(super) struct Relocating<'a> {
-    pub instructions: &'a [polytime_machine_ebpf::Insn],
-    pub opened: &'a [polytime_machine_ebpf::Opened],
-    pub relocations: &'a [polytime_machine_ebpf::Relocation],
-    pub entry: u32,
+/// Answers the register map the kernel eBPF machine states.
+pub(super) const fn map() -> polytime::backend_jit::allocation::RegisterMap {
+    polytime::backend_jit::allocation::RegisterMap {
+        kernel: polytime_machine_ebpf::consts::KERNEL_CALLS,
+        parameters: polytime_machine_ebpf::consts::ARGUMENT_REGISTERS,
+        registers: polytime_machine_ebpf::consts::ALLOCATED_REGISTERS,
+    }
 }
+
+/// Answers the bytes one emitted BPF program links into.
+pub(super) fn linked(instructions: &[polytime_machine_ebpf::Insn]) -> Vec<u8> {
+    vec![0; instructions.len() * polytime_machine_ebpf::INSTRUCTION_BYTES]
+}
+
 pub(super) fn artifact(program: &Program) -> Result<Vec<u8>> {
     let mut machine = polytime_machine_ebpf::BpfMachine::<9, 4096>::new(
         polytime_machine_ebpf::BpfMachineOptions::default(),
     );
-    let allocated = allocation::allocate(Allocating {
-        program: program.bodies(),
-        target: allocation::Target::LinuxEbpf,
-        entry: program.entry,
-    })?;
+    let allocated = program.allocated(map())?;
     program.emit_bodies(program::Emission {
         bodies: &allocated.program,
         machine: &mut machine,
@@ -37,12 +40,8 @@ pub(super) fn artifact(program: &Program) -> Result<Vec<u8>> {
             machine.symbol_relocations()
         )
     }
-    let bytes = relocate(Relocating {
-        instructions: machine.instructions(),
-        opened: machine.opened(),
-        relocations: machine.relocations(),
-        entry: program.entry,
-    })?;
+    let mut bytes = linked(machine.instructions());
+    machine.link(program.entry, &mut bytes)?;
     let instructions = polytime_machine_linux::Program::decode(&bytes)?;
     if program.linked_data_bytes == 0 {
         if !machine.data_relocations().is_empty() {
@@ -76,46 +75,6 @@ pub(super) fn artifact(program: &Program) -> Result<Vec<u8>> {
     .encode())
 }
 
-pub(super) fn relocate(relocating: Relocating<'_>) -> Result<Vec<u8>> {
-    let Relocating {
-        instructions,
-        opened,
-        relocations,
-        entry,
-    } = relocating;
-    if opened.first().is_none_or(|record| record.record != entry) {
-        bail!(
-            Unsupported,
-            "a raw eBPF artifact must start with its entry record"
-        )
-    }
-    let mut instructions = instructions.to_vec();
-    for relocation in relocations {
-        let Some(target) = opened
-            .iter()
-            .find(|record| record.record == relocation.record)
-        else {
-            bail!(InvalidData, "eBPF call names an absent record")
-        };
-        let displacement =
-            i64::from(target.first) - i64::from(relocation.at) - 1;
-        let Ok(displacement) = i32::try_from(displacement) else {
-            bail!(InvalidData, "eBPF local call displacement overflowed")
-        };
-        let Ok(relocation_index) = usize::try_from(relocation.at) else {
-            bail!(InvalidData, "eBPF relocation index exceeds the host")
-        };
-        let Some(instruction) = instructions.get_mut(relocation_index) else {
-            bail!(InvalidData, "eBPF relocation names an absent instruction")
-        };
-        instruction.immediate = displacement;
-    }
-    Ok(instructions
-        .iter()
-        .flat_map(|instruction| instruction.bytes())
-        .collect())
-}
-
 #[derive(Debug, Args)]
 #[group(skip)]
 pub(super) struct Linux {
@@ -134,7 +93,7 @@ pub(super) struct Execution<'a> {
     pub expected: &'a [RegisterValue],
 }
 impl Linux {
-    pub(super) fn validate(&self, target: Target) -> Result<()> {
+    pub(super) fn check(&self, target: Target) -> Result<()> {
         if self.machine_interface.is_some()
             && (target != Target::Xdp || self.machine_hold_ms == 0)
         {
@@ -150,10 +109,25 @@ impl Linux {
         Ok(())
     }
 
-    #[cfg(target_os = "linux")]
+    /// Runs the program on the host kernel; a host off Linux carries zero
+    /// eBPF kernels.
     pub(super) fn execute(&self, execution: Execution<'_>) -> Result<Vec<f64>> {
+        cfg_select! {
+            target_os = "linux" => self.execute_linux(execution),
+            _ => {
+                let _ = execution;
+                bail!(
+                    Unsupported,
+                    "Linux eBPF execution requires a Linux kernel host"
+                )
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn execute_linux(&self, execution: Execution<'_>) -> Result<Vec<f64>> {
         use polytime_machine_linux::{
-            AttachXdp, Interface, LinuxProgram, Load, ProgramType, TestRun,
+            AttachXdp, Interface, LinuxProgram, Load, ProgramRun, ProgramType,
             XdpMode,
         };
         let Execution {
@@ -192,7 +166,7 @@ impl Linux {
         let input = packet.read()?.unwrap_or_else(|| vec![0; 64]);
         let mut timings = Vec::with_capacity(samples);
         for _ in 0..samples {
-            let result = loaded.test_run(TestRun {
+            let result = loaded.run(ProgramRun {
                 input: &input,
                 repeat: 1,
             })?;
@@ -221,16 +195,5 @@ impl Linux {
         }
         drop(attachment);
         Ok(timings)
-    }
-
-    #[cfg(not(target_os = "linux"))]
-    pub(super) fn execute(
-        &self,
-        _execution: Execution<'_>,
-    ) -> Result<Vec<f64>> {
-        bail!(
-            Unsupported,
-            "Linux eBPF execution requires a Linux kernel host"
-        )
     }
 }

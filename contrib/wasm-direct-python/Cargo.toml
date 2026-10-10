@@ -30,15 +30,32 @@ bench = false
 test = false
 
 [features]
-default = []
-# Host builds of the cdylib: `std` links `std`, and `wasm-direct-core` hands
-# `panic_impl` and the allocator to it; `unwind` gives a `no_std` host build
-# the unwinder of `wasm-direct-core`. The polyasm32 guest build turns neither
-# on.
+default = ["unwind"]
+# Host builds of the cdylib link `wasm-direct-core` alone, as every `no_std`
+# guest does: `std` links `std`, and `wasm-direct-core` hands `panic_impl` and
+# the allocator to it; `unwind` gives a `no_std` host build the unwinder of
+# `wasm-direct-core`. On polyasm32 both stay inert, and the abort handler of
+# `wasm-direct-core` serves the guest.
 std = ["serde-json/std", "wasm-direct-core/std", "wasm-direct-fs/std"]
 unwind = ["wasm-direct-core/unwind"]
 
 [dependencies]
+# Allocation comes from wasm-direct-core: its `alloc` feature owns the global
+# allocator, and the `builtins-*` features carry the host calls the `Host`
+# makes. `macros` carries `#[export]`.
+wasm-direct-core = { workspace = true, features = [
+    "alloc",
+    "builtins-clock",
+    "builtins-pipe",
+    "builtins-socket",
+    "builtins-time",
+    "macros",
+] }
+
+# The interpreter builds for the PolyASM guest alone: on every other target
+# the RustPython crates link `std`, and the `no_std` host build of the cdylib
+# takes `eh_personality` and `panic_impl` from `wasm-direct-core`.
+[target.'cfg(target_abi = "polyasm")'.dependencies]
 # The std surface RustPython runs on in a PolyASM guest, with its `Host` seam.
 rustpython-std = { workspace = true }
 # The native standard library modules.
@@ -54,16 +71,5 @@ rustpython-vm = { workspace = true, features = [
 ] }
 # The request line.
 serde-json = { workspace = true, features = ["alloc"] }
-# Allocation comes from wasm-direct-core: its `alloc` feature owns the global
-# allocator, and the `builtins-*` features carry the host calls the `Host`
-# makes. `macros` carries `#[export]`.
-wasm-direct-core = { workspace = true, features = [
-    "alloc",
-    "builtins-clock",
-    "builtins-pipe",
-    "builtins-socket",
-    "builtins-time",
-    "macros",
-] }
 # The store every Python file lives in.
 wasm-direct-fs = { workspace = true }

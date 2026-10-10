@@ -1,0 +1,1260 @@
+\chapter{Polytime Architecture}\label{ch:architecture}
+
+This section describes the architecture of Polytime.
+It also describes how a caller binds the roles and how the Runtime processes operations.
+
+Polytime forms a composition of roles, and the Runtime binds those roles as types.
+The Runtime binds the Frontend, the Plugin, the Backend, and the Placement.
+The Runtime then runs on the Machines the caller hands over at each call.
+Every combination of a Frontend, a Backend form, and a Machine target composes a Runtime.
+
+Section~\ref{sec:arch-components} describes the two composition models together with each component role.
+Section~\ref{sec:arch-entities} describes the entities a Runtime works on.
+The record models of a reach follow in Section~\ref{sec:arch-record-models}.
+Section~\ref{sec:arch-processing} describes operation processing, chained Plugins, and the placement of records.
+The initialization of a Runtime follows in Section~\ref{sec:arch-initialization}.
+Section~\ref{sec:arch-shutdown} describes shutdown processing, and Section~\ref{sec:arch-resets} describes resets.
+
+Polytime stands as an object of respect and learning.
+Each component learns the role it fills from this section and from the role interface.
+The Runtime and the role interfaces stand as the user holds them.
+
+\def\archnoteone{\textsuperscript{1}}%
+\def\archnotetwo{\textsuperscript{2}}%
+\newenvironment{archbullets}{\itemize}{\enditemize}%
+\newenvironment{archletters}{\enumerate}{\endenumerate}%
+\section{Polytime Component Architecture}\label{sec:arch-components}
+
+A component serves as the interface from a Runtime to the work of a single role.
+This specification defines two models: direct composition and storage composition.
+Every component of every role supports both composition models.
+
+Under the direct composition, the settings of a bound component persist:
+
+\begin{archbullets}
+\item Across every run of the Runtime.
+\item Across every copy of the Runtime.
+\end{archbullets}
+
+Under the storage composition, the caller selects each component on demand.
+The caller holds two or more components of a role together in storage.
+The Runtime binds each stored component to the role, as with every other component.
+
+\subsection{Frontend Architecture}\label{sec:arch-frontend}
+
+Each Frontend supports two directions: the source direction and the target direction.
+The Frontend governs everything from source to target through these two directions.
+
+In the source direction, a Frontend reads a source unit into PolyASM IR\@.
+The source unit carries the language of the Frontend.
+The Frontend chooses the representation holding the PolyASM IR it answers.
+A Frontend holding a container answers a representation wrapping the bytes of the container.
+A Frontend building a graph answers the graph.
+Every representation provides the program interface of PolyASM IR\@.
+Every role reads the program through that interface.
+
+In the target direction, a Frontend carries PolyASM IR all the way to the target.
+The Frontend carries PolyASM IR in the Backend form, for the Machine the Placement picks.
+The Low Level Virtual Machine Frontend carries PolyASM IR through that compiler to the target.
+The IR of that compiler stands as a step within that Frontend.
+The Cranelift Frontend carries PolyASM IR through Cranelift to the target.
+The C Frontend carries PolyASM IR to C code.
+The PolyASM Frontend carries PolyASM IR to PolyASM bytecode.
+
+That compiler lives in the Low Level Virtual Machine Frontend alone.
+A caller reaches that compiler through the operations of that Frontend alone.
+Cranelift lives in the Cranelift Frontend alone.
+A caller reaches Cranelift through that Frontend alone.
+The identity Frontend reads zero languages and answers the program of zero records.
+
+\subsection{Backend Architecture}\label{sec:arch-backend}
+
+Every Backend supports the direct composition and the storage composition.
+A Backend defines the form the target takes.
+
+Under the direct composition, a Backend keeps the settings it carries from the binding on.
+For example, the Ahead-of-Time Backend carries the option to end a laying at the first stop.
+The Name operation of each Backend sets the Backends apart.
+Section~\ref{ch:backend-operation-set} defines the Name operation.
+The caller names a particular Backend through the Backend role of the Runtime.
+
+Under the storage composition, the caller selects each Backend from storage on demand.
+A stored Backend answers every operation as the held Backend answers it.
+A borrowed Backend answers every operation as the original Backend answers it.
+
+The caller binds a component to a Runtime by naming the component in the Compose operation.
+Section~\ref{ch:runtime-operation-set} defines the Compose operation.
+The Compose operation names the Frontend, the Plugin, the Backend, and the Placement.
+A Runtime holds a single component of each role at a time.
+During the binding, the operations of that role reach the bound component alone.
+To bind another Backend, the caller issues the With Role operation for the Backend role.
+The Runtime of the answer keeps the following components:
+
+\begin{archbullets}
+\item The Frontend of the Runtime.
+\item The Plugin of the Runtime.
+\item The Placement of the Runtime.
+\item The Backend the caller names.
+\end{archbullets}
+
+The binding of a component to a Runtime ends at either of these events:
+
+\begin{archbullets}
+\item The Runtime ends, as Section~\ref{sec:arch-shutdown} describes.
+\item A With Role operation replaces the component, as Section~\ref{sec:arch-resets} describes.
+\end{archbullets}
+
+The end of a Runtime ends the bindings of all components of that Runtime.
+A Runtime holding a borrowed component shares that component with every other borrower.
+
+For the storage composition, the Compose operation binds the stored form of each role.
+
+Settings persist across bindings and across copies under the direct composition.
+Two copies of a composition carry the same settings.
+A Runtime holds the options and the policies of the components as a description.
+
+\subsection{Component Roles}\label{sec:arch-types}
+
+Figure~\ref{fig:arch-types} shows the five roles of components in Polytime.
+A Frontend governs everything from source to target, as Section~\ref{sec:arch-type-frontend} describes.
+A Backend defines the form of the target, as Section~\ref{sec:arch-type-backend} describes.
+A Machine stands as the target, as Section~\ref{sec:arch-type-machine} describes.
+A Plugin adds guards and rewrites to PolyASM IR, as Section~\ref{sec:arch-type-plugin} describes.
+A Placement picks the Machine for each record, as Section~\ref{sec:arch-type-placement} describes.
+
+\def\archdrawroles{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0,0) rectangle (468,89.09);
+  \begin{scope}[nodes={anchor=base, inner sep=0pt, font=\specnarrowfont\fontsize{11bp}{13.2bp}\selectfont}]
+    \node at (222.10,12.95) {Component};
+    \node at (42.10,86.05) {Frontend};
+    \node at (132.10,86.05) {Backend};
+    \node at (222.10,86.05) {Machine};
+    \node at (312.10,86.05) {Plugin};
+    \node at (402.10,86.05) {Placement};
+  \end{scope}
+  \begin{scope}[spectree, line width=2.2bp, line cap=round]
+    \draw (222.10,23.75) -- (222.10,68.75);
+    \draw (210.60,23.75) -- (45.90,68.75);
+    \draw (216.40,23.75) -- (134.00,68.75);
+    \draw (227.80,23.75) -- (310.20,68.75);
+    \draw (235.80,23.75) -- (398.30,68.75);
+  \end{scope}
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Component Roles\label{fig:arch-types}}
+\archdrawroles%
+\end{specdrawing}
+
+The role interface of a component names the role of the component.
+Every component exposes a single implementation, the implementation of the role interface.
+Depending on the role, a component also provides a second interface beneath the role interface.
+A Plugin provides the guard interface, and a Machine provides the environment interface.
+A Backend provides the reach interface beneath the Backend interface.
+A caller reaches a component through the implementation, the role interface, or the Runtime.
+A copy of the work of a component within another component becomes a call of the owner.
+Every component serves within the Runtime.
+
+To run a source unit, the caller hands the source unit to the Runtime through the Run operation.
+The Frontend receives the unit and answers the PolyASM IR of the unit.
+The Plugin then rewrites that PolyASM IR with the capabilities of the Machine in view.
+
+The Backend walks the program record by record and directs each record into a Machine.
+The ordering rules of Section~\ref{sec:arch-ordering} govern that walk.
+A chained Plugin answers as a single Plugin, as Section~\ref{sec:arch-chained} describes.
+
+The Placement answers the Machine for each record.
+The Backend directs each record into the Machine of that answer.
+The Placement weighs the demands of the record with the capabilities of each Machine.
+Section~\ref{sec:arch-arbitration} defines that weighing.
+
+Upon completion of a compilation, the Backend answers the artifact of the Backend form.
+An ahead-of-time compilation answers an object.
+A compilation upon entry answers the place to enter.
+A stepping compilation answers the unit value, because stepping writes zero bytes.
+
+Each stop of a Plugin names the asking place by record and program counter.
+The caller uses this information to tie each stop to the step raising the stop.
+
+The caller hands the Machines to the Runtime before every operation directing a Machine.
+The Runtime meets each Machine with the Require operation before the first directive.
+Section~\ref{sec:arch-initialization} describes that order.
+
+\subsubsection{Frontend}\label{sec:arch-type-frontend}
+
+A Frontend serves as the component governing everything from source to target.
+As a source, a Frontend reads the language of that Frontend into PolyASM IR\@.
+As a target, a Frontend carries PolyASM IR all the way to the target.
+The Frontend carries PolyASM IR in the form the Backend defines, for the Machine.
+
+A Frontend reads a single language as a source.
+The Language operation of the Frontend reports that language.
+Section~\ref{ch:frontend-operation-set} defines the Language operation.
+Two Frontends of the same language differ in implementation alone.
+A caller holds either Frontend.
+The set of languages stays open.
+A Frontend outside this specification reports a language through the Language operation.
+
+Figure~\ref{fig:arch-frontends} shows a Runtime with four Frontends.
+The Low Level Virtual Machine Frontend has two directions.
+The source direction reads the compiler IR, and the target direction reaches the Machine.
+The Cranelift Frontend reads the IR of Cranelift and reaches the Machine.
+The C Frontend reads C and C++ and reaches the Machine through C code.
+The PolyASM Frontend reads PolyASM bytecode and reaches the Machine through PolyASM bytecode.
+Every Frontend meets the other Frontends at PolyASM IR\@.
+
+\def\archdrawfrontends{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0,0) rectangle (468,210.67);
+  \draw[line width=0.75bp, dash pattern=on 5.26bp off 3.75bp, rounded corners=3bp] (30.00,36.25) rectangle (438.00,211.13);
+  \draw[draw=specport, line width=2.15bp, {Triangle[length=7.17bp, width=7.17bp]}-{Triangle[length=7.17bp, width=7.17bp]}] (234.00,13.83) -- (234.00,49.70);
+  \node[anchor=base, inner sep=0pt, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] at (234.00,9.55) {Caller};
+  \foreach \x in {105.04, 205.93, 306.82, 407.71} \draw[speclink] (\x,116.96) -- (\x,161.81);
+  \draw[speclink] (93.83,161.81) -- (418.92,161.81);
+  \draw[speclink] (234.00,161.81) -- (234.00,175.26);
+  \begin{scope}[draw=white, line width=1bp]
+    \filldraw[fill=specnavy, rounded corners=2bp] (37.82,58.67) -- (37.82,49.70) -- (430.17,49.70) -- (430.17,58.67) [sharp corners] -- cycle;
+    \foreach \x in {37.82, 138.71, 239.60, 340.49} \filldraw[fill=specnavy, rounded corners=1bp] (\x,58.67) rectangle +(89.68,44.84);
+    \foreach \x in {37.82, 82.66, 138.71, 183.55, 239.60, 284.44, 340.49, 385.33} \filldraw[fill=specnavy, rounded corners=1bp] (\x,103.51) rectangle +(44.84,15.70);
+    \filldraw[fill=specteal, rounded corners=1bp] (37.82,119.21) rectangle (82.66,150.60);
+    \filldraw[fill=specsteel, rounded corners=1bp] (138.71,119.21) rectangle (183.55,150.60);
+    \filldraw[fill=specteal, rounded corners=1bp] (239.60,119.21) rectangle (284.44,150.60);
+    \filldraw[fill=specsteel, rounded corners=1bp] (340.49,119.21) rectangle (385.33,150.60);
+    \filldraw[fill=specorange, rounded corners=1bp] (211.58,170.77) rectangle (256.42,202.16);
+  \end{scope}
+  \begin{scope}[nodes={anchor=base, inner sep=0pt, text=white, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont}]
+    \foreach \x/\n in {82.66/LLVM, 183.55/Cranelift, 284.44/C, 385.33/PolyASM} {%
+      \node[font=\specnarrowfont\bfseries\fontsize{8.99bp}{10.8bp}\selectfont] at (\x,78.67) {\n};
+      \node[font=\specnarrowfont\fontsize{8.99bp}{10.8bp}\selectfont] at (\x,89.48) {Frontend};
+    }
+    \foreach \x in {60.24, 161.13, 262.02, 362.91} \node at (\x,114.15) {Source};
+    \foreach \x in {105.08, 205.97, 306.86, 407.75} \node at (\x,114.15) {Target};
+    \node at (60.24,133.00) {LLVM}; \node at (60.24,142.57) {IR};
+    \node at (161.13,133.00) {Cranelift}; \node at (161.13,142.57) {IR};
+    \node at (262.02,133.00) {C and}; \node at (262.02,142.57) {C++};
+    \node at (362.91,133.00) {PolyASM}; \node at (362.91,142.57) {Bytecode};
+    \node at (234.00,184.72) {Target}; \node at (234.00,194.32) {Machine};
+  \end{scope}
+  \node[anchor=base west, inner sep=0pt, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] at (37.82,205.00) {Runtime};
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Runtime with Four Frontends\label{fig:arch-frontends}}
+\archdrawfrontends%
+\end{specdrawing}
+
+\subsubsection{Backend}\label{sec:arch-type-backend}
+
+A Backend serves as the component defining the form of the target.
+A Backend walks PolyASM IR and directs the lowering, and the Machine spells every instruction.
+Every Backend stays neutral to hardware.
+
+The forms of the Backends include the following:
+
+\begin{archbullets}
+\item The ahead-of-time form, where the Ahead-of-Time Backend compiles every record before entry.
+\item The form upon entry, where a Backend compiles each record upon entry into that record.
+\item The stepping form, where the Interpret Backend steps through PolyASM IR with zero emission.
+\item The Pulley form, where the Pulley Backend defines the target as Pulley bytecode.
+\end{archbullets}
+
+A Backend names zero hardware.
+The Machine alone spells each directive as instructions of the target.
+
+A Backend provides the Backend operations of Figure~\ref{fig:arch-support}.
+A Backend drives a set of Machines, and the types of that set fix the Machines of a compilation.
+The Backend also names the Placement answering an index into that set.
+A Backend stepping a record takes the environment interface of the Machine alone.
+Such a Backend holds zero means to emit.
+
+A Backend picks the records to open and the moment of opening.
+An eager Backend opens every record at load and opens zero records at entry.
+A lazy Backend opens zero records at load and opens the entered record at entry.
+The Machine alone picks how each opened record reads on the target.
+
+\subsubsection{Machine}\label{sec:arch-type-machine}
+
+A Machine stands as the target and runs on a real device.
+Section~\ref{ch:machine-operation-set} defines each Machine of Polytime.
+A Machine holds the running data of a guest.
+That data covers linear memory, register files, entry into records, and outgoing calls.
+A Machine also turns each directive of a Backend into instructions of the target.
+The capabilities of a Machine define the features the Machine provides.
+Section~\ref{sec:arch-capabilities} describes the capabilities.
+
+A Machine writing the bytes of a record per directive takes the record step by step.
+A Machine taking a record whole takes the record as a region.
+The Machine of a graphics processor takes records as units.
+The Machine of a data processor takes records as units as well.
+The Backend hands such a Machine each record as a unit and keeps the bytes the Machine writes.
+
+The caller gets the Machines for a Runtime through the availability Polylogy reports.
+Section~\ref{ch:placement-operation-set} defines the availability.
+The Runtime holds zero fixed device addresses and zero fixed slot lists.
+Every device on a node enters a Runtime through that availability.
+
+A Machine names the Plugin roles the emission of the Machine stands on.
+Every call meeting a Machine meets those roles with the Plugin chain of the Runtime once.
+A role outside the chain stops the call, and the stop names that role.
+
+Every Machine answers the call of a record placed on another Machine.
+Such a call becomes a handshake with the owner of both Machines.
+The handshake carries the record, together with the place the Placement picked for the record.
+
+\subsubsection{Plugin}\label{sec:arch-type-plugin}
+
+A Plugin adds guards and rewrites to PolyASM IR\@.
+A Plugin holds two halves.
+The guard half answers questions on a single place or a single record.
+The guard half names zero forms of PolyASM IR\@.
+The rewrite half edits PolyASM IR in place, once, before any lowering.
+A Backend takes the guard half alone and rewrites zero steps.
+
+The Plugins of Polytime include the following:
+
+\begin{archbullets}
+\item The Admission Plugin stops at entry each record the Placement gives to another target.
+\item The Bounds Plugin decides the accesses to guest memory carrying a bound guard.
+\item The Cost Plugin prices what each body does.
+\item The Fuel Plugin charges each body for the turn the body takes.
+\item The Loops Plugin marks each record with ending loops through the bounded loops attribute.
+\end{archbullets}
+
+A Plugin names zero Machines.
+The capabilities of the Machine hold the complete knowledge a Plugin holds on the target.
+The Plugin learns those capabilities where a rewrite happens.
+
+A Plugin establishes attributes of each record by reading the steps of that record.
+The Establish operation answers those attributes as the result of the Plugin.
+A build with zero Plugins establishes zero attributes.
+Each Machine demanding a condition then takes zero records.
+
+\subsubsection{Placement}\label{sec:arch-type-placement}
+
+A Placement picks the Machine for each record.
+The Backend asks the Placement once per record, and the program follows the records.
+A Placement weighs the demands of the record with the offers of each Machine.
+The demands of a record come from a walk over the steps of that record.
+
+A Placement answers for every record.
+A record taken by zero Machines goes to the stepping form.
+The Runtime steps that record in place.
+The stepping answer issues zero directives, and a target holds zero work to stop.
+Every record thus has a place, and every program the Placement answers runs.
+
+An image names the conditions each record asks for, together with a requested architecture.
+The requested conditions order the search across the Machines.
+The attributes a Plugin establishes decide the Machine.
+A forged request costs speed and keeps the answer.
+
+The identity Placement answers the default Machine for every record.
+The Polylogy Placement serves as the Placement of Polytime.
+Section~\ref{ch:placement-operation-set} defines the Polylogy Placement.
+
+\subsubsection{Operation Support Requirements}\label{sec:arch-support}
+
+Figure~\ref{fig:arch-support} defines the operations of each component role, with the support level of each.
+Each component provides the operations of the role of that component alone.
+The operations of another role belong to the component of that role.
+Section~\ref{ch:runtime-operation-set} defines the operations of the Runtime.
+
+An optional operation carries a default answer in the role interface.
+A component relying on the role interface for an optional operation answers that default.
+
+\begin{spectable}{Operation Support Requirements}{|L{88bp}|C{52bp}|C{40bp}|D{190.08bp}|C{44bp}|}{\spechd{Operation} & \spechd{Owning Role} & \spechd{Support\archnoteone} & \spechd{Description} & \spechd{Reference}}\label{fig:arch-support}
+
+Language & Frontend & M & Reports the language the Frontend reads as a source. &\ref{ch:frontend-operation-set}\tabularnewline\cline{1-5}
+
+Translate & Frontend & M & Reads a source unit into PolyASM IR\@. &\ref{ch:frontend-operation-set}\tabularnewline\cline{1-5}
+
+Target & Frontend & M & Carries PolyASM IR to the target, in the Backend form, for the Machine. &\ref{ch:frontend-operation-set}\tabularnewline\cline{1-5}
+
+Name & Backend & M & Reports the name of the form the Backend defines. &\ref{ch:backend-operation-set}\tabularnewline\cline{1-5}
+
+Extent & Backend & M & Answers the records and the directives of a reach. &\ref{ch:backend-operation-set}\tabularnewline\cline{1-5}
+
+Reach & Backend & M & Makes the named reach runnable on a Machine. &\ref{ch:backend-operation-set}\tabularnewline\cline{1-5}
+
+Compile & Backend & M & Directs every record of a program into the Machine set. &\ref{ch:backend-operation-set}\tabularnewline\cline{1-5}
+
+Capabilities & Machine & M & Reports the capabilities of the Machine. &\ref{ch:machine-operation-set}\tabularnewline\cline{1-5}
+
+Linear Memory & Machine & M & Lends the linear memory of the guest. &\ref{ch:machine-operation-set}\tabularnewline\cline{1-5}
+
+Registers & Machine & M & Lends the integer register file of the guest. &\ref{ch:machine-operation-set}\tabularnewline\cline{1-5}
+
+Floating Registers & Machine & O & Lends the floating register file of the Machine. &\ref{ch:machine-operation-set}\tabularnewline\cline{1-5}
+
+Vector Registers & Machine & O & Lends the vector register file of the Machine. &\ref{ch:machine-operation-set}\tabularnewline\cline{1-5}
+
+Enter & Machine & M & Enters a record and answers the status of the record. &\ref{ch:machine-operation-set}\tabularnewline\cline{1-5}
+
+Call & Machine & M & Answers the outgoing call a guest names. &\ref{ch:machine-operation-set}\tabularnewline\cline{1-5}
+
+Offload & Machine & O & Runs a placed record on the device of the record at an ordinary call. &\ref{ch:machine-operation-set}\tabularnewline\cline{1-5}
+
+Open & Machine & M & Opens a record for emission. &\ref{ch:machine-operation-set}\tabularnewline\cline{1-5}
+
+Select & Machine & M & Selects the instructions a step becomes. &\ref{ch:machine-operation-set}\tabularnewline\cline{1-5}
+
+Region & Machine & O & Selects the instructions of a complete record. &\ref{ch:machine-operation-set}\tabularnewline\cline{1-5}
+
+Finish & Machine & M & Writes the bytes a selection becomes. &\ref{ch:machine-operation-set}\tabularnewline\cline{1-5}
+
+Close & Machine & M & Closes the record and answers the length in bytes. &\ref{ch:machine-operation-set}\tabularnewline\cline{1-5}
+
+Emit & Machine & M & Spells a directive for a step as instructions of the target. &\ref{ch:machine-operation-set}\tabularnewline\cline{1-5}
+
+Role & Plugin & M & Reports the role of the Plugin. &\ref{ch:plugin-operation-set}\tabularnewline\cline{1-5}
+
+Visit & Plugin & O & Visits the role of every Plugin in a chain. &\ref{ch:plugin-operation-set}\tabularnewline\cline{1-5}
+
+Establish & Plugin & O & Answers the attributes the Plugin established for a record. &\ref{ch:plugin-operation-set}\tabularnewline\cline{1-5}
+
+Admit Record & Plugin & O & Decides the entry of a body. &\ref{ch:plugin-operation-set}\tabularnewline\cline{1-5}
+
+Admit Instruction & Plugin & O & Decides the presence of an opcode in a body. &\ref{ch:plugin-operation-set}\tabularnewline\cline{1-5}
+
+Admit Access & Plugin & O & Decides the lowering of a memory read with zero bound guards. &\ref{ch:plugin-operation-set}\tabularnewline\cline{1-5}
+
+Admit Free Turn & Plugin & O & Decides an uncharged turn of a body. &\ref{ch:plugin-operation-set}\tabularnewline\cline{1-5}
+
+Admit Depth & Plugin & O & Decides the entry of a call at the depth of the call. &\ref{ch:plugin-operation-set}\tabularnewline\cline{1-5}
+
+Admit Step & Plugin & O & Decides the next step of a run. &\ref{ch:plugin-operation-set}\tabularnewline\cline{1-5}
+
+Admit Write & Plugin & O & Decides the right of a store to write the named cell. &\ref{ch:plugin-operation-set}\tabularnewline\cline{1-5}
+
+Admit Division & Plugin & O & Decides a division with zero divisor guards. &\ref{ch:plugin-operation-set}\tabularnewline\cline{1-5}
+
+Settle & Plugin & O & Answers the admission of a lowered body. &\ref{ch:plugin-operation-set}\tabularnewline\cline{1-5}
+
+Stop & Plugin & O & Answers a stop for a body the guard closed. &\ref{ch:plugin-operation-set}\tabularnewline\cline{1-5}
+
+Transform & Plugin & O & Rewrites PolyASM IR in place before any lowering. &\ref{ch:plugin-operation-set}\tabularnewline\cline{1-5}
+
+Name & Placement & M & Reports the name of the Placement policy. &\ref{ch:placement-operation-set}\tabularnewline\cline{1-5}
+
+Machine For & Placement & M & Answers the Machine or the stepping form for a record. &\ref{ch:placement-operation-set}\tabularnewline\cline{1-5}
+
+\specnotes{5}{\item O/M definition: O = Optional, M = Required. The operations of each role belong to the owning role alone.}
+\end{spectable}
+
+\subsection{Component Properties}\label{sec:arch-properties}
+
+A property serves as an attribute of a component for a caller to read or set.
+A component takes the settings of the component as fields of the implementation.
+A caller builds each component through a default or through the command line structure.
+That structure carries every option and environment variable of the caller as values.
+Every component takes those values as parameters.
+
+Figure~\ref{fig:arch-property-map} describes the property map of the components.
+Every property of a component belongs to the role of that component.
+
+\begin{spectable}{Component Property Definition}{|L{88bp}|C{52bp}|C{40bp}|D{190.08bp}|C{44bp}|}{\spechd{Property} & \spechd{Owning Role} & \spechd{Support\archnoteone} & \spechd{Description} & \spechd{Term\archnotetwo}}\label{fig:arch-property-map}
+
+Language & Frontend & M & The language the Frontend reads as a source. & Reported\tabularnewline\cline{1-5}
+
+Program Representation & Frontend & M & The representation holding the PolyASM IR the Frontend answers. & Fixed\tabularnewline\cline{1-5}
+
+Name & Backend & M & The name of the form the Backend defines. & Reported\tabularnewline\cline{1-5}
+
+Artifact & Backend & M & The answer of a compilation, shaped by the form of the Backend. & Fixed\tabularnewline\cline{1-5}
+
+Machine Set & Backend & M & The Machines the Backend directs in a compilation. & Fixed\tabularnewline\cline{1-5}
+
+Placement Binding & Backend & M & The Placement answering an index into the Machine set. & Fixed\tabularnewline\cline{1-5}
+
+Capabilities & Machine & M & The description of the target as values. & Reported\tabularnewline\cline{1-5}
+
+Register Count & Machine & M & The count of registers in the integer register file. & Fixed\tabularnewline\cline{1-5}
+
+Instruction Unit & Machine & M & A single instruction of the instruction set of the Machine. & Fixed\tabularnewline\cline{1-5}
+
+Whole Record & Machine & O & The choice to take each record as a region. & Fixed\tabularnewline\cline{1-5}
+
+Role & Plugin & M & The role of the Plugin, named in each stop. & Reported\tabularnewline\cline{1-5}
+
+Chain Roles & Plugin & O & The roles of every Plugin in a chain, in chain order. & Reported\tabularnewline\cline{1-5}
+
+Established Attributes & Plugin & O & The attributes the Plugin established for each record. & Reported\tabularnewline\cline{1-5}
+
+Name & Placement & M & The name of the Placement policy. & Reported\tabularnewline\cline{1-5}
+
+Settings & Every role & O & The fields of the implementation the caller sets at the build. & Setting\tabularnewline\cline{1-5}
+
+\specnotes{5}{\item O/M definition: O = Optional, M = Required. The properties of each role belong to the owning role alone.
+\item Figure~\ref{fig:arch-property-terms} defines each term.}
+\end{spectable}
+
+The settings of each component join the property map under the Setting term.
+Figure~\ref{fig:arch-property-terms} defines the terms of the property map.
+
+\begin{spectable}{Component Property Terms}{|C{60bp}|D{386.48bp}|}{\spechd{Term} & \spechd{Description}}\label{fig:arch-property-terms}
+
+Fixed & The role of the component fixes the property for every value of the component.{} \tabularnewline\cline{1-2}
+
+Reported & The component answers the property through an operation of the role interface.{} \tabularnewline\cline{1-2}
+
+Setting & The caller sets the property as a field of the implementation upon building the component.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The text names a property of a role with the property name followed by the role name.
+For example, the text names the capabilities of a Machine as the Capabilities of the Machine.
+
+\section{Polytime Entities}\label{sec:arch-entities}
+
+This section describes the entities a Runtime works on.
+The Polytime composition model includes the following entities:
+
+\begin{archbullets}
+\item Programs: a program holds the PolyASM IR the Frontend answers for a single source unit.
+\item Records: a record holds a body of PolyASM IR and serves as the unit of placement.
+\item Machine sets: a Machine set holds the Machines a Backend directs in a compilation.
+\item Capabilities: the capabilities of a Machine describe the target of that Machine as values.
+\end{archbullets}
+
+Figure~\ref{fig:arch-entities} shows the nesting of these entities within a Runtime holding a single Machine.
+The caller reaches the Runtime from the top of the drawing.
+The Backend directs each record into the Machine through the Machine set.
+The Machine holds the local records the Placement puts on that Machine.
+Every role names each entity by the name or the ordinal of the entity.
+
+\def\archdrawentities{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0,0) rectangle (468,288.05);
+  \filldraw[specnest, fill=specouter] (143.10,0.62) rectangle (328.35,294.88);
+  \filldraw[specnest, fill=specdomain] (161.56,37.40) rectangle (309.76,271.89);
+  \draw[specnest] (235.70,28.21) -- (235.70,54.87);
+  \filldraw[specnest, fill=specrose] (180.15,46.60) rectangle (291.30,74.18);
+  \filldraw[specnest, fill=specgroup] (180.15,96.25) rectangle (291.30,248.90);
+  \filldraw[specnest, fill=specset] (190.68,103.15) rectangle (280.77,230.51);
+  \filldraw[specnest, fill=white] (198.74,121.25) rectangle (272.71,212.12);
+  \draw[specnest] (235.73,74.18) -- (235.73,121.26);
+  \filldraw[specnest, fill=specset] (216.93,0.62) rectangle (254.52,28.21);
+  \begin{scope}[nodes={anchor=base, inner sep=0pt}]
+    \node[font=\speccalibrifont\fontsize{10.46bp}{12.6bp}\selectfont] at (235.72,17.50) {Caller};
+    \node[font=\speccalibrifont\fontsize{10.46bp}{12.6bp}\selectfont] at (235.72,63.53) {Backend};
+    \node[font=\speccalibrifont\fontsize{9.25bp}{11.1bp}\selectfont] at (235.72,169.61) {Record 1};
+    \node[font=\speccalibrifont\fontsize{9.25bp}{11.1bp}\selectfont] at (235.72,223.89) {Local Records};
+    \node[font=\speccalibrifont\fontsize{9.23bp}{11.1bp}\selectfont] at (235.72,242.31) {Machine 0};
+    \node[font=\speccalibrifont\fontsize{9.23bp}{11.1bp}\selectfont] at (235.72,265.32) {Machine Set};
+    \node[font=\speccalibrifont\fontsize{12.31bp}{14.8bp}\selectfont] at (235.72,287.42) {Runtime};
+  \end{scope}
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Runtime with a Single Machine\label{fig:arch-entities}}
+\archdrawentities%
+\end{specdrawing}
+
+\subsection{Programs}\label{sec:arch-programs}
+
+A program holds the PolyASM IR of a single source unit, as the Frontend answers the unit.
+
+\subsubsection{Program Overview}\label{sec:arch-program-overview}
+
+A record ordinal names a record within a program.
+The Placement, the Backend, and the Machine each name a record by the ordinal of the record.
+A program reports the count of records in the program and the steps of each record.
+A program carrying the bytes of an image reports those bytes as well.
+
+\subsubsection{Record Ordinals}\label{sec:arch-ordinals}
+
+The record ordinals of a program start at 0 and end before the count of records.
+An ordinal at the count of records or beyond names zero records of the program.
+The entry of a program names the record where the program begins.
+A Placement asks for the entry record with the default Machine as the Machine of the caller.
+
+Record ordinals within a program carry two kinds of record types:
+
+\begin{archletters}
+\item Placed or stepped, across the whole Runtime.
+\item Local or foreign, for a specific Machine.
+\end{archletters}
+
+\subsubsection{Placed and Stepped Record Types}\label{sec:arch-placed}
+
+In a Runtime, every record takes the first or the second of these kinds:
+
+\begin{archletters}
+\item A placed record.
+\item A stepped record.
+\end{archletters}
+
+The Placement answers a Machine for each placed record.
+The Placement answers the stepping form for each stepped record.
+The Runtime steps a stepped record in place, on zero Machines.
+
+\subsubsection{Local and Foreign Record Types}\label{sec:arch-local}
+
+For a specific Machine, every placed record takes the first or the second of these kinds:
+
+\begin{archletters}
+\item A local record.
+\item A foreign record.
+\end{archletters}
+
+Local records for a Machine name the records the Placement puts on that Machine.
+Foreign records for a Machine name the records the Placement puts on another Machine.
+A stepped record stands as a foreign record for every Machine.
+A placed record stands local to a single Machine and foreign to every other Machine.
+A local call to a foreign record becomes a handshake with the owner of both Machines.
+
+\subsubsection{Record and Machine Relationships}\label{sec:arch-record-machine}
+
+Figure~\ref{fig:arch-record-types} summarizes each record kind with the bond of that kind to the Machines.
+The kinds across the Runtime name the place of a record.
+The kinds for a Machine name the view of a single Machine on that place.
+
+A call to a foreign record crosses from a Machine to the owner of both Machines.
+The Machine of the calling record emits a handshake with that owner.
+The handshake carries two numbers: the called record plus the place the Placement picked.
+The registers stay in the register file, and the Runtime reads that file on both sides.
+A Machine with zero other Machines beside it answers the handshake itself as well.
+The Machine of the called record runs the record and answers through the register file.
+The calling record then resumes after the call.
+
+\begin{spectable}{Record Types and Relationship to Machines}{|C{70bp}|D{311.68bp}|C{54bp}|}{\spechd{Record Type} & \spechd{Record bond to Machines} & \spechd{Reference}}\label{fig:arch-record-types}
+
+Placed & The Placement answers a Machine for the record. &\ref{sec:arch-placed}\tabularnewline\cline{1-3}
+
+Stepped\archnoteone{} & The Runtime steps the record in place, on zero Machines. &\ref{sec:arch-placed}\tabularnewline\cline{1-3}
+
+Local & The record runs on the Machine of the Placement answer. &\ref{sec:arch-local}\tabularnewline\cline{1-3}
+
+Foreign & The record runs on another Machine, and a handshake reaches the record. &\ref{sec:arch-local}\tabularnewline\cline{1-3}
+
+\specnotes{3}{\item The stepped record stands as a foreign record for every Machine.}
+\end{spectable}
+
+\subsection{Records}\label{sec:arch-records}
+
+A record holds a body of PolyASM IR entered from outside the body.
+A record forms the smallest unit entered from elsewhere.
+The record thus serves as the unit of placement.
+A Placement picks a Machine for each record, and the program follows the records of the program.
+
+A record carries steps.
+A step holds an opcode, registers, immediate values, and a transfer target.
+The opcode of a step fixes the operand layout, plus the register bank of each slot.
+Section~\ref{ch:data-structures} defines the layout of each step.
+
+A record also carries the offload request of the image for that record.
+The offload request holds the requested conditions and architecture of the record.
+The requested conditions name the conditions the record meets, in the words of the image.
+The requested architecture names the Machine architecture the record asks for.
+The offload request orders the search of the Placement, and the established attributes decide.
+
+\subsection{Machine Sets}\label{sec:arch-machine-sets}
+
+A Machine set holds the Machines a Backend directs in a compilation.
+The types of a Machine set fix the Machines of the compilation.
+A misfit combination of Machines stops the build of the Runtime.
+The Machine set of zero Machines serves the identity Backend.
+
+A Machine set reports the count of Machines in the set.
+The count of a Machine set comes from the shape of the set and holds for the life of the set.
+A Machine set answers the capabilities of the Machine at each index.
+An index outside the set answers zero capabilities.
+That answer differs from a Machine reporting zero extensions.
+A Placement receives the capabilities of the Machines in index order.
+The index in a Placement answer names the Machine at that index of the set.
+
+A Machine set lends the Machine at an index to a walk, as that Machine.
+A Machine writing bytes per directive takes a walk step by step.
+A Machine taking a record whole receives the record as a region.
+
+The caller lends a Machine set to the Runtime for the full compilation, with exclusive access.
+A Machine writing bytes per directive receives writes from every record directed at the Machine.
+
+\subsection{Capabilities}\label{sec:arch-capabilities}
+
+The capabilities of a Machine describe the target as values.
+A Machine reports the capabilities of the Machine through the Capabilities operation.
+The capabilities hold the complete view of the target for a Plugin.
+The Placement reads the capabilities of each Machine to pick the Machine for each record.
+
+The capabilities include the following:
+
+\begin{archbullets}
+\item The instruction set of the Machine, the ground of the Machine, and the width of a pointer.
+\item The page size where memory grows by pages, and the widest word in each register.
+\item The byte order and the memory ordering of the Machine.
+\item The instruction families of the Machine: floating, vector, atomic, and division.
+\item The cost of the cache and the count of registers a body holds before spilling.
+\item The banks beside the integer register file.
+\item The cycles of each step, where the Machine counts cycles.
+\item The design data of a synthesized Machine, and the windows of guest memory.
+\item The presence of a heap and the conditions a walk over a record establishes first.
+\item The Plugin roles the emission of the Machine stands on.
+\end{archbullets}
+
+A Machine demands a condition when the Machine needs an established attribute of a record first.
+The Placement reads that demand with the attributes the Plugins establish.
+The Placement reads the requested conditions of the image for the search order alone.
+Section~\ref{ch:machine-operation-set} defines the fields of the capabilities.
+
+\section{Record Models}\label{sec:arch-record-models}
+
+The Polytime interface rests on the reach of a Backend.
+A reach names the part of a program the Backend makes runnable on a Machine.
+Under the loaded record model, the Backend makes the complete program runnable at load.
+Section~\ref{sec:arch-loaded} defines the loaded record model.
+Under the entered record model, the Backend makes a single record runnable upon entry.
+Section~\ref{sec:arch-entered} defines the entered record model.
+
+The reach takes these two values:
+
+\begin{archbullets}
+\item Loaded: the program loads, and every record waits for entry.
+\item Entered: the named record enters, and the Machine holds a body for that record.
+\end{archbullets}
+
+The two values mark the moment a Backend makes a body runnable.
+That moment sets each Backend form apart.
+The Backend picks the records to open and the moment of opening.
+The Machine picks the instructions each opened record becomes.
+The caller names the reach in the Extent operation and in the Reach operation.
+The Run operation names the reach for the complete path of a source unit.
+
+\subsection{Loaded Record Model}\label{sec:arch-loaded}
+
+The loaded record model makes every record of a program runnable at load.
+An eager Backend answers the loaded reach by opening every record of the program.
+The same Backend opens zero records for an entered reach, because the load opened them all.
+The Ahead-of-Time Backend follows this model and compiles every record before entry.
+The caller sizes the Machine from the extent of the loaded reach before the load.
+After the load, the guest enters records through the Machine with the compilation complete.
+The Reach operation answers the count of records the load opens.
+
+\subsubsection{Reach Setup and Initialization}\label{sec:arch-loaded-setup}
+
+The caller sets up a program in these steps:
+
+\begin{steps}
+\item The caller translates the source unit with the Translate operation of the Runtime.
+\item The caller rewrites the program with the Transform operation and the Machine capabilities.
+\item The caller determines the extent of the reach with the Extent operation of the Runtime.
+\item The caller lends the Machine buffers of the size the extent names.
+\item The caller reaches the program with the loaded reach through the Reach operation.
+\item The caller enters each record through the Machine holding the record.
+\end{steps}
+
+At the end of this process, every record of the program waits for entry.
+
+\subsubsection{Reach Use}\label{sec:arch-loaded-use}
+
+The extent of a reach names three counts.
+The first count holds the records the reach opens.
+The second count holds the directives the reach issues across all records.
+The third count holds the largest count of directives of a single record.
+A Machine runs with zero heap.
+The caller sizes the Machine before the first record opens.
+
+The Backend knows the records and directives surviving the decisions of the Backend.
+The Machine knows the cost of each directive on the target.
+The extent thus takes both sides, and the caller sizes every buffer from the extent.
+A guard adds directives, and a capability removes directives.
+The Extent operation reads the Plugin together with the capabilities to answer an exact count.
+
+The Extent operation takes four inputs: the program, the reach, the Plugin, and the capabilities.
+The program arrives as the bytes of an image or as the PolyASM IR of a Frontend.
+Both spellings of a program answer the same counts for the same walk.
+A Backend reading bytes serves every PolyASM IR carrying the bytes of an image.
+
+\subsection{Entered Record Model}\label{sec:arch-entered}
+
+Under the entered record model, the Backend makes a record runnable upon entry into it.
+A lazy Backend answers the loaded reach by opening zero records.
+The same Backend answers the entered reach of a record by opening that record alone.
+The Machine then holds a body of zero steps for the record and fills the body upon entry.
+
+A caller reaching record by record translates the program once.
+The caller then issues the Reach operation for each record the guest enters.
+The Run operation covers the whole path for a caller entering once.
+The Run operation translates, rewrites, and reaches the program on the Machine.
+
+The entered record model serves a Backend compiling upon entry, and a stepping Backend as well.
+A stepping Backend opens zero records and steps each record in place.
+
+\subsection{Record Attributes}\label{sec:arch-record-attributes}
+
+Records carry four attributes: the count, the ordinal, the request, and the coordination.
+The Placement, the Backend, and the Machine read these attributes from each program and record.
+
+\subsubsection{Record Count}\label{sec:arch-record-count}
+
+A program reports the count of records in the program as a 32-bit value.
+The Placement answers a single place per record, and the two counts match.
+The extent of a reach reports the count of records the reach opens.
+
+\subsubsection{Record Ordinal}\label{sec:arch-record-ordinal}
+
+Each record carries the ordinal the program gives the record.
+Ordinals run from 0, in the numbering of the program.
+The Placement, the Backend, the Plugin, and the Machine name a record by that ordinal.
+
+\subsubsection{Record Request}\label{sec:arch-record-request}
+
+If an image carries an offload request for a record, then the request orders the search.
+A record request carries the requested conditions and architecture in two bytes.
+The Placement asks the requested Machine first.
+The attributes the Plugins establish then decide the Machine taking the record.
+
+\subsubsection{Record Coordination}\label{sec:arch-record-coordination}
+
+A program holds an entry record together with the records called from the entry.
+A call from a record to another record crosses to the Machine of the called record.
+The Placement reads the Machine of the calling record to weigh the cost of that crossing.
+Where the crossing outweighs the gain, the Placement keeps the record at home.
+A Placement weighing zero crossings moves work off the home Machine at a loss.
+
+The entry record of a program has zero calling records.
+The Placement asks for the entry record with the default Machine as the Machine of the caller.
+A program begins on the default Machine, and the first crossing leaves from that Machine.
+
+Each Machine holds the local records of that Machine.
+A call from a local record to another local record stays on the Machine.
+A call from a local record to a foreign record becomes a handshake, as Section~\ref{sec:arch-record-machine} describes.
+The Placement weighs every call of the program with the same rule.
+The program thus spreads over the Machines present, record by record.
+
+\section{Operation Processing}\label{sec:arch-processing}
+
+This section describes how the Runtime issues and completes operations.
+It also describes how a caller builds a composition and processes each completion.
+
+Before directing a Machine, the Runtime meets the Machine with the Require operation.
+A Machine names the Plugin roles the emission of the Machine stands on.
+That operation visits every role of the Plugin chain once.
+If the chain holds every role the Machine names, then the operation completes.
+If the chain holds zero Plugins of a named role, then the operation stops.
+The stop names that role, together with the instruction set of the Machine.
+
+\subsection{Operation Ordering Requirements}\label{sec:arch-ordering}
+
+The Runtime processes the operations of each run in this order:
+
+\begin{steps}
+\item The Frontend translates the source unit into PolyASM IR\@.
+\item The Plugin transforms the PolyASM IR once, with the PolyASM IR open for editing.
+\item The Backend walks the transformed program and directs each record into a Machine.
+\end{steps}
+
+Every role after the Plugin reads the answer of the Transform operation.
+The PolyASM IR from the Frontend stays upstream of the Transform operation.
+
+During the lowering of a body, the Backend asks the guard half of the Plugin in this order:
+
+\begin{archbullets}
+\item The Admit Record operation, once, before the first instruction of the body.
+\item The guard operations of each place in the body, in walk order.
+\item The Settle operation, once, after the last instruction of the body.
+\end{archbullets}
+
+A load asks the Admit Access operation alone.
+A store asks the Admit Access operation, then the Admit Write operation.
+The two operations put two questions on a single instruction.
+The Admit Access operation decides the window guard of the store.
+The Admit Write operation decides the right to write the cell of the store.
+
+A place with zero description of the asked item names the widest item of that kind.
+The place then names offset 0 with the widest width, or the deepest depth for a call.
+A guard admitting such a place admits every place of that kind.
+
+The Establish operation runs at the placement of a record, outside the lowering of that record.
+The Establish operation answers the attributes the Plugin established by reading the record.
+
+\subsection{Chained Plugins}\label{sec:arch-chained}
+
+A chain forms a composite Plugin from two Plugins.
+The Plugin chain of a Runtime holds a single Plugin or a chain of two Plugins.
+A chain holds a chain as either member, and a chain thus holds any count of Plugins.
+
+In a chain, these rules hold:
+
+\begin{archbullets}
+\item The first Plugin transforms the program first.
+\item The second Plugin receives the program from the first Plugin.
+\item The second Plugin transforms the program after the first Plugin completes the Transform operation.
+\item The guard half composes as a conjunction, and a body enters upon admission by both Plugins.
+\item The stop of a chain names the stop of the first stopping Plugin.
+\item The first stop ends the chain, and the second Plugin answers for the admitted places alone.
+\item The Role operation of a chain answers the role of the first Plugin.
+\item The Visit operation visits the role of every Plugin in the chain, in chain order.
+\end{archbullets}
+
+Chain order carries meaning.
+A Plugin folding constants ahead of a Plugin pricing instructions prices the folded body.
+The same pair in reverse order prices the original body.
+The caller names each member of a chain by place: first or second.
+
+The identity Plugin rewrites zero steps and admits every place.
+A chain with the identity Plugin answers as the other member answers.
+The chain thus has an identity and an associative composition.
+
+\subsection{Atomic Operations}\label{sec:arch-atomic}
+
+The definition of atomic steps belongs to PolyASM IR\@.
+Section~\ref{ch:data-structures} and Section~\ref{ch:machine-operation-set} define the atomic steps.
+
+An atomic step reads and writes a cell of guest memory as a single atomic step.
+A guard reads an atomic step together with the atomic operation of the step.
+The guard holds an atomic step to the read permission and to the write permission.
+For a cell, a guard answers atomic steps and plain reads and writes as distinct questions.
+
+A record holding an atomic step needs a Machine with an atomic instruction family.
+The Placement puts such a record on a Machine with that family alone.
+A fence step joins the atomic steps for placement.
+A Machine with zero atomic steps holds zero atomic steps to order with a fence.
+
+\subsection{Placement Arbitration}\label{sec:arch-arbitration}
+
+After reaching a program, the Backend asks the Placement for the Machine of each record.
+The Placement answers once per record, and the Backend directs the record to that Machine.
+
+A record stands in placement during the reading of these inputs by the Placement:
+
+\begin{archbullets}
+\item The demands that a walk over the steps of the record established.
+\item The capabilities of each Machine the caller offers.
+\item The Machine of the calling record.
+\item The offload request of the image for the record.
+\end{archbullets}
+
+A record completes placement when the Backend directs the record into the Machine of the answer.
+Upon completion, the record runs on that Machine for every entry that follows.
+
+Every Placement answers for every record.
+The identity Placement serves every Runtime naming zero Placements.
+A Placement answers a Machine index or the stepping form.
+Figure~\ref{fig:arch-arbitration} shows the Placement asked once per record.
+
+\def\archdrawplacement{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0,0) rectangle (468,118.25);
+  \foreach \y in {2.04, 33.72, 65.40, 97.07} {%
+    \filldraw[fill=specslot, draw=black, line width=0.57bp] (137.85,\y) rectangle (222.96,\y+21.12);
+    \foreach \x in {192.01, 195.88, 199.75, 203.62, 207.48, 211.35, 215.22, 219.09}
+      \draw[line width=0.57bp] (\x,\y) -- (\x,\y+21.12);
+  }
+  \begin{scope}[nodes={anchor=base west, inner sep=0pt, font=\specnarrowfont\fontsize{14.13bp}{17bp}\selectfont}]
+    \node at (97.29,16.83) {Entry};
+    \node at (113.49,48.50) {R1};
+    \node at (113.49,80.18) {R2};
+    \node at (113.49,111.85) {R3};
+  \end{scope}
+  \node[specnode] (pl) at (334.66,61.00) {PL};
+  \draw[specarb] (222.96,13.60) -- (312.00,45.80);
+  \draw[specarb] (222.96,44.28) -- (307.80,55.40);
+  \draw[specarb] (222.96,75.96) -- (307.80,66.00);
+  \draw[specarb] (222.96,107.63) -- (311.60,75.00);
+  \draw[line width=1.7bp, line cap=round, -{Triangle[length=15.1bp, width=10bp]}]
+    (277.20,12.80).. controls (262.50,14.00) and (252.00,72.00).. (281.40,107.60);
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Placement of Records\label{fig:arch-arbitration}}
+\archdrawplacement%
+\end{specdrawing}
+
+\subsubsection{Identity Placement}\label{sec:arch-identity-placement}
+
+If the caller names zero Placements, then the Runtime binds the identity Placement.
+The identity Placement answers the default Machine for every record.
+The identity Placement reads zero demands and zero offers.
+That answer matches a compilation offering a single target.
+Every other Placement holds the identity Placement as the baseline to beat.
+
+A stepping baseline trails every compilation.
+A Placement thus meets the lowest-cost answer of moving zero records.
+The identity Placement reports the name of the identity component in the role interface.
+A report of the policy in force then shows the baseline by that name.
+
+\subsubsection{Polylogy Placement}\label{sec:arch-polylogy-placement}
+
+The Polylogy Placement picks each Machine from the availability Polylogy reports.
+Polylogy holds the topology of every node, with the availability of each device.
+Every control of hardware goes through Polylogy.
+
+The Polylogy Placement reads the demands of each record with the capabilities of each Machine.
+A Machine takes a record when the capabilities of the Machine spell every demand of the record.
+The demands cover the floating, vector, atomic, and division needs of the record.
+The demands also cover outgoing calls and calls through registers.
+The widest memory read or write of the record joins the demands as well.
+The established attributes of the record cover every condition the Machine demands.
+
+The offload request of the image orders the Machines the Polylogy Placement asks.
+The established attributes then decide the Machine taking the record.
+Section~\ref{ch:placement-operation-set} defines the policies of the Polylogy Placement.
+
+\subsubsection{Stepping Placement}\label{sec:arch-stepping-placement}
+
+A Placement answers the stepping form for a record with zero spelling on every Machine present.
+The Runtime then steps that record in place, and the stepping form takes zero Machines.
+The stepping answer issues zero directives, and a target holds zero work to stop.
+The stepping form makes every Placement total, and every record has a place.
+
+During a compilation, a stepped record stays out of every Machine.
+The compilation goes on with the other records.
+The Interpret Backend steps such a record through the central processor environment.
+Section~\ref{ch:backend-operation-set} defines the stepping form.
+
+The stepping lane runs an image publishing works on the central processor.
+The PolyASM Frontend reads the image, and a stepping policy picks the records of the lane.
+The Admission Plugin stops at entry each record the lane gives to another target.
+The setup code of a module thus runs on the lane.
+A marked call stays on the path of the named target.
+The Interpret Backend prepares the program once for each module through the Compile operation.
+The Runtime then enters every record through the Reach operation on the stepped environment.
+
+\subsection{Entered Records}\label{sec:arch-outstanding}
+
+A record stays entered from the Enter operation on the record until the record returns or stops.
+The entered record owes an answer to the caller of the record.
+
+An entered record ends the entered span upon each of these events:
+
+\begin{archbullets}
+\item The Machine returns from the record with the status the record answers.
+\item The Machine stops the guest at a place a guard closed, as Section~\ref{ch:plugin-operation-set} describes.
+\item The Machine stops the guest at a fault step the program spelled.
+\item The owner of both Machines completes a foreign call, and the guest resumes after the call.
+\end{archbullets}
+
+A guard stop halts the guest in place, and the caller of the record receives zero answers.
+A record hands back answers alone, and a stop reaches the caller as a stop.
+At each of these events, the Machine ends the processing of that record.
+The environment observes each entry and each return, with the record arguments in place.
+
+\section{Runtime Initialization}\label{sec:arch-initialization}
+
+This section describes the procedure for initializing a Runtime.
+
+\subsection{Composition Initialization}\label{sec:arch-composition-initialization}
+
+After the availability steps of Polylogy, the caller initializes a Runtime in these steps:
+
+\begin{steps}
+\item The caller takes the Machines from the availability Polylogy reports.
+\item The caller builds each component, with the settings as fields of the implementation.
+\item The caller determines the Frontend of each source unit through the Language operation:
+
+\begin{steps}
+\item If a Frontend reports the language of the source unit, then the caller names that Frontend.
+\item If two Frontends report that language, then the caller names either Frontend.
+\item With zero Frontends named, the Runtime binds the identity Frontend.
+\end{steps}
+\item The caller configures the composition:
+
+\begin{steps}
+\item The caller selects the Placement policy for the Placement role.
+\item The caller chains the Plugins the Machines stand on.
+\end{steps}
+\item The caller binds the composition with the Compose operation.
+\item The Runtime meets each Machine with the Require operation.
+\item The caller reads the capabilities of each Machine through the Capabilities operation.
+\item The caller determines the program of each source unit in two steps:
+
+\begin{steps}
+\item The caller issues the Translate operation, and the Frontend answers the program.
+\item The caller issues the Transform operation, and the Plugin rewrites the program:
+
+\begin{steps}
+\item The Plugin reads the capabilities of the Machine.
+\item The Plugin stages each insertion and commits all insertions together.
+\end{steps}
+\end{steps}
+\item For a Backend reaching record by record, the Extent operation answers the extent.
+\item The caller lends each Machine buffers of the size the extent names.
+\item For a Backend compiling whole programs, the Compile operation takes the Machine set.
+\item For a Machine lowering complete records, the warm-up steps every work of the image once.
+\end{steps}
+
+After these steps, the Runtime stands ready to run every source unit the caller hands over.
+A Runtime of a stored composition follows the same steps with the stored components.
+
+\subsection{Run Initialization}\label{sec:arch-run-initialization}
+
+The caller selects the composition for running a source unit.
+First, the caller binds the four roles with the Compose operation.
+Next, the Runtime meets each Machine with the Require operation.
+Then the Translate operation reads each source unit into a program.
+The Transform operation rewrites the program, and the Reach operation makes the program runnable.
+Figure~\ref{fig:arch-flow} shows the flow of a run, from the binding of the roles to the opened records.
+
+\def\archdrawflow{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0,0) rectangle (468,278.81);
+  \draw[speclife] (129.13,0.76) -- (129.13,277.67);
+  \draw[speclife] (315.80,0.76) -- (315.80,277.67);
+  \filldraw[fill=specfamilygray, draw=specbrace, line width=1bp] (129.13,103.66) rectangle (315.79,126.49);
+  \node[anchor=base, inner sep=0pt, font=\speccalibrifont\fontsize{8.98bp}{10.8bp}\selectfont] at (222.47,118.10) {COMPOSITION BOUND};
+  \draw[specmsg] (129.13,20.74) -- (315.80,26.45);
+  \draw[specmsg] (315.80,39.92) -- (129.59,45.00);
+  \draw[specmsg] (129.13,68.47) -- (315.80,74.18);
+  \draw[specmsg] (315.58,89.18) -- (129.38,94.25);
+  \draw[specmsg] (129.13,149.62) -- (315.80,155.32);
+  \draw[specmsg] (315.58,169.52) -- (129.38,174.60);
+  \draw[specmsg] (129.13,217.42) -- (315.80,223.13);
+  \draw[specmsg] (315.58,238.03) -- (129.38,243.11);
+  \begin{scope}[nodes={speclabel, anchor=base}]
+    \node at (222.47,16.98) {Compose Operation};
+    \node at (222.47,35.85) {Runtime of Four Roles};
+    \node at (222.47,64.72) {Require Operation};
+    \node at (222.47,85.10) {Plugin Roles Present};
+    \node at (222.47,145.86) {Translate and Transform Operations};
+    \node at (222.47,165.44) {PolyASM IR};
+    \node at (222.47,213.66) {Reach Operation};
+    \node at (222.47,233.96) {Records Opened};
+  \end{scope}
+  \foreach \y in {186.80, 192.50, 198.30} \fill (223.70,\y) circle[radius=1.2bp];
+  \begin{scope}[nodes={anchor=base west, inner sep=0pt, font=\speccalibrifont\fontsize{9.73bp}{11.7bp}\selectfont}]
+    \node at (50.42,90.96) {Capabilities and};
+    \node at (45.89,102.97) {roles compared};
+    \node[font=\speccalibrifont\bfseries\fontsize{9.73bp}{11.7bp}\selectfont] at (91.18,270.61) {CALLER};
+    \node[font=\speccalibrifont\bfseries\fontsize{9.73bp}{11.7bp}\selectfont] at (323.04,270.61) {RUNTIME};
+    \node[font=\speccalibrifont\fontsize{8.98bp}{10.8bp}\selectfont] at (356.04,202.64) {For each source unit};
+  \end{scope}
+  \draw[draw=specbrace, line width=0.75bp] (319.49,146.40).. controls (342,146.40) and (348.01,150).. (348.01,165)
+    -- (348.01,236).. controls (348.01,250) and (342,254.36).. (319.49,254.36);
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Composition Flow\label{fig:arch-flow}}
+\archdrawflow%
+\end{specdrawing}
+
+The run steps after the binding follow below.
+The caller determines the capabilities of each Machine before any operation reaching a Machine.
+
+\begin{steps}
+\item The Runtime meets the Plugin roles of each Machine with the chain.
+\item The caller hands the source unit to the Translate operation.
+\item The caller hands the program and the capabilities of the Machine to the Transform operation.
+\item The caller determines the extent of the reach for the Machine.
+\item The caller reaches the program on the Machine, and the Backend opens the records of the reach.
+\item The Machine enters the entry record and runs the guest.
+\end{steps}
+
+\section{Shutdown Processing}\label{sec:arch-shutdown}
+
+This section describes shutdown processing at the end of a body, a compilation, and a Runtime.
+Polytime holds three shutdown processing mechanisms.
+The record shutdown closes a body, as Section~\ref{sec:arch-record-shutdown} describes.
+The compilation shutdown completes a compilation, as Section~\ref{sec:arch-compilation-shutdown} describes.
+The Runtime shutdown ends the bindings of all components, as Section~\ref{sec:arch-runtime-shutdown} describes.
+
+Figure~\ref{fig:arch-shutdown} describes the events of shutdown processing, with the acting role of each event.
+
+\begin{spectable}{Shutdown Processing Interactions}{|L{110bp}|C{60bp}|D{200.88bp}|C{54bp}|}{\spechd{Event} & \spechd{Role} & \spechd{Action} & \spechd{Reference}}\label{fig:arch-shutdown}
+
+Last step of a body & Plugin & The Settle operation answers the entry decision of the lowered body. &\ref{sec:arch-record-shutdown}\tabularnewline\cline{1-4}
+
+Record closed & Machine & The Close operation answers the length of the record in bytes. &\ref{sec:arch-record-shutdown}\tabularnewline\cline{1-4}
+
+Selection written & Machine & The Finish operation writes the bytes and resolves transfer targets. &\ref{sec:arch-compilation-shutdown}\tabularnewline\cline{1-4}
+
+Compilation complete & Backend & The Compile operation answers the artifact of the form. &\ref{sec:arch-compilation-shutdown}\tabularnewline\cline{1-4}
+
+Record return & Machine & The environment observes the return out of the innermost entered record. &\ref{sec:arch-record-shutdown}\tabularnewline\cline{1-4}
+
+Runtime end & Runtime & The bindings of all components of the Runtime end. &\ref{sec:arch-runtime-shutdown}\tabularnewline\cline{1-4}
+
+\end{spectable}
+
+\subsection{Record Shutdown}\label{sec:arch-record-shutdown}
+
+After the last instruction of a body, the Backend issues the Settle operation of the Plugin.
+The Settle operation answers a stop within the body or the entry of the complete body.
+A guard adding a figure up over the body acts on that figure in the Settle operation.
+Such a guard keeps the figure behind interior mutability.
+Every guard operation reads the guard as shared.
+
+The Backend then issues the Close operation of the Machine.
+The Close operation closes the record and answers the length of the record in bytes.
+The Machine writes every answer into a slice of the caller and answers the length, with zero heap.
+
+Upon each return from the innermost entered record, the environment observes the return.
+An environment observing zero events folds the observation away.
+
+\subsection{Compilation Shutdown}\label{sec:arch-compilation-shutdown}
+
+The Finish operation of the Machine writes the bytes a selection becomes.
+The Finish operation resolves each transfer target into the byte offset of that target.
+A walk over the complete selection knows the cost of each instruction.
+The Finish operation thus resolves the targets.
+
+The Compile operation of the Backend completes after the Backend directs every placed record.
+The Compile operation answers the artifact of the form the Backend defines.
+An ahead-of-time compilation answers an object.
+A compilation upon entry answers the place to enter.
+A stepping compilation answers the unit value, because stepping writes zero bytes.
+
+A stepped record stays out of every Machine.
+The compilation completes with the other records, and the Runtime steps that record at entry.
+
+\subsection{Runtime Shutdown}\label{sec:arch-runtime-shutdown}
+
+The end of a Runtime ends the bindings of all components of that Runtime.
+The components the Runtime holds end with the Runtime.
+A borrowed component outlives the Runtime and serves every other borrower.
+A Machine the caller lent to an operation returns to the caller at the end of that operation.
+
+The caller returns each device to Polylogy through the release of the holding entity.
+Polylogy then reports the device as available to the next Runtime.
+Section~\ref{ch:placement-operation-set} defines the availability.
+
+The artifact of a compilation belongs to the caller after the Compile operation completes.
+An object of the ahead-of-time form outlives the compiling Runtime.
+A place to enter belongs to the holding Machine and ends with that Machine.
+A copy of a Runtime carries the same settings as the original and ends on a separate schedule.
+Each copy ends the bindings of the copy alone.
+The caller composes the next Runtime from the same or other components.
+Section~\ref{sec:arch-resets} describes the resets.
+
+\section{Resets}\label{sec:arch-resets}
+
+This section describes the Runtime Level Reset, followed by the Role Level Reset.
+
+\subsection{Runtime Level Reset}\label{sec:arch-runtime-reset}
+
+These methods start a Runtime Level Reset:
+
+\begin{archbullets}
+\item The caller composes a Runtime through the Compose operation, with four named components.
+\item The caller names the identity component of every role through the default composition.
+\end{archbullets}
+
+A Runtime Level Reset consists of these actions:
+
+\begin{archbullets}
+\item The Runtime binds the four components the caller names.
+\item Every role of the Runtime takes the component of the reset, with the settings of that component.
+\item The caller hands the Machines to the Runtime at the next call meeting a Machine.
+\item The Runtime meets each Machine with the Require operation before the first directive.
+\end{archbullets}
+
+The default composition binds the identity component of each role.
+That composition translates, guards, and reaches the program of zero records.
+The same composition keeps every record on the default Machine.
+The default composition forms a runnable baseline for building every other composition.
+
+\subsection{Role Level Reset}\label{sec:arch-role-reset}
+
+The With Role operation starts a Role Level Reset for a single role of a Runtime.
+The With Role operation answers the same composition with another component of the named role.
+
+A Role Level Reset consists of these actions:
+
+\begin{archbullets}
+\item The Runtime takes the component the caller names for the named role.
+\item The Runtime keeps the components of the three other roles with their settings.
+\item The answer holds a distinct composition, and the compiler meets the four roles with each other.
+\item The replaced component ends with the Runtime it departs.
+\end{archbullets}
+
+A component makes up part of the composition name.
+A Role Level Reset thus answers a distinct composition.
+A chained Plugin answers as a single Plugin.
+The With Role operation thus installs a whole chain as a Plugin.
+The identity Plugin stands as the identity of a chain.
+A chain with the identity Plugin answers as the other member answers.

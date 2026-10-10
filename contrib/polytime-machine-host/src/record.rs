@@ -5,15 +5,15 @@
 //! store leaves bytes in. What is written here is the other half — the things
 //! a record's emission means whatever chip writes it.
 //!
-//! A landing is a *step of a record*, and a step is `polyasm-format`'s count
-//! and not a processor's, and which shape a record's entry was written in is
-//! a choice this machine made about a body rather than a byte any chip
+//! A landing is a *step of a record*, and a step is a `polyasm-format` count,
+//! independent of the processor, and which shape a record's entry was written
+//! in is a choice this machine made about a body rather than a byte any chip
 //! supplies. Neither of those is a byte, so neither belongs in the file that
 //! writes bytes: an architecture added beside [`crate::arch::x86_64`]
-//! inherits every one of them rather than restating it, and the restatement
-//! is what would have drifted.
+//! inherits every one of them rather than restating it, and a restatement
+//! drifts.
 //!
-//! # Why a jump's displacement is here and not there
+//! # Why a jump's displacement lives here
 //!
 //! A jump is written before the step it reaches has been, so the bytes of its
 //! displacement are left empty and filled once the landing is a byte offset.
@@ -35,11 +35,10 @@
 /// that jumps inside its own bytes knows the landing before it closes and
 /// fills the hole itself.
 ///
-/// It carried the step it waited on and no longer does. A row spelling an
-/// interior jump had to name some step to build one, and every number it
-/// could have named was a lie the reader had no way to see: `0` is a step the
-/// record really has.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+/// It carries no step. A row spelling an interior jump has no step to name,
+/// and every number it names is one the reader takes at face value: `0` is a
+/// step the record really has.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Transfer {
     /// Where in the bytes written the displacement begins.
     pub patch: usize,
@@ -55,7 +54,7 @@ pub struct Transfer {
 /// which step they are waiting for.
 /// [`::polytime_core::machine::Emitter::close`] reads it once every step of the
 /// record is a byte, and [`crate::arch::x86_64::Assembler::resolve`] fills it.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Waiting {
     /// The step of the record this jump lands on.
     pub landing: u32,
@@ -64,7 +63,7 @@ pub struct Waiting {
 }
 
 /// One transfer, given the byte its landing turned out to sit at.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Resolved {
     /// The jump whose displacement is being written.
     pub transfer: Transfer,
@@ -73,12 +72,12 @@ pub struct Resolved {
 }
 
 /// Which shape a record's entry was written in.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Kind {
     /// Entered by a call from another record of the same program, which
     /// leaves the standing registers as it found them.
     Internal,
     /// Entered from outside the program, which has to be handed the
-    /// standing registers before the body may run.
+    /// standing registers before the body runs.
     External,
 }

@@ -2,7 +2,7 @@
 
 ```sh
 just example polyverse-palette
-# 소프트웨어 GPU로 3프레임만 표시:
+# 소프트웨어 그래픽 어댑터로 3프레임 표시:
 just example polyverse-palette --software --frames 3
 ```
 
@@ -13,7 +13,7 @@ just example polyverse-palette --software --frames 3
 ## 1. 색을 구조체로 표현하기
 
 ```rust
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 #[repr(C)]
 pub struct Color {
     pub red: f32,
@@ -38,17 +38,9 @@ Color {
 
 `horizontal`이 `0.5`이면 색은 빨강 `0.5`, 초록 `0.5`, 파랑 `0.25`, 알파 `1.0`입니다.
 
-## 3. GPU 조건 요구하기
+## 3. 화면에 표시하기
 
-```rust
-require_always::<Accelerator, arch::Gpu, _>(polyasm_entry);
-```
-
-색을 반환하는 함수 자체를 컴파일러가 판정합니다. LLVM과 Cranelift 모두 이 조건을 통과하며, 생성한 PolyASM은 네이티브 wgpu와 브라우저 WebGPU에서 같은 RGBA 픽셀을 만듭니다.
-
-## 4. 화면에 표시하기
-
-runner는 `wasm-direct run --gui --gui-color rgba`로 Polyverse 창을 엽니다. `run`을 `build`로 바꾸면 WGSL 파일을 만듭니다. LLVM 산출물은 `--gui-horizontal-register r1 --gui-vertical-register r2`도 지정합니다.
+runner는 `wasm-direct run --gui --gui-color rgba`로 Polyverse 창을 엽니다. 각 픽셀의 계산을 맡을 machine은 polytime placement가 고릅니다.
 
 ## Rust runner
 

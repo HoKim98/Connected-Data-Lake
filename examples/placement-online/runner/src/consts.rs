@@ -1,51 +1,68 @@
 //! Every constant this crate defines.
 
+use crate::analyze::Policy;
+
+/// The Cargo program every build runs by default.
+pub(crate) const DEFAULT_CARGO: &str = "cargo";
+
+/// Distinct keys of the generated relations.
+pub(crate) const DEFAULT_KEYS: u64 = 2_000;
+
 /// Left rows of the generated relations.
 pub(crate) const DEFAULT_LEFT: u64 = 20_000;
+
+/// Every policy, in replay order.
+pub(crate) const DEFAULT_POLICIES: [Policy; 5] = [
+    Policy::Pull,
+    Policy::Offload,
+    Policy::Sync,
+    Policy::Myopic,
+    Policy::Credit,
+];
+
+/// Queries of every stream.
+pub(crate) const DEFAULT_QUERIES: u64 = 24;
+
+/// The deltas the source journal keeps behind its committed sequence.
+pub(crate) const DEFAULT_RETAIN: u64 = 4;
 
 /// Right rows of the generated relations.
 pub(crate) const DEFAULT_RIGHT: u64 = 2_000;
 
-/// Distinct join keys of the generated relations; one per right row.
-pub(crate) const DEFAULT_KEYS: u64 = 2_000;
+/// Every stream, in replay order.
+pub(crate) const DEFAULT_SCENARIOS: [&str; 5] =
+    ["sparse", "dense", "alternating", "burst", "churn"];
 
-/// Queries of one stream.
-pub(crate) const DEFAULT_QUERIES: u64 = 24;
+/// The Cargo target directory of `wasm-direct` by default.
+pub(crate) const DEFAULT_TARGET_DIR: &str = "target";
 
-/// Repetitions of every stream under every policy.
-pub(crate) const DEFAULT_REPETITIONS: u64 = 1;
+/// The eDMA kind `wasm-direct` runs the guest's host operations on.
+pub(crate) const EDMA_KIND: &str = "blocking";
 
-/// Joined rows per batch.
-pub(crate) const DEFAULT_BATCH: usize = 1024;
+/// The guest features of the replay work.
+pub(crate) const GUEST_FEATURES: &str = "works,unwind";
 
-/// Operator bytes of a disk join.
-pub(crate) const DEFAULT_BUDGET: usize = 1 << 20;
+/// The guest package.
+pub(crate) const GUEST_PACKAGE: &str =
+    "wasm-direct-example-placement-online-guest";
 
-/// The query streams, in order.
-pub(crate) const DEFAULT_SCENARIOS: &str =
-    "sparse,dense,alternating,burst,churn";
+/// The weight of the upper 32 bits of a 64-bit integer.
+pub(crate) const HIGH_WORD: f64 = 4_294_967_296.0;
 
-/// The policies, in order.
-pub(crate) const DEFAULT_POLICIES: &str = "pull,offload,sync,myopic,credit";
+/// The namespace of the replay work.
+pub(crate) const NAMESPACE: &str = "placement";
 
-/// The medium source and replica keep.
-pub(crate) const DEFAULT_MEDIUM: &str = "disk";
+/// The Cargo profile of the guest build.
+pub(crate) const PROFILE: &str = "release";
 
-/// The directory measurements create their stores in.
-pub(crate) const DEFAULT_ROOT: &str = "target/placement-online";
+/// The kind of a query line.
+pub(crate) const QUERY: &str = "query";
 
-/// The report the command results go to: standard output.
-pub(crate) const DEFAULT_REPORT: &str = "/dev/stdout";
+/// The kind of a summary line.
+pub(crate) const SUMMARY: &str = "summary";
 
-/// The benchmarker built with its `bench` feature.
-pub(crate) const DEFAULT_WASM_DIRECT: &str = "target/release/wasm-direct";
+/// The manifest of `wasm-direct`, from the repository root.
+pub(crate) const WASM_DIRECT_MANIFEST: &str = "crates/wasm-direct/Cargo.toml";
 
-/// The native guest library built with its `works` feature.
-pub(crate) const DEFAULT_GUEST: &str =
-    "target/release/libwasm_direct_example_placement_online_guest.so";
-
-/// The measured work.
+/// The replay work.
 pub(crate) const WORK: &str = "online";
-
-/// Nanoseconds of one second.
-pub(crate) const NANOSECONDS: f64 = 1e9;

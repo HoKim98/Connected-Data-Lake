@@ -119,3 +119,37 @@ pub const STUB_ADVANCE: u16 = 2;
 
 /// Target triple the records are compiled for.
 pub const TRIPLE: &str = "x86_64-unknown-linux-gnu";
+
+/// The file name a linked shared object is kept under, inside the directory
+/// its parts' stamp names.
+pub const LINKED: &str = "module.so";
+
+/// The compiler driver that links every part of a program into one shared
+/// object. The driver knows where this host's linker lives and which flavour
+/// it is.
+pub const LINKER: &str = "cc";
+
+/// What the linker is told about the one object: a shared object the host
+/// opens, linking zero start files; `-Bsymbolic` binds the object's own
+/// symbols to its own definitions; the stack is marked non-executable and
+/// every relocation is bound at load.
+pub const LINKER_ARGUMENTS: &[&str] = &[
+    "-shared",
+    "-nostdlib",
+    "-Wl,-Bsymbolic",
+    "-Wl,-z,noexecstack",
+    "-Wl,-z,now",
+];
+
+/// The runtime libraries linked after the parts.
+///
+/// Code generation spells part of a body as library calls. `-lc` binds the
+/// run-time sized `memcpy`, `memmove`, `memcmp` and the trap site's `write`
+/// to the C library's default symbol version; `-lgcc` statically carries the
+/// compiler helpers for 128-bit integers and float conversions. Both stand on
+/// every host `cc` links for.
+pub const RUNTIME_LIBRARIES: &[&str] = &["-lc", "-lgcc"];
+
+/// The directory every linked object is kept in, under the stamp of its
+/// parts.
+pub const DIRECTORY: &str = "/tmp/polytime-aot";

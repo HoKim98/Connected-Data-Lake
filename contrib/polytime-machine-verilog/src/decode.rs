@@ -2,7 +2,7 @@
 //!
 //! The design and the emitter read the same operands, so they read them in
 //! one place: what a record means when it runs and what it becomes when it
-//! is emitted cannot drift apart. The layout of every operand list is the
+//! is emitted stay in step. The layout of every operand list is the
 //! one the opcode registry publishes, so nothing here decides what an
 //! operand looks like; it only reads the shape the format already named.
 
@@ -31,13 +31,13 @@ pub struct Fields {
     /// The registers the opcode named, in the order its layout names them.
     ///
     /// Four, because `FourRegisters` is a layout the registry carries and a
-    /// three-slot array cannot hold one: a conditional move names a
+    /// three-slot array falls one short: a conditional move names a
     /// destination, a condition and two arms. Every layout narrower than that
-    /// leaves the slots it does not name standing at zero.
+    /// leaves the slots it leaves unnamed standing at zero.
     pub regs: [Register; 4],
     /// The record a direct call enters.
     pub record: u32,
-    /// Invocation-private identity, never a guest address.
+    /// Invocation-private identity, apart from every guest address.
     pub slot: Slot,
     /// The program counter a control transfer resolved to.
     pub target: u32,
@@ -60,7 +60,7 @@ impl Default for Fields {
 ///
 /// Width, signedness and direction travel together because the tag carries
 /// them together: an eight-bit signed load and an eight-bit unsigned one are
-/// the same width and are not the same instruction.
+/// the same width and are two instructions.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Access {
     /// Whether the step reads memory rather than writing it.
@@ -107,7 +107,7 @@ pub enum Right {
 
     /// Nothing, so the comparison stands against zero.
     ///
-    /// `BrIf` and `BrIfNot` test one register, and the relation they carry
+    /// `BrIf` and `BrIfNot` check one register, and the relation they carry
     /// reads a right operand all the same, so the operand they are compared
     /// against is named here rather than left to each reader to supply. Two
     /// booleans spelled these three answers in four states, and the writer
@@ -115,7 +115,7 @@ pub enum Right {
     Zero,
 }
 
-/// The relation one comparison tests.
+/// The relation one comparison checks.
 ///
 /// Named rather than spelled as an operator string, so this module stays a
 /// reader of the format and the Verilog spelling stays in the emitter.
@@ -139,7 +139,7 @@ pub enum Relation {
     /// The two operands differ.
     NotEqual,
 
-    /// The one operand read is not zero.
+    /// The one operand read is nonzero.
     NotZero,
 
     /// The one operand read is zero.
@@ -187,7 +187,7 @@ impl<'a> Operands<'a> {
     fn u16(&mut self) -> Result<u16> {
         let bytes = self.take(size_of::<u16>())?;
         Ok(u16::from_le_bytes(bytes.try_into().map_err(|_| {
-            error!(InvalidData, "operand is not two bytes wide")
+            error!(InvalidData, "operand differs from two bytes")
         })?))
     }
 
@@ -195,7 +195,7 @@ impl<'a> Operands<'a> {
     fn i16(&mut self) -> Result<i16> {
         let bytes = self.take(size_of::<i16>())?;
         Ok(i16::from_le_bytes(bytes.try_into().map_err(|_| {
-            error!(InvalidData, "operand is not two bytes wide")
+            error!(InvalidData, "operand differs from two bytes")
         })?))
     }
 
@@ -203,7 +203,7 @@ impl<'a> Operands<'a> {
     fn i32(&mut self) -> Result<i32> {
         let bytes = self.take(size_of::<i32>())?;
         Ok(i32::from_le_bytes(bytes.try_into().map_err(|_| {
-            error!(InvalidData, "operand is not four bytes wide")
+            error!(InvalidData, "operand differs from four bytes")
         })?))
     }
 
@@ -211,7 +211,7 @@ impl<'a> Operands<'a> {
     fn i64(&mut self) -> Result<i64> {
         let bytes = self.take(size_of::<i64>())?;
         Ok(i64::from_le_bytes(bytes.try_into().map_err(|_| {
-            error!(InvalidData, "operand is not eight bytes wide")
+            error!(InvalidData, "operand differs from eight bytes")
         })?))
     }
 
@@ -518,7 +518,7 @@ pub fn access(opcode: Opcode) -> Option<Access> {
 ///
 /// Every branch PolyASM spells is here, including the ones whose right
 /// operand is an immediate, because a design that had to be handed a
-/// materialised predicate would pay a compare, a widen and a test where one
+/// materialised predicate would pay a compare, a widen and a check where one
 /// comparator does.
 pub fn comparison(opcode: Opcode) -> Option<Comparison> {
     let one = |relation, bits| Comparison {
@@ -672,7 +672,7 @@ fn packed_register(bits: u16, shift: u16) -> Result<Register> {
 
 /// Reads one packed shift amount out of a `PackedU6` operand word.
 ///
-/// Six bits and not five, which is the whole of what separates this schema
+/// Six bits rather than five, which is the whole of what separates this schema
 /// from [`OperandLayout::PackedRegisters`]: a shift names a distance of up to
 /// sixty-three and a register number stops one bit below that. The width is
 /// `polyasm-format`'s [`PACKED_SHIFT_AMOUNT_MASK`], read rather than written

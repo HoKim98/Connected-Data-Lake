@@ -526,7 +526,7 @@ pub(super) fn emit(
     // than the lead, and a batch's WAIT on a transfer with an empty lead slot
     // returns before that PE's rows land (the last row of a 1190-row QK
     // product differed launch to launch,
-    // `benchmarks/rngd-matmul-repeat-20261003T065749`).
+    // `benchmarks/rngd-matmul-repeat-*`).
     let whole = a.label();
     word(a, 6, PE_ROWS)?;
     a.cmp_imm64(6, 0)?;

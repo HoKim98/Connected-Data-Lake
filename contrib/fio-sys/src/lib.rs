@@ -1,6 +1,9 @@
 //! Bindings to `fio` and its engine interface.
 
-#![cfg_attr(feature = "ioengine", feature(const_default, const_trait_impl))]
+#![cfg_attr(
+    feature = "ioengine",
+    feature(const_default, const_trait_impl, decl_macro)
+)]
 #![no_std]
 
 /// The items `bindgen` writes out of `fio`'s headers.
@@ -26,7 +29,7 @@ pub use self::bindings::*;
 
 /// Gives each C struct an all-zero [`Default`].
 #[cfg(feature = "ioengine")]
-macro_rules! derive_default_zeroed {
+pub(crate) macro derive_default_zeroed {
     ( $( $ty:ty ),* $(,)? ) => { $(
         /// An all-zero value, the way `fio`'s C engines start one.
         const impl Default for $ty {
@@ -36,7 +39,7 @@ macro_rules! derive_default_zeroed {
                 unsafe { s.assume_init() }
             }
         }
-    )* };
+    )* },
 }
 
 #[cfg(feature = "ioengine")]

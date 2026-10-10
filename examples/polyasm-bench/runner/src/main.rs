@@ -1,14 +1,14 @@
-//! The PolyASM measurement: one guest, every engine, one set of numbers.
+//! One guest measured on every engine under one set of numbers.
 //!
-//! The default command builds the guest for the native engine, Wasmtime and
-//! PolyASM, and measures every scenario of the scenario lists on every lane
-//! through the workspace benchmarker. The other commands read what a run
-//! leaves: `inspect` lists a container's records with their steps and
-//! prices, `report` and `compare` summarize criterion's records per scenario
-//! and lane, and `kernel-data` writes the academic kernels' inputs and
-//! answers.
+//! The default command builds the guest for the native engine, Wasmtime
+//! and PolyASM, and times every work of the scenario lists on every lane
+//! through `wasm-direct bench`. The other commands read what a run leaves:
+//! `inspect` lists the records of a container with their steps, `report`
+//! and `compare` summarize the criterion records per scenario and lane, and
+//! `kernel-data` writes the inputs of the academic kernels.
 
 mod child;
+mod compose;
 mod consts;
 mod inspect;
 mod kernel_data;
@@ -18,50 +18,105 @@ mod report;
 mod run;
 mod scenarios;
 
-use std::process::ExitCode;
+use std::{path::PathBuf, process::ExitCode};
 
 use clap::{Parser, Subcommand};
+use wasm_direct_core::RuntimeBuilder;
 
 use crate::{
+    compose::ComposeArgs,
+    consts::{BUILD_ROOT, CARGO, POLYASM_TOOLCHAIN},
     inspect::InspectArgs,
     kernel_data::KernelDataArgs,
     report::{CompareArgs, ReportArgs},
-    run::RunArgs,
+    run::{Host, RunArgs},
 };
 
-/// Measure one PolyASM guest on every engine under one set of numbers
-#[derive(Debug, Parser)]
+/// Measure one guest on every engine under one set of numbers
+#[derive(Parser)]
 #[command(args_conflicts_with_subcommands = true)]
-struct Args {
+struct Arguments {
     /// The command, the measurement by default
     #[command(subcommand)]
     command: Option<Command>,
 
     #[command(flatten)]
     run: RunArgs,
+
+    /// Where every build tree, artifact and record of a run stands
+    #[arg(
+        long,
+        global = true,
+        value_name = "DIR",
+        env = "POLYASM_BENCH_BUILD_ROOT",
+        default_value = BUILD_ROOT,
+    )]
+    build_root: PathBuf,
+
+    /// The toolchain that carries the PolyASM target
+    #[arg(
+        long,
+        global = true,
+        value_name = "TOOLCHAIN",
+        env = "POLYASM_BENCH_TOOLCHAIN",
+        default_value = POLYASM_TOOLCHAIN,
+    )]
+    polyasm_toolchain: String,
+
+    /// The Cargo program every build runs; a toolchain proxy, so
+    /// `+TOOLCHAIN` picks the PolyASM one
+    #[arg(
+        long,
+        global = true,
+        value_name = "PATH",
+        default_value = CARGO,
+    )]
+    cargo: PathBuf,
+
+    /// Log level and export of every event the runner records
+    #[command(flatten)]
+    runtime: RuntimeBuilder,
 }
 
 /// One command of the measurement.
-#[derive(Debug, Subcommand)]
+#[derive(Subcommand)]
 enum Command {
+    /// Build the guest on every lane and measure each scenario
     Run(Box<RunArgs>),
+    /// Run one unit per frontend through every plugin and backend
+    Compose(Box<ComposeArgs>),
+    /// List the records of a PolyASM container with their steps
     Inspect(InspectArgs),
+    /// Summarize the criterion records of one run
     Report(ReportArgs),
+    /// Compare the criterion records of two runs
     Compare(CompareArgs),
+    /// Write the inputs of the academic kernels
     KernelData(KernelDataArgs),
 }
 
 /// Runs the command and reports a stop through tracing.
 fn main() -> ExitCode {
-    // Print every event to the terminal
-    #[cfg(feature = "tracing")]
-    ::tracing_subscriber::fmt()
-        .with_writer(::std::io::stderr)
-        .init();
+    let Arguments {
+        command,
+        run,
+        build_root,
+        polyasm_toolchain,
+        cargo,
+        runtime,
+    } = Arguments::parse();
 
-    let Args { command, run } = Args::parse();
+    // Print every event to the terminal
+    ::wasm_direct_core::edma::EDMABuilder::observe(runtime.edma.openark);
+
+    let host = Host {
+        build_root: &build_root,
+        polyasm_toolchain: &polyasm_toolchain,
+        cargo: &cargo,
+    };
     let done = match command.unwrap_or_else(|| Command::Run(Box::new(run))) {
-        Command::Run(args) => run::run(&args),
+        Command::Run(args) => run::run(&args, &host),
+        Command::Compose(args) => compose::compose(&args, &host),
         Command::Inspect(args) => {
             inspect::inspect(&args).map(|()| ExitCode::SUCCESS)
         }

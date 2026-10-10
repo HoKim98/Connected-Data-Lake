@@ -24,7 +24,6 @@ crate-type = ["cdylib", "rlib"]
 [features]
 default = ["unwind"]
 std = ["wasm-direct-core/std", "wasm-direct-http/std"]
-tracing = ["wasm-direct-core/tracing", "wasm-direct-http/tracing"]
 unwind = ["wasm-direct-core/unwind"]
 
 [dependencies]

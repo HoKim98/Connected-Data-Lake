@@ -3,18 +3,18 @@
 //! The plan answers one question per slot and one per cell of a surviving slot.
 //! For the slot: does its address stay inside the address operand of plain
 //! loads and stores. For the cell: is its byte range disjoint from every other
-//! access to the same slot, and is its type one a value can hold.
+//! access to the same slot, and is its type one a value holds.
 //!
 //! A slot whose address reaches anything else keeps all of its memory: a
 //! call, a store of the pointer itself, an atomic, an extending load, an
-//! opcode this pass does not model. The decision is per slot, never per
+//! opcode outside this pass's model. The decision is per slot rather than per
 //! function, and a slot it declines costs the surviving slots nothing.
 //!
 //! Every instruction is read through [`Opcode`] and the accessors
-//! `cranelift-codegen` offers on any instruction, never by naming a variant of
-//! `InstructionData`. Those variants are renamed between releases; the
-//! accessors are not, so this is what lets one source serve more than one
-//! Cranelift.
+//! `cranelift-codegen` offers on any instruction, rather than by naming a
+//! variant of `InstructionData`. Those variants are renamed between releases
+//! while the accessors stay, so this is what lets one source serve more than
+//! one Cranelift.
 
 use std::collections::{HashMap, HashSet};
 
@@ -23,10 +23,11 @@ use cranelift_codegen::{
     ir::{Function, Inst, Opcode, StackSlot, Type, Value, types},
 };
 
-/// Where a value points, as far as this pass can tell.
+/// Where a value points, as far as this pass tells.
 #[derive(Copy, Clone, Default, PartialEq, Eq)]
 pub(crate) enum Address {
-    /// Not the result of a `stack_addr`, so it names no slot this pass owns.
+    /// Some result other than a `stack_addr`, so it names no slot this pass
+    /// owns.
     #[default]
     Elsewhere,
     /// The result of `stack_addr slot+offset`.
@@ -54,7 +55,7 @@ impl Cell {
             && other.offset < self.offset.saturating_add(self.bytes())
     }
 
-    /// Whether one value can hold this cell.
+    /// Whether one value holds this cell.
     ///
     /// A vector, an integer wider than a word and every reference type are
     /// declined rather than reasoned about: the pass has to be able to answer a
@@ -251,7 +252,7 @@ fn accesses(
 }
 
 impl Plan {
-    /// Reads the function and answers which cells it may hold in values.
+    /// Reads the function and answers which cells it holds in values.
     ///
     /// An empty plan is the answer for a function with no sized slots, for one
     /// whose slots all escape, and for one whose every cell is declined; the

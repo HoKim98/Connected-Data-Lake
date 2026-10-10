@@ -1,14 +1,16 @@
+//! TPC-H Q6 over the Parquet files of one wasm-direct-fs table: the export
+//! `lakehouse/q6`, the gateway route `/q6` and, under features, the pod works
+//! and the column-extent scan.
+
+#![cfg_attr(feature = "fs", feature(decl_macro))]
 #![feature(type_alias_impl_trait)]
 #![no_std]
 
 extern crate alloc;
 
 use alloc::{
-    borrow::ToOwned,
-    format,
     string::{String, ToString},
     sync::Arc,
-    vec,
     vec::Vec,
 };
 use core::ops::Range;
@@ -31,17 +33,22 @@ use serde::{Deserialize, Serialize};
 use wasm_direct_core::export;
 use wasm_direct_core::{
     error::Error,
-    fs::{File, FileOptions},
     futures::{StreamExt, TryStreamExt, stream},
-    path::PathBuf,
     result::Result,
 };
+use wasm_direct_fs::Filesystem;
 use wasm_direct_http::{HttpHandle, HttpResponse};
 #[cfg(not(feature = "gateway-fs"))]
 use wasm_direct_http::{LazyHttpHandle, offload};
 
+use self::consts::{
+    BATCH_ROWS, MAX_DEPTH, OUTPUT_SCALE, Q6_COLUMNS, Q6_END_DAY, Q6_START_DAY,
+    RESULT_RETURN_SCHEMA,
+};
+
 #[cfg(feature = "fs")]
 mod columns;
+mod consts;
 #[cfg(feature = "gateway-fs")]
 mod content;
 #[cfg(feature = "gateway-fs")]
@@ -51,58 +58,30 @@ mod scan;
 #[cfg(feature = "works")]
 mod works;
 
-const BATCH_ROWS: usize = 65_536;
-
-const Q6_START_DAY: i32 = 8_766;
-const Q6_END_DAY: i32 = 9_131;
-const OUTPUT_SCALE: i8 = 4;
-
-#[derive(Clone, Debug, Deserialize)]
-struct InputFile {
-    file: String,
-    path: String,
-}
-
 #[derive(Debug, Deserialize)]
 struct ResultReturnRequest {
-    schema_version: String,
     record_id: String,
-    files: Vec<InputFile>,
+    root: String,
+    files: Vec<String>,
 }
 
 #[derive(Debug, Serialize)]
-struct RangeEntry {
-    ordinal: u64,
-    file: String,
-    offset_bytes: u64,
-    length_bytes: u64,
-}
-
-#[derive(Debug, Default)]
-struct RangeTrace {
-    next_ordinal: u64,
-    submission_sequence: Vec<RangeEntry>,
-    completion_order: Vec<u64>,
-}
-
-#[derive(Debug, Serialize)]
-struct ResultReturnResponse {
+struct ResultReturnResponse<'a> {
     schema_version: &'static str,
-    record_id: String,
+    record_id: &'a str,
     canonical_scaled_integer: String,
 }
 
-#[derive(Debug, Serialize)]
-struct TraceArtifact {
-    schema_version: &'static str,
-    record_id: String,
-    phase: String,
-    submission_sequence: Vec<RangeEntry>,
-    completion_order: Vec<u64>,
-}
-
-fn valid_phase(value: &str) -> bool {
-    matches!(value, "warmup" | "timed" | "oracle")
+/// Answers the `'static` copy of `root`, one per distinct root.
+fn interned(root: String) -> &'static str {
+    static ROOTS: spin::Mutex<Vec<&'static str>> = spin::Mutex::new(Vec::new());
+    let mut roots = ROOTS.lock();
+    if let Some(found) = roots.iter().find(|found| **found == root) {
+        return found;
+    }
+    let root = root.leak();
+    roots.push(root);
+    root
 }
 
 fn invalid_data(message: &'static str) -> Error {
@@ -113,100 +92,52 @@ fn parquet_result<T>(result: ::parquet::errors::Result<T>) -> Result<T> {
     result.map_err(|_| invalid_data("Parquet decoding failed"))
 }
 
-async fn read_range(file: &File, range: Range<u64>) -> Result<Bytes> {
+/// Reads the bytes of `range` of the file `name`.
+async fn read_range(
+    fs: Filesystem,
+    name: &str,
+    range: Range<u64>,
+) -> Result<Bytes> {
     let count = range
         .end
         .checked_sub(range.start)
         .ok_or_else(|| invalid_data("invalid Parquet byte range"))?;
-    let offset = i64::try_from(range.start)
-        .map_err(|_| invalid_data("Parquet byte range exceeds i64"))?;
-    let capacity = usize::try_from(count)
-        .map_err(|_| invalid_data("Parquet byte range exceeds usize"))?;
-    // A guest owns one fixed linear memory, so this is the first allocation a
-    // range larger than the remaining guest heap fails on. `with_capacity`
-    // would abort the whole work through the guest panic handler, which
-    // reaches the host as a bare trap; reserving explicitly keeps the failure
-    // a named error the runner can print.
-    let mut buffer = Vec::new();
-    buffer
-        .try_reserve_exact(capacity)
-        .map_err(|_| invalid_data("Parquet range exceeds the guest heap"))?;
-    let read = file.read_buf(&mut buffer, offset, count).await?;
-    if read != count {
+    let bytes = fs.read_range(name, range.start, count).await?;
+    if u64::try_from(bytes.len()).ok() != Some(count) {
         return Err(invalid_data("short Parquet range read"));
     }
-    Ok(Bytes::from(buffer))
+    Ok(Bytes::from(bytes))
 }
 
+/// Reads `ranges` of the file `name`, `depth` reads in flight, in the order
+/// of `ranges`.
 async fn read_ranges(
-    file: &File,
-    file_identity: &str,
+    fs: Filesystem,
+    name: &str,
     ranges: &[Range<u64>],
     depth: usize,
-    trace: &mut RangeTrace,
 ) -> Result<Vec<Bytes>> {
-    let mut operations = Vec::with_capacity(ranges.len());
-    for (index, range) in ranges.iter().cloned().enumerate() {
-        let ordinal = trace.next_ordinal;
-        trace.next_ordinal = trace
-            .next_ordinal
-            .checked_add(1)
-            .ok_or_else(|| invalid_data("range ordinal overflow"))?;
-        let length_bytes = range
-            .end
-            .checked_sub(range.start)
-            .ok_or_else(|| invalid_data("invalid Parquet byte range"))?;
-        trace.submission_sequence.push(RangeEntry {
-            ordinal,
-            file: file_identity.to_owned(),
-            offset_bytes: range.start,
-            length_bytes,
-        });
-        operations.push(async move {
-            let bytes = read_range(file, range).await?;
-            Ok::<(usize, u64, Bytes), Error>((index, ordinal, bytes))
-        });
-    }
-
-    let completed: Vec<(usize, u64, Bytes)> = stream::iter(operations)
-        .buffer_unordered(depth)
+    stream::iter(ranges.iter().cloned())
+        .map(|range| read_range(fs, name, range))
+        .buffered(depth)
         .try_collect()
-        .await?;
-    let mut ordered = vec![None; ranges.len()];
-    for (index, ordinal, bytes) in completed {
-        trace.completion_order.push(ordinal);
-        let slot = ordered
-            .get_mut(index)
-            .ok_or_else(|| invalid_data("range completion index is invalid"))?;
-        if slot.replace(bytes).is_some() {
-            return Err(invalid_data("duplicate range completion"));
-        }
-    }
-    ordered
-        .into_iter()
-        .map(|bytes| {
-            bytes.ok_or_else(|| invalid_data("missing range completion"))
-        })
-        .collect()
+        .await
 }
 
 async fn decode_metadata(
-    file: &File,
-    file_identity: &str,
+    fs: Filesystem,
+    name: &str,
     depth: usize,
-    trace: &mut RangeTrace,
 ) -> Result<Arc<ParquetMetaData>> {
-    let mut decoder = parquet_result(ParquetMetaDataPushDecoder::try_new(
-        file.metadata.size,
-    ))?
-    .with_page_index_policy(PageIndexPolicy::Skip);
+    let size = fs.stat(name).await?.size;
+    let mut decoder =
+        parquet_result(ParquetMetaDataPushDecoder::try_new(size))?
+            .with_page_index_policy(PageIndexPolicy::Skip);
 
     loop {
         match parquet_result(decoder.try_decode())? {
             DecodeResult::NeedsData(ranges) => {
-                let buffers =
-                    read_ranges(file, file_identity, &ranges, depth, trace)
-                        .await?;
+                let buffers = read_ranges(fs, name, &ranges, depth).await?;
                 parquet_result(decoder.push_ranges(ranges, buffers))?;
             }
             DecodeResult::Data(metadata) => return Ok(Arc::new(metadata)),
@@ -243,14 +174,75 @@ fn decimal_constant(integer: i128, scale: i8) -> Result<i128> {
     }
 }
 
-fn rescale(value: i128, from_scale: i8, to_scale: i8) -> Result<i128> {
-    let delta = i16::from(to_scale) - i16::from(from_scale);
-    if delta >= 0 {
-        value
-            .checked_mul(pow10(delta.unsigned_abs().into())?)
-            .ok_or_else(|| invalid_data("decimal rescale overflow"))
-    } else {
-        Ok(value / pow10(delta.unsigned_abs().into())?)
+/// How a sum of `price × discount` at the product scale reaches
+/// [`OUTPUT_SCALE`]: a product scale at or below it multiplies the total
+/// once, which equals the sum of the rescaled rows; a larger one divides
+/// each row.
+#[derive(Copy, Clone)]
+enum Rescale {
+    /// Multiplies the total by the power of ten.
+    Total(i128),
+    /// Divides each row by the power of ten.
+    Row(i128),
+}
+
+impl Rescale {
+    /// The rescale from `product_scale` to [`OUTPUT_SCALE`].
+    fn new(product_scale: i8) -> Result<Self> {
+        let delta = i16::from(OUTPUT_SCALE) - i16::from(product_scale);
+        let factor = pow10(delta.unsigned_abs().into())?;
+        Ok(if delta >= 0 {
+            Self::Total(factor)
+        } else {
+            Self::Row(factor)
+        })
+    }
+
+    /// The share of one row's `product` in the sum [`Self::total`] takes.
+    #[inline]
+    fn row(self, product: i128) -> i128 {
+        match self {
+            Self::Total(_) => product,
+            Self::Row(divisor) => product / divisor,
+        }
+    }
+
+    /// The sum of the [`Self::row`] shares at [`OUTPUT_SCALE`].
+    fn total(self, sum: i128) -> Result<i128> {
+        match self {
+            Self::Total(factor) => sum
+                .checked_mul(factor)
+                .ok_or_else(|| invalid_data("decimal rescale overflow")),
+            Self::Row(_) => Ok(sum),
+        }
+    }
+}
+
+/// The Q6 constants at the decimal scales of one file's columns: the
+/// discount bounds 0.05 and 0.07, the quantity limit 24 and the scale of
+/// `price × discount`.
+struct Constants {
+    discount_low: i128,
+    discount_high: i128,
+    quantity_limit: i128,
+    product_scale: i8,
+}
+
+impl Constants {
+    /// The constants for columns at the given decimal scales.
+    fn new(
+        discount_scale: i8,
+        quantity_scale: i8,
+        price_scale: i8,
+    ) -> Result<Self> {
+        Ok(Self {
+            discount_low: decimal_constant(5, discount_scale)? / 100,
+            discount_high: decimal_constant(7, discount_scale)? / 100,
+            quantity_limit: decimal_constant(24, quantity_scale)?,
+            product_scale: price_scale.checked_add(discount_scale).ok_or_else(
+                || invalid_data("decimal product scale overflow"),
+            )?,
+        })
     }
 }
 
@@ -271,77 +263,71 @@ fn decimal_column<'a>(
     Ok((array, scale))
 }
 
+/// The Q6 revenue of one decoded batch at [`OUTPUT_SCALE`]: one pass over
+/// the value slices of its four columns, rows with a null in any of them
+/// left out.
 fn q6_batch(batch: &RecordBatch) -> Result<i128> {
+    let [shipdate, discount, quantity, price] = Q6_COLUMNS;
     let shipdate_index = batch
         .schema()
-        .index_of("l_shipdate")
+        .index_of(shipdate)
         .map_err(|_| invalid_data("TPC-H Q6 shipdate is missing"))?;
     let shipdate = batch
         .column(shipdate_index)
         .as_any()
         .downcast_ref::<Date32Array>()
         .ok_or_else(|| invalid_data("TPC-H Q6 expects Date32 shipdate"))?;
-    let (discount, discount_scale) = decimal_column(batch, "l_discount")?;
-    let (quantity, quantity_scale) = decimal_column(batch, "l_quantity")?;
-    let (extended_price, price_scale) =
-        decimal_column(batch, "l_extendedprice")?;
+    let (discount, discount_scale) = decimal_column(batch, discount)?;
+    let (quantity, quantity_scale) = decimal_column(batch, quantity)?;
+    let (extended_price, price_scale) = decimal_column(batch, price)?;
 
-    let discount_low = decimal_constant(5, discount_scale)?
-        .checked_div(100)
-        .ok_or_else(|| invalid_data("discount lower-bound overflow"))?;
-    let discount_high =
-        decimal_constant(7, discount_scale)?
-            .checked_div(100)
-            .ok_or_else(|| invalid_data("discount upper-bound overflow"))?;
-    let quantity_limit = decimal_constant(24, quantity_scale)?;
-    let product_scale = price_scale
-        .checked_add(discount_scale)
-        .ok_or_else(|| invalid_data("decimal product scale overflow"))?;
+    let Constants {
+        discount_low,
+        discount_high,
+        quantity_limit,
+        product_scale,
+    } = Constants::new(discount_scale, quantity_scale, price_scale)?;
+    let rescale = Rescale::new(product_scale)?;
+    let nulls = [
+        shipdate.nulls(),
+        discount.nulls(),
+        quantity.nulls(),
+        extended_price.nulls(),
+    ];
 
-    let mut revenue = 0_i128;
-    for row in 0..batch.num_rows() {
-        if shipdate.is_null(row)
-            || discount.is_null(row)
-            || quantity.is_null(row)
-            || extended_price.is_null(row)
+    let mut sum = 0_i128;
+    for (row, (((date, disc), qty), price)) in shipdate
+        .values()
+        .iter()
+        .zip(discount.values().iter())
+        .zip(quantity.values().iter())
+        .zip(extended_price.values().iter())
+        .enumerate()
+    {
+        if !(Q6_START_DAY..Q6_END_DAY).contains(date)
+            || !(discount_low..=discount_high).contains(disc)
+            || *qty >= quantity_limit
+            || nulls.iter().flatten().any(|nulls| nulls.is_null(row))
         {
             continue;
         }
-
-        let date = shipdate.value(row);
-        let disc = discount.value(row);
-        let qty = quantity.value(row);
-        if (Q6_START_DAY..Q6_END_DAY).contains(&date)
-            && (discount_low..=discount_high).contains(&disc)
-            && qty < quantity_limit
-        {
-            let product = extended_price
-                .value(row)
-                .checked_mul(disc)
-                .ok_or_else(|| invalid_data("Q6 revenue overflow"))?;
-            let product = rescale(product, product_scale, OUTPUT_SCALE)?;
-            revenue = revenue
-                .checked_add(product)
-                .ok_or_else(|| invalid_data("Q6 revenue overflow"))?;
-        }
+        let product = price
+            .checked_mul(*disc)
+            .ok_or_else(|| invalid_data("Q6 revenue overflow"))?;
+        sum = sum
+            .checked_add(rescale.row(product))
+            .ok_or_else(|| invalid_data("Q6 revenue overflow"))?;
     }
-    Ok(revenue)
+    rescale.total(sum)
 }
 
-async fn decode_q6(
-    file: &File,
-    file_identity: &str,
-    metadata: Arc<ParquetMetaData>,
-    depth: usize,
-    trace: &mut RangeTrace,
-) -> Result<i128> {
+/// The Q6 revenue of the stored Parquet file `name`.
+async fn q6_file(fs: Filesystem, name: &str, depth: usize) -> Result<i128> {
+    let metadata = decode_metadata(fs, name, depth).await?;
     let builder =
         parquet_result(ParquetPushDecoderBuilder::try_new_decoder(metadata))?;
     let schema = builder.metadata().file_metadata().schema_descr_ptr();
-    let projection = ProjectionMask::columns(
-        &schema,
-        ["l_shipdate", "l_discount", "l_quantity", "l_extendedprice"],
-    );
+    let projection = ProjectionMask::columns(&schema, Q6_COLUMNS);
     let mut decoder: ParquetPushDecoder = parquet_result(
         builder
             .with_projection(projection)
@@ -353,9 +339,7 @@ async fn decode_q6(
     loop {
         match parquet_result(decoder.try_decode())? {
             DecodeResult::NeedsData(ranges) => {
-                let buffers =
-                    read_ranges(file, file_identity, &ranges, depth, trace)
-                        .await?;
+                let buffers = read_ranges(fs, name, &ranges, depth).await?;
                 parquet_result(decoder.push_ranges(ranges, buffers))?;
             }
             DecodeResult::Data(batch) => {
@@ -368,93 +352,52 @@ async fn decode_q6(
     }
 }
 
-async fn q6_file(
-    input: &InputFile,
-    depth: usize,
-    trace: &mut RangeTrace,
-) -> Result<i128> {
-    if input.file.is_empty() || input.path.is_empty() {
-        return Err(invalid_data("empty Parquet identity or path"));
+/// The Q6 revenue of the stored Parquet files `names`, `depth` ranged reads
+/// in flight per file.
+async fn q6_files(fs: Filesystem, names: &[String], depth: u32) -> Result<i64> {
+    if !(1..=MAX_DEPTH).contains(&depth) {
+        return Err(invalid_data("read depth must be between 1 and 8"));
     }
-    let path = PathBuf::try_from(input.path.as_bytes())?;
-    let options = FileOptions::default().read_only();
-    let file = File::open(&path, options).await?;
-    // Every path out of here closes the file explicitly, error paths
-    // included. `File`'s `Drop` closes through a host call the eDMA may
-    // complete asynchronously, and a guest has no executor to drive the child
-    // that call creates, so a dropped file reports the close failure in place
-    // of the decoding error that caused it.
-    let revenue = q6_decode(&file, input, depth, trace).await;
-    let closed = file.close().await;
-    let revenue = revenue?;
-    closed?;
-    Ok(revenue)
-}
-
-async fn q6_decode(
-    file: &File,
-    input: &InputFile,
-    depth: usize,
-    trace: &mut RangeTrace,
-) -> Result<i128> {
-    let metadata = decode_metadata(file, &input.file, depth, trace).await?;
-    decode_q6(file, &input.file, metadata, depth, trace).await
-}
-
-async fn q6_files(
-    files: &[InputFile],
-    depth: u32,
-) -> Result<(i64, RangeTrace)> {
     let depth = usize::try_from(depth)
         .map_err(|_| invalid_data("invalid read depth"))?;
-    if depth == 0 || depth > 8 {
-        return Err(invalid_data("read depth must be between 1 and 8"));
+    if names.is_empty() {
+        return Err(invalid_data("zero Parquet files"));
     }
 
     let mut revenue = 0_i128;
-    let mut trace = RangeTrace::default();
-    if files.is_empty() {
-        return Err(invalid_data("no Parquet paths"));
-    }
-    for input in files {
+    for name in names {
         revenue = revenue
-            .checked_add(q6_file(input, depth, &mut trace).await?)
+            .checked_add(q6_file(fs, name, depth).await?)
             .ok_or_else(|| invalid_data("Q6 revenue overflow"))?;
     }
-    let revenue = i64::try_from(revenue)
-        .map_err(|_| invalid_data("Q6 result exceeds i64"))?;
-    Ok((revenue, trace))
+    i64::try_from(revenue).map_err(|_| invalid_data("Q6 result exceeds i64"))
 }
 
-pub async fn q6(paths: &[u8], depth: u32) -> Result<i64> {
-    let mut files = Vec::new();
-    let mut lines = paths.split(|byte| *byte == b'\n').peekable();
-    while let Some(path) = lines.next() {
-        let path = path.strip_suffix(b"\r").unwrap_or(path);
-        if path.is_empty() {
-            if lines.peek().is_none() {
-                break;
-            }
-            return Err(invalid_data("empty Parquet path"));
-        }
-        let path = ::core::str::from_utf8(path)
-            .map_err(|_| invalid_data("Parquet path is not UTF-8"))?;
-        files.push(InputFile {
-            file: path.to_owned(),
-            path: path.to_owned(),
-        });
-    }
-    q6_files(&files, depth).await.map(|(scalar, _)| scalar)
+/// The Q6 revenue of the lines of `input`: the table root, then one stored
+/// Parquet file name per line.
+pub async fn q6(input: &[u8], depth: u32) -> Result<i64> {
+    let input = ::core::str::from_utf8(input)
+        .map_err(|_| invalid_data("Q6 input is UTF-8 text"))?;
+    let mut lines =
+        input.lines().map(str::trim).filter(|line| !line.is_empty());
+    let root = lines
+        .next()
+        .ok_or_else(|| invalid_data("Q6 input names a table root"))?;
+    let names: Vec<String> = lines.map(ToString::to_string).collect();
+    let fs = Filesystem::new(interned(root.to_string()));
+    q6_files(fs, &names, depth).await
 }
 
 #[::wasm_direct_core::export(namespace = "lakehouse", name = "q6")]
 async fn q6_export(
-    path_ptr: *const u8,
-    path_len: usize,
+    input_ptr: *const u8,
+    input_len: usize,
     depth: u32,
 ) -> Result<i64> {
-    let path = unsafe { ::core::slice::from_raw_parts(path_ptr, path_len) };
-    q6(path, depth).await
+    // SAFETY: the host allocated `input_len` guest bytes at `input_ptr` and
+    // filled them before the call.
+    let input = unsafe { ::core::slice::from_raw_parts(input_ptr, input_len) };
+    q6(input, depth).await
 }
 
 #[derive(Deserialize)]
@@ -466,69 +409,22 @@ struct Query {
 // route.
 #[cfg_attr(
     not(feature = "gateway-fs"),
-    offload(
-        route = r"^/q6$",
-        method = "POST",
-        arch = "CPU",
-        protocol = "L7/http"
-    )
+    offload(route = r"^/q6$", method = "POST", protocol = "L7/http")
 )]
 pub async fn handle(mut handle: HttpHandle) -> Result<HttpResponse> {
     let Query { depth } = handle.query()?;
-    let record_id = handle
-        .get_header_first("x-lakehouse-record-id")
-        .ok_or_else(|| invalid_data("missing record identity"))?
-        .to_owned();
-    let phase = handle
-        .get_header_first("x-lakehouse-phase")
-        .ok_or_else(|| invalid_data("missing observation phase"))?
-        .to_owned();
-    // A guest has no environment and no import section, so the directory that
-    // receives the out-of-band trace can only arrive with the request. The
-    // host admits the request only when this header repeats its own
-    // registered root, so the value is the operator's, never the client's.
-    let trace_root = handle
-        .get_header_first("x-lakehouse-trace-root")
-        .ok_or_else(|| invalid_data("missing trace root"))?
-        .to_owned();
-    if !record_id.bytes().all(|byte| {
-        byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.')
-    }) || !valid_phase(&phase)
-    {
-        return Err(invalid_data("invalid record identity or phase"));
-    }
     let body = handle.body().await?;
-    let request: ResultReturnRequest = ::serde_json::from_slice(&body)
+    let ResultReturnRequest {
+        record_id,
+        root,
+        files,
+    } = ::serde_json::from_slice(&body)
         .map_err(|_| invalid_data("invalid Result Return request"))?;
-    if request.schema_version != "lakehouse.result-return-request.v1"
-        || request.record_id != record_id
-        || request.files.is_empty()
-    {
-        return Err(invalid_data("mismatched Result Return request"));
-    }
-    let (revenue, trace) = q6_files(&request.files, depth).await?;
-    let trace_body = ::serde_json::to_vec(&TraceArtifact {
-        schema_version: "lakehouse.result-return-trace.v1",
-        record_id: record_id.clone(),
-        phase: phase.clone(),
-        submission_sequence: trace.submission_sequence,
-        completion_order: trace.completion_order,
-    })
-    .map_err(|_| invalid_data("Result Return trace serialization failed"))?;
-    let trace_path = format!("{trace_root}/{phase}-{record_id}.json");
-    let trace_path = PathBuf::try_from(trace_path.as_bytes())?;
-    let trace_file =
-        File::open(&trace_path, FileOptions::default().create().write_only())
-            .await?;
-    let written = trace_file.write_all(trace_body).await?;
-    if written == 0 {
-        return Err(invalid_data("empty Result Return trace"));
-    }
-    trace_file.flush().await?;
-    trace_file.close().await?;
+    let fs = Filesystem::new(interned(root));
+    let revenue = q6_files(fs, &files, depth).await?;
     let body = ::serde_json::to_vec(&ResultReturnResponse {
-        schema_version: "lakehouse.result-return.v1",
-        record_id: record_id.clone(),
+        schema_version: RESULT_RETURN_SCHEMA,
+        record_id: &record_id,
         canonical_scaled_integer: revenue.to_string(),
     })
     .map_err(|_| invalid_data("Result Return serialization failed"))?;

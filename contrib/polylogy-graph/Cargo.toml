@@ -26,7 +26,6 @@ std = [
     "serde-json/std",
     "wasm-direct-core/std",
 ]
-tracing = ["polytime-core/tracing", "wasm-direct-core/tracing"]
 # The model works (merge, place, domain) read one JSON request from standard
 # input and answer on standard output; a cdylib build of the library carries
 # them (`cargo rustc --crate-type cdylib --features works`).

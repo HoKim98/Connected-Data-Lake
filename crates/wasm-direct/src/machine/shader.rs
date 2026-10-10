@@ -2,7 +2,7 @@
 
 use super::*;
 use polytime_machine_shader::{
-    Compute, ExecutionStatus, Invocation, LinearMemory, NativeMachine,
+    Compute, ExecutionStatus, Invocation, LinearMemory, ShaderMachine,
     engine::{Dispatch, Download, Engine, Request, Upload},
 };
 #[cfg(feature = "polyverse")]
@@ -41,7 +41,7 @@ impl FromStr for FloatValue {
 #[derive(Debug, Args)]
 #[group(skip)]
 pub(super) struct Options {
-    /// Require the software wgpu adapter, useful for deterministic validation.
+    /// Require the software wgpu adapter, useful for deterministic checking.
     #[arg(long)]
     shader_fallback_adapter: bool,
     /// Initial f32 register, repeatable: r0=0.5.
@@ -82,7 +82,7 @@ impl Options {
             || self.shader_invocations.get() != 1
     }
 
-    pub(super) fn validate(&self, target: Target) -> Result<()> {
+    pub(super) fn check(&self, target: Target) -> Result<()> {
         if target != Target::Shader
             && (self.shader_fallback_adapter
                 || !self.machine_float.is_empty()
@@ -109,7 +109,7 @@ impl Options {
                  bench"
             )
         }
-        let mut machine = NativeMachine::default();
+        let mut machine = ShaderMachine::default();
         machine.memory(LinearMemory {
             bytes: u32::try_from(program.memory.len())
                 .map_err(|_| Error::from_kind(ErrorKind::OutOfMemory))?,
@@ -132,7 +132,7 @@ impl Options {
             registers,
             expected,
         } = execution;
-        let mut machine = NativeMachine::default();
+        let mut machine = ShaderMachine::default();
         machine.memory(LinearMemory {
             bytes: u32::try_from(program.memory.len())
                 .map_err(|_| Error::from_kind(ErrorKind::OutOfMemory))?,
@@ -219,7 +219,7 @@ impl Options {
         let kernel = match runtime.block_on(engine.kernel(artifact)) {
             Ok(kernel) => kernel,
             Err(error) => {
-                bail!(InvalidData, "WGSL compute validation failed: {error:?}")
+                bail!(InvalidData, "WGSL compute checking failed: {error:?}")
             }
         };
         let mut initial = Invocation::default();
@@ -270,7 +270,7 @@ impl Options {
             let Ok(downloaded) =
                 receiver.recv_timeout(std::time::Duration::from_secs(30))
             else {
-                bail!(TimedOut, "wgpu readback callback did not complete")
+                bail!(TimedOut, "wgpu readback callback stays pending")
             };
             let outputs = match downloaded {
                 Ok(outputs) => outputs,
@@ -387,7 +387,7 @@ impl Gui {
         self.gui || self.gui_engine.is_some()
     }
 
-    pub(super) fn validate(&self, target: Target) -> Result<()> {
+    pub(super) fn check(&self, target: Target) -> Result<()> {
         if self.selected() && target != Target::Shader {
             bail!(InvalidInput, "Polyverse renders a shader target")
         }
@@ -437,7 +437,7 @@ impl Gui {
                 )
             }
         };
-        let mut machine = NativeMachine::default();
+        let mut machine = ShaderMachine::default();
         machine.memory(LinearMemory {
             bytes,
             initial: &program.memory,
@@ -471,10 +471,9 @@ impl Gui {
                 );
                 Ok(())
             }
-            status => bail!(
-                InvalidData,
-                "Polyverse did not present a frame: {status:?}"
-            ),
+            status => {
+                bail!(InvalidData, "Polyverse presents zero frames: {status:?}")
+            }
         }
     }
 }

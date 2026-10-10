@@ -82,13 +82,9 @@ impl From<Fault> for Error {
 }
 
 /// Returns a [`Fault`] of one kind with formatted words.
-macro_rules! bail {
-    ($kind:ident, $($arg:tt)*) => {
-        return ::core::result::Result::Err($crate::fault::Fault::new(
-            ::wasm_direct_core::error::ErrorKind::$kind,
-            ::alloc::format!($($arg)*),
-        ))
-    };
+pub(crate) macro bail($kind:ident, $($arg:tt)*) {
+    return ::core::result::Result::Err(crate::fault::Fault::new(
+        ::wasm_direct_core::error::ErrorKind::$kind,
+        ::alloc::format!($($arg)*),
+    ))
 }
-
-pub(crate) use bail;

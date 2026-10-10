@@ -17,6 +17,7 @@ use wasm_direct_core::{
         self, Symbol,
         handle::{GuestWorkHandle, GuestWorkHandleExt, TypedGuestWork},
     },
+    edma::result::Return,
     error::{Error, bail},
     primitive::SignedPrimitive,
     result::Result,
@@ -58,7 +59,7 @@ fn cleanup() -> Result<()> {
     }
     let status = child.wait()?;
 
-    // validate
+    // bounds
     if !status.success() {
         bail!(Other, "failed to cleanup");
     }
@@ -148,8 +149,8 @@ impl CriterionBuilder {
         #[inline]
         fn get_duration(duration: SignedDuration) -> Result<Duration> {
             match duration.as_nanos() {
-                ..0 => bail!(InvalidInput, "cannot use negative duration"),
-                0 => bail!(InvalidInput, "cannot use zero duration"),
+                ..0 => bail!(InvalidInput, "a duration is zero or longer"),
+                0 => bail!(InvalidInput, "a duration is longer than zero"),
                 nanos => Ok(Duration::from_nanos_u128(nanos.to_unsigned())),
             }
         }
@@ -260,29 +261,32 @@ impl EngineSet {
     /// A work that fails answers an error value, and an error that reached
     /// `unwrap` inside the measured closure took the whole process with it:
     /// one scenario's error left every scenario after it unmeasured, so a run
-    /// that could have reported seven numbers reported none. Asking the work
+    /// of seven numbers reported none. Asking the work
     /// once before the benchmark is registered keeps an error to the one row
     /// it belongs to.
     ///
     /// The probe is a call, so a work that answers here is a work the
-    /// measurement can drive. The `unwrap` inside the closure stays:
+    /// measurement drives. The `unwrap` inside the closure stays:
     /// a work that answered once and then fails mid-measurement is an
     /// anomaly, and swallowing it would time a failure path as though it were
     /// the work. A row that is missing says more than a row that is wrong.
-    fn bench_with<T: GuestWorkHandle>(
+    fn bench_typed<R, T>(
         &mut self,
         id: &str,
         namespace: &str,
         name: &str,
         lane: Option<&str>,
-        mut instance: TypedGuestWork<(), (), T>,
-    ) {
+        mut instance: TypedGuestWork<(), R, T>,
+    ) where
+        R: Copy + ::core::fmt::Debug,
+        T: GuestWorkHandle,
+    {
         // cleanup
         let cleaned = cleanup();
         if cleaned.is_err() {
             ::wasm_direct_core::tracing::warn!(
                 "{id}::{namespace}::{name} is left unmeasured because the \
-                 run before it could not be cleaned up: {cleaned:?}"
+                 run before it left files behind: {cleaned:?}"
             );
             return;
         }
@@ -316,8 +320,8 @@ impl EngineSet {
                 // SAFETY: The lifetime is bound to the closure.
                 let instance = unsafe {
                     transmute::<
-                        &mut TypedGuestWork<(), (), T>,
-                        &mut TypedGuestWork<(), (), T>,
+                        &mut TypedGuestWork<(), R, T>,
+                        &mut TypedGuestWork<(), R, T>,
                     >(&mut instance)
                 };
                 async move { instance().await.unwrap() }
@@ -339,6 +343,51 @@ impl EngineSet {
             id.push_str(lane);
         }
         self.criterion.bench_function(&id, f);
+    }
+
+    /// Registers one work as a benchmark under the results its layout names.
+    ///
+    /// The work's own layout names its results: a unit work is measured as it
+    /// is, and a work answering one primitive word is measured with that
+    /// answer as the value each iteration yields.
+    fn bench_with<T: GuestWorkHandle>(
+        &mut self,
+        id: &str,
+        namespace: &str,
+        name: &str,
+        lane: Option<&str>,
+        instance: T,
+    ) -> Result<()> {
+        let layout = instance.layout();
+        let answers = |results: Result<::core::alloc::Layout>| results.is_ok();
+        if answers(layout.validate_typed::<(), Return<()>>()) {
+            let instance = instance.typed::<(), ()>()?;
+            self.bench_typed(id, namespace, name, lane, instance);
+            return Ok(());
+        }
+        if answers(layout.validate_typed::<(), Return<u8>>()) {
+            let instance = instance.typed::<(), u8>()?;
+            self.bench_typed(id, namespace, name, lane, instance);
+            return Ok(());
+        }
+        if answers(layout.validate_typed::<(), Return<u16>>()) {
+            let instance = instance.typed::<(), u16>()?;
+            self.bench_typed(id, namespace, name, lane, instance);
+            return Ok(());
+        }
+        if answers(layout.validate_typed::<(), Return<u32>>()) {
+            let instance = instance.typed::<(), u32>()?;
+            self.bench_typed(id, namespace, name, lane, instance);
+            return Ok(());
+        }
+        if answers(layout.validate_typed::<(), Return<u64>>()) {
+            let instance = instance.typed::<(), u64>()?;
+            self.bench_typed(id, namespace, name, lane, instance);
+            return Ok(());
+        }
+        let instance = instance.typed::<(), u128>()?;
+        self.bench_typed(id, namespace, name, lane, instance);
+        Ok(())
     }
 
     /// Returns whether one symbol survives the declared filters.
@@ -394,11 +443,11 @@ impl EngineSet {
                 unsafe { module.get(namespace.clone(), name.clone()) }?;
 
             // instantiate
-            let instance = template.instantiate()?.typed()?;
+            let instance = template.instantiate()?;
 
             // call
             let id = filename.file_name().unwrap().to_string_lossy();
-            self.bench_with(&id, &namespace, &name, None, instance)
+            self.bench_with(&id, &namespace, &name, None, instance)?
         }
         Ok(())
     }
@@ -445,7 +494,7 @@ impl EngineSet {
             }
 
             // get a template, and instantiate
-            let instance = module.get(&symbol)?.instantiate()?.typed()?;
+            let instance = module.get(&symbol)?.instantiate()?;
 
             // call
             self.bench_with(
@@ -454,7 +503,7 @@ impl EngineSet {
                 &symbol.name,
                 Some(lane),
                 instance,
-            )
+            )?
         }
         Ok(())
     }
@@ -525,11 +574,11 @@ impl EngineSet {
             let template = module.get(namespace.into(), name.into())?;
 
             // instantiate
-            let instance = template.instantiate()?.typed()?;
+            let instance = template.instantiate()?;
 
             // call
             let id = filename.file_name().unwrap().to_string_lossy();
-            self.bench_with(&id, namespace, name, None, instance)
+            self.bench_with(&id, namespace, name, None, instance)?
         }
         Ok(())
     }
@@ -586,11 +635,11 @@ impl EngineSet {
             let template = module.get(namespace.into(), name.into())?;
 
             // instantiate
-            let instance = template.instantiate()?.typed()?;
+            let instance = template.instantiate()?;
 
             // call
             let id = filename.file_name().unwrap().to_string_lossy();
-            self.bench_with(&id, namespace, name, None, instance)
+            self.bench_with(&id, namespace, name, None, instance)?
         }
         Ok(())
     }
@@ -772,14 +821,19 @@ impl Builder {
                 engine.bench_polytime(filename)?,
                 match wasm {
                     Some(wasm) => engine.bench_wasm(filename, wasm)?,
-                    #[cfg(feature = "dylib-wasm-wasmtime")]
-                    None => engine
-                        .bench_wasm(filename, WasmRuntimeType::Wasmtime)?,
-                    #[cfg(not(feature = "dylib-wasm-wasmtime"))]
-                    None => bail!(
-                        Unsupported,
-                        "a WebAssembly runtime must be selected"
-                    ),
+                    None => cfg_select! {
+                        feature = "dylib-wasm-wasmtime" => engine
+                            .bench_wasm(
+                                filename,
+                                WasmRuntimeType::Wasmtime,
+                            )?,
+                        _ => {
+                            bail!(
+                                Unsupported,
+                                "a WebAssembly runtime is selected by name"
+                            )
+                        }
+                    },
                 },
             )
         }

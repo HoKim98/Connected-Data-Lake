@@ -1,12 +1,12 @@
 //! Select sigmoid-product maps, SiLU among them, from record dataflow.
 
-use polytime::RuntimeImage;
+use polytime_core::ir::Image;
 
 use super::{BinaryCallable, Kernel, kernels};
 use crate::compiler::native_binary::{BinaryArguments, BinaryOperation};
 
 /// Select `out[i] = b[i] / (1 + exp(-a[i]))` records, with `a == b` for SiLU.
-pub fn find_silu_functions(image: &RuntimeImage) -> Vec<BinaryCallable> {
+pub(crate) fn find_silu_functions(image: &Image) -> Vec<BinaryCallable> {
     kernels(image)
         .into_iter()
         .filter_map(|(record, kernel)| match kernel {

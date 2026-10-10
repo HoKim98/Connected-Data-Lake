@@ -23,7 +23,7 @@ use crate::v_video::draw_patch;
 use crate::v_video::mark_rect;
 use crate::w_wad::lump_bytes_name;
 
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 pub enum ColumnSource {
     Lump { lump: LumpNum, offset: usize },
     Composite { tex: i32, offset: usize },

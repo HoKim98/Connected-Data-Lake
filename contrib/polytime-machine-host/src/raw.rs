@@ -49,7 +49,7 @@ pub struct Aarch64Image {
 }
 
 /// Storage selected for a callable's PolyASM frame addresses.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub enum Aarch64GuestStack {
     #[default]
     LinearMemory,
@@ -69,7 +69,7 @@ pub enum Aarch64GuestStack {
 /// X11 = byte count, all native addresses. The routine returns with the
 /// three registers advanced past the bytes it moved and preserves every
 /// other general-purpose register; the inline loops copy the rest.
-#[derive(Clone, Copy, Debug)]
+#[derive(Copy, Clone, Debug)]
 pub struct Aarch64BulkCopy<'a> {
     pub text: &'a [u8],
     pub alignment: usize,
@@ -80,7 +80,7 @@ pub struct Aarch64BulkCopy<'a> {
 
 /// A routine that several replacements enter through the `B` word that ends
 /// each of their texts; the image holds it once.
-#[derive(Clone, Copy, Debug)]
+#[derive(Copy, Clone, Debug)]
 pub struct Aarch64SharedBody<'a> {
     pub text: &'a [u8],
     pub alignment: usize,
@@ -95,7 +95,7 @@ pub struct Aarch64SharedBody<'a> {
 /// replacement that declines a call releases its frame and takes one of
 /// those branches with the caller's registers and link intact, so the
 /// record's own body answers the call.
-#[derive(Clone, Copy, Debug)]
+#[derive(Copy, Clone, Debug)]
 pub struct Aarch64Kept<'a> {
     pub record: u32,
     pub branches: &'a [usize],
@@ -111,9 +111,9 @@ pub struct Aarch64Kept<'a> {
 /// executes the call it carries, or any other status, which the row hands
 /// on as a call's status.
 ///
-/// Several row kinds may share one text, each at its own entry: the image
+/// Several row kinds share one text, each at its own entry: the image
 /// places a text once.
-#[derive(Clone, Copy, Debug)]
+#[derive(Copy, Clone, Debug)]
 pub struct Aarch64Operator<'a> {
     pub row: polyasm_format::executable::Opcode,
     pub text: &'a [u8],
@@ -125,7 +125,7 @@ pub struct Aarch64Operator<'a> {
 }
 
 /// Target routines the freestanding lowering calls from inline operations.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Copy, Clone, Debug, Default)]
 pub struct Aarch64Services<'a> {
     pub bulk_copy: Option<Aarch64BulkCopy<'a>>,
     pub shared: &'a [Aarch64SharedBody<'a>],
@@ -140,21 +140,21 @@ pub struct Aarch64Services<'a> {
 /// A replacement that enters operator routines from its own text: each
 /// `BL 0` word at a byte offset of `operators` lands on the routine of its
 /// row kind ([`Aarch64Operator`]), as an operator row's call does.
-#[derive(Clone, Copy, Debug)]
+#[derive(Copy, Clone, Debug)]
 pub struct Aarch64Routed<'a> {
     pub record: u32,
     pub operators: &'a [(usize, polyasm_format::executable::Opcode)],
 }
 
 /// Linker fields whose value depends on the final device text address.
-#[derive(Clone, Copy, Debug)]
+#[derive(Copy, Clone, Debug)]
 pub struct Aarch64Relocation {
     pub patch: usize,
     pub target: usize,
     pub kind: Aarch64RelocationKind,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Copy, Clone, Debug)]
 pub enum Aarch64RelocationKind {
     Absolute64,
     Page21,
@@ -167,7 +167,7 @@ pub enum Aarch64RelocationKind {
 /// The body uses X19 for PolyASM register storage, X20 for its linear-memory
 /// base and X22 for the enclosing text base. It preserves AAPCS64 callee-saved
 /// registers and returns the native execution status in X0.
-#[derive(Clone, Copy, Debug)]
+#[derive(Copy, Clone, Debug)]
 pub struct Aarch64Replacement<'a> {
     pub record: u32,
     pub text: &'a [u8],
@@ -203,7 +203,7 @@ pub fn aarch64(container_bytes: &[u8], entry: u32) -> Result<Aarch64Image> {
 /// pointer static data holds ([`link::LinkedImage::pointers`]) and the target
 /// of every `FunctionAddress` and `Xpcadd` row. A linked program counter
 /// reaches a register through one of those alone, so that set is every
-/// target an indirect call can name, whichever entry stored the pointer.
+/// target an indirect call names, whichever entry stored the pointer.
 /// Records the lowering enters beyond the closure join it, and the closure
 /// lowers again until the two agree.
 pub fn aarch64_with_replacements(

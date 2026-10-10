@@ -4,21 +4,21 @@ use polyasm_format::{
     executable::{Opcode, ScalarType},
     register::Register,
 };
-use polytime::RuntimeImage;
+use polytime_core::ir::Image;
 use polytime_machine_host::file::Region;
 
 use crate::compiler::native_compare::{ArrayArguments, ScalarArguments};
 
 #[derive(Copy, Clone, Debug)]
-pub struct ScalarComparisonCallable {
-    pub record: u32,
-    pub arguments: ScalarArguments,
+pub(crate) struct ScalarComparisonCallable {
+    pub(crate) record: u32,
+    pub(crate) arguments: ScalarArguments,
 }
 
 #[derive(Copy, Clone, Debug)]
-pub struct ArrayComparisonCallable {
-    pub record: u32,
-    pub arguments: ArrayArguments,
+pub(crate) struct ArrayComparisonCallable {
+    pub(crate) record: u32,
+    pub(crate) arguments: ArrayArguments,
 }
 
 fn float_offset(slot: u8) -> u32 {
@@ -29,8 +29,8 @@ fn float_offset(slot: u8) -> u32 {
 
 /// Collect typed ordered comparisons whose result occupies the integer return
 /// slot.
-pub fn find_scalar_comparison_functions(
-    image: &RuntimeImage,
+pub(crate) fn find_scalar_comparison_functions(
+    image: &Image,
 ) -> Vec<ScalarComparisonCallable> {
     let program = image.program();
     program
@@ -103,8 +103,8 @@ pub fn find_scalar_comparison_functions(
 }
 
 /// Collect `out[i] = x[i] > t` records writing one bool byte per FP32 element.
-pub fn find_array_comparison_functions(
-    image: &RuntimeImage,
+pub(crate) fn find_array_comparison_functions(
+    image: &Image,
 ) -> Vec<ArrayComparisonCallable> {
     super::kernels(image)
         .into_iter()

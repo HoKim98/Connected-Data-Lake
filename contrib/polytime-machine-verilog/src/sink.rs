@@ -2,7 +2,7 @@
 //!
 //! A compilation answers a length, so everything the
 //! generator writes goes through one fail-closed writer over the caller's
-//! slice. Nothing here allocates, not even to spell a number.
+//! slice. Nothing here allocates, spelling a number included.
 
 use ::polyasm_format::register::Register;
 use ::polytime_core::Result;

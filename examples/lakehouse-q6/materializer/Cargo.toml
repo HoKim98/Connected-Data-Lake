@@ -7,9 +7,8 @@ version = { workspace = true }
 
 [features]
 default = []
-# `std` gates no item: this host materializer pins `clap` to its own `std`
-# feature outright, and no `wasm-direct-core` feature is involved.  It is
-# never enabled by default and never forwards a suite.
+# `std` gates zero items: this host materializer pins `clap` to its own `std`
+# feature outright. Default builds leave it off.
 std = []
 
 [dependencies]

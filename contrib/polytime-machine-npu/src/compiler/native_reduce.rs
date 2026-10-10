@@ -3,32 +3,29 @@
 use crate::compiler::{
     device::{NativeDeviceTask, sram_page_table},
     device_reduce,
-    isa::{
-        Condition, Label, RngdAssembler, TUC_YIELD_STACK_BYTES, TucCommand,
-        TucOperand, Width,
-    },
+    isa::{Condition, Label, RngdAssembler, TucCommand, TucOperand, Width},
 };
 
 use crate::consts::compiler::native_reduce::{
     BATCH_PACKETS, FRAME_BYTES, FRESH_ELEMENTS, INPUT_BYTES,
 };
-pub use crate::consts::compiler::native_reduce::{
+pub(crate) use crate::consts::compiler::native_reduce::{
     STACK_BYTES, WORKSPACE_BYTES,
 };
-pub use device_reduce::ReduceOperation;
+pub(crate) use device_reduce::ReduceOperation;
 
 /// Input and length are guest integer slots; output_float is a byte offset
 /// within the guest FP register bank rooted at X19.
 #[derive(Copy, Clone, Debug)]
-pub struct ReduceArguments {
-    pub input: u32,
-    pub length: u32,
-    pub output_float: u32,
+pub(crate) struct ReduceArguments {
+    pub(crate) input: u32,
+    pub(crate) length: u32,
+    pub(crate) output_float: u32,
 }
 
 /// FP32 sums retain aligned four-value trees and seed the next temporal
 /// accumulator with the preceding batch. Integer transfers retain FP32 bits.
-pub fn emit_callable(
+pub(crate) fn emit_callable(
     operation: ReduceOperation,
     arguments: ReduceArguments,
     workspace: u64,
@@ -37,7 +34,7 @@ pub fn emit_callable(
 }
 
 /// BF16 inputs expand exactly to FP32 before the square and temporal sum.
-pub fn emit_bf16_square_callable(
+pub(crate) fn emit_bf16_square_callable(
     arguments: ReduceArguments,
     workspace: u64,
 ) -> Result<NativeDeviceTask, String> {

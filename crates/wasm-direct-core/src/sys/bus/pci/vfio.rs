@@ -299,7 +299,7 @@ impl VfioDevice {
                     use rand::rand_core::Rng;
                     let mut rng = ::rand::rng();
                     0x100000 + Rng::next_u64(&mut rng).to_usize()
-                },
+                }
                 _ => 0x1000,
             }
         }

@@ -12,15 +12,15 @@ set -e -o pipefail
 # Build the program with `bench`, the profile of every benchmark binary: it
 # inherits `release` and sets opt-level = 3, lto = "fat", debug = true and
 # strip = false, so the binary that produces a number carries the symbols a
-# profiler attributes that number to. Cargo writes `--profile bench`
-# artifacts into the `release` directory.
-cargo build --package 'wasm-direct-device-test' --profile bench
+# profiler attributes that number to. The build names the executable it
+# writes on its JSON message stream.
+program="$(cargo build --package 'wasm-direct-device-bench' --profile bench \
+    --message-format=json-render-diagnostics |
+    jq -r 'select(.executable != null) | .executable')"
 
 # Execute a program
-target_dir="$(cargo metadata --format-version 1 --no-deps |
-    python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')"
 CMD_PREFIX='numactl -N 1 taskset -c 47 sudo -E'
-${CMD_PREFIX} "${target_dir}/release/wasm-direct-device-test" "$@"
+${CMD_PREFIX} "${program}" "$@"
 
 # Cleanup: resetting and removing the device unbinds its driver
 "$(dirname "$0")/cleanup.sh" "$@"

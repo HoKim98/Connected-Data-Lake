@@ -901,7 +901,9 @@ impl<T> WebSocketHandle<T> {
                     // send a frame
                     if let Err(error) = frame.send(fd).await {
                         #[cfg(feature = "tracing")]
-                        ::wasm_direct_core::tracing::warn!("failed to pong websocket: {error}");
+                        ::wasm_direct_core::tracing::warn!(
+                            "failed to pong websocket: {error}"
+                        );
                         let _ = error;
 
                         // break
@@ -912,7 +914,9 @@ impl<T> WebSocketHandle<T> {
                 WebSocketOpcodeType::Pong => continue,
                 WebSocketOpcodeType::Continuation => {
                     #[cfg(feature = "tracing")]
-                    ::wasm_direct_core::tracing::warn!("invalid websocket opcode: 0x00");
+                    ::wasm_direct_core::tracing::warn!(
+                        "invalid websocket opcode: 0x00"
+                    );
 
                     // break
                     self.0.regard_broken();
@@ -920,7 +924,9 @@ impl<T> WebSocketHandle<T> {
                 }
                 WebSocketOpcodeType::Unknown(code) => {
                     #[cfg(feature = "tracing")]
-                    ::wasm_direct_core::tracing::warn!("invalid websocket opcode: {code:X}");
+                    ::wasm_direct_core::tracing::warn!(
+                        "invalid websocket opcode: {code:X}"
+                    );
                     let _ = code;
 
                     // break
@@ -966,7 +972,9 @@ impl WebSocketSender<'_> {
             Ok(()) => Ok(()),
             Err(error) => {
                 #[cfg(feature = "tracing")]
-                ::wasm_direct_core::tracing::warn!("failed to send a websocket frame: {error}");
+                ::wasm_direct_core::tracing::warn!(
+                    "failed to send a websocket frame: {error}"
+                );
                 Err(error)
             }
         }
@@ -1374,7 +1382,10 @@ impl<'a> HttpRoutePattern<'a> {
 #[derive(Clone)]
 pub struct HttpRoutePatternOwned {
     #[cfg_attr(
-        not(all(feature = "runtime", feature = "std")),
+        not(any(
+            all(feature = "runtime", feature = "std"),
+            feature = "serde"
+        )),
         expect(
             dead_code,
             reason = "the worker loop rebuilds the borrowed pattern from \
@@ -1624,7 +1635,10 @@ where
             let mut epoch = 0;
             loop {
                 #[cfg(all(feature = "std", feature = "tracing"))]
-                ::wasm_direct_core::tracing::debug!("init: elapsed = {:?}", timestamp.elapsed());
+                ::wasm_direct_core::tracing::debug!(
+                    "init: elapsed = {:?}",
+                    timestamp.elapsed()
+                );
 
                 // parse
                 match guard.0.parse_request().await {
@@ -1685,7 +1699,9 @@ where
                 // handle an error
                 if let Err(error) = result {
                     #[cfg(feature = "tracing")]
-                    ::wasm_direct_core::tracing::error!("failed to handle a connection: {error}");
+                    ::wasm_direct_core::tracing::error!(
+                        "failed to handle a connection: {error}"
+                    );
                     let _ = error;
                 }
 
@@ -1720,7 +1736,9 @@ where
                 Ok(None) => return,
                 Err(error) => {
                     #[cfg(feature = "tracing")]
-                    ::wasm_direct_core::tracing::warn!("failed to receive a request: {error}");
+                    ::wasm_direct_core::tracing::warn!(
+                        "failed to receive a request: {error}"
+                    );
                     let _ = error;
 
                     // terminate
@@ -1745,7 +1763,9 @@ where
             };
             if let Err(error) = result {
                 #[cfg(feature = "tracing")]
-                ::wasm_direct_core::tracing::error!("failed to handle a connection: {error}");
+                ::wasm_direct_core::tracing::error!(
+                    "failed to handle a connection: {error}"
+                );
                 let _ = error;
             }
         }
@@ -1772,7 +1792,9 @@ where
             let fd = fd.into_raw_fd();
             if let Err(error) = builtins::pipe::close(fd).await {
                 #[cfg(feature = "tracing")]
-                ::wasm_direct_core::tracing::warn!("failed to close a connection: {error}");
+                ::wasm_direct_core::tracing::warn!(
+                    "failed to close a connection: {error}"
+                );
                 let _ = error;
             }
         };
@@ -1788,14 +1810,17 @@ where
 
             close.await;
             #[cfg(all(feature = "std", feature = "tracing"))]
-            ::wasm_direct_core::tracing::debug!("closed: elapsed = {:?}", timestamp.elapsed());
+            ::wasm_direct_core::tracing::debug!(
+                "closed: elapsed = {:?}",
+                timestamp.elapsed()
+            );
         };
 
         // spawn
         cfg_select! {
             feature = "runtime" => {
                 ::wasm_direct_core::runtime::spawn_local(future);
-            },
+            }
             _ => future.await,
         }
     }
@@ -1903,7 +1928,7 @@ spelling on both arms"
     #[inline]
     const fn pool(&self) -> &HttpConnectionPool<R> {
         cfg_select! {
-            feature = "runtime" => { &self.pool },
+            feature = "runtime" => &self.pool,
             // SAFETY: The pool is in the closure.
             _ => unsafe { self.pool.as_ref_unchecked() },
         }
@@ -2116,7 +2141,9 @@ where
     {
         if let Err(error) = self.try_loop_forever().await {
             #[cfg(feature = "tracing")]
-            ::wasm_direct_core::tracing::error!("failed to handle a connection: {error}");
+            ::wasm_direct_core::tracing::error!(
+                "failed to handle a connection: {error}"
+            );
             let _ = error;
         }
     }

@@ -1,253 +1,150 @@
-//! One bounded BF16 matrix window entered through the PolyASM64 Work lane.
+//! Bounded BF16 matrix windows as plain Rust works.
+//!
+//! Every work builds its window at run time, multiplies it through
+//! [`bf16_matvec`] and answers the bits of the output sum, so the compiler
+//! keeps each workload whole and placement chooses the machine it runs on.
 
 #![feature(type_alias_impl_trait)]
 #![no_std]
 
-use polyasm::property::{Accelerator, arch, marker};
-use wasm_direct_core::{export, result::Result};
-
-use self::consts::REDUCTION_PLACEMENTS;
-
 mod consts;
 
-/// Direct row-major BF16 contraction with the same bounded five-register ABI
-/// as the GPT and Qwen production marker.
-///
-/// # Safety
-///
-/// `input` holds `columns` values, `weights` holds `rows * columns` values and
-/// `output` holds `rows` values, each readable or writable for the call.
-pub unsafe fn bf16_matvec_window(
-    input: *const u16,
-    output: *mut f32,
-    weights: *const u16,
-    rows: u32,
-    columns: u32,
-) {
-    if rows == 0 || rows > 128 || columns == 0 || columns > 4096 {
-        return;
-    }
-    for row in 0..rows as usize {
-        let mut sum = 0.0_f32;
-        for column in 0..columns as usize {
-            let offset = row * columns as usize + column;
-            let weight = u16::from_le(unsafe {
-                core::ptr::read_unaligned(weights.add(offset))
-            });
-            let activation = u16::from_le(unsafe {
-                core::ptr::read_unaligned(input.add(column))
-            });
-            sum += f32::from_bits(u32::from(weight) << 16)
-                * f32::from_bits(u32::from(activation) << 16);
-        }
-        unsafe { *output.add(row) = sum };
+use wasm_direct_core::{export, result::Result};
+
+use self::consts::{
+    BASE_WEIGHT, LARGE, NEGATIVE_LARGE, ONE, REDUCTION_PLACEMENTS, SIGN,
+};
+
+/// The value one BF16 word holds.
+fn widen(bits: u16) -> f32 {
+    f32::from_bits(u32::from(bits) << 16)
+}
+
+/// Row-major BF16 matrix-vector product: each output row is the dot product of
+/// its weight row and the input, summed in column order.
+pub fn bf16_matvec(input: &[u16], weights: &[u16], output: &mut [f32]) {
+    for (row, sum) in weights.chunks_exact(input.len()).zip(output) {
+        *sum =
+            row.iter()
+                .zip(input)
+                .fold(0.0, |sum, (&weight, &activation)| {
+                    sum + widen(weight) * widen(activation)
+                });
     }
 }
 
-/// Direct row-major BF16 contraction of up to 512 rows: the five-register ABI
-/// of [`bf16_matvec_window`] with a wider row bound, a leaf of its own.
-///
-/// # Safety
-///
-/// `input` holds `columns` values, `weights` holds `rows * columns` values and
-/// `output` holds `rows` values, each readable or writable for the call.
-pub unsafe fn bf16_matvec_wide(
-    input: *const u16,
-    output: *mut f32,
-    weights: *const u16,
-    rows: u32,
-    columns: u32,
-) {
-    if rows == 0 || rows > 512 || columns == 0 || columns > 4096 {
-        return;
-    }
-    for row in 0..rows as usize {
-        let mut sum = 0.0_f32;
-        for column in 0..columns as usize {
-            let offset = row * columns as usize + column;
-            let weight = u16::from_le(unsafe {
-                core::ptr::read_unaligned(weights.add(offset))
-            });
-            let activation = u16::from_le(unsafe {
-                core::ptr::read_unaligned(input.add(column))
-            });
-            sum += f32::from_bits(u32::from(weight) << 16)
-                * f32::from_bits(u32::from(activation) << 16);
-        }
-        unsafe { *output.add(row) = sum };
-    }
+/// The bits of the sum of a window's output rows.
+fn output_bits(output: &[f32]) -> u32 {
+    output.iter().sum::<f32>().to_bits()
 }
 
-/// Runs one generated `ROWS` x `COLUMNS` window through the marked NPU leaf,
-/// the wide one when `WIDE` holds.
-fn run_window<const ROWS: usize, const COLUMNS: usize, const WIDE: bool>()
--> Result<()> {
+/// One small step above a base word: `value` modulo `span`.
+fn step(value: usize, span: usize) -> u16 {
+    u16::try_from(value % span).unwrap_or_default()
+}
+
+/// Multiplies one generated `ROWS` x `COLUMNS` window and answers the bits of
+/// its output sum.
+fn window<const ROWS: usize, const COLUMNS: usize>() -> u32 {
     let input: [u16; COLUMNS] =
-        core::array::from_fn(|column| 0x3f80 + ((column * 7) % 32) as u16);
+        core::array::from_fn(|column| ONE + step(column * 7, 32));
     let weights: [[u16; COLUMNS]; ROWS] = core::array::from_fn(|row| {
         core::array::from_fn(|column| {
-            let bits = 0x3d80 + ((row * 73 + column * 19) % 256) as u16;
+            let bits = BASE_WEIGHT + step(row * 73 + column * 19, 256);
             if (row + column) % 3 == 0 {
-                bits | 0x8000
+                bits | SIGN
             } else {
                 bits
             }
         })
     });
     let mut output = [0.0_f32; ROWS];
-    if WIDE {
-        let matvec = marker::<Accelerator, arch::Npu, _>(bf16_matvec_wide);
-        unsafe {
-            matvec(
-                input.as_ptr(),
-                output.as_mut_ptr(),
-                weights.as_ptr().cast(),
-                ROWS as u32,
-                COLUMNS as u32,
-            )
-        };
+    bf16_matvec(&input, weights.as_flattened(), &mut output);
+    output_bits(&output)
+}
+
+/// Multiplies one 16-row reduction window of `COLUMNS` columns whose rows
+/// cancel two large terms around two ones, the term `first` names leading,
+/// with `lead` before the cancelling block, and answers the bits of its
+/// output sum.
+fn reduction<const COLUMNS: usize>(first: u16, lead: Option<u16>) -> u32 {
+    let input = [ONE; COLUMNS];
+    let second = if first == LARGE {
+        NEGATIVE_LARGE
     } else {
-        let matvec = marker::<Accelerator, arch::Npu, _>(bf16_matvec_window);
-        unsafe {
-            matvec(
-                input.as_ptr(),
-                output.as_mut_ptr(),
-                weights.as_ptr().cast(),
-                ROWS as u32,
-                COLUMNS as u32,
-            )
-        };
-    }
-    Ok(())
+        LARGE
+    };
+    let offset = COLUMNS - 16;
+    let weights: [[u16; COLUMNS]; 16] = core::array::from_fn(|row| {
+        let mut values = [0_u16; COLUMNS];
+        if let Some(lead) = lead {
+            values[0] = lead;
+        }
+        let [big, one, cancel, other_one] = REDUCTION_PLACEMENTS[row];
+        values[offset + big] = first;
+        values[offset + one] = ONE;
+        values[offset + cancel] = second;
+        values[offset + other_one] = ONE;
+        values
+    });
+    let mut output = [0.0_f32; 16];
+    bf16_matvec(&input, weights.as_flattened(), &mut output);
+    output_bits(&output)
 }
 
 /// Runs one 16 x 32 window.
-#[export(namespace = "rngd", name = "pe-loop-16x32")]
-pub async fn pe_loop_16x32() -> Result<()> {
-    let _ = wasm_direct_core::builtins::clock::wall_clock_now().await?;
-    run_window::<16, 32, false>()
+#[export(namespace = "bf16", name = "window-16x32")]
+pub async fn window_16x32() -> Result<u32> {
+    Ok(window::<16, 32>())
 }
 
 /// Runs one 128 x 32 window.
-#[export(namespace = "rngd", name = "pe-loop-128x32")]
-pub async fn pe_loop_128x32() -> Result<()> {
-    let _ = wasm_direct_core::builtins::clock::wall_clock_now().await?;
-    run_window::<128, 32, false>()
+#[export(namespace = "bf16", name = "window-128x32")]
+pub async fn window_128x32() -> Result<u32> {
+    Ok(window::<128, 32>())
 }
 
 /// Runs one 128 x 256 window.
-#[export(namespace = "rngd", name = "pe-loop-128-x-256")]
-pub async fn pe_loop_128x256() -> Result<()> {
-    let _ = wasm_direct_core::builtins::clock::wall_clock_now().await?;
-    run_window::<128, 256, false>()
+#[export(namespace = "bf16", name = "window-128x256")]
+pub async fn window_128x256() -> Result<u32> {
+    Ok(window::<128, 256>())
 }
 
 /// Runs one 128 x 4096 window.
-#[export(namespace = "rngd", name = "pe-loop-128-x-4096")]
-pub async fn pe_loop_128x4096() -> Result<()> {
-    let _ = wasm_direct_core::builtins::clock::wall_clock_now().await?;
-    run_window::<128, 4096, false>()
+#[export(namespace = "bf16", name = "window-128x4096")]
+pub async fn window_128x4096() -> Result<u32> {
+    Ok(window::<128, 4096>())
 }
 
-/// Runs one 512 x 32 window through the wide leaf.
-#[export(namespace = "rngd", name = "pe-loop-512-x-32")]
-pub async fn pe_loop_512x32() -> Result<()> {
-    let _ = wasm_direct_core::builtins::clock::wall_clock_now().await?;
-    run_window::<512, 32, true>()
+/// Runs one 512 x 32 window.
+#[export(namespace = "bf16", name = "window-512x32")]
+pub async fn window_512x32() -> Result<u32> {
+    Ok(window::<512, 32>())
 }
 
-/// Runs two 512 x 896 windows through the wide leaf.
-#[export(namespace = "rngd", name = "pe-loop-512-x-896")]
-pub async fn pe_loop_512x896() -> Result<()> {
-    let _ = wasm_direct_core::builtins::clock::wall_clock_now().await?;
-    run_window::<512, 896, true>()?;
-    run_window::<512, 896, true>()
+/// Runs two 512 x 896 windows and answers the wrapping sum of their bits.
+#[export(namespace = "bf16", name = "window-512x896")]
+pub async fn window_512x896() -> Result<u32> {
+    Ok(window::<512, 896>().wrapping_add(window::<512, 896>()))
 }
 
 /// Runs one 16 x 16 window whose rows cancel two large terms around
 /// two ones, the large positive term first.
-#[export(namespace = "rngd", name = "pe-loop-reduction-16-x-16")]
-pub async fn pe_loop_reduction_16x16() -> Result<()> {
-    let _ = wasm_direct_core::builtins::clock::wall_clock_now().await?;
-    let input = [0x3f80_u16; 16];
-    let weights: [[u16; 16]; 16] = core::array::from_fn(|row| {
-        let mut values = [0_u16; 16];
-        let [big, one, negative_big, other_one] = REDUCTION_PLACEMENTS[row];
-        values[big] = 0x4b80;
-        values[one] = 0x3f80;
-        values[negative_big] = 0xcb80;
-        values[other_one] = 0x3f80;
-        values
-    });
-    let mut output = [0.0_f32; 16];
-    let matvec = marker::<Accelerator, arch::Npu, _>(bf16_matvec_window);
-    unsafe {
-        matvec(
-            input.as_ptr(),
-            output.as_mut_ptr(),
-            weights.as_ptr().cast(),
-            16,
-            16,
-        )
-    };
-    Ok(())
+#[export(namespace = "bf16", name = "reduction-16x16")]
+pub async fn reduction_16x16() -> Result<u32> {
+    Ok(reduction::<16>(LARGE, None))
 }
 
 /// Runs one 16 x 16 window whose rows cancel two large terms around
 /// two ones, the large negative term first.
-#[export(namespace = "rngd", name = "pe-loop-reduction-mirror-16-x-16")]
-pub async fn pe_loop_reduction_mirror_16x16() -> Result<()> {
-    let _ = wasm_direct_core::builtins::clock::wall_clock_now().await?;
-    let input = [0x3f80_u16; 16];
-    let weights: [[u16; 16]; 16] = core::array::from_fn(|row| {
-        let mut values = [0_u16; 16];
-        let [negative_big, one, big, other_one] = REDUCTION_PLACEMENTS[row];
-        values[negative_big] = 0xcb80;
-        values[one] = 0x3f80;
-        values[big] = 0x4b80;
-        values[other_one] = 0x3f80;
-        values
-    });
-    let mut output = [0.0_f32; 16];
-    let matvec = marker::<Accelerator, arch::Npu, _>(bf16_matvec_window);
-    unsafe {
-        matvec(
-            input.as_ptr(),
-            output.as_mut_ptr(),
-            weights.as_ptr().cast(),
-            16,
-            16,
-        )
-    };
-    Ok(())
+#[export(namespace = "bf16", name = "reduction-mirror-16x16")]
+pub async fn reduction_mirror_16x16() -> Result<u32> {
+    Ok(reduction::<16>(NEGATIVE_LARGE, None))
 }
 
 /// Runs one 16 x 32 window: a large leading term, then the cancelling
 /// rows of the 16 x 16 reduction.
-#[export(namespace = "rngd", name = "pe-loop-reduction-16-x-32")]
-pub async fn pe_loop_reduction_16x32() -> Result<()> {
-    let _ = wasm_direct_core::builtins::clock::wall_clock_now().await?;
-    let input = [0x3f80_u16; 32];
-    let weights: [[u16; 32]; 16] = core::array::from_fn(|row| {
-        let mut values = [0_u16; 32];
-        values[0] = 0x4b80;
-        let [big, one, negative_big, other_one] = REDUCTION_PLACEMENTS[row];
-        values[16 + big] = 0x4b80;
-        values[16 + one] = 0x3f80;
-        values[16 + negative_big] = 0xcb80;
-        values[16 + other_one] = 0x3f80;
-        values
-    });
-    let mut output = [0.0_f32; 16];
-    let matvec = marker::<Accelerator, arch::Npu, _>(bf16_matvec_window);
-    unsafe {
-        matvec(
-            input.as_ptr(),
-            output.as_mut_ptr(),
-            weights.as_ptr().cast(),
-            16,
-            32,
-        )
-    };
-    Ok(())
+#[export(namespace = "bf16", name = "reduction-16x32")]
+pub async fn reduction_16x32() -> Result<u32> {
+    Ok(reduction::<32>(LARGE, Some(LARGE)))
 }

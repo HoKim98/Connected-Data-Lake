@@ -1,13 +1,14 @@
 //! What one PolyASM step is selected as, and how a selection becomes text.
 //!
-//! [`Selected`] carries names and not positions. An operation tag, the guest
-//! registers, the two immediates, the step a transfer names and the guest's
-//! own program counter; no offset, no length, no AArch64 register. What an
-//! instruction costs in bytes is not knowable while one step is being looked
-//! at, and on this target it never has to be: the assembly this machine
-//! writes names its landings, so a transfer is resolved by the assembler that
-//! reads the text rather than by a walk that measures it. That is what lets a
-//! selection be written in one pass with no map buffer beside the emits.
+//! [`Selected`] carries names rather than positions. An operation tag, the
+//! guest registers, the two immediates, the step a transfer names and the
+//! guest's own program counter; no offset, no length, no AArch64 register.
+//! What an instruction costs in bytes stays unknown while one step is being
+//! looked at, and on this target the walk needs none of it: the assembly this
+//! machine writes names its landings, so a transfer is resolved by the
+//! assembler that reads the text rather than by a walk that measures it. That
+//! is what lets a selection be written in one pass with no map buffer beside
+//! the emits.
 //!
 //! Dedicated native selections reconstruct their typed opcode and pass through
 //! the default `Emitter::emit` dispatcher. A directive writes into the
@@ -15,7 +16,7 @@
 //! and both are the same [`crate::sink::Sink`] over somebody's slice, so a
 //! spelling this target chose is chosen once. [`lower`] is the dispatch a
 //! directive stream does above this machine, done here instead, because a
-//! selection is one step and not one directive.
+//! selection is one step rather than one directive.
 //!
 //! Nothing here owns a second classification of the instruction set. Which
 //! register file a slot names is [`Opcode::banks`], what an opcode does to
@@ -57,16 +58,16 @@ use crate::{
 ///
 /// `Default` is required of every [`::polytime_core::machine::Machine::Emit`]
 /// because the caller has to create the buffer it lends before anything is
-/// selected into it. The default value is that empty buffer slot and never an
-/// instruction: every element up to the length `select` answers is written
+/// selected into it. The default value is that empty buffer slot rather than
+/// an instruction: every element up to the length `select` answers is written
 /// before it is read.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Selected {
     /// The operation this instruction performs, as the opcode tag it came
     /// from.
     ///
-    /// The tag and not a decoded enum, so this crate never owns a second
-    /// spelling of the instruction set: an opcode added to `polyasm-format`
+    /// The tag rather than a decoded enum, so this crate owns zero second
+    /// spellings of the instruction set: an opcode added to `polyasm-format`
     /// needs no change here.
     pub operation: u32,
 
@@ -77,7 +78,7 @@ pub struct Selected {
     /// say which of them are live.
     pub registers: [Register; SCHEMA_SLOTS],
 
-    /// Invocation-private storage identity, never a guest address.
+    /// Invocation-private storage identity, apart from every guest address.
     pub private_slot: Option<Slot>,
 
     /// The signed immediate the step's schema named.
@@ -88,7 +89,7 @@ pub struct Selected {
 
     /// The step index a transfer reaches, absent where this is no transfer.
     ///
-    /// An index into the selection and not a byte offset, because the text
+    /// An index into the selection rather than a byte offset, because the text
     /// this machine writes names its landings and the assembler measures
     /// them. A landing is written for exactly the indices some transfer
     /// names, which is what keeps the label set and the transfers in step.
@@ -99,68 +100,70 @@ pub struct Selected {
 
     /// The program counter the guest's own image gave the step.
     ///
-    /// Carried so an error can name where in the guest's own body it
+    /// Carried so an error names where in the guest's own body it
     /// happened rather than in this machine's numbering.
     pub pc: u32,
 }
 
 /// Places one named operand into this unit's flat selection.
-macro_rules! carried {
+#[rustc_macro_transparency = "semiopaque"]
+pub(crate) macro carried {
     ($selected:ident, $value:expr, (register $slot:literal)) => {
         $selected.registers[$slot] = $value.register;
-    };
+    },
     ($selected:ident, $value:expr, (spill_slot)) => {
         $selected.private_slot = Some($value);
-    };
+    },
     ($selected:ident, $value:expr, (signed)) => {
         $selected.immediate = i64::from($value);
-    };
+    },
     ($selected:ident, $value:expr, (unsigned)) => {
         $selected.auxiliary = u32::from($value);
         $selected.immediate = i64::from($value);
-    };
+    },
     ($selected:ident, $value:expr, (wide)) => {
         let _ = $value;
-    };
+    },
     ($selected:ident, $value:expr, (step)) => {
         $selected.immediate = i64::from($value);
-    };
+    },
     ($selected:ident, $value:expr, (extent)) => {
         $selected.immediate =
             i64::from($value.map(::core::num::NonZeroU32::get).unwrap_or(0));
-    };
+    },
     ($selected:ident, $value:expr, (target)) => {
         $selected.target = Some($value);
-    };
+    },
     ($selected:ident, $value:expr, (record)) => {
         $selected.callee = Some($value);
-    };
+    },
     ($selected:ident, $value:expr, (address)) => {
         $selected.auxiliary = $value;
-    };
+    },
     ($selected:ident, $value:expr, (target_index)) => {
         let _ = $value;
-    };
+    },
     ($selected:ident, $value:expr, (target_offset)) => {
         let _ = $value;
-    };
+    },
     ($selected:ident, $value:expr, (pc)) => {
         $selected.pc = $value;
-    };
+    },
     ($selected:ident, $value:expr, (arms)) => {
         let _ = $value;
-    };
+    },
 }
 
 /// Flattens one row-specific operand structure into this unit's selection.
-macro_rules! flattened {
+#[rustc_macro_transparency = "semiopaque"]
+pub(crate) macro flattened {
     ([$row:ident $layout:ident] $name:ident [$($banks:tt)*] [$($attributes:tt)*] []) => {{
         let ::polyasm_format::operands::$name { .. } = $row;
         Selected {
             operation: u32::from(Opcode::$name.tag()),
             ..Selected::default()
         }
-    }};
+    }},
 
     ([$row:ident TwoRegistersU8] $name:ident [$($banks:tt)*] [$($attributes:tt)*]
         [$($parameter:ident: $kind:ty = $source:tt),* $(,)?]) => {{
@@ -172,7 +175,7 @@ macro_rules! flattened {
             auxiliary: u32::from(*immediate),
             ..Selected::default()
         }
-    }};
+    }},
 
     ([$row:ident TwoU16] $name:ident [$($banks:tt)*] [$($attributes:tt)*]
         [$($parameter:ident: $kind:ty = $source:tt),* $(,)?]) => {{
@@ -185,7 +188,7 @@ macro_rules! flattened {
             auxiliary: *preserved,
             ..Selected::default()
         }
-    }};
+    }},
 
     ([$row:ident $layout:ident] $name:ident [$($banks:tt)*] [$($attributes:tt)*]
         [$($parameter:ident: $kind:ty = $source:tt),* $(,)?]) => {{
@@ -195,11 +198,12 @@ macro_rules! flattened {
         };
         $(carried!(selected, $row.$parameter, $source);)*
         selected
-    }};
+    }},
 }
 
 /// Derives the exhaustive typed-operand distribution from the registry.
-macro_rules! flattened_rows {
+#[rustc_macro_transparency = "semiopaque"]
+pub(crate) macro flattened_rows {
     (
         $($name:ident = $tag:literal => $layout:ident $(($named:tt))?
             => [$($banks:tt)*] => $immediate:expr
@@ -218,7 +222,7 @@ macro_rules! flattened_rows {
                 )+
             }
         }
-    };
+    },
 }
 
 ::polyasm_format::opcode_registry!(flattened_rows);
@@ -364,8 +368,8 @@ pub(crate) fn dedicated(
 impl Selected {
     /// Answers the opcode this instruction is selected as.
     ///
-    /// A `Result` and not an `Option`, because a tag that names no opcode is
-    /// a selection this machine cannot have made and the caller has to hear
+    /// A `Result` rather than an `Option`, because a tag that names no opcode
+    /// is a selection from outside this machine and the caller has to hear
     /// which one it is.
     #[inline]
     pub fn opcode(&self) -> Result<Opcode> {
@@ -390,15 +394,14 @@ impl Selected {
 /// [`::polytime_core::machine::Emitter::select`] weighs anything at all. Read
 /// off [`Opcode::banks`], which is where the registry declares which file
 /// each slot indexes: a machine reading the file off the opcode's *name* is
-/// reading a name and not a declaration, and one that skipped the question
+/// reading a name rather than a declaration, and one that skipped the question
 /// would write `FConst32` as an integer constant and answer that it had
 /// emitted the step.
 ///
-/// # Why the packed file needs a division, and it is not that the part lacks
-/// one
+/// # Why the packed file needs a division, although the part has one
 ///
 /// The part has NEON and NEON spells every packed row the registry carries.
-/// What it does not have is a *second* register file. `v0` through `v31` are
+/// What it lacks is a *second* register file. `v0` through `v31` are
 /// the whole of it, and [`crate::float`] spells the floating bank as the `s`
 /// and `d` views of exactly those registers. PolyASM declares
 /// [`Bank::Float`] and [`Bank::Vector`] as two banks that a guest indexes
@@ -413,8 +416,8 @@ impl Selected {
 /// [`crate::options::DpuMachineOptions::vector_registers`] is where a caller
 /// decides it, and [`crate::vector::admits`] is where it reaches every packed
 /// register written. What stands here is the error a caller who asks for no
-/// packed bank receives, and it names the option and never the capability,
-/// because the bank is a thing a caller can have.
+/// packed bank receives, and it names the option rather than the capability,
+/// because the bank is a thing a caller chooses.
 pub fn banked(opcode: Opcode, options: &DpuMachineOptions) -> Result<()> {
     for bank in opcode.banks().slots().iter().flatten() {
         match bank {
@@ -449,7 +452,7 @@ pub fn banked(opcode: Opcode, options: &DpuMachineOptions) -> Result<()> {
 ///
 /// Which slots name a register is [`Opcode::banks`]'s answer, so a schema
 /// carrying a count where another carries a register (a packed shift is the one
-/// that does) is not mistaken here for a register past the file.
+/// that does) stays apart here from a register past the file.
 fn admitted(
     registers: u32,
     selected: &Selected,
@@ -481,7 +484,7 @@ fn admitted(
 
 /// Answers the value one constant-placing step names.
 ///
-/// Where the value is written down is [`placement`]'s answer and never this
+/// Where the value is written down is [`placement`]'s answer rather than this
 /// module's, which is how `polytime-machine-wasm` and
 /// `polytime-machine-ebpf` ask it too. `Xzero` and `Xone` carry their value
 /// in the opcode and have no field at all, `FConst32` carries a word-wide
@@ -560,7 +563,7 @@ fn folded(selected: &Selected, opcode: Opcode) -> Result<i64> {
 /// Answers the constant one branch compares against.
 ///
 /// A branch whose schema carries no constant compares against none, which is
-/// an ordinary zero and not an absence: the comparison against a register
+/// an ordinary zero rather than an absence: the comparison against a register
 /// reads no immediate at all.
 #[inline]
 fn compared(selected: &Selected, opcode: Opcode) -> i64 {
@@ -587,7 +590,7 @@ fn compared(selected: &Selected, opcode: Opcode) -> i64 {
 
 /// The frame operands one frame step reserves or releases.
 ///
-/// The word is not halved here. Which rows pack a callee-saved bank into
+/// The word stays whole here. Which rows pack a callee-saved bank into
 /// their one operand and where the extent sits inside it are the registry's
 /// answers, [`::polyasm_format::saved::halves`] and
 /// [`::polyasm_format::saved::extent`]; four machines each halved it
@@ -641,11 +644,11 @@ pub(crate) fn framed(selected: &Selected, opcode: Opcode) -> Result<Framed> {
 /// Answers whether some transfer in the selection lands on one index.
 ///
 /// What decides where a label is written. Counted by reading the targets the
-/// selection itself carries and never by keeping a second list beside it,
-/// so a landing stands exactly where a transfer names one and the assembler
-/// never sees a label nothing reaches or a name nothing defines.
+/// selection itself carries rather than by keeping a second list beside it,
+/// so a landing stands exactly where a transfer names one and every label the
+/// assembler sees is reached and every name it reads is defined.
 ///
-/// A target and a transfer are not the same fact, and reading the field alone
+/// A target and a transfer are two separate facts, and reading the field alone
 /// is the thing this guards against: `Xpcadd` carries `BrIf`'s own schema and
 /// takes no branch, so the four bytes a branch spends on a landing hold an
 /// address a relocation resolved. A walk that took every filled target for a
@@ -664,10 +667,11 @@ pub fn landed(emits: &[Selected], index: u32) -> bool {
 /// Writes the instructions one selected step becomes.
 ///
 /// The dispatch a directive stream does above this machine, done here instead,
-/// because a selection is one step and not one directive: what kind of step an
-/// opcode is is read off `polyasm-format`'s own registry (its bank table, its
-/// access table, its transfer table and its operand schema), and never off a
-/// second classification this crate would have to keep agreeing with it.
+/// because a selection is one step rather than one directive: what kind of
+/// step an opcode is is read off `polyasm-format`'s own registry (its bank
+/// table, its access table, its transfer table and its operand schema),
+/// rather than off a second classification this crate would have to keep
+/// agreeing with it.
 pub(crate) fn lower(
     sink: &mut Sink<'_>,
     options: &DpuMachineOptions,
@@ -932,8 +936,8 @@ pub(crate) fn lower(
                 ),
                 layout => bail!(
                     Unsupported,
-                    "{opcode:?} carries a {layout:?} operand, which this \
-                     machine does not spell yet"
+                    "{opcode:?} carries a {layout:?} operand, which lies \
+                     outside what this machine spells"
                 ),
             }
         }

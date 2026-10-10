@@ -18,7 +18,7 @@ workspace = true
 
 [dependencies]
 wasm-direct-core = { workspace = true }
-wasm-direct-example-polyverse-curve-guest = { workspace = true, features = ["std"] }
-wasm-direct-example-polyverse-gradient-guest = { workspace = true, features = ["std"] }
-wasm-direct-example-polyverse-palette-guest = { workspace = true, features = ["std"] }
-wasm-direct-example-polyverse-pulse-guest = { workspace = true, features = ["std"] }
+wasm-direct-example-polyverse-curve-guest = { workspace = true }
+wasm-direct-example-polyverse-gradient-guest = { workspace = true }
+wasm-direct-example-polyverse-palette-guest = { workspace = true }
+wasm-direct-example-polyverse-pulse-guest = { workspace = true }

@@ -270,8 +270,10 @@ pub fn hu_start(state: &mut GameState) {
         HU_MSGY + HU_MSGHEIGHT * (hu_font0_height + 1),
         HU_FONTSTART,
     );
-    for i in 0..MAXPLAYERS {
-        hulib_init_itext(&mut state.ui.hu_stuff.w_inputbuffer[i], 0, 0, 0);
+    for inputbuffer in
+        state.ui.hu_stuff.w_inputbuffer.iter_mut().take(MAXPLAYERS)
+    {
+        hulib_init_itext(inputbuffer, 0, 0, 0);
     }
     state.ui.hu_stuff.headsupactive = true;
 }

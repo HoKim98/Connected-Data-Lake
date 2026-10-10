@@ -1,0 +1,363 @@
+\chapter{Service Instruction Set}\label{ch:system-instruction-set}
+\def\sinoteone{\textsuperscript{1}}%
+\def\sinotetwo{\textsuperscript{2}}%
+\def\sinotethree{\textsuperscript{3}}%
+
+A guest uses service instructions to reach the runtime environment.
+Every service of the node travels through eDMA rings and e-pipes to the runtime environment.
+Service calls have a Tag field of 4317 and differ by the Service Call Number.
+Work instructions have a Tag field of their own.
+Figure~\ref{fig:si-opcodes} lists the tag and the Service Call Number for each service instruction.
+The runtime environment processes service instructions on every Machine of the guest.
+Section~\ref{sec:ds-common-instruction} defines the instruction format of a service instruction.
+The answer of a service instruction follows the Common Answer of Section~\ref{sec:ds-common-answer}.
+Figure~\ref{fig:ds-cif} shows the Common Instruction Format, and Figure~\ref{fig:ds-ca} shows the Common Answer.
+
+Section~\ref{ch:error-reporting-and-recovery} defines the processing of a service instruction that ends with a fault.
+For example, a memory range beyond linear memory ends the record with a fault.
+
+{\setlength{\LTleft}{-13.92bp}%
+\begin{spectable}{Opcodes for Service Instructions}{|C{44.78bp}|C{45.60bp}|C{42.48bp}|C{44.07bp}|C{51.24bp}|C{201.41bp}|}{\multicolumn{2}{|c|}{\cellcolor{specshade}\textbf{Tag by Field}} & \cellcolor{specshade} & \cellcolor{specshade} & \cellcolor{specshade} & \cellcolor{specshade}\tabularnewline\cline{1-2}
+\spechd{15:12} & \spechd{11:00} & \cellcolor{specshade} & \cellcolor{specshade} & \cellcolor{specshade} & \cellcolor{specshade}\tabularnewline%
+\spechd{Tag Space} & \spechd{Row Number} & \multirow{-3}{=}{\centering\cellcolor{specshade}\textbf{O/M\sinoteone}} & \multirow{-3}{=}{\centering\cellcolor{specshade}\textbf{Combined Tag\sinotetwo}} & \multirow{-3}{=}{\centering\cellcolor{specshade}\textbf{Service Call Number\sinotethree}} & \multirow{-3}{=}{\centering\cellcolor{specshade}\textbf{Instruction}}}\label{fig:si-opcodes}
+
+\multirow{8}{=}{\centering 0001b} & \multirow{4}{=}{\centering 221} & \multirow{4}{=}{\centering M} & \multirow{4}{=}{\centering 4317} & 0 & eDMA Read call.
+\tabularnewline\cline{5-6}
+
+ & & & & 1 & eDMA Write call.
+\tabularnewline\cline{5-6}
+
+ & & & & 2 & E-Pipe Receive call.
+\tabularnewline\cline{5-6}
+
+ & & & & 3 & E-Pipe Send call.
+\tabularnewline\cline{2-6}
+
+ & 1051 & M & 5147 & Note 3 & Work Read instruction.
+\tabularnewline\cline{2-6}
+
+ & 1052 & M & 5148 & Note 3 & Work Cancel instruction.
+\tabularnewline\cline{2-6}
+
+ & 1053 & M & 5149 & Note 3 & Work Wake instruction.
+\tabularnewline\cline{2-6}
+
+ & 1054 & M & 5150 & Note 3 & Work Wake Running instruction.
+\tabularnewline\cline{1-6}
+\specnotes{6}{%
+\item O/M definition: O = Optional, M = Required.
+\item Tags outside this figure belong to the remaining instruction sets or stay reserved.
+\item A work instruction carries zero Service Call Number fields.
+Section~\ref{sec:ds-service} lists the Service Call Numbers of the remaining services.}
+\end{spectable}}
+
+\section{Service Call 0: eDMA Read Call and Answer}\label{sec:si-edma-read}
+
+The eDMA Read call transfers the bytes of an eDMA endpoint into the linear memory of the guest.
+The endpoint of the call names the remote side of the transfer.
+The remote offset names the first remote byte.
+That endpoint defines the association of the remote offset with the bytes of the endpoint.
+The endpoint also defines the format of the transferred bytes.
+Section~\ref{sec:to-guest} describes the eDMA rings of the guest.
+Every eDMA Read call returns the bytes of the endpoint from the remote offset.
+The runtime environment keeps zero copies of the read bytes once the call completes.
+
+Figure~\ref{fig:si-edma-read-ie} defines the instruction entry of the eDMA Read call.
+The call reads four argument registers of the integer file.
+Figure~\ref{fig:si-edma-read-ar} defines those registers.
+Each argument register holds a 64-bit value on all three targets.
+
+\begin{specbytes}{Service Call 0 – eDMA Read – Instruction Entry}[40bp]\label{fig:si-edma-read-ie}
+01:00 & \textbf{Tag:} set to 4317 to name a service call.
+Figure~\ref{fig:ds-tag} defines the Tag field.
+\tabularnewline\cline{1-2}
+02 & \textbf{Service Call Number:} set to 0 to name an eDMA Read call.
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+\begin{spectable}{Service Call 0 – eDMA Read – Argument Registers}{|C{40bp}|D{406.48bp}|}{\spechd{Register} & \spechd{Description}}\label{fig:si-edma-read-ar}
+0 & \textbf{Endpoint:} the eDMA endpoint of the call.
+\tabularnewline\cline{1-2}
+1 & \textbf{Remote Offset:} the first byte of the endpoint that the call reads.
+\tabularnewline\cline{1-2}
+2 & \textbf{Memory Offset:} the first byte of linear memory that receives the read bytes.
+\tabularnewline\cline{1-2}
+3 & \textbf{Length:} the count of bytes that the call reads.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+A Service Call Number outside the registered calls ends the record with a fault.
+The Machine also ends the record on a memory offset or a length beyond the address width.
+A memory range beyond linear memory ends the record with a fault as well.
+
+The answer of the eDMA Read call returns the count of transferred bytes to the guest.
+Figure~\ref{fig:si-edma-read-an} defines that answer.
+Register 0 of the integer file holds the answer, as Section~\ref{sec:ds-common-answer} defines.
+
+\begin{specbits}{Service Call 0 – eDMA Read – Answer}\label{fig:si-edma-read-an}
+63:00 & \textbf{Transferred Length:} the count of read bytes.
+The call writes these bytes into linear memory.
+\tabularnewline\cline{1-2}
+\end{specbits}
+
+\section{Service Call 1: eDMA Write Call and Answer}\label{sec:si-edma-write}
+
+The eDMA Write call transfers bytes from the linear memory of the guest to an eDMA endpoint.
+The transferred bytes hold the bytes that the endpoint receives from the remote offset.
+The endpoint defines the format of those bytes.
+A guest reads the bytes of the endpoint back through the eDMA Read call of Section~\ref{sec:si-edma-read}.
+The endpoint defines the association of an eDMA Write call with each eDMA Read call that follows.
+
+Figure~\ref{fig:si-edma-write-ie} defines the instruction entry of the eDMA Write call.
+The call reads four argument registers of the integer file.
+Figure~\ref{fig:si-edma-write-ar} defines those registers.
+Each argument register holds a 64-bit value on all three targets.
+The faults of the eDMA Write call follow Section~\ref{sec:si-edma-read}.
+
+\begin{specbytes}{Service Call 1 – eDMA Write – Instruction Entry}[40bp]\label{fig:si-edma-write-ie}
+01:00 & \textbf{Tag:} set to 4317 to name a service call.
+Figure~\ref{fig:ds-tag} defines the Tag field.
+\tabularnewline\cline{1-2}
+02 & \textbf{Service Call Number:} set to 1 to name an eDMA Write call.
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+\begin{spectable}{Service Call 1 – eDMA Write – Argument Registers}{|C{40bp}|D{406.48bp}|}{\spechd{Register} & \spechd{Description}}\label{fig:si-edma-write-ar}
+0 & \textbf{Endpoint:} the eDMA endpoint of the call.
+\tabularnewline\cline{1-2}
+1 & \textbf{Remote Offset:} the first byte of the endpoint that the call writes.
+\tabularnewline\cline{1-2}
+2 & \textbf{Memory Offset:} the first byte of linear memory that the call sends.
+\tabularnewline\cline{1-2}
+3 & \textbf{Length:} the count of bytes that the call writes.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+The answer of the eDMA Write call returns the count of transferred bytes to the guest.
+Figure~\ref{fig:si-edma-write-an} defines that answer.
+Register 0 of the integer file holds the answer, as Section~\ref{sec:ds-common-answer} defines.
+
+\begin{specbits}{Service Call 1 – eDMA Write – Answer}\label{fig:si-edma-write-an}
+63:00 & \textbf{Transferred Length:} the count of written bytes.
+The call reads these bytes from linear memory.
+\tabularnewline\cline{1-2}
+\end{specbits}
+
+\section{Service Call 2: E-Pipe Receive Call and Answer}\label{sec:si-epipe-receive}
+
+The E-Pipe Receive call moves bytes from an e-pipe into the linear memory of the guest.
+An e-pipe carries bytes from the runtime environment to the guest and from the guest to the runtime environment.
+A guest names each e-pipe by a 64-bit handle.
+
+Figure~\ref{fig:si-epipe-receive-ie} defines the fields of the instruction entry.
+The call reads three argument registers of the integer file.
+Figure~\ref{fig:si-epipe-receive-ar} defines those registers.
+Each argument register holds a 64-bit value on all three targets.
+The faults of the E-Pipe Receive call follow Section~\ref{sec:si-edma-read}.
+
+\begin{specbytes}{Service Call 2 – E-Pipe Receive – Instruction Entry}[40bp]\label{fig:si-epipe-receive-ie}
+01:00 & \textbf{Tag:} set to 4317 to name a service call.
+Figure~\ref{fig:ds-tag} defines the Tag field.
+\tabularnewline\cline{1-2}
+02 & \textbf{Service Call Number:} set to 2 to name an E-Pipe Receive call.
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+\begin{spectable}{Service Call 2 – E-Pipe Receive – Argument Registers}{|C{40bp}|D{406.48bp}|}{\spechd{Register} & \spechd{Description}}\label{fig:si-epipe-receive-ar}
+0 & \textbf{Pipe:} the handle of the e-pipe.
+\tabularnewline\cline{1-2}
+1 & \textbf{Memory Offset:} the first byte of linear memory that receives the bytes.
+\tabularnewline\cline{1-2}
+2 & \textbf{Length:} the count of bytes that linear memory holds for the call.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+The answer of the E-Pipe Receive call returns the count of received bytes to the guest.
+Figure~\ref{fig:si-epipe-receive-an} defines that answer.
+Register 0 of the integer file holds the answer, as Section~\ref{sec:ds-common-answer} defines.
+
+\begin{specbits}{Service Call 2 – E-Pipe Receive – Answer}\label{fig:si-epipe-receive-an}
+63:00 & \textbf{Transferred Length:} the count of received bytes.
+The call writes these bytes into linear memory.
+\tabularnewline\cline{1-2}
+\end{specbits}
+
+\section{Service Call 3: E-Pipe Send Call and Answer}\label{sec:si-epipe-send}
+
+The E-Pipe Send call moves bytes from the linear memory of the guest into an e-pipe.
+The runtime environment receives those bytes at the far end of the e-pipe.
+A guest names each e-pipe by a 64-bit handle.
+
+Figure~\ref{fig:si-epipe-send-ie} defines the fields of the instruction entry.
+The call reads three argument registers of the integer file.
+Figure~\ref{fig:si-epipe-send-ar} defines those registers.
+Each argument register holds a 64-bit value on all three targets.
+The faults of the E-Pipe Send call follow Section~\ref{sec:si-edma-read}.
+
+\begin{specbytes}{Service Call 3 – E-Pipe Send – Instruction Entry}[40bp]\label{fig:si-epipe-send-ie}
+01:00 & \textbf{Tag:} set to 4317 to name a service call.
+Figure~\ref{fig:ds-tag} defines the Tag field.
+\tabularnewline\cline{1-2}
+02 & \textbf{Service Call Number:} set to 3 to name an E-Pipe Send call.
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+\begin{spectable}{Service Call 3 – E-Pipe Send – Argument Registers}{|C{40bp}|D{406.48bp}|}{\spechd{Register} & \spechd{Description}}\label{fig:si-epipe-send-ar}
+0 & \textbf{Pipe:} the handle of the e-pipe.
+\tabularnewline\cline{1-2}
+1 & \textbf{Memory Offset:} the first byte of linear memory that the call sends.
+\tabularnewline\cline{1-2}
+2 & \textbf{Length:} the count of bytes that the call sends.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+The answer of the E-Pipe Send call returns the count of sent bytes to the guest.
+Figure~\ref{fig:si-epipe-send-an} defines that answer.
+Register 0 of the integer file holds the answer, as Section~\ref{sec:ds-common-answer} defines.
+
+\begin{specbits}{Service Call 3 – E-Pipe Send – Answer}\label{fig:si-epipe-send-an}
+63:00 & \textbf{Transferred Length:} the count of sent bytes.
+The call reads these bytes from linear memory.
+\tabularnewline\cline{1-2}
+\end{specbits}
+
+\section{Work Read Instruction and Answer}\label{sec:si-work-read}
+
+The Work Read instruction returns the identity of the running work to the guest.
+Section~\ref{sec:ar-arbitration} describes the works of a guest and the arbitration of those works.
+A work holds a 32-bit identity, and the runtime environment names each work by that identity.
+A guest names a work to the Work Wake instruction and to the Work Cancel instruction through that identity.
+
+Figure~\ref{fig:si-work-read-ie} defines the fields of the Work Read instruction.
+The instruction reads zero argument registers.
+The answer register of the instruction receives the identity.
+Bits 07:05 of the operand byte hold zero, as Section~\ref{sec:ds-register-id} defines.
+
+\begin{specbytes}{Work Read – Instruction Entry}[40bp]\label{fig:si-work-read-ie}
+01:00 & \textbf{Tag:} set to 5147 to name a Work Read instruction.
+Figure~\ref{fig:ds-tag} defines the Tag field.
+\tabularnewline\cline{1-2}
+02 & \textbf{Answer Register:} the integer register of the answer.
+\begin{specsubbits}
+07:05 & Reserved
+\tabularnewline\cline{1-2}
+04:00 & \textbf{Register Index:} the index of the register in the integer file.
+\tabularnewline\cline{1-2}
+\end{specsubbits}
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+The answer of the Work Read instruction returns the identity of the running work.
+Figure~\ref{fig:si-work-read-an} defines that answer.
+Bits 63:32 of the answer register hold zero.
+
+\begin{specbits}{Work Read – Answer}\label{fig:si-work-read-an}
+63:32 & Reserved
+\tabularnewline\cline{1-2}
+31:00 & \textbf{Work Identifier:} the identity of the running work.
+\tabularnewline\cline{1-2}
+\end{specbits}
+
+\section{Work Cancel Instruction and Answer}\label{sec:si-work-cancel}
+
+The Work Cancel instruction ends a work of the guest.
+Figure~\ref{fig:si-work-cancel-ie} defines the fields of the Work Cancel instruction.
+Bits 31:00 of the target register name the target work.
+If the target names the running work, then the runtime environment marks the running work for the end.
+A target that names a spawned child of the running work marks the child for the end.
+The runtime environment then places that child at the tail of the queue, and the next poll ends the child.
+For every other target, the instruction completes with zero changes to the works of the guest.
+
+\begin{specbytes}{Work Cancel – Instruction Entry}[40bp]\label{fig:si-work-cancel-ie}
+01:00 & \textbf{Tag:} set to 5148 to name a Work Cancel instruction.
+Figure~\ref{fig:ds-tag} defines the Tag field.
+\tabularnewline\cline{1-2}
+02 & \textbf{Target Register:} the integer register with the identity of the target work.
+\begin{specsubbits}
+07:05 & Reserved
+\tabularnewline\cline{1-2}
+04:00 & \textbf{Register Index:} the index of the register in the integer file.
+\tabularnewline\cline{1-2}
+\end{specsubbits}
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+The answer of the Work Cancel instruction states the outcome for the target work.
+The instruction writes zero registers.
+Figure~\ref{fig:si-work-cancel-an} defines that answer.
+
+\begin{spectable}{Work Cancel – Answer}{|L{100bp}|D{346.48bp}|}{\spechd{Target Work} & \spechd{Outcome}}\label{fig:si-work-cancel-an}
+Running Work & The work ends.
+\tabularnewline\cline{1-2}
+Spawned Child & The child ends at the next poll of the child.
+\tabularnewline\cline{1-2}
+Every Other Work & The work stays as the work stood.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+\section{Work Wake Instruction and Answer}\label{sec:si-work-wake}
+
+The Work Wake instruction wakes a work of the guest.
+Figure~\ref{fig:si-work-wake-ie} defines the fields of the Work Wake instruction.
+Bits 31:00 of the target register name the target work.
+If the target names the running work, then the instruction acts as Section~\ref{sec:si-work-wake-running} defines.
+A target that names a spawned work outside the queue joins the tail of the queue.
+The runtime environment wakes that work and polls the work at the head of the queue.
+For an ended work or a queued work, the instruction completes with zero changes to that work.
+
+\begin{specbytes}{Work Wake – Instruction Entry}[40bp]\label{fig:si-work-wake-ie}
+01:00 & \textbf{Tag:} set to 5149 to name a Work Wake instruction.
+Figure~\ref{fig:ds-tag} defines the Tag field.
+\tabularnewline\cline{1-2}
+02 & \textbf{Target Register:} the integer register with the identity of the target work.
+\begin{specsubbits}
+07:05 & Reserved
+\tabularnewline\cline{1-2}
+04:00 & \textbf{Register Index:} the index of the register in the integer file.
+\tabularnewline\cline{1-2}
+\end{specsubbits}
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+The answer of the Work Wake instruction states the outcome for the target work.
+The instruction writes zero registers.
+Figure~\ref{fig:si-work-wake-an} defines that answer.
+
+\begin{spectable}{Work Wake – Answer}{|L{100bp}|D{346.48bp}|}{\spechd{Target Work} & \spechd{Outcome}}\label{fig:si-work-wake-an}
+Running Work & The running work wakes.
+\tabularnewline\cline{1-2}
+Spawned Work & The work joins the tail of the queue.
+\tabularnewline\cline{1-2}
+Queued Work & The work keeps the place in the queue.
+\tabularnewline\cline{1-2}
+Ended Work & The work stays ended.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+\section{Work Wake Running Instruction and Answer}\label{sec:si-work-wake-running}
+
+The Work Wake Running instruction wakes the running work.
+Figure~\ref{fig:si-work-wake-running-ie} defines the fields of the Work Wake Running instruction.
+The instruction carries zero operand bytes and reads zero registers.
+A work wakes itself through this instruction, for example to ask for another poll.
+
+A poll of the running work then answers the Waiting outcome or the Ready outcome.
+On the Waiting outcome, the runtime environment places the running work at the tail of the queue.
+On the Ready outcome, the work completes.
+Section~\ref{sec:ar-arbitration} defines the poll outcomes together with the queue of woken works.
+
+\begin{specbytes}{Work Wake Running – Instruction Entry}[40bp]\label{fig:si-work-wake-running-ie}
+01:00 & \textbf{Tag:} set to 5150 to name a Work Wake Running instruction.
+Figure~\ref{fig:ds-tag} defines the Tag field.
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+The answer of the Work Wake Running instruction states the outcome for the running work.
+The instruction writes zero registers.
+Figure~\ref{fig:si-work-wake-running-an} defines that answer.
+
+\begin{spectable}{Work Wake Running – Answer}{|L{100bp}|D{346.48bp}|}{\spechd{Target Work} & \spechd{Outcome}}\label{fig:si-work-wake-running-an}
+Running Work & The running work wakes.
+A poll with the Waiting outcome places the work at the tail of the queue.
+\tabularnewline\cline{1-2}
+\end{spectable}

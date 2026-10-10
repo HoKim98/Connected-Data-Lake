@@ -46,7 +46,7 @@ pub struct View {
 }
 
 /// An error creating or presenting a window.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Error {
     Adapter(String),
     Device(String),
@@ -88,7 +88,7 @@ impl ::core::fmt::Display for Error {
 impl ::core::error::Error for Error {}
 
 /// Observable presentation state, including browser initialization failures.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Status {
     Starting,
     Running { frames: u64 },
@@ -197,8 +197,8 @@ impl ApplicationHandler for Application {
             fallback_adapter: self.view.fallback_adapter,
         };
         self.pending = Some(Box::pin(Presentation::initialize(initialize)));
-        // Browser promises must be polled from the browser event loop. This
-        // short initialization phase never blocks that loop on an executor.
+        // Browser promises are polled from the browser event loop: this short
+        // initialization phase polls once per loop turn, free of an executor.
         event_loop.set_control_flow(ControlFlow::Poll);
     }
 
@@ -402,7 +402,7 @@ impl Presentation {
             }
             wgpu::CurrentSurfaceTexture::Validation => {
                 return Err(Error::Surface(
-                    "surface acquisition failed validation".into(),
+                    "surface acquisition failed wgpu's surface checks".into(),
                 ));
             }
         };

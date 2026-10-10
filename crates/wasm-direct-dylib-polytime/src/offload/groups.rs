@@ -22,8 +22,8 @@ use super::{
 
 pub(super) struct Groups {
     programs: Vec<Box<dyn ResidentExecution>>,
-    /// Group of each constant identity.
-    homes: BTreeMap<u64, usize>,
+    /// Group of each constant host range: start to end and group.
+    homes: BTreeMap<u64, (u64, usize)>,
     /// Group whose device copy holds the latest bytes a call wrote.
     held: BTreeMap<u64, usize>,
     /// Group of the call in progress.
@@ -34,7 +34,7 @@ pub(super) struct Groups {
 impl Groups {
     pub(super) fn new(
         programs: Vec<Box<dyn ResidentExecution>>,
-        homes: BTreeMap<u64, usize>,
+        homes: BTreeMap<u64, (u64, usize)>,
     ) -> Self {
         let calls = vec![0; programs.len()];
         Self {
@@ -105,8 +105,15 @@ impl ResidentExecution for Groups {
     fn place(&mut self, _stage: usize, ports: &[(u64, u64, bool)]) {
         let mut weights = vec![0u64; self.programs.len()];
         for &(identity, bytes, _) in ports.iter().filter(|port| port.2) {
-            if let Some(&card) = self.homes.get(&identity) {
-                weights[card] = weights[card].saturating_add(bytes);
+            let end = identity.saturating_add(bytes);
+            let first = self
+                .homes
+                .range(..=identity)
+                .next_back()
+                .map_or(identity, |(&start, _)| start);
+            for (&start, &(stop, card)) in self.homes.range(first..end) {
+                let overlap = stop.min(end).saturating_sub(start.max(identity));
+                weights[card] = weights[card].saturating_add(overlap);
             }
         }
         if weights.iter().all(|&weight| weight == 0) {

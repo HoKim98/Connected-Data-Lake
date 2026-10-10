@@ -35,7 +35,7 @@ AOT entry `entry(file,memory,context)`의 `file[0]`은 guest word 배열 주소�
 | stage가 처음부터 끝까지 쓰는 fresh 출력(trace의 `written`이 `[0, capacity]`)은 새 장치 할당의 zero clear를 건너뛴다                                                                                                                                          | `mark_whole_output`, `resident.rs` |
 | sealed page가 seal을 잃을 때마다 범위와 epoch를 lock-free log(`SealLog`, 256개)에 남긴다; 감시하는 입력의 epoch 이후 손실이 모두 log에 있고 그 page 밖이면 page 표 scan을 건너뛰고 unwritten으로 판정한다                                                    | `offload.rs::unwritten`            |
 
-Qwen2.5-0.5B decode 호출의 48개 KV 입력(278528 B)은 page를 혼자 차지한 fresh 출력의 장치 tensor를 읽어 요청당 host-to-device가 8.4 KB다; 호출마다 KV를 올리는 구성은 190.5 MB다(`benchmarks/rngd-round2-gateway-*` labels r2e2, r2q10).
+Qwen2.5-0.5B decode 호출의 48개 KV 입력(278528 B)은 page를 혼자 차지한 fresh 출력의 장치 tensor를 읽어 요청당 host-to-device가 8.4 KB다; 호출마다 KV를 올리는 구성은 190.5 MB다(`benchmarks/rngd-cluster-gateway-*` labels r2e2, r2q10).
 
 ## decode token 한 개의 시간
 

@@ -27,9 +27,6 @@ std = ["cdl/std", "serde/std"]
 export = []
 unwind = ["cdl/unwind"]
 
-# Tracing
-tracing = ["cdl/tracing"]
-
 [dependencies]
 cdl = { workspace = true, features = ["serde-urlencoded"] }
 serde = { workspace = true, features = ["alloc", "derive"] }

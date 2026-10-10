@@ -18,7 +18,7 @@ use crate::lift::{
 
 /// What one record does beyond computing its answer.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Effect {
+pub(crate) enum Effect {
     Elemental,
     Reads,
     Writes,
@@ -32,7 +32,7 @@ pub enum Effect {
 /// `realloc(pointer, size, align, new_size)` and `dealloc(pointer, size,
 /// align)`.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Allocator {
+pub(crate) enum Allocator {
     Alloc,
     AllocZeroed,
     Realloc,
@@ -42,7 +42,7 @@ pub enum Allocator {
 /// The allocator entry point a record name spells, by the Rust language ABI
 /// every Rust guest links: the plain symbol, or its v0 mangling inside the
 /// `__rustc` crate (`_RNvCs<disambiguator>_7___rustc<length>_<name>`).
-pub fn allocator(name: &str) -> Option<Allocator> {
+pub(crate) fn allocator(name: &str) -> Option<Allocator> {
     let name = match name.strip_prefix("_RNvCs") {
         Some(path) => {
             let named = path.split_once("_7___rustc")?.1;
@@ -72,7 +72,7 @@ fn own_frame(evolution: &mut Evolution<'_>, address: u32) -> bool {
 
 /// The effect of every record, callees first, recursion settled by
 /// iterating to a fixed point from the least effect.
-pub fn effects(
+pub(crate) fn effects(
     regions: &BTreeMap<u32, Region>,
     names: &dyn Fn(u32) -> Option<String>,
 ) -> BTreeMap<u32, Effect> {

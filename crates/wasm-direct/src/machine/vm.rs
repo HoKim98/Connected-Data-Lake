@@ -71,6 +71,9 @@ pub(super) struct Options {
     /// Guest argument (user mode) or QEMU argument (system mode).
     #[arg(long, allow_hyphen_values = true)]
     machine_arg: Vec<OsString>,
+    /// One `NAME=VALUE` variable of the QEMU process environment.
+    #[arg(long, value_name = "NAME=VALUE")]
+    machine_env: Vec<OsString>,
     /// Bytes supplied on the process or system serial input.
     #[arg(long, value_name = "FILE")]
     machine_stdin: Option<PathBuf>,
@@ -89,12 +92,12 @@ pub(super) struct Execution<'a> {
     pub target: Target,
     pub samples: usize,
 }
-pub(super) struct Validation {
+pub(super) struct Checking {
     pub target: Target,
     pub external_runner: bool,
 }
 impl Options {
-    pub(super) fn validate_linux_entry(&self) -> Result<()> {
+    pub(super) fn check_linux_entry(&self) -> Result<()> {
         if self.machine_executor == Some(Executor::QemuSystem) {
             bail!(
                 InvalidInput,
@@ -105,13 +108,16 @@ impl Options {
         Ok(())
     }
 
-    pub(super) fn validate_stdout(&self, source: &Path) -> Result<()> {
+    pub(super) fn check_stdout(&self, source: &Path) -> Result<()> {
         let Some(output) = &self.machine_stdout else {
             return Ok(());
         };
         let source_path = std::fs::canonicalize(source)?;
         if std::fs::canonicalize(output).is_ok_and(|path| path == source_path) {
-            bail!(InvalidInput, "guest stdout must not replace its input")
+            bail!(
+                InvalidInput,
+                "guest stdout names a file apart from its input"
+            )
         }
         #[cfg(unix)]
         {
@@ -121,17 +127,20 @@ impl Options {
                 metadata.dev() == source_metadata.dev()
                     && metadata.ino() == source_metadata.ino()
             }) {
-                bail!(InvalidInput, "guest stdout must not replace its input")
+                bail!(
+                    InvalidInput,
+                    "guest stdout names a file apart from its input"
+                )
             }
         }
         Ok(())
     }
 
-    pub(super) fn validate(&self, validation: Validation) -> Result<()> {
-        let Validation {
+    pub(super) fn check(&self, checking: Checking) -> Result<()> {
+        let Checking {
             target,
             external_runner,
-        } = validation;
+        } = checking;
         let configured = self.machine_executor.is_some()
             || self.machine_runner.is_some()
             || self.machine_sysroot.is_some()
@@ -147,6 +156,7 @@ impl Options {
             || self.machine_processors.get() != 1
             || !self.machine_device.is_empty()
             || !self.machine_arg.is_empty()
+            || !self.machine_env.is_empty()
             || self.machine_stdin.is_some()
             || self.machine_stdout.is_some()
             || self.machine_expect_exit != 0
@@ -161,7 +171,7 @@ impl Options {
         if configured && external_runner {
             bail!(
                 InvalidInput,
-                "VM options cannot accompany an external device runner"
+                "VM options and an external device runner exclude each other"
             )
         }
         if target == Target::Dpu
@@ -215,7 +225,7 @@ impl Options {
         {
             bail!(
                 InvalidInput,
-                "native execution does not use QEMU selection options"
+                "native execution runs without QEMU selection options"
             )
         }
         Ok(())
@@ -235,7 +245,7 @@ impl Options {
             target,
             samples,
         } = execution;
-        self.validate_stdout(source)?;
+        self.check_stdout(source)?;
         let architecture = match target {
             Target::X86_64 => Architecture::X86_64,
             Target::Aarch64 => Architecture::Aarch64,
@@ -245,12 +255,12 @@ impl Options {
         let executor = self.machine_executor.unwrap_or_default();
         let source = std::fs::canonicalize(source)?;
         if executor != Executor::QemuSystem {
-            validate_elf(Elf {
+            check_elf(Elf {
                 source: &source,
                 target,
             })?;
         } else {
-            validate_system_image(&source)?;
+            check_system_image(&source)?;
         }
         if executor == Executor::Native {
             let native = match std::env::consts::ARCH {
@@ -299,14 +309,13 @@ impl Options {
             .unwrap_or_default();
         let limits = Limits {
             timeout: std::time::Duration::from_millis(self.machine_timeout_ms),
-            output_bytes: 16 * 1024 * 1024,
+            output_bytes: crate::consts::machine::vm::OUTPUT_BYTES,
         };
-        let environment = std::env::vars_os()
-            .map(|(name, value)| {
-                let mut encoded = name.as_encoded_bytes().to_vec();
-                encoded.push(b'=');
-                encoded.extend_from_slice(value.as_encoded_bytes());
-                CString::new(encoded)
+        let environment = self
+            .machine_env
+            .iter()
+            .map(|variable| {
+                CString::new(variable.as_encoded_bytes())
                     .map_err(|_| Error::from_kind(ErrorKind::InvalidInput))
             })
             .collect::<Result<Vec<_>>>()?;
@@ -424,7 +433,7 @@ struct Elf<'a> {
     source: &'a Path,
     target: Target,
 }
-fn validate_system_image(source: &Path) -> Result<()> {
+fn check_system_image(source: &Path) -> Result<()> {
     use std::io::Read;
     let mut identity = Vec::with_capacity(8);
     std::fs::File::open(source)?
@@ -440,7 +449,7 @@ fn validate_system_image(source: &Path) -> Result<()> {
     }
     Ok(())
 }
-fn validate_elf(elf: Elf<'_>) -> Result<()> {
+fn check_elf(elf: Elf<'_>) -> Result<()> {
     use std::io::Read;
     let mut header = [0; 64];
     std::fs::File::open(elf.source)?.read_exact(&mut header)?;
@@ -459,7 +468,10 @@ fn validate_elf(elf: Elf<'_>) -> Result<()> {
     // process images, the two kinds that carry an entry.
     let kind = u16::from_le_bytes([header[16], header[17]]);
     if !matches!(kind, 2 | 3) {
-        bail!(InvalidInput, "CPU ELF input is not an executable image")
+        bail!(
+            InvalidInput,
+            "CPU ELF input names an executable or shared image"
+        )
     }
     let machine = u16::from_le_bytes([header[18], header[19]]);
     let expected = match elf.target {
@@ -471,7 +483,7 @@ fn validate_elf(elf: Elf<'_>) -> Result<()> {
     if machine != expected {
         bail!(
             InvalidInput,
-            "ELF machine {machine} does not match {}",
+            "ELF machine {machine} differs from {}",
             elf.target.name()
         )
     }

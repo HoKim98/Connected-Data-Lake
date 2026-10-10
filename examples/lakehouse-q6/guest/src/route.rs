@@ -10,14 +10,16 @@
 //! come from the resident buffers of that key or from one side-by-side read
 //! of the table, and [`scan::q6`] runs over them.
 
-use alloc::{collections::BTreeMap, format, string::String};
+use alloc::{collections::BTreeMap, string::String};
 
 use serde::{Deserialize, Serialize};
-use wasm_direct_core::{builtins, export, result::Result};
+use wasm_direct_core::{export, result::Result};
 use wasm_direct_fs::Filesystem;
 use wasm_direct_http::{HttpHandle, HttpResponse, LazyHttpHandle, offload};
 
 use crate::{
+    columns::{self, micros},
+    consts::columns::WIDTH,
     content::{Content, Resident},
     invalid_data, scan,
 };
@@ -44,10 +46,6 @@ struct Answer {
     scan_micros: i64,
 }
 
-async fn micros() -> Result<i64> {
-    Ok(builtins::clock::wall_clock_now().await?.as_microsecond())
-}
-
 /// One Q6 pass over the files of `directory`: the columns of each key come
 /// from `content` or from the table, and the keys of this pass stay.
 async fn pass(
@@ -61,11 +59,7 @@ async fn pass(
     let mut kept = BTreeMap::new();
     let mut revenue = 0_i128;
     for name in &names {
-        let path = if directory.is_empty() {
-            name.clone()
-        } else {
-            format!("{directory}/{name}")
-        };
+        let path = columns::table_path(directory, name);
         let started = micros().await?;
         let mut key = fs.stat(&path).await?.object;
         let stated = micros().await?;
@@ -105,12 +99,7 @@ async fn pass(
     Ok(revenue)
 }
 
-#[offload(
-    route = r"^/q6-fs$",
-    method = "GET",
-    arch = "CPU",
-    protocol = "L7/http"
-)]
+#[offload(route = r"^/q6-fs$", method = "GET", protocol = "L7/http")]
 pub async fn handle(handle: HttpHandle) -> Result<HttpResponse> {
     let Query {
         root,
@@ -121,8 +110,13 @@ pub async fn handle(handle: HttpHandle) -> Result<HttpResponse> {
     let mut content = Content::take(root, evict);
     let mut answer = Answer::default();
     let started = micros().await?;
-    let revenue =
-        pass(&mut content, &directory, width.unwrap_or(4), &mut answer).await;
+    let revenue = pass(
+        &mut content,
+        &directory,
+        width.unwrap_or(WIDTH),
+        &mut answer,
+    )
+    .await;
     answer.micros = micros().await? - started;
     content.keep();
     answer.revenue = i64::try_from(revenue?)

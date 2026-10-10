@@ -33,29 +33,18 @@ if [ -L "${device}/iommu_group" ]; then
     dev_iommu_group="/dev/vfio/${iommu_group_id}"
 fi
 
-# Unbind the driver if exists
-if [ -L "${device}/driver" ]; then
-    driver="$(realpath "${device}/$(readlink "${device}/driver")")"
-    echo "${addr}" | sudo tee "${driver}/unbind" >/dev/null
-    while [ -L "${device}/driver" ]; do sleep 0.01; done
-fi
-
 # Select the proper driver
 driver_name='uio_pci_generic'
 if [ "x${iommu_group_id}" != 'x' ]; then
     driver_name='vfio-pci'
 fi
 
-# Load the driver
-sudo modprobe "${driver_name}"
-
-driver="/sys/bus/pci/drivers/${driver_name}"
-until [ -d "${driver}" ]; do sleep 0.01; done
-
-# Bind the driver
-echo "${driver_name}" | sudo tee "${device}/driver_override" >/dev/null
-echo "${addr}" | sudo tee "${driver}/bind" >/dev/null
-until [ -L "${device}/driver" ]; do sleep 0.01; done
+# Hand the device to the driver through polylogy
+"$(dirname "$0")/control.sh" \
+    "{\"op\":\"unbind\",\"function\":\"${addr}\"}" \
+    "{\"op\":\"modprobe\",\"module\":\"${driver_name}\",\"params\":[]}" \
+    "{\"op\":\"override\",\"function\":\"${addr}\",\"driver\":\"${driver_name}\"}" \
+    "{\"op\":\"bind\",\"function\":\"${addr}\",\"driver\":\"${driver_name}\"}"
 
 # Hand the IOMMU group to the user
 if [ "x${iommu_group_id}" != 'x' ]; then

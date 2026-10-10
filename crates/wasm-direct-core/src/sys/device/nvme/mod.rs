@@ -7,6 +7,6 @@ cfg_select! {
         mod device;
         mod ring;
         pub use self::device::{NvmeDevice, NvmeNamespace, NvmeQueue};
-    },
-    _ => {},
+    }
+    _ => {}
 }

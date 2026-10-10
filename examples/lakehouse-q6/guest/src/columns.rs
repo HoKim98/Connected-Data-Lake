@@ -2,69 +2,71 @@
 //!
 //! | Work | Request (standard input) | Answer (standard output) |
 //! |---|---|---|
+//! | `lakehouse/generate-fs` | `{root?, files?, rows?}` | `{files, rows, bytes, millis}`: `lakehouse/generate` at that size into the table at `root` (the working directory by default) |
 //! | `lakehouse/import-fs` | `{volume, root}` | `{files, bytes, skipped, micros}`: `<volume>/lakehouse` copied into the table at `root` under `lakehouse` |
-//! | `lakehouse/q6-fs` | `{root, directory, arrow?}` | `{revenue, files, rows, bytes, micros, footer_micros, read_micros, scan_micros}`, plus `arrow: {revenue, micros}` when `arrow` names the host directory of the same files |
+//! | `lakehouse/q6-fs` | `{root, directory, arrow?, width?}` | `{revenue, files, rows, bytes, micros, footer_micros, read_micros, scan_micros}`, plus `arrow: {revenue, micros}` when `arrow` is `true` |
 //!
 //! `q6-fs` lists the table directory, finds the column extents of each
 //! file from its footer, reads the four Q6 column chunks of each file side
 //! by side into four reused buffers and runs [`scan::q6`] over their PLAIN
-//! values. The `arrow` arm runs `q6_files` over the host files under the
-//! same clock.
+//! values. The `arrow` arm runs `q6_files` over the same files through the
+//! Arrow decoder under the same clock.
 
 use alloc::{boxed::Box, format, string::String, vec::Vec};
 use core::{future::Future, ops::Range, pin::Pin};
 
 use serde::{Deserialize, Serialize};
 use wasm_direct_core::{
-    builtins, export, futures::TryStreamExt, print, result::Result,
+    builtins, export, futures::TryStreamExt, result::Result,
 };
 use wasm_direct_fs::{ColumnExtent, Columns, Filesystem, Physical};
 
-use crate::{InputFile, invalid_data, q6_files, scan};
+use crate::{
+    consts::{
+        READ_DEPTH,
+        columns::{COLUMNS, STDIN_CHUNK, WIDTH},
+        works::{FILE_COUNT, FILE_ROWS, VOLUME_ROOT},
+    },
+    interned, invalid_data, q6_files, scan,
+};
 
-/// Ranged reads in flight per file on the `arrow` arm.
-const READ_DEPTH: u32 = 4;
-/// The four Q6 columns in the order [`scan::q6`] takes them.
-pub(crate) const COLUMNS: [(&str, Physical); 4] = [
-    ("l_shipdate", Physical::Int32),
-    ("l_discount", Physical::Int64),
-    ("l_quantity", Physical::Int64),
-    ("l_extendedprice", Physical::Int64),
-];
+/// One column read in flight, as [`Filesystem::side_by_side`] takes it.
+type ColumnRead<'a> = Pin<Box<dyn Future<Output = Result<Range<usize>>> + 'a>>;
 
-async fn micros() -> Result<i64> {
+/// The wall clock in microseconds since the epoch.
+pub(crate) async fn micros() -> Result<i64> {
     Ok(builtins::clock::wall_clock_now().await?.as_microsecond())
 }
 
 /// Reads one JSON request from standard input.
 async fn request<T: for<'de> Deserialize<'de>>() -> Result<T> {
     let mut input = Vec::new();
-    while builtins::pipe::read(0, &mut input, 1 << 16, false).await? > 0 {}
+    while builtins::pipe::read(0, &mut input, STDIN_CHUNK, false).await? > 0 {}
     ::serde_json::from_slice(&input)
         .map_err(|_| invalid_data("invalid request"))
 }
 
 async fn answer<T: Serialize>(value: &T) -> Result<()> {
-    let body = ::serde_json::to_vec(value)
-        .map_err(|_| invalid_data("JSON encoding"))?;
-    print::println!("{}", String::from_utf8_lossy(&body));
-    Ok(())
+    crate::works::write_line(crate::works::json(value)?).await
 }
 
 #[derive(Deserialize)]
 struct GenerateRequest {
+    root: Option<String>,
     files: Option<u32>,
     rows: Option<u32>,
 }
 
 /// `lakehouse/generate` at a chosen size: `files` lineitem files of `rows`
-/// rows each (50 and 120000 when left out) in the working directory.
+/// rows each (50 and 120000 when left out) into the table at `root`.
 #[export(namespace = "lakehouse", name = "generate-fs")]
 async fn generate_fs() -> Result<()> {
-    let GenerateRequest { files, rows } = request().await?;
+    let GenerateRequest { root, files, rows } = request().await?;
+    let root = root.map_or(VOLUME_ROOT, interned);
     crate::works::write_lineitem(
-        files.unwrap_or(crate::works::FILE_COUNT),
-        rows.unwrap_or(crate::works::FILE_ROWS),
+        Filesystem::new(root),
+        files.unwrap_or(FILE_COUNT),
+        rows.unwrap_or(FILE_ROWS),
     )
     .await
 }
@@ -86,7 +88,7 @@ struct Imported {
 #[export(namespace = "lakehouse", name = "import-fs")]
 async fn import_fs() -> Result<()> {
     let ImportRequest { volume, root } = request().await?;
-    let fs = Filesystem::new(root.leak());
+    let fs = Filesystem::new(interned(root));
     let started = micros().await?;
     let tally = fs
         .import(&format!("{volume}/lakehouse"), "lakehouse", &[], false)
@@ -107,7 +109,8 @@ async fn import_fs() -> Result<()> {
 struct Q6Request {
     root: String,
     directory: String,
-    arrow: Option<String>,
+    #[serde(default)]
+    arrow: bool,
     width: Option<usize>,
 }
 
@@ -131,8 +134,17 @@ struct Q6Answer {
     arrow: Option<Arm>,
 }
 
+/// The table path of the file `name` of `directory`.
+pub(crate) fn table_path(directory: &str, name: &str) -> String {
+    if directory.is_empty() {
+        String::from(name)
+    } else {
+        format!("{directory}/{name}")
+    }
+}
+
 /// The extent of one Q6 column and its decimal scale.
-pub(crate) fn extent<'a>(
+fn extent<'a>(
     columns: &'a Columns,
     (name, physical): (&str, Physical),
 ) -> Result<(&'a ColumnExtent, i8)> {
@@ -149,6 +161,48 @@ pub(crate) fn extent<'a>(
     Ok((extent, scale))
 }
 
+/// The extents of the four Q6 columns of `columns` in [`COLUMNS`] order and
+/// the scan bounds of their decimal scales.
+pub(crate) fn q6_extents(
+    columns: &Columns,
+) -> Result<([&ColumnExtent; 4], scan::Bounds)> {
+    let [shipdate, discount, quantity, price] =
+        COLUMNS.map(|wanted| extent(columns, wanted));
+    let (shipdate, _) = shipdate?;
+    let (discount, discount_scale) = discount?;
+    let (quantity, quantity_scale) = quantity?;
+    let (price, price_scale) = price?;
+    let bounds =
+        scan::Bounds::new(discount_scale, quantity_scale, price_scale)?;
+    Ok(([shipdate, discount, quantity, price], bounds))
+}
+
+/// Reads the column chunks of `extents` side by side into `buffers`, at
+/// most `width` reads in flight, and answers the range of each buffer that
+/// holds its PLAIN values.
+pub(crate) async fn read_q6(
+    fs: Filesystem,
+    columns: &Columns,
+    extents: &[&ColumnExtent; 4],
+    buffers: &mut [Vec<u8>; 4],
+    width: usize,
+) -> Result<[Range<usize>; 4]> {
+    let reads: Vec<ColumnRead<'_>> = extents
+        .iter()
+        .zip(buffers.iter_mut())
+        .map(|(extent, buffer)| {
+            let read: ColumnRead<'_> =
+                Box::pin(fs.read_column(columns, extent, buffer));
+            read
+        })
+        .collect();
+    let ranges: Vec<Range<usize>> =
+        Filesystem::side_by_side(reads, width).try_collect().await?;
+    ranges
+        .try_into()
+        .map_err(|_| invalid_data("Q6 column count"))
+}
+
 /// What one table pass found and where its time went.
 #[derive(Default)]
 struct Pass {
@@ -161,45 +215,31 @@ struct Pass {
     scan_micros: i64,
 }
 
-/// The Q6 revenue of the files of one table directory.
+/// The Q6 revenue of the files of one table directory, and the table paths
+/// of those files.
 async fn q6_table(
     fs: Filesystem,
     directory: &str,
     width: usize,
-) -> Result<Pass> {
-    let names = fs.names(directory).await?;
+) -> Result<(Vec<String>, Pass)> {
+    let paths: Vec<String> = fs
+        .names(directory)
+        .await?
+        .iter()
+        .map(|name| table_path(directory, name))
+        .collect();
     let mut buffers: [Vec<u8>; 4] = Default::default();
     let mut pass = Pass {
-        files: u64::try_from(names.len()).unwrap_or(u64::MAX),
+        files: u64::try_from(paths.len()).unwrap_or(u64::MAX),
         ..Pass::default()
     };
-    for name in &names {
-        let path = if directory.is_empty() {
-            name.clone()
-        } else {
-            format!("{directory}/{name}")
-        };
+    for path in &paths {
         let started = micros().await?;
-        let columns = fs.columns(&path).await?;
+        let columns = fs.columns(path).await?;
         let footer = micros().await?;
-        let mut extents = Vec::with_capacity(COLUMNS.len());
-        for wanted in COLUMNS {
-            extents.push(extent(&columns, wanted)?);
-        }
-        let bounds =
-            scan::Bounds::new(extents[1].1, extents[2].1, extents[3].1)?;
-        let reads: Vec<
-            Pin<Box<dyn Future<Output = Result<Range<usize>>> + '_>>,
-        > = extents
-            .iter()
-            .zip(buffers.iter_mut())
-            .map(|((extent, _), buffer)| {
-                Box::pin(fs.read_column(&columns, extent, buffer))
-                    as Pin<Box<dyn Future<Output = _> + '_>>
-            })
-            .collect();
-        let ranges: Vec<Range<usize>> =
-            Filesystem::side_by_side(reads, width).try_collect().await?;
+        let (extents, bounds) = q6_extents(&columns)?;
+        let ranges =
+            read_q6(fs, &columns, &extents, &mut buffers, width).await?;
         let read = micros().await?;
         let [shipdate, discount, quantity, price] = &buffers;
         pass.revenue = pass
@@ -216,11 +256,10 @@ async fn q6_table(
         pass.footer_micros += footer - started;
         pass.read_micros += read - footer;
         pass.scan_micros += scanned - read;
-        pass.rows += extents[0].0.rows;
-        pass.bytes +=
-            extents.iter().map(|(extent, _)| extent.length).sum::<u64>();
+        pass.rows += extents[0].rows;
+        pass.bytes += extents.iter().map(|extent| extent.length).sum::<u64>();
     }
-    Ok(pass)
+    Ok((paths, pass))
 }
 
 #[export(namespace = "lakehouse", name = "q6-fs")]
@@ -231,34 +270,24 @@ async fn q6_fs() -> Result<()> {
         arrow,
         width,
     } = request().await?;
-    let fs = Filesystem::new(root.leak());
+    let fs = Filesystem::new(interned(root));
     let started = micros().await?;
-    let table = q6_table(fs, &directory, width.unwrap_or(COLUMNS.len())).await;
+    let table = q6_table(fs, &directory, width.unwrap_or(WIDTH)).await;
     let finished = micros().await?;
     let flushed = fs.flush().await;
-    let pass = table?;
+    let (paths, pass) = table?;
     flushed?;
     let revenue = i64::try_from(pass.revenue)
         .map_err(|_| invalid_data("Q6 result exceeds i64"))?;
-    let arrow = match arrow {
-        Some(host) => {
-            let files: Vec<InputFile> = fs
-                .names(&directory)
-                .await?
-                .into_iter()
-                .map(|name| InputFile {
-                    path: format!("{host}/{name}"),
-                    file: name,
-                })
-                .collect();
-            let started = micros().await?;
-            let (revenue, _) = q6_files(&files, READ_DEPTH).await?;
-            Some(Arm {
-                revenue,
-                micros: micros().await? - started,
-            })
-        }
-        None => None,
+    let arrow = if arrow {
+        let started = micros().await?;
+        let revenue = q6_files(fs, &paths, READ_DEPTH).await?;
+        Some(Arm {
+            revenue,
+            micros: micros().await? - started,
+        })
+    } else {
+        None
     };
     answer(&Q6Answer {
         revenue,

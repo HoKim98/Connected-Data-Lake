@@ -1,60 +1,66 @@
 //! Every constant this crate defines.
 
 pub(crate) mod arch {
-
     pub(crate) mod furiosa {
-
         /// PCI vendor ID of every Furiosa card.
-        pub const PCI_VENDOR_ID: u16 = 0x1ed2;
+        #[cfg(all(feature = "linux", target_os = "linux"))]
+        pub(crate) const PCI_VENDOR_ID: u16 = 0x1ed2;
 
         pub(crate) mod rngd {
+            #[cfg(all(feature = "linux", target_os = "linux"))]
+            pub(crate) const MANAGEMENT_CLASS: &str = "rngd_mgmt";
 
-            pub const MANAGEMENT_CLASS: &str = "rngd_mgmt";
-
-            pub const HEALTH_ATTRIBUTE: &str = "device_state";
+            #[cfg(all(feature = "linux", target_os = "linux"))]
+            pub(crate) const HEALTH_ATTRIBUTE: &str = "device_state";
 
             /// The reading of [`HEALTH_ATTRIBUTE`] on a healthy card.
-            pub const HEALTHY: &str = "0";
+            #[cfg(all(feature = "linux", target_os = "linux"))]
+            pub(crate) const HEALTHY: &str = "0";
 
             /// PCI device id of an RNGD physical function.
-            pub const PCI_DEVICE_ID: u16 = 0x0001;
+            #[cfg(all(feature = "linux", target_os = "linux"))]
+            pub(crate) const PCI_DEVICE_ID: u16 = 0x0001;
 
             /// The kernel module and driver name that serves RNGD functions.
-            pub const MODULE: &str = "furiosa_rngd";
+            #[cfg(all(feature = "linux", target_os = "linux"))]
+            pub(crate) const MODULE: &str = "furiosa_rngd";
 
             /// The parameter only the own build of [`MODULE`] carries.
-            pub const OWN_PARAMETER: &str = "io_metrics";
+            #[cfg(all(feature = "linux", target_os = "linux"))]
+            pub(crate) const OWN_PARAMETER: &str = "io_metrics";
 
             /// The management-device attribute listing one line per processing
             /// element, `0` for an idle one.
-            pub const OCCUPANCY: &str = "pe_occupancy";
+            #[cfg(all(feature = "linux", target_os = "linux"))]
+            pub(crate) const OCCUPANCY: &str = "pe_occupancy";
 
             /// The management-device attribute naming the PCI function behind
             /// it.
-            pub const BUSNAME: &str = "busname";
+            #[cfg(all(feature = "linux", target_os = "linux"))]
+            pub(crate) const BUSNAME: &str = "busname";
 
             /// Processing elements of one hardware cluster; PE groups follow
             /// it.
-            pub const CLUSTER_PES: u32 = 4;
+            pub(crate) const CLUSTER_PES: u32 = 4;
 
             /// Tensor slices of one processing element, each with its matrix
             /// (DPE) and vector unit.
-            pub const SLICES: u32 = 64;
+            pub(crate) const SLICES: u32 = 64;
 
             /// PE-local scratch memory (SCM) bytes of one processing element.
-            pub const SCM_BYTES: u64 = 0x10_0000;
+            pub(crate) const SCM_BYTES: u64 = 0x10_0000;
 
             /// Ticks per second of the PE's CNTVCT counter; CNTFRQ reads 0 on
             /// the PE.
-            pub const COUNTER_HZ: u64 = 25_000_000;
+            pub(crate) const COUNTER_HZ: u64 = 25_000_000;
 
             /// Page of the PE task ABI cells: the firmware, or the own PE
             /// runtime, keeps one service pointer or value in each
             /// cell (PE_CALLBACK_ABI.md).
-            pub const TASK_CELL_PAGE: u64 = 0xf_b000;
+            pub(crate) const TASK_CELL_PAGE: u64 = 0xf_b000;
 
             /// Name and page offset of each task ABI cell.
-            pub const TASK_CELLS: [(&str, u64); 10] = [
+            pub(crate) const TASK_CELLS: [(&str, u64); 10] = [
                 ("peers", 0x4f80),
                 ("clock_ready", 0x4f88),
                 ("peer_dma", 0x4f90),
@@ -69,7 +75,7 @@ pub(crate) mod arch {
 
             /// The task ABI the cells belong to; a firmware release that moves
             /// a cell publishes its own table in the device record.
-            pub const TASK_ABI: &str = "pe-task";
+            pub(crate) const TASK_ABI: &str = "pe-task";
 
             /// The `boot_layout` descriptors of the management firmware
             /// releases whose PE control tables the architecture
@@ -78,7 +84,8 @@ pub(crate) mod arch {
             /// resource tables, and the PEC enable word. A card of another
             /// release takes its descriptor from the store
             /// ([`BOOT_LAYOUT_OBJECT`]).
-            pub const BOOT_LAYOUTS: [&str; 2] = [
+            #[cfg(all(feature = "linux", target_os = "linux"))]
+            pub(crate) const BOOT_LAYOUTS: [&str; 2] = [
                 "release=2026.2.2 silicon=0x834250 nec=0x834268 state=0x838178 reserved=0x836f80 pec=0x836d70 core=0x836db8 \
                  sram_resource=0x836e00 pec_enable=0xc0000f",
                 "release=2026.3.0 silicon=0x833250 nec=0x833268 state=0x8370d0 reserved=0x835ed8 pec=0x835cb8 core=0x835d00 \
@@ -87,30 +94,21 @@ pub(crate) mod arch {
 
             /// The store file a release's `boot_layout` descriptor lives in,
             /// with `{release}` standing for the firmware release.
-            pub const BOOT_LAYOUT_OBJECT: &str =
+            #[cfg(all(feature = "linux", target_os = "linux"))]
+            pub(crate) const BOOT_LAYOUT_OBJECT: &str =
                 "firmware/rngd/{release}/boot_layout";
-        }
-
-        pub(crate) mod warboy {
-
-            pub const MANAGEMENT_CLASS: &str = "npu_mgmt";
-
-            pub const HEALTH_ATTRIBUTE: &str = "alive";
         }
     }
 }
 
 #[cfg(feature = "std")]
 pub(crate) mod compiler {
-
     pub(crate) mod constants {
-
         /// Bytes one copy moves at a time.
         pub(crate) const PART: u64 = 1 << 20;
     }
 
     pub(crate) mod descriptor {
-
         /// Lead-PE counters of profiled stages in the IPC queues 32..63, which
         /// the host reads through its PE window: 1 KiB per stage
         /// ordinal, 62 pairs each.
@@ -127,34 +125,23 @@ pub(crate) mod compiler {
         /// 56).
         pub(crate) const PROFILE_PHASES: u64 = 0x40_e000;
 
-        /// Phase pairs of a profiled stage's leaf lowerings: the stage block's
-        /// pairs from [`LEAF_PHASE_SLOT`] on, past the body pairs.
-        pub const LEAF_PHASES: u64 = 13;
-
         pub(crate) const LEAF_PHASE_SLOT: u64 = 16;
 
         /// Placement-word offsets relative to [`ChipPlacement::words`].
-        pub const PLACEMENT_CHIP: u64 = 0;
+        pub(crate) const PLACEMENT_CHIP: u64 = 0;
 
-        pub const PLACEMENT_SHARED: u64 = 8;
-
-        pub const PLACEMENT_SEQUENCE: u64 = 16;
-
-        pub const PLACEMENT_OUTBOX: u64 = 64;
+        pub(crate) const PLACEMENT_SHARED: u64 = 8;
 
         /// Linear-memory bytes of the placement words.
-        pub const PLACEMENT_BYTES: u64 = 256;
+        pub(crate) const PLACEMENT_BYTES: u64 = 256;
 
         /// PEs of one RNGD cluster, the fused group one stage image drives.
         pub(crate) const CLUSTER_PES: u64 = 4;
     }
 
     pub(crate) mod device {
-
         pub(crate) mod source_attention {
-
             pub(crate) mod separate {
-
                 /// Native status of a trapped source body.
                 pub(crate) const TRAPPED: u64 = 1;
 
@@ -385,7 +372,7 @@ pub(crate) mod compiler {
                 /// Every other K of whole 16-element units up
                 /// to [`PRODUCT_LIMIT`] runs the body's runtime-K stationary
                 /// block.
-                pub const DENSE_WIDTHS: [u64; 3] = [64, 128, 256];
+                pub(crate) const DENSE_WIDTHS: [u64; 3] = [64, 128, 256];
 
                 /// `w = KV · A'` bound: the runtime-K bound of the shared
                 /// matrix body.
@@ -399,7 +386,7 @@ pub(crate) mod compiler {
                 /// transposed values, weight and offset rows,
                 /// FP32 scores and BF16 probabilities (11.6 MiB
                 /// at 256 positions, 2 KV heads, 14 query heads).
-                pub const DENSE_WORKSPACE: u64 = 16 << 20;
+                pub(crate) const DENSE_WORKSPACE: u64 = 16 << 20;
 
                 /// Query rows of one call the dense path holds: one flag byte
                 /// each.
@@ -418,11 +405,11 @@ pub(crate) mod compiler {
                 /// chat request, second token: the row
                 /// path keeps the official choice, the dense path from 48
                 /// positions takes the other token,
-                /// `benchmarks/rngd-qwen-gateway-lengths-20261003T072954`).
+                /// `benchmarks/rngd-*-gateway-lengths-*`).
                 /// From 128 positions the row path falls behind: one decode row
                 /// took 91 µs dense against 135 µs, 132 µs
                 /// against 1643 µs at 200 (`benchmarks/
-                /// rngd-attention-repeat-20261003T060555`).
+                /// rngd-attention-repeat-*`).
                 pub(crate) const DECODE_POSITIONS: u16 = 128;
 
                 /// Query rows from which A' rounds past 32 positions to 64.
@@ -502,64 +489,53 @@ pub(crate) mod compiler {
     }
 
     pub(crate) mod device_argmax {
-        use crate::compiler::{
-            device_reduce,
-            isa::{DirectDmaDescriptor, MainSfrImage},
-        };
+        use crate::compiler::device_reduce;
 
-        pub const CANDIDATES: u64 =
+        pub(crate) const CANDIDATES: u64 =
             device_reduce::PACKETS * device_reduce::PACKET_ELEMENTS;
 
-        pub const INPUT_BYTES: u64 = device_reduce::INPUT_BYTES;
+        pub(crate) const INPUT_BYTES: u64 = device_reduce::INPUT_BYTES;
 
-        pub const OUTPUT_BYTES: u64 = device_reduce::OUTPUT_BYTES;
+        pub(crate) const OUTPUT_BYTES: u64 = device_reduce::OUTPUT_BYTES;
     }
 
     pub(crate) mod device_compare {
-
         /// The caller publishes the right FP32 operand in this scalar SFR word.
-        pub const THRESHOLD_OFFSET: u32 = 0x238;
+        pub(crate) const THRESHOLD_OFFSET: u32 = 0x238;
     }
 
     pub(crate) mod device_pairwise {
         use super::device_vector;
 
-        pub const PACKET_SPAN: u64 =
+        pub(crate) const PACKET_SPAN: u64 =
             device_vector::PHYSICAL_SLICES * device_vector::PACKET_BYTES;
 
-        pub const BATCH_PAIRS: u64 = device_vector::PHYSICAL_SLICES
+        pub(crate) const BATCH_PAIRS: u64 = device_vector::PHYSICAL_SLICES
             * device_vector::FP32_LANES_PER_PACKET
             / 2;
 
-        pub const WORKSPACE_BYTES: u64 = PACKET_SPAN * 6;
+        pub(crate) const WORKSPACE_BYTES: u64 = PACKET_SPAN * 6;
     }
 
     pub(crate) mod device_reduce {
+        pub(crate) const PACKET_ELEMENTS: u64 = 4;
 
-        pub const PACKET_ELEMENTS: u64 = 4;
+        pub(crate) const PACKETS: u64 = 64;
 
-        pub const PACKETS: u64 = 64;
+        pub(crate) const INPUT_BYTES: u64 = PACKET_ELEMENTS * PACKETS * 4;
 
-        pub const INPUT_BYTES: u64 = PACKET_ELEMENTS * PACKETS * 4;
-
-        pub const OUTPUT_BYTES: u64 = 32;
-
-        /// Contiguous FP32 packets fitting below the SRAM result at byte
-        /// 0x1000.
-        pub const MAX_PACKETS: u16 = 0x1000 / (PACKET_ELEMENTS as u16 * 4);
+        pub(crate) const OUTPUT_BYTES: u64 = 32;
     }
 
     pub(crate) mod device_vector {
+        pub(crate) const PHYSICAL_SLICES: u64 = 64;
 
-        pub const PHYSICAL_SLICES: u64 = 64;
+        pub(crate) const FP32_LANES_PER_PACKET: u64 = 4;
 
-        pub const FP32_LANES_PER_PACKET: u64 = 4;
-
-        pub const PACKET_BYTES: u64 = 32;
+        pub(crate) const PACKET_BYTES: u64 = 32;
     }
 
     pub(crate) mod isa {
-
         /// `dc civac` with its register field clear: clean and invalidate a
         /// data-cache line to the point of coherency.
         pub(crate) const DC_CIVAC: u32 = 0xd50b_7e20;
@@ -582,36 +558,39 @@ pub(crate) mod compiler {
 
         /// X0..X18 and LR retained while the serving firmware schedules another
         /// task.
-        pub const TUC_YIELD_STACK_BYTES: usize = 160;
+        pub(crate) const TUC_YIELD_STACK_BYTES: usize = 160;
     }
 
     pub(crate) mod linear {
-
         /// The code a host-service stub stores into guest R0.
-        pub const HOST_STUB_CODE: u64 = 0xD0;
+        #[cfg(all(feature = "linux", target_os = "linux"))]
+        pub(crate) const HOST_STUB_CODE: u64 = 0xD0;
 
         /// Native status a lowered body returns after a trap.
-        pub const STATUS_TRAPPED: u64 = 1;
+        #[cfg(all(feature = "linux", target_os = "linux"))]
+        pub(crate) const STATUS_TRAPPED: u64 = 1;
 
         /// `ic iallu` on entry (a new text).
-        pub const FLAG_IC_IALLU: u64 = 1;
+        #[cfg(all(feature = "linux", target_os = "linux"))]
+        pub(crate) const FLAG_IC_IALLU: u64 = 1;
 
         /// `dc ivac` over the upload list on entry.
-        pub const FLAG_DISCARD_UPLOADS: u64 = 2;
-
-        /// Skip the body.
-        pub const FLAG_SKIP_BODY: u64 = 4;
+        #[cfg(all(feature = "linux", target_os = "linux"))]
+        pub(crate) const FLAG_DISCARD_UPLOADS: u64 = 2;
 
         /// `dc civac` over every written granule after the body.
-        pub const FLAG_CLEAN_WRITTEN: u64 = 8;
+        #[cfg(all(feature = "linux", target_os = "linux"))]
+        pub(crate) const FLAG_CLEAN_WRITTEN: u64 = 8;
 
         /// Call block bytes the launcher writes: native status, R0, R1, granule
         /// count.
-        pub const CALL_BLOCK_BYTES: usize = 32;
+        #[cfg(all(feature = "linux", target_os = "linux"))]
+        pub(crate) const CALL_BLOCK_BYTES: usize = 32;
 
         /// Words of [`launcher`] before its exit; the words at
         /// [`LAUNCHER_CALLS`] call the cache-maintenance routine
         /// [`LAUNCHER_ROUTINE`].
+        #[cfg(all(feature = "linux", target_os = "linux"))]
         pub(crate) const LAUNCHER_HEAD: [u32; 105] = [
             0xaa0003f3, 0x910003f4, 0xd51b441f, 0xf9402666, 0x36000086,
             0xd508751f, 0xd5033f9f, 0xd5033fdf, 0x360801e6, 0xf9402a67,
@@ -637,62 +616,79 @@ pub(crate) mod compiler {
         ];
 
         /// Indices in [`LAUNCHER_HEAD`] of the calls to [`LAUNCHER_ROUTINE`].
+        #[cfg(all(feature = "linux", target_os = "linux"))]
         pub(crate) const LAUNCHER_CALLS: [usize; 3] = [96, 99, 102];
 
         /// `dc civac` over `[x2, x2 + x3)` in 64-byte lines, then `dsb sy`.
+        #[cfg(all(feature = "linux", target_os = "linux"))]
         pub(crate) const LAUNCHER_ROUTINE: [u32; 10] = [
             0xb4000103, 0x8b030043, 0x927ae442, 0xeb03005f, 0x54000082,
             0xd50b7e22, 0x91010042, 0x17fffffc, 0xd5033f9f, 0xd65f03c0,
         ];
 
+        #[cfg(all(feature = "linux", target_os = "linux"))]
         pub(crate) const MAGIC: &[u8; 8] = b"PTLINLF1";
 
-        /// Steps one reference call may take.
+        /// Most steps one reference call takes.
+        #[cfg(all(feature = "linux", target_os = "linux"))]
         pub(crate) const REFERENCE_STEPS: u64 = 1 << 40;
 
         /// Guest page bytes of a reference copy.
+        #[cfg(all(feature = "linux", target_os = "linux"))]
         pub(crate) const REFERENCE_PAGE: u64 = 4096;
 
         /// Launch word slots (u64 index) of the
         /// [`launcher`](crate::compiler::linear::launcher).
-        pub mod word {
+        pub(crate) mod word {
             /// Guest linear block VA (write-back alias): X1 of the entry.
-            pub const LINEAR: usize = 0;
+            #[cfg(all(feature = "linux", target_os = "linux"))]
+            pub(crate) const LINEAR: usize = 0;
             /// Text VA (write-back alias); the entry stub sits at byte 0.
-            pub const TEXT: usize = 1;
+            #[cfg(all(feature = "linux", target_os = "linux"))]
+            pub(crate) const TEXT: usize = 1;
             /// Text offset of the record to enter: X2 of the entry.
-            pub const RECORD: usize = 2;
-            pub const REGISTER_FILE: usize = 3;
-            pub const REGISTER_BYTES: usize = 4;
-            pub const STACK_TOP: usize = 5;
+            #[cfg(all(feature = "linux", target_os = "linux"))]
+            pub(crate) const RECORD: usize = 2;
+            #[cfg(all(feature = "linux", target_os = "linux"))]
+            pub(crate) const REGISTER_FILE: usize = 3;
+            #[cfg(all(feature = "linux", target_os = "linux"))]
+            pub(crate) const REGISTER_BYTES: usize = 4;
+            #[cfg(all(feature = "linux", target_os = "linux"))]
+            pub(crate) const STACK_TOP: usize = 5;
             /// Page log VA:
             /// [`PAGE_LOG_BYTES`](crate::compiler::linear::PAGE_LOG_BYTES)
             /// bytes, 0xff where unwritten.
-            pub const LOG: usize = 6;
+            #[cfg(all(feature = "linux", target_os = "linux"))]
+            pub(crate) const LOG: usize = 6;
             /// Written-granule list VA: one u32 granule index per written
             /// granule.
-            pub const LIST: usize = 7;
+            #[cfg(all(feature = "linux", target_os = "linux"))]
+            pub(crate) const LIST: usize = 7;
             /// Call block VA: native status, R0, R1, written granule count.
-            pub const CALL_BLOCK: usize = 8;
-            pub const FLAGS: usize = 9;
+            #[cfg(all(feature = "linux", target_os = "linux"))]
+            pub(crate) const CALL_BLOCK: usize = 8;
+            #[cfg(all(feature = "linux", target_os = "linux"))]
+            pub(crate) const FLAGS: usize = 9;
             /// Upload list VA: (start VA, bytes) pairs the launcher discards
             /// from its caches before the body runs.
-            pub const UPLOADS: usize = 10;
-            pub const UPLOAD_COUNT: usize = 11;
+            #[cfg(all(feature = "linux", target_os = "linux"))]
+            pub(crate) const UPLOADS: usize = 10;
+            #[cfg(all(feature = "linux", target_os = "linux"))]
+            pub(crate) const UPLOAD_COUNT: usize = 11;
             /// Guest R30 at entry: the caller's guest stack pointer.
-            pub const STACK_POINTER: usize = 12;
-            pub const ARGC: usize = 13;
+            #[cfg(all(feature = "linux", target_os = "linux"))]
+            pub(crate) const STACK_POINTER: usize = 12;
+            #[cfg(all(feature = "linux", target_os = "linux"))]
+            pub(crate) const ARGC: usize = 13;
             /// R0, R1, ... of the entry.
-            pub const ARGS: usize = 14;
+            #[cfg(all(feature = "linux", target_os = "linux"))]
+            pub(crate) const ARGS: usize = 14;
         }
     }
 
     pub(crate) mod lower {
-
         pub(crate) mod rngd {
-
             pub(crate) mod clusters {
-
                 /// Output elements from which an elementwise or row-wise form
                 /// parts.
                 pub(crate) const PART_ELEMENTS: u64 = 1 << 16;
@@ -710,6 +706,10 @@ pub(crate) mod compiler {
                 pub(crate) const CHANNEL_WEIGHT: u64 = 4;
 
                 pub(crate) const CHANNEL_BYTES: u64 = 64 << 20;
+
+                /// Bytes one whole step weighs beside the bytes its operands
+                /// span, when a cluster takes it (`clusters::split`).
+                pub(crate) const STEP_WEIGHT: u64 = 1 << 14;
             }
 
             pub(crate) mod dma {
@@ -719,17 +719,17 @@ pub(crate) mod compiler {
                 };
 
                 /// The widest fragment one descriptor axis 0 moves.
-                pub const MAX_FRAGMENT: u64 = 8192;
+                pub(crate) const MAX_FRAGMENT: u64 = 8192;
 
                 /// The bytes of one descriptor.
-                pub const DESCRIPTOR_BYTES: usize = 256;
+                pub(crate) const DESCRIPTOR_BYTES: usize = 256;
 
                 /// `DMA_W` steps between WAIT groups: 32 operand cells, half
                 /// the ring's.
-                pub const GROUP_STEPS: usize = 8;
+                pub(crate) const GROUP_STEPS: usize = 8;
 
                 /// The fused engines one `DMA_W` drives.
-                pub const ENGINES: u8 = 4;
+                pub(crate) const ENGINES: u8 = 4;
 
                 /// A transfer of at least this many bytes, or of at least this
                 /// many seconds of narrow fragments, splits
@@ -745,7 +745,7 @@ pub(crate) mod compiler {
                 pub(crate) const LIMIT: u64 = 0xffff;
 
                 /// Inline deltas one descriptor holds.
-                pub const TAIL: u64 = 32;
+                pub(crate) const TAIL: u64 = 32;
 
                 /// Transfers one row takes at most.
                 pub(crate) const MAX_TRANSFERS: usize = 4096;
@@ -768,7 +768,7 @@ pub(crate) mod compiler {
                 pub(crate) const MAX_INDEX: u64 = 1 << 23;
 
                 /// The unit programs of this module, for [`rows::programs`].
-                pub const PROGRAMS: &[(&str, rows::Program)] =
+                pub(crate) const PROGRAMS: &[(&str, rows::Program)] =
                     &[("dma", program)];
 
                 /// Element fragments past which a `Convert` (an element
@@ -776,12 +776,12 @@ pub(crate) mod compiler {
                 /// after this one: the tensor unit's identity
                 /// product and the vector transpose engine move elements
                 /// faster.
-                pub const ELEMENT_FRAGMENTS: u64 = 4096;
+                pub(crate) const ELEMENT_FRAGMENTS: u64 = 4096;
 
                 /// The element transposes every other program leaves, as
                 /// element fragments: the last entry of
                 /// [`rows::programs`].
-                pub const ELEMENT_PROGRAMS: &[(&str, rows::Program)] =
+                pub(crate) const ELEMENT_PROGRAMS: &[(&str, rows::Program)] =
                     &[("dma-elements", elements)];
             }
 
@@ -797,7 +797,7 @@ pub(crate) mod compiler {
                 /// The unit programs of this module, for
                 /// [`super::rows::programs`]: the `Gemm` and
                 /// `Attend` rows on the DPE ([`gemm`], [`attend`]).
-                pub const PROGRAMS: &[(&str, rows::Program)] = &[
+                pub(crate) const PROGRAMS: &[(&str, rows::Program)] = &[
                     ("dpe gemm", gemm_program),
                     ("dpe grouped", grouped_program),
                     ("dpe convolve", convolve_program),
@@ -823,19 +823,27 @@ pub(crate) mod compiler {
                 /// product's last row in its final block read
                 /// this far below the first row's run.
                 pub(crate) const POSITION_PAD: u64 = 128;
+
+                /// Keys of one flit: an `Attend` row's products take whole
+                /// flits of keys, and keys off whole flits or sinks take one
+                /// tail flit of score columns.
+                pub(crate) const TAIL_KEYS: u64 = 16;
+
+                /// Most score columns of one `Attend` row: the softmax row
+                /// Mains' widest run.
+                pub(crate) const MAX_KEYS: u64 = 4096;
             }
 
             pub(crate) mod fresh {
-
                 /// Header bytes before the arena: bump, count and base words.
                 pub(crate) const HEADER: u64 = 64;
 
-                /// Bytes past the traced arena every call may take.
+                /// Bytes past the traced arena every call takes at most.
                 pub(crate) const SLACK: u64 = 4096;
 
                 /// Start alignment of arena allocations of at least this many
                 /// bytes.
-                pub const DEVICE_ALIGNMENT: u64 = 256;
+                pub(crate) const DEVICE_ALIGNMENT: u64 = 256;
 
                 /// Bytes of the zero block a zeroed allocation copies from.
                 pub(crate) const ZERO_BYTES: u64 = 64 * 1024;
@@ -846,12 +854,10 @@ pub(crate) mod compiler {
                     normalize_program, reduce_program, rotate_program,
                     scan_program, softmax_program, top_k_program,
                 };
-                use crate::compiler::lower::rngd::rows::{
-                    Address, Cell, Dma, EMPTY_DMA, Form, Program, Unit, View,
-                };
+                use crate::compiler::lower::rngd::rows::Program;
 
                 /// Slices of one PE.
-                pub const SLICES: u64 = 64;
+                pub(crate) const SLICES: u64 = 64;
 
                 /// Slice SRAM as the DMA engines and the Mains address it.
                 pub(crate) const SLICE_WINDOW: u64 = 0x1000_0000;
@@ -859,7 +865,7 @@ pub(crate) mod compiler {
                 pub(crate) const SLICE_STRIDE: u64 = 0x40_0000;
 
                 /// SRAM bytes of one slice the schedules place regions in.
-                pub const SRAM_BYTES: u64 = 0x7_0000;
+                pub(crate) const SRAM_BYTES: u64 = 0x7_0000;
 
                 /// The widest fragment one descriptor axis moves.
                 pub(crate) const MAX_FRAGMENT: u64 = 8192;
@@ -994,7 +1000,7 @@ pub(crate) mod compiler {
 
                 /// The vector-unit row programs, in the order a stage asks
                 /// them.
-                pub const PROGRAMS: &[(&str, Program)] = &[
+                pub(crate) const PROGRAMS: &[(&str, Program)] = &[
                     ("vector-softmax", softmax_program),
                     ("vector-normalize", normalize_program),
                     ("vector-reduce", reduce_program),
@@ -1005,10 +1011,18 @@ pub(crate) mod compiler {
             }
 
             pub(crate) mod replay {
-                use crate::compiler::lower::rngd::rows;
-
                 /// Arena allocations start on this boundary.
                 pub(crate) const ALIGNMENT: u64 = 256;
+
+                /// Elements one span of a two-level position `Reduce` folds
+                /// (`Planned::split_positions`): a row wider than this folds
+                /// span by span, then over the spans' extremes.
+                pub(crate) const POSITION_SPAN: u64 = 4096;
+
+                /// Elements of the widest temporary whose copy moves into its
+                /// writers (`Planned::destinations`): the writers' coverage
+                /// of it is counted element by element.
+                pub(crate) const DESTINATION_ELEMENTS: u64 = 1 << 24;
 
                 pub(crate) const F32: u64 = 1;
 
@@ -1033,31 +1047,138 @@ pub(crate) mod compiler {
                 /// rows take the matrix body's K-group form
                 /// whole.
                 pub(crate) const NARROW_OUTPUTS: u64 = 128;
+
+                pub(crate) const I32: u64 = 10;
+
+                pub(crate) const I64: u64 = 11;
+
+                /// The integers FP32 holds exactly: a sum or a running count
+                /// of integers stays below it in magnitude.
+                pub(crate) const EXACT_INTEGERS: f64 = 16_777_216.0;
+
+                /// Most elements one compaction ranks through FP32 positions
+                /// and one indirect take (`dma` `MAX_INDICES`).
+                pub(crate) const COMPACT_ELEMENTS: u64 = 8192;
+
+                /// Attribute words of the rows the rewrites write.
+                pub(crate) const BINARY_ADD: u64 = 0;
+
+                pub(crate) const BINARY_SUB: u64 = 1;
+
+                pub(crate) const BINARY_MUL: u64 = 2;
+
+                pub(crate) const BINARY_DIV: u64 = 3;
+
+                pub(crate) const BINARY_MIN: u64 = 5;
+
+                pub(crate) const BINARY_NE: u64 = 11;
+
+                pub(crate) const FOLD_SUM: u64 = 0;
+
+                pub(crate) const FOLD_MAX: u64 = 2;
+
+                pub(crate) const RUNNING_SUM: u64 = 0;
+
+                pub(crate) const OUTSIDE_FAULT: u64 = 2;
+
+                pub(crate) const COMBINE_ASSIGN: u64 = 0;
+
+                pub(crate) const COMBINE_ADD: u64 = 1;
+
+                pub(crate) const INDEXING_TAKE: u64 = 0;
+
+                pub(crate) const INDEXING_ELEMENTWISE: u64 = 1;
+
+                pub(crate) const FILL_CONSTANT: u64 = 0;
+
+                pub(crate) const SELECTING_COORDINATES: u64 = 1;
+
+                pub(crate) const SELECTING_POSITIONS: u64 = 2;
+
+                /// Values of the runtime word one class stage spans at most:
+                /// the class pass follows the call at each.
+                pub(crate) const CLASS_VALUES: u64 = 1 << 16;
+
+                /// The `MapBinary` comparisons and conjunction of a class
+                /// stage's masks.
+                pub(crate) const CLASS_BINARY_LT: u64 = 12;
+
+                pub(crate) const CLASS_BINARY_GT: u64 = 14;
+
+                pub(crate) const CLASS_BINARY_AND: u64 = 16;
+
+                /// The `Reduce` folds whose identity a class stage's mask
+                /// writes.
+                pub(crate) const CLASS_FOLD_SUM: u64 = 0;
+
+                pub(crate) const CLASS_FOLD_MAX: u64 = 2;
+
+                pub(crate) const CLASS_FOLD_MIN: u64 = 3;
+
+                pub(crate) const CLASS_FOLD_PROD: u64 = 4;
+
+                pub(crate) const CLASS_FOLD_SUM_SQUARES: u64 = 5;
+
+                pub(crate) const CLASS_FOLD_ANY: u64 = 6;
+
+                pub(crate) const CLASS_FOLD_ALL: u64 = 7;
+
+                pub(crate) const CLASS_FOLD_ARG_MAX: u64 = 8;
+
+                pub(crate) const CLASS_FOLD_ARG_MIN: u64 = 9;
+
+                pub(crate) const CLASS_FOLD_LOG_SUM_EXP: u64 = 10;
+
+                /// Rows of the extent one block of a loop iteration at
+                /// capacity runs: the rows the fused MXFP4 GEMV takes
+                /// (`native_mxfp4::GEMV_MAX_ROWS`).
+                pub(crate) const LIVE_BLOCK: u64 =
+                    crate::consts::compiler::native_mxfp4::GEMV_MAX_ROWS;
+
+                /// Blocks of `LIVE_BLOCK` rows a live iteration over a
+                /// block-encoded matrix factor runs before its blocks double:
+                /// the fused GEMV reads the factor's half byte per weight once
+                /// per block, a dequantizing pass reads it, writes two BF16
+                /// bytes and reads them again (four and a half bytes), so
+                /// eight fused blocks stay below one dequantizing pass.
+                pub(crate) const LIVE_FUSED_BLOCKS: u32 = 8;
+
+                /// The list lengths an adding scatter's one-hot contraction
+                /// takes are multiples of this: one flit of BF16 depth of the
+                /// matrix body.
+                pub(crate) const ONEHOT_DEPTH: u64 = 16;
+
+                /// The `MapBinary` equality.
+                pub(crate) const BINARY_EQ: u64 = 10;
             }
 
             pub(crate) mod rows {
                 use crate::compiler::lower::rngd::rows::Program;
-                use crate::compiler::{
-                    native_stream::{self, Stream},
-                    native_vector,
-                };
 
                 /// Alignment of the linear base, every port, the scratch span
                 /// and the constants on the device.
-                pub const BASE_ALIGN: u64 = 256;
+                pub(crate) const BASE_ALIGN: u64 = 256;
 
                 /// The engine's own programs: the stores of a stage's code take
                 /// [`store`] directly.
                 pub(crate) const ENGINE_PROGRAMS: &[(&str, Program)] = &[];
 
+                /// Elementwise rows one vector chain takes at most
+                /// (`vector::chain_program`).
+                pub(crate) const CHAIN_ROWS: usize = 16;
+
+                /// Steps past a chain the stage order looks through for a row
+                /// that extends it (`rows::chained_order`).
+                pub(crate) const CHAIN_LOOKAHEAD: usize = 8;
+
                 /// An empty DMA_W slot.
-                pub const EMPTY_DMA: u64 = 0xffff_ffff;
+                pub(crate) const EMPTY_DMA: u64 = 0xffff_ffff;
 
                 /// Stage text bytes one PE task program holds beside its entry
                 /// services: the task program spans at most 1
                 /// MiB of PE SPM
                 /// (`crate::runtime::wire::load`).
-                pub const TEXT_BYTES: usize = 0xe_0000;
+                pub(crate) const TEXT_BYTES: usize = 0xe_0000;
 
                 /// Window bytes of a segmented stage text.
                 pub(crate) const WINDOW_BYTES: u64 = 0x8_0000;
@@ -1107,6 +1228,32 @@ pub(crate) mod compiler {
                 /// clusters ([`Sync`]).
                 pub(crate) const BARRIER: u64 = 1 << 25;
 
+                /// Batch header flag: drain the queue, check the guards and
+                /// resolve the late fields whose records start at text byte
+                /// `header >> 32`.
+                pub(crate) const GATE: u64 = 1 << 26;
+
+                /// Batch header flag: drain the queue and read the integer of
+                /// the skip record at text byte `header >> 32`; outside its
+                /// range the table cursor moves to the record's landing.
+                pub(crate) const SKIP: u64 = 1 << 27;
+
+                /// Batch header flag: the table cursor moves to the byte
+                /// `header >> 32` names past the table's base register (a
+                /// trampoline's jump to its landing).
+                pub(crate) const JUMP: u64 = 1 << 28;
+
+                /// Batch header flag: drain the queue and read the integer of
+                /// the record at text byte `header >> 32` (a skip record);
+                /// inside its range the table cursor moves back to the
+                /// record's landing (the end of a loop pass).
+                pub(crate) const AGAIN: u64 = 1 << 29;
+
+                /// Gate and skip header flag: every integer the header reads
+                /// holds the value a drain before it saw, since no step after
+                /// that drain writes it; the header reads at once.
+                pub(crate) const SETTLED: u64 = 1 << 30;
+
                 /// Commands and cells of one batch: two batches fill at most 62
                 /// ring entries and the two halves of the 64
                 /// operand cells.
@@ -1128,41 +1275,20 @@ pub(crate) mod compiler {
                 /// tail << 8}`.
                 pub(crate) const STALL_RECORD: u64 = 0x40_ffe0;
 
-                /// Guest bytes [`Forms::workspace`] spans.
-                pub const WORKSPACE_BYTES: u64 =
-                    native_vector::VECTOR_WORKSPACE_BYTES;
-
                 /// The native status a body answers when the call belongs to
                 /// the CPU: the raw lowering's trapped status.
-                pub const TRAPPED: u64 = 1;
+                pub(crate) const TRAPPED: u64 = 1;
 
                 /// The write-back alias the own bootstrap maps beside every HBM
                 /// GiB: VA `PA + HBM_WRITE_BACK_ALIAS` reaches
                 /// HBM through the PE caches
                 /// (`crate::runtime::pe_bootstrap::HBM_WRITE_BACK_ALIAS`).
-                pub const HBM_WRITE_BACK_ALIAS: u64 = 0x10_0000_0000;
-
-                /// Status a declined row leaves in X0: the row executes the
-                /// call it carries.
-                pub const DECLINED: u64 =
-                    polytime_machine_host::raw::OPERATOR_DECLINED;
+                pub(crate) const HBM_WRITE_BACK_ALIAS: u64 = 0x10_0000_0000;
             }
 
             pub(crate) mod vector {
+                use crate::compiler::lower::rngd::rows::Program;
                 use crate::compiler::lower::rngd::vector::{Scalar, program};
-                use crate::compiler::lower::rngd::rows::{
-                    Address, BlockId, Cell, Dma, Form, Program,
-                    Unit as Schedule,
-                };
-                use crate::compiler::{
-                    device::sram_page_table,
-                    isa::{DirectDmaDescriptor, TucCommand},
-                    native_stream::{
-                        Lane, LaneMain, Operand, Unit, UnitOp, choose_mode,
-                        compare_word, lane_main, ring_mode, runs_mode,
-                        scalar_mode, when_mode,
-                    },
-                };
 
                 pub(crate) const SLICES: u64 = 64;
 
@@ -1239,7 +1365,7 @@ pub(crate) mod compiler {
                 // ---------------------------------------------------------------------------
 
                 /// The vector programs the stage engine asks, in order.
-                pub const PROGRAMS: &[(&str, Program)] =
+                pub(crate) const PROGRAMS: &[(&str, Program)] =
                     &[("vector-maps", program)];
 
                 /// Most pieces one row takes.
@@ -1249,36 +1375,36 @@ pub(crate) mod compiler {
                 /// (`benchmarks/rngd-vector-decode-*`).
                 pub(crate) mod code {
                     /// FMA: `x + s`, `x - s` (operand first: `s - x`), `x · s`.
-                    pub const FMA_ADD: u64 = 1;
-                    pub const FMA_SUB: u64 = 2;
-                    pub const FMA_MUL: u64 = 3;
+                    pub(crate) const FMA_ADD: u64 = 1;
+                    pub(crate) const FMA_SUB: u64 = 2;
+                    pub(crate) const FMA_MUL: u64 = 3;
                     /// FPU: `x / s` (operand first: `s / x`), the square root,
                     /// the exponential, tanh, the sigmoid,
                     /// erf, the natural logarithm, and sine
                     /// and cosine over `|x| <= 2π`.
-                    pub const FPU_DIV: u64 = 1;
-                    pub const FPU_SQRT: u64 = 2;
-                    pub const FPU_TANH: u64 = 5;
-                    pub const FPU_SIGMOID: u64 = 6;
-                    pub const FPU_ERF: u64 = 7;
-                    pub const FPU_LOG: u64 = 8;
-                    pub const FPU_SIN: u64 = 9;
-                    pub const FPU_COS: u64 = 10;
+                    pub(crate) const FPU_DIV: u64 = 1;
+                    pub(crate) const FPU_SQRT: u64 = 2;
+                    pub(crate) const FPU_TANH: u64 = 5;
+                    pub(crate) const FPU_SIGMOID: u64 = 6;
+                    pub(crate) const FPU_ERF: u64 = 7;
+                    pub(crate) const FPU_LOG: u64 = 8;
+                    pub(crate) const FPU_SIN: u64 = 9;
+                    pub(crate) const FPU_COS: u64 = 10;
                     /// Exp unit: `exp(x)` (2: `exp(-x)`).
-                    pub const EXP: u64 = 1;
+                    pub(crate) const EXP: u64 = 1;
                     /// Mul0, Mul1: the product.
-                    pub const MUL: u64 = 1;
+                    pub(crate) const MUL: u64 = 1;
                     /// Divider: the quotient.
-                    pub const DIV: u64 = 1;
+                    pub(crate) const DIV: u64 = 1;
                     /// Clip Add: the FP32 sum. Clip Max, Min: the maximum, the
                     /// minimum, each NaN where an operand
                     /// is NaN.
-                    pub const CLIP_ADD: u64 = 3;
-                    pub const CLIP_MAX: u64 = 3;
-                    pub const CLIP_MIN: u64 = 3;
+                    pub(crate) const CLIP_ADD: u64 = 3;
+                    pub(crate) const CLIP_MAX: u64 = 3;
+                    pub(crate) const CLIP_MIN: u64 = 3;
                     /// Logic AND, OR, XOR, left shift: the operation of the
                     /// unit.
-                    pub const LOGIC: u64 = 1;
+                    pub(crate) const LOGIC: u64 = 1;
                 }
             }
         }
@@ -1286,11 +1412,7 @@ pub(crate) mod compiler {
 
     pub(crate) mod matrix_idiom {
         use crate::compiler::matrix_idiom::{Capture, Label, Pattern, p};
-        use polyasm_format::{
-            executable::{Opcode, OperandLayout, ScalarType},
-            ir::Site,
-            operands::OpCode,
-        };
+        use polyasm_format::executable::Opcode;
 
         /// Capture variables describe dataflow and retain their register
         /// identities across the loop backedges, optional bias diamond,
@@ -1367,34 +1489,21 @@ pub(crate) mod compiler {
     }
 
     pub(crate) mod native_argmax {
-        use crate::compiler::{
-            device::NativeDeviceTask,
-            device_argmax,
-            isa::{
-                Condition, Label, RngdAssembler, TUC_YIELD_STACK_BYTES,
-                TucCommand, TucOperand, Width,
-            },
-        };
+        use crate::compiler::{device_argmax, isa::TUC_YIELD_STACK_BYTES};
 
         pub(crate) const FRAME_BYTES: usize = 144;
 
-        pub const STACK_BYTES: usize = FRAME_BYTES + TUC_YIELD_STACK_BYTES;
+        pub(crate) const STACK_BYTES: usize =
+            FRAME_BYTES + TUC_YIELD_STACK_BYTES;
 
-        pub const WORKSPACE_BYTES: u64 =
+        pub(crate) const WORKSPACE_BYTES: u64 =
             device_argmax::INPUT_BYTES + device_argmax::OUTPUT_BYTES;
 
         pub(crate) const FRESH_ELEMENTS: u64 = device_argmax::CANDIDATES - 1;
     }
 
     pub(crate) mod native_binary {
-        use crate::compiler::{
-            device::NativeDeviceTask,
-            device_vector,
-            isa::{
-                Condition, Label, RngdAssembler, TUC_YIELD_STACK_BYTES,
-                TucCommand, TucOperand, Width,
-            },
-        };
+        use crate::compiler::{device_vector, isa::TUC_YIELD_STACK_BYTES};
 
         pub(crate) const PACKET_SPAN: u64 =
             device_vector::PHYSICAL_SLICES * device_vector::PACKET_BYTES;
@@ -1406,11 +1515,11 @@ pub(crate) mod compiler {
         pub(crate) const FRAME_BYTES: u32 =
             LOCALS + 256 + 3 * PACKET_SPAN as u32;
 
-        pub const STACK_BYTES: usize =
+        pub(crate) const STACK_BYTES: usize =
             FRAME_BYTES as usize + TUC_YIELD_STACK_BYTES;
 
         /// Linear-memory bytes; the packets sit in the native frame.
-        pub const WORKSPACE_BYTES: u64 = 0;
+        pub(crate) const WORKSPACE_BYTES: u64 = 0;
 
         pub(crate) const BATCH_ELEMENTS: u64 = device_vector::PHYSICAL_SLICES
             * device_vector::FP32_LANES_PER_PACKET;
@@ -1432,14 +1541,11 @@ pub(crate) mod compiler {
     }
 
     pub(crate) mod native_codegen {
-
         pub(crate) mod composite {
-
             pub(crate) const MAX_TERMS: usize = 64;
         }
 
         pub(crate) mod kernel {
-
             pub(crate) const ONE: u32 = 0x3f80_0000;
 
             pub(crate) const NEGATIVE_INFINITY: u32 = 0xff80_0000;
@@ -1458,7 +1564,6 @@ pub(crate) mod compiler {
         }
 
         pub(crate) mod structure {
-
             pub(crate) const REGISTERS: usize = 32;
 
             pub(crate) const STACK_REGISTER: usize = 30;
@@ -1476,27 +1581,21 @@ pub(crate) mod compiler {
     }
 
     pub(crate) mod native_compare {
-        use crate::compiler::{
-            device::NativeDeviceTask,
-            device_compare, device_vector,
-            isa::{
-                Condition, Label, RngdAssembler, TUC_YIELD_STACK_BYTES,
-                TucCommand, TucOperand, Width,
-            },
-        };
+        use crate::compiler::{device_vector, isa::TUC_YIELD_STACK_BYTES};
 
         pub(crate) const FRAME_BYTES: usize = 96;
 
         pub(crate) const ARRAY_FRAME_BYTES: usize = 128;
 
-        pub const STACK_BYTES: usize = FRAME_BYTES + TUC_YIELD_STACK_BYTES;
+        pub(crate) const STACK_BYTES: usize =
+            FRAME_BYTES + TUC_YIELD_STACK_BYTES;
 
-        pub const ARRAY_STACK_BYTES: usize =
+        pub(crate) const ARRAY_STACK_BYTES: usize =
             ARRAY_FRAME_BYTES + TUC_YIELD_STACK_BYTES;
 
-        pub const WORKSPACE_BYTES: u64 = 64;
+        pub(crate) const WORKSPACE_BYTES: u64 = 64;
 
-        pub const ARRAY_WORKSPACE_BYTES: u64 =
+        pub(crate) const ARRAY_WORKSPACE_BYTES: u64 =
             2 * device_vector::PHYSICAL_SLICES * device_vector::PACKET_BYTES;
 
         pub(crate) const BATCH_ELEMENTS: u64 = device_vector::PHYSICAL_SLICES
@@ -1506,16 +1605,15 @@ pub(crate) mod compiler {
     }
 
     pub(crate) mod native_copy {
-
         /// Copies from this many bytes enter the routine.
-        pub const THRESHOLD: u64 = 256;
+        pub(crate) const THRESHOLD: u64 = 256;
 
         pub(crate) const SAVED: u32 = 29 * 8;
 
         pub(crate) const FRAME: u32 = 1024;
 
         /// Native stack the routine claims below its caller's SP.
-        pub const STACK_BYTES: usize = FRAME as usize;
+        pub(crate) const STACK_BYTES: usize = FRAME as usize;
 
         pub(crate) const DESCRIPTOR_AREA: u16 = 256;
 
@@ -1527,7 +1625,7 @@ pub(crate) mod compiler {
         pub(crate) const HBM_BASE: u64 = 0xc0_0000_0000;
 
         /// First VA of the write-back alias of HBM.
-        pub const ALIAS_START: u64 =
+        pub(crate) const ALIAS_START: u64 =
             HBM_BASE + crate::compiler::lower::rngd::rows::HBM_WRITE_BACK_ALIAS;
     }
 
@@ -1585,7 +1683,7 @@ pub(crate) mod compiler {
         pub(crate) const FRAME: u32 = LOCALS + 256 + DESCRIPTORS + 3 * 256;
 
         /// Native stack of an elementwise body and its embedded copy routine.
-        pub const STACK_BYTES: usize =
+        pub(crate) const STACK_BYTES: usize =
             FRAME as usize + crate::compiler::native_copy::STACK_BYTES + 16;
 
         /// Vector register numbers: v16 splat 1, v17 splat 0x7fff, v18 scalar.
@@ -1644,7 +1742,7 @@ pub(crate) mod compiler {
             NORM_LOCALS + 64 + 256 + NORM_MAX_WIDTH as u32 * 2;
 
         /// Native stack of the RMSNorm body and its embedded copy routine.
-        pub const NORM_STACK_BYTES: usize = NORM_FRAME as usize
+        pub(crate) const NORM_STACK_BYTES: usize = NORM_FRAME as usize
             + crate::compiler::native_copy::STACK_BYTES
             + 16;
 
@@ -1660,7 +1758,7 @@ pub(crate) mod compiler {
 
         /// Native stack of the ranged RMSNorm body and its embedded copy
         /// routine.
-        pub const RANGED_STACK_BYTES: usize = RANGED_FRAME as usize
+        pub(crate) const RANGED_STACK_BYTES: usize = RANGED_FRAME as usize
             + crate::compiler::native_copy::STACK_BYTES
             + 16;
 
@@ -1670,7 +1768,7 @@ pub(crate) mod compiler {
             [(10, 12, 0, 2, 3, 4), (13, 14, 26, 24, 25, 27)];
 
         /// Bytes between the inverse runs of consecutive rows.
-        pub const INVERSE_RUN_BYTES: u64 = 256;
+        pub(crate) const INVERSE_RUN_BYTES: u64 = 256;
 
         /// Halves (x, gamma, low, high, gamma low, gamma high, packed,
         /// scratch).
@@ -1678,57 +1776,9 @@ pub(crate) mod compiler {
             [[0, 1, 2, 3, 4, 5, 6, 24], [8, 9, 10, 11, 12, 13, 14, 25]];
     }
 
-    pub(crate) mod native_gpt_rows {
-
-        /// Bytes of one SCM buffer: four BF16 rows of up to 3072 elements.
-        pub(crate) const BUFFER: u64 = 24 * 1024;
-
-        pub(crate) const L_ARENA: u32 = 96;
-
-        pub(crate) const L_A: u32 = 104;
-
-        pub(crate) const L_B: u32 = 112;
-
-        pub(crate) const L_C: u32 = 120;
-
-        pub(crate) const L_N: u32 = 128;
-
-        pub(crate) const L_W: u32 = 136;
-
-        pub(crate) const L_EPS: u32 = 144;
-
-        pub(crate) const L_I: u32 = 152;
-
-        pub(crate) const L_K: u32 = 160;
-
-        pub(crate) const L_S: u32 = 168;
-
-        /// FP32 square sums of the rows of one chunk.
-        pub(crate) const L_SUMS: u32 = 176;
-
-        pub(crate) const SUM_ROWS: u64 = 16;
-
-        pub(crate) const LOCALS: u32 = 256;
-
-        pub(crate) const FRAME: u32 = LOCALS + 256 + 3 * BUFFER as u32;
-
-        /// Native stack of every row body here.
-        pub const STACK_BYTES: usize =
-            FRAME as usize + crate::compiler::native_copy::STACK_BYTES + 64;
-
-        /// The vector register that holds zero in [`column_square_sums`].
-        pub(crate) const SQUARE_SUM_ZERO: u8 = 16;
-    }
-
     pub(crate) mod native_matmul {
         use crate::compiler::{
-            device::{
-                NativeDeviceTask, NativeGroupedBf16Gemv, sram_page_table,
-            },
-            isa::{
-                Condition, DirectDmaDescriptor, Label, RngdAssembler,
-                TUC_YIELD_STACK_BYTES, TucCommand, TucOperand, Width,
-            },
+            device::NativeGroupedBf16Gemv, isa::TUC_YIELD_STACK_BYTES,
         };
 
         pub(crate) const PHASE_START: u32 = 656;
@@ -1756,103 +1806,21 @@ pub(crate) mod compiler {
 
         pub(crate) const OUTPUTS: u32 = 128;
 
-        pub(crate) const PANEL: u32 = 136;
-
-        pub(crate) const ROW: u32 = 144;
-
-        pub(crate) const PANEL_ROWS: u32 = 152;
-
-        pub(crate) const INPUT_WS: u32 = 160;
-
-        pub(crate) const WEIGHT_WS: u32 = 168;
-
-        pub(crate) const OUTPUT_WS: u32 = 176;
-
-        pub(crate) const CHUNK: u32 = 184;
-
         pub(crate) const X_STRIDE: u32 = 192;
 
         pub(crate) const W_STRIDE: u32 = 200;
 
-        pub(crate) const READ_ONLY: u32 = 208;
-
-        pub(crate) const LEAF: u32 = 216;
-
         pub(crate) const WINDOW: u32 = 224;
 
-        pub(crate) const ACTIVE: u32 = 232;
-
         pub(crate) const REGION: u32 = 240;
-
-        pub(crate) const PENDING: u32 = 248;
-
-        pub(crate) const BATCH_ROWS: u32 = 256;
-
-        pub(crate) const DIRECT_W: u32 = 264;
-
-        pub(crate) const PAD: u32 = 272;
-
-        pub(crate) const DENSE_SLOT: u32 = 280;
-
-        pub(crate) const SUB_ROWS: u32 = 288;
-
-        pub(crate) const W_SLOTS: u32 = 320;
-
-        pub(crate) const IN_SLOTS: u32 = 352;
-
-        pub(crate) const OUT_SLOTS: u32 = 480;
-
-        pub(crate) const SCHEDULE: u32 = 608;
-
-        pub(crate) const K_COLUMNS: u32 = 616;
-
-        pub(crate) const PADDED: u32 = 624;
-
-        pub(crate) const INPUT_BYTES: u32 = 632;
-
-        pub(crate) const WEIGHT_BYTES: u32 = 640;
-
-        pub(crate) const DIRECT_ROWS: u32 = 648;
-
-        pub(crate) const STAGE_SLOTS: u32 = 704;
-
-        pub(crate) const PULL_SLOTS: u32 = 736;
-
-        pub(crate) const PREV_ROW: u32 = 680;
-
-        pub(crate) const PREV_BATCH_ROWS: u32 = 688;
-
-        pub(crate) const HAS_PREV: u32 = 696;
-
-        pub(crate) const PULL_USE: u32 = 768;
 
         /// Split-K state: the stationary body returns through `SPLIT_RETURN`
         /// (zero outside a split), the call's operands and the current
         /// row block.
         pub(crate) const SPLIT_RETURN: u32 = 800;
 
-        pub(crate) const SPLIT_X: u32 = 808;
-
-        pub(crate) const SPLIT_W: u32 = 816;
-
-        pub(crate) const SPLIT_Y: u32 = 824;
-
-        pub(crate) const SPLIT_ROWS: u32 = 832;
-
-        pub(crate) const SPLIT_ROW0: u32 = 840;
-
-        pub(crate) const SPLIT_RB: u32 = 848;
-
-        pub(crate) const SPLIT_RB_MAX: u32 = 856;
-
-        pub(crate) const FOLD_LEFT: u32 = 864;
-
-        pub(crate) const FOLD_OFFSET: u32 = 872;
-
         /// Nonzero: the stationary body writes Y rows this many bytes apart.
         pub(crate) const Y_PITCH: u32 = 880;
-
-        pub(crate) const FOLD_ROWS: u32 = 888;
 
         /// The stationary weight transfer that a panel started for a later
         /// panel: its first weight row address (0: none), buffer (0 or
@@ -1899,20 +1867,8 @@ pub(crate) mod compiler {
         pub(crate) const SCALAR_BYTES: u32 = 1280;
 
         // Region offsets from the 256-byte aligned base above the scalar words.
-        pub(crate) const DESC_W: u64 = 0;
-
-        pub(crate) const DESC_IN: u64 = 1024;
-
-        pub(crate) const DESC_OUT: u64 = 5120;
-
-        pub(crate) const DESC_DENSE: u64 = 9216;
-
-        pub(crate) const DESC_IDLE: u64 = 9472;
 
         pub(crate) const PACKETS: u64 = 9728;
-
-        /// Slice-0 SRAM spacing of one row's gathered channel values.
-        pub(crate) const PACKET_ROW: u64 = 4096;
 
         /// Bytes per gathered channel value: an 8-byte fragment whose first
         /// bytes hold the committed value.
@@ -1932,26 +1888,6 @@ pub(crate) mod compiler {
 
         pub(crate) const REGION_BYTES: u32 =
             DESC_PULL as u32 + (MAX_PES as u32) * 256;
-
-        /// Slice-0 SRAM where each fused PE gathers its batch's Commit packets;
-        /// one pull per batch then moves the PE's rows to lead SCM in
-        /// 256-byte pieces.
-        pub(crate) const GATHER_STAGE: u64 = 0x1003_a000;
-
-        /// Slice-0 SRAM rows that each fused PE fills from the batch's input
-        /// rows once; the broadcast DMA then replicates them into every
-        /// slice.
-        pub(crate) const STAGE_BASE: u64 = 0x1003_0000;
-
-        pub(crate) const WIDE_BROADCAST: bool = true;
-
-        pub(crate) const SHARED_INPUT: bool = true;
-
-        /// DMA tag of the input broadcasts; stages and pulls use tag 0.
-        pub(crate) const INPUT_TAG: u64 = 1;
-
-        /// DMA tags of the gathers from the two commit output buffers.
-        pub(crate) const GATHER_TAGS: [u64; 2] = [2, 3];
 
         /// SCM buffers of the split-K partial fold above the region: two sets
         /// of one partial block (rows × parts × N FP32) and one folded
@@ -1973,37 +1909,12 @@ pub(crate) mod compiler {
         pub(crate) const FRAME_BYTES: u32 =
             SCALAR_BYTES + 256 + REGION_BYTES + FOLD_BYTES;
 
-        pub const STACK_BYTES: usize = FRAME_BYTES as usize
+        pub(crate) const STACK_BYTES: usize = FRAME_BYTES as usize
             + group_sum::STACK_BYTES
             + crate::compiler::native_copy::STACK_BYTES
             + TUC_YIELD_STACK_BYTES;
 
-        /// Byte offsets inside one K width's resident data block.
-        pub(crate) const BLOCK_INPUT: u64 = 0;
-
-        pub(crate) const BLOCK_WEIGHTS: u64 = 256;
-
-        pub(crate) const BLOCK_MAIN: u64 = 512;
-
-        pub(crate) const BLOCK_TRF: u64 = 1856;
-
-        pub(crate) const BLOCK_SCALARS: u64 = 2112;
-
-        /// First 64 bytes of the TRF image with the fetch base at the second
-        /// input buffer.
-        pub(crate) const BLOCK_TRF_ALT: u64 = 2176;
-
-        /// Main image whose commit writes the second output buffer.
-        pub(crate) const BLOCK_MAIN_ALT: u64 = 2240;
-
         pub(crate) const MAIN_BYTES: usize = 1320;
-
-        pub(crate) const BLOCK_BYTES: usize =
-            BLOCK_MAIN_ALT as usize + MAIN_BYTES;
-
-        /// SRAM offset of the second commit output buffer; the first sits at
-        /// 0x20000.
-        pub(crate) const OUTPUT_ALT: u32 = 0x2_8000;
 
         /// Slice SRAM areas of the weight-stationary DPE pass that
         /// [`stationary_pass_images`] describes: channel rows, input rows and
@@ -2021,7 +1932,6 @@ pub(crate) mod compiler {
         pub(crate) const PASS_SLICE_STRIDE: u64 = 0x40_0000;
 
         pub(crate) mod cross_slice {
-
             /// Columns per 256-byte K unit.
             pub(crate) const UNIT: u64 = 128;
 
@@ -2228,23 +2138,11 @@ pub(crate) mod compiler {
             pub(crate) const SET_SLOTS: u64 = (SL_W2_A - SL_W_A) as u64;
         }
 
-        pub(crate) mod device {
-
-            pub(crate) const GROUPS: [u16; 5] = [16, 4, 64, 8, 1];
-        }
-
-        pub(crate) mod forms {
-
-            pub(crate) const STATIONARY_MAX_K: u64 = super::stationary::MAX_K;
-        }
-
         pub(crate) mod group_sum {
-
             pub(crate) const STACK_BYTES: usize = 112;
         }
 
         pub(crate) mod row_copies {
-
             /// Slice SRAM offsets of the stationary block's images.
             pub(crate) const WEIGHTS: u64 = 0x0_0000;
 
@@ -2356,22 +2254,19 @@ pub(crate) mod compiler {
         }
 
         pub(crate) mod schedule {
-            use crate::compiler::lower::rngd::rows::{
-                self, Address, Base, BlockId, Cell,
-            };
-
             /// Byte distance between two slices' SRAM.
             pub(crate) const SLICE_STRIDE: u64 = 0x40_0000;
 
-            /// Commands and operand cells of one ring batch: two batches fill
-            /// the ring and its cells, so the core writes batch k+1
-            /// while batch k runs.
-            pub const BATCH_COMMANDS: usize = 31;
-
-            pub const BATCH_CELLS: usize = 32;
-
             /// Zero bytes one zero-fill fragment reads at most.
             pub(crate) const ZERO_BYTES: u64 = 8192;
+
+            /// The widest fragment of a copied run: one descriptor axis moves
+            /// at most this many contiguous bytes.
+            pub(crate) const WIDEST_FRAGMENT: u64 = 8192;
+
+            /// Fragment and pattern block of a filled run: one PE-local block
+            /// of this many bytes serves every fragment.
+            pub(crate) const FILL_FRAGMENT: u64 = 256;
 
             /// Rows of one stationary or K-group row block.
             pub(crate) const MAX_BLOCK_ROWS: u64 = 128;
@@ -2405,7 +2300,7 @@ pub(crate) mod compiler {
             /// FP32 bits of a key outside the visible range: -2^120, far below
             /// every score (its probability is +0) and finite when
             /// two of them add.
-            pub const MASKED: u32 = 0xfb80_0000;
+            pub(crate) const MASKED: u32 = 0xfb80_0000;
 
             /// Whether [`stationary`] takes `product`'s shape.
             /// Accumulator entries of the stationary walk over K up to
@@ -2442,33 +2337,9 @@ pub(crate) mod compiler {
             pub(crate) const COMBINE_SUMS: [u64; 2] = [0x6000, 0x7000];
 
             pub(crate) const COMBINE_OUT: u64 = 0x8000;
-
-            /// Cell kinds of the ring table: the value, plus the data block,
-            /// plus the data block through the lead PE window, plus
-            /// the linear base.
-            pub(crate) const KIND_VALUE: u64 = 0;
-
-            pub(crate) const KIND_LOCAL: u64 = 1;
-
-            pub(crate) const KIND_GLOBAL: u64 = 2;
-
-            pub(crate) const KIND_LINEAR: u64 = 3;
-
-            /// Polls of one ring wait (about 3 s).
-            pub(crate) const POLL_LIMIT: u64 = 0x10_0000;
-
-            /// Status of an expired ring wait.
-            pub const TIMEOUT_STATUS: u64 = 37;
-
-            pub(crate) const FRAME_BYTES: u32 = 128;
-
-            /// Frame words: the four cell bases (0, data, data through the
-            /// window, the linear base).
-            pub(crate) const BASES: u32 = 96;
         }
 
         pub(crate) mod select {
-
             pub(crate) const FLOAT_BITS: u8 = 1;
 
             pub(crate) const HIGH_HALF: u8 = 2;
@@ -2483,13 +2354,6 @@ pub(crate) mod compiler {
         }
 
         pub(crate) mod stationary {
-
-            use crate::compiler::isa::{
-                Condition, Label, MainSfrImage, RngdAssembler, TucCommand,
-                TucOperand, Width,
-            };
-            pub(crate) use crate::consts::compiler::isa::{DC_CVAC, DC_IVAC};
-
             /// Layout `stationary_forms` bit of the split-K FP32 schedule.
             pub(crate) const SPLIT: u8 = 8;
 
@@ -2855,7 +2719,8 @@ pub(crate) mod compiler {
         /// planning.
         pub(crate) const FRAME_BYTES: usize = 224;
 
-        pub const STACK_BYTES: usize = FRAME_BYTES + native_binary::STACK_BYTES;
+        pub(crate) const STACK_BYTES: usize =
+            FRAME_BYTES + native_binary::STACK_BYTES;
 
         pub(crate) const BIAS_VALUES_BYTES: u64 = 128 * 4;
 
@@ -2863,246 +2728,8 @@ pub(crate) mod compiler {
             2 * BIAS_VALUES_BYTES + native_binary::WORKSPACE_BYTES;
     }
 
-    pub(crate) mod native_moe {
-
-        /// Phases of a phased mixture body.
-        /// With the fused expert GEMV, `expert matrix` holds its calls.
-        pub const PHASE_NAMES: [&str;
-            crate::compiler::descriptor::LEAF_PHASES as usize] = [
-            "output projection",
-            "output exchange",
-            "residual norm",
-            "router matrix",
-            "route",
-            "gather",
-            "dequantize",
-            "expert matrix",
-            "swiglu",
-            "stash",
-            "stash exchange",
-            "combine",
-            "setup",
-        ];
-
-        /// PE runtime slot of `peer_dma(source, destination, bytes)`, which
-        /// answers a request identity, and of `yield_task(code, 0, 0)`,
-        /// which with code `0x300 | identity` returns once that request
-        /// completes. The supplied GPT
-        /// mid image (`mid_tokenwise_moe_tw4` PE text `0x1aa40..0x1aa64`)
-        /// issues the same yield and proceeds at its return.
-        pub(crate) const PEER_DMA_SLOT: u32 = 0x4f90;
-
-        pub(crate) const YIELD_SLOT: u32 = 0x4fc0;
-
-        pub(crate) const CALLBACK_PAGE: u64 = 0xfb000;
-
-        /// PE address of local HBM and of the peer windows: chip `v` of `n`
-        /// chips appears at `(REMOTE_WINDOWS + n + v·((16 − n)/n)) <<
-        /// 32`, plus the 32-bit task offset of a shared block.
-        pub(crate) const LOCAL_HBM: u64 = 0xc0_0000_0000;
-
-        pub(crate) const REMOTE_WINDOWS: u64 = 0x80;
-
-        pub(crate) const WINDOW_SLOTS: u64 = 16;
-
-        /// Flag polls before a missing peer token reports a stall.
-        pub(crate) const FLAG_POLLS: u64 = 1 << 26;
-
-        pub(crate) const F_TOKENS: usize = 0;
-
-        pub(crate) const F_HIDDEN: usize = 1;
-
-        pub(crate) const F_INTERMEDIATE: usize = 2;
-
-        pub(crate) const F_QUERY_HEADS: usize = 3;
-
-        pub(crate) const F_HEAD_WIDTH: usize = 5;
-
-        pub(crate) const F_EXPERTS: usize = 6;
-
-        pub(crate) const F_ACTIVE: usize = 7;
-
-        pub(crate) const F_EPSILON: usize = 8;
-
-        pub(crate) const F_ALPHA: usize = 9;
-
-        pub(crate) const F_LIMIT: usize = 10;
-
-        pub(crate) const F_PITCH: usize = 11;
-
-        /// FP32 fields of the record; the others are 64-bit integers.
-        pub(crate) const FLOAT_FIELDS: [usize; 3] =
-            [F_EPSILON, F_ALPHA, F_LIMIT];
-
-        /// Rows of one SCM stage group.
-        pub(crate) const GROUP: u64 = 2;
-
-        pub(crate) const EMPTY_SLOT: u64 = 0xffff_ffff;
-
-        /// Most active experts a token takes in one body.
-        pub(crate) const MAX_ACTIVE: u64 = 8;
-
-        // Frame: X19..X30 at 0, q8..q15 at 96, then the locals.
-        pub(crate) const QSAVE: u32 = 96;
-
-        pub(crate) const L_WORDS: u32 = 224;
-
-        pub(crate) const L_OUTPUT: u32 = 232;
-
-        pub(crate) const L_SHAPE: u32 = 240;
-
-        pub(crate) const L_T: u32 = 248;
-
-        pub(crate) const L_EPS: u32 = 256;
-
-        pub(crate) const L_ALPHA: u32 = 264;
-
-        pub(crate) const L_LIMIT: u32 = 272;
-
-        pub(crate) const L_PITCH: u32 = 280;
-
-        pub(crate) const L_T0: u32 = 288;
-
-        pub(crate) const L_TB: u32 = 296;
-
-        pub(crate) const L_E: u32 = 304;
-
-        pub(crate) const L_COUNT: u32 = 312;
-
-        pub(crate) const L_FIRST: u32 = 320;
-
-        pub(crate) const L_J: u32 = 328;
-
-        /// First and end expert of this chip.
-        pub(crate) const L_LO: u32 = 336;
-
-        pub(crate) const L_ARENA: u32 = 344;
-
-        pub(crate) const L_TOKEN: u32 = 352;
-
-        pub(crate) const L_STATUS: u32 = 360;
-
-        pub(crate) const L_HI: u32 = 368;
-
-        /// Token of the current exchange.
-        pub(crate) const L_EXCHANGE: u32 = 376;
-
-        /// Guest offsets of the sixteen mixture operands (words 0..15).
-        pub(crate) const PORTS: u32 = 384;
-
-        /// Register file of the embedded matrix body: X, W, Y, M, N, K.
-        pub(crate) const RF: u32 = 512;
-
-        /// Register file of the embedded dequantization.
-        pub(crate) const DQ: u32 = 560;
-
-        /// CNTVCT of the last phase mark of a phased body.
-        pub(crate) const L_PHASE: u32 = 616;
-
-        /// Register file of the embedded fused expert GEMV.
-        pub(crate) const GV: u32 = 624;
-
-        /// FP32 square sums of one norm group's rows.
-        pub(crate) const L_SUMS: u32 = 704;
-
-        /// Two-cluster plans: experts with rows seen so far, this call's count,
-        /// and whether the lead posted.
-        pub(crate) const L_RANK: u32 = 720;
-
-        pub(crate) const L_CALL: u32 = 728;
-
-        pub(crate) const L_POSTED: u32 = 736;
-
-        /// Request identities of one exchange round, a word per peer chip.
-        pub(crate) const L_REQUESTS: u32 = 752;
-
-        pub(crate) const LOCALS: u32 = 816;
-
-        /// Rows of one RMSNorm group: the lanes of
-        /// [`crate::compiler::native_gpt_rows::column_square_sums`].
-        pub(crate) const NORM_ROWS: u64 = 4;
-
-        /// Score rows of one router batch.
-        pub(crate) const ROUTE_ROWS: u64 = 32;
-
-        /// Mailbox of a two-cluster mixture in linear memory: the lead's and
-        /// the worker's call counts (each side counts its own calls),
-        /// the lead's post `count << 8 | state` (1 experts posted, 2
-        /// the lead runs every expert), the worker's done `count << 8 |
-        /// 1`, the published frame locals [`STATE_FIRST`]..
-        /// [`STATE_END`], then the published arena span.
-        pub(crate) const MB_LEAD: u64 = 0;
-
-        pub(crate) const MB_WORKER: u64 = 64;
-
-        pub(crate) const MB_GO: u64 = 128;
-
-        pub(crate) const MB_DONE: u64 = 192;
-
-        pub(crate) const MB_FRAME: u64 = 256;
-
-        pub(crate) const STATE_FIRST: u32 = L_WORDS;
-
-        pub(crate) const STATE_END: u32 = PORTS + 128;
-
-        pub(crate) const MAILBOX_STATE: u64 = 1024;
-
-        pub(crate) const GO_EXPERTS: u64 = 1;
-
-        pub(crate) const GO_SOLO: u64 = 2;
-
-        /// Mailbox polls before a missing post or done reports a stall.
-        pub(crate) const MAILBOX_POLLS: u64 = 1 << 18;
-
-        // Vector registers: v17 splat 0x7fff, v30 splat 0x10000, v31 splat
-        // 0xffff0000, v19..v25 the exponential constants (v25 = 1.0), v8 limit,
-        // v9 −limit, v10 −alpha, v11 the route weight, v12 the inverse RMS.
-        pub(crate) const MASK: u8 = 31;
-
-        pub(crate) const LIMIT: u8 = 8;
-
-        pub(crate) const NEG_LIMIT: u8 = 9;
-
-        pub(crate) const NEG_ALPHA: u8 = 10;
-
-        pub(crate) const WEIGHT: u8 = 11;
-
-        pub(crate) const INVERSE: u8 = 12;
-
-        pub(crate) const ONE: u8 = 25;
-
-        /// The vector register of [`route`] that holds the exponent mask.
-        pub(crate) const ROUTE_EXPONENT: u8 = 13;
-
-        /// The vector register of [`route`] that holds the sign mask.
-        pub(crate) const ROUTE_SIGN: u8 = 14;
-
-        /// The vector register of [`route`] that holds the non-finite flag.
-        pub(crate) const ROUTE_NONFINITE: u8 = 15;
-
-        /// The first word value [`reader_layout`] hands the reader record.
-        pub(crate) const READER_FIRST: u64 = 20;
-    }
-
     pub(crate) mod native_mxfp4 {
-
-        /// Values one MXFP4 block carries.
-        pub const BLOCK: u64 = 32;
-
-        /// FP32 entries of the source table: 256 exponents × 16 codes.
-        pub const TABLE_ENTRIES: usize = 256 * 16;
-
         pub(crate) const SLICES: u64 = 64;
-
-        pub(crate) const MAX_PES: usize = 4;
-
-        pub(crate) const SLICE_WINDOW: u64 = 0x1000_0000;
-
-        pub(crate) const SLICE_STRIDE: u64 = 0x40_0000;
-
-        pub(crate) const HBM_FLOOR: u64 = 0x1_0000_0000;
-
-        pub(crate) const EMPTY_SLOT: u64 = 0xffff_ffff;
 
         /// Slice SRAM areas: pair table, exponent span, exponent words, code
         /// rows, BF16 rows.
@@ -3139,194 +2766,9 @@ pub(crate) mod compiler {
         /// Fetch mode word of the supplied dequantization Main.
         pub(crate) const TABLE_FETCH_MODE: u64 = 0x0000_9000_4200_0002;
 
-        // Dequantization frame: X19..X30 at 0..96, then the locals. Addresses
-        // held here are PE addresses (guest offset plus X20).
-        pub(crate) const L_BLOCKS: u32 = 96;
-
-        pub(crate) const L_SCALES: u32 = 104;
-
-        pub(crate) const L_N: u32 = 112;
-
-        pub(crate) const L_K: u32 = 120;
-
-        pub(crate) const L_PITCH: u32 = 128;
-
-        pub(crate) const L_W: u32 = 136;
-
-        pub(crate) const L_KP: u32 = 144;
-
-        pub(crate) const L_KP2: u32 = 152;
-
-        pub(crate) const L_RB: u32 = 160;
-
-        pub(crate) const L_B: u32 = 168;
-
-        pub(crate) const L_ROW: u32 = 176;
-
-        pub(crate) const L_LEFT: u32 = 184;
-
-        pub(crate) const L_R: u32 = 192;
-
-        pub(crate) const L_S: u32 = 200;
-
-        pub(crate) const L_WINDOW: u32 = 208;
-
-        pub(crate) const L_REGION: u32 = 216;
-
-        pub(crate) const L_RMAX: u32 = 224;
-
-        pub(crate) const L_SPAN: u32 = 232;
-
-        pub(crate) const SL_CODES: u32 = 256;
-
-        pub(crate) const SL_SCALES: u32 = 288;
-
-        pub(crate) const SL_OUT: u32 = 320;
-
-        pub(crate) const SL_TABLE: u32 = 352;
-
-        pub(crate) const SL_PAD: u32 = 384;
-
-        pub(crate) const OP_PAGE: u32 = 392;
-
-        pub(crate) const OP_VRF_SOURCE: u32 = 400;
-
-        pub(crate) const OP_VRF_ROWS: u32 = 408;
-
-        pub(crate) const OP_SCALE_MAIN: u32 = 432;
-
-        pub(crate) const OP_DEQUANT_MAIN: u32 = 440;
-
-        pub(crate) const LOCALS: u32 = 448;
-
-        // Region (256-byte aligned) offsets.
-        pub(crate) const R_CODES: u64 = 0;
-
-        pub(crate) const R_SCALES: u64 = 4 * 256;
-
-        pub(crate) const R_OUT: u64 = 8 * 256;
-
-        pub(crate) const R_TABLE: u64 = 12 * 256;
-
-        pub(crate) const R_PAD: u64 = 16 * 256;
-
-        pub(crate) const R_MAIN: u64 = 17 * 256;
-
-        pub(crate) const MAIN_STEP: u64 = 1344;
-
-        pub(crate) const R_SUB: u64 = R_MAIN + 2 * MAIN_STEP;
-
-        pub(crate) const R_ZERO: u64 = R_SUB + 512;
-
-        pub(crate) const REGION_BYTES: u32 = (R_ZERO + 256) as u32;
-
-        pub(crate) const FRAME: u32 = LOCALS + 256 + REGION_BYTES;
-
-        /// Native stack of the dequantization callable (either form and the
-        /// dispatch frame).
-        pub const DEQUANTIZE_STACK_BYTES: usize = 16
-            + if (FRAME as usize) > CORE_FRAME as usize {
-                FRAME as usize
-            } else {
-                CORE_FRAME as usize
-            };
-
-        // Core dequantization frame: X19..X30 at 0, the locals, then the staged
-        // code and exponent rows and the BF16 rows of one batch.
-        pub(crate) const C_BLOCKS: u32 = 96;
-
-        pub(crate) const C_SCALES: u32 = 104;
-
-        pub(crate) const C_N: u32 = 112;
-
-        pub(crate) const C_K: u32 = 120;
-
-        pub(crate) const C_PITCH: u32 = 128;
-
-        pub(crate) const C_W: u32 = 136;
-
-        pub(crate) const C_KP2: u32 = 144;
-
-        pub(crate) const C_RB: u32 = 152;
-
-        pub(crate) const C_B: u32 = 160;
-
-        pub(crate) const C_ROW: u32 = 168;
-
-        pub(crate) const C_ROWS: u32 = 176;
-
-        /// Rows of one staged batch and the widest K the frame stages.
-        pub(crate) const CORE_ROWS: u64 = 8;
-
-        pub(crate) const CORE_MAX_K: u64 = 3072;
-
-        /// v16..v29 of the caller, saved for the call.
-        pub(crate) const C_VECTORS: u32 = 192;
-
-        pub(crate) const C_CODES: u32 = 512;
-
-        pub(crate) const C_EXPONENTS: u32 =
-            C_CODES + (CORE_ROWS * CORE_MAX_K / 2) as u32;
-
-        pub(crate) const C_OUT: u32 =
-            C_EXPONENTS + (CORE_ROWS * CORE_MAX_K / 32) as u32;
-
-        pub(crate) const CORE_FRAME: u32 =
-            C_OUT + (CORE_ROWS * (CORE_MAX_K + 128) * 2) as u32;
-
-        // Projection frame.
-        pub(crate) const P_INPUT: u32 = 96;
-
-        pub(crate) const P_BLOCKS: u32 = 104;
-
-        pub(crate) const P_SCALES: u32 = 112;
-
-        pub(crate) const P_TABLE: u32 = 120;
-
-        pub(crate) const P_OUTPUT: u32 = 128;
-
-        pub(crate) const P_N: u32 = 136;
-
-        pub(crate) const P_K: u32 = 144;
-
-        pub(crate) const P_PITCH: u32 = 152;
-
-        pub(crate) const P_KP: u32 = 160;
-
-        pub(crate) const P_CHUNK0: u32 = 168;
-
-        pub(crate) const P_CHUNK_ROWS: u32 = 176;
-
-        pub(crate) const P_OUT_GUEST: u32 = 184;
-
-        pub(crate) const P_BLOCKS_GUEST: u32 = 192;
-
-        pub(crate) const P_SCALES_GUEST: u32 = 200;
-
-        /// Register file of the embedded matrix call: X', W', Y, M, N, Kp.
-        pub(crate) const RF: u32 = 208;
-
-        /// Register file of the embedded dequantization call.
-        pub(crate) const DQ: u32 = 256;
-
-        pub(crate) const PROJECT_FRAME: u32 = 320;
-
-        pub(crate) const TABLE_FRAME: u32 = 112;
-
-        /// Register-file slots of the dequantization callable: code plane,
-        /// exponent plane, rows N, columns K, row pitch, W' and its row
-        /// width Kp. Plane and W' entries are guest offsets.
-        pub const DEQUANTIZE_SLOTS: usize = 7;
-
         /// E4M3 bytes of the E2M1 magnitudes 0, 0.5, 1, 1.5, 2, 3, 4, 6.
         pub(crate) const E2M1_MAGNITUDE: [u8; 8] =
             [0x00, 0x30, 0x38, 0x3c, 0x40, 0x44, 0x48, 0x4c];
-
-        /// BF16 bits of the 16 E2M1 codes (sign bit 3).
-        pub(crate) const E2M1_BF16: [u16; 16] = [
-            0x0000, 0x3f00, 0x3f80, 0x3fc0, 0x4000, 0x4040, 0x4080, 0x40c0,
-            0x8000, 0xbf00, 0xbf80, 0xbfc0, 0xc000, 0xc040, 0xc080, 0xc0c0,
-        ];
 
         // Fused expert GEMV: the vector dequantization writes the BF16 weight
         // rows into slice SRAM and the grouped GEMV Main streams them
@@ -3345,77 +2787,10 @@ pub(crate) mod compiler {
         pub(crate) const G_SRAM_END: u64 = 0x8_0000;
 
         /// Input rows of one fused call at most.
-        pub const GEMV_MAX_ROWS: u64 = 16;
+        pub(crate) const GEMV_MAX_ROWS: u64 = 16;
 
         /// EXEC pairs (two weight rows each) of one batch.
         pub(crate) const G_PAIRS: u64 = 8;
-
-        /// Integer register slots of [`emit_gemv`]: X, code plane, exponent
-        /// plane, Y, M, N, K, pitch, X row stride in elements. X, the
-        /// planes and Y are guest offsets.
-        pub const GEMV_SLOTS: usize = 9;
-
-        // Frame words past the dequantization frame's words (which the shared
-        // descriptor helpers address).
-        pub(crate) const G_INPUT: u32 = 448;
-
-        pub(crate) const G_OUTPUT: u32 = 456;
-
-        pub(crate) const G_M: u32 = 464;
-
-        pub(crate) const G_ISTRIDE: u32 = 472;
-
-        pub(crate) const G_P: u32 = 480;
-
-        pub(crate) const G_SPE: u32 = 488;
-
-        pub(crate) const G_RS: u32 = 496;
-
-        pub(crate) const G_R0: u32 = 504;
-
-        pub(crate) const G_ROW: u32 = 512;
-
-        pub(crate) const G_PAIR: u32 = 520;
-
-        pub(crate) const G_BLOCK: u32 = 528;
-
-        pub(crate) const GO_GEMV: [u32; 2] = [536, 544];
-
-        pub(crate) const GO_TRF: u32 = 552;
-
-        /// Fetch and commit base of each EXEC pair of a batch.
-        pub(crate) const GO_EXEC: u32 = 584;
-
-        pub(crate) const GS_INPUT: u32 = 712;
-
-        pub(crate) const GS_Y: u32 = 744;
-
-        pub(crate) const GS_GATHER: u32 = 776;
-
-        pub(crate) const G_LOCALS: u32 = 816;
-
-        /// Descriptor sets (one 256-byte descriptor a PE) on 256-byte
-        /// boundaries, then the SCM stage of one input row: the
-        /// gathered cells (8N bytes) and the packed FP32 row (4N
-        /// bytes).
-        pub(crate) const R_INPUT: u64 = (R_ZERO + 256).next_multiple_of(256);
-
-        pub(crate) const R_Y: u64 = R_INPUT + 1024;
-
-        pub(crate) const R_GATHER: u64 = R_Y + 1024;
-
-        pub(crate) const R_STAGE: u64 = R_GATHER + 1024;
-
-        /// Widest N of the SCM stage.
-        pub(crate) const G_MAX_OUTPUTS: u64 = 3072;
-
-        pub(crate) const G_REGION_BYTES: u32 =
-            (R_STAGE + 12 * G_MAX_OUTPUTS) as u32;
-
-        pub(crate) const G_FRAME: u32 = G_LOCALS + 256 + G_REGION_BYTES;
-
-        /// Native stack of [`emit_gemv`].
-        pub const GEMV_STACK_BYTES: usize = G_FRAME as usize;
 
         /// Block data of one K: the GEMV Main image, then the TRF image.
         pub(crate) const G_BLOCK_TRF: u64 = 1344;
@@ -3424,50 +2799,31 @@ pub(crate) mod compiler {
     }
 
     pub(crate) mod native_pairwise {
-        use crate::compiler::{
-            device::NativeDeviceTask,
-            device_pairwise,
-            device_vector::NativeBinaryConfiguration,
-            isa::{
-                Condition, Label, RngdAssembler, TUC_YIELD_STACK_BYTES,
-                TucCommand, TucOperand, Width,
-            },
-        };
+        use crate::compiler::{device_pairwise, isa::TUC_YIELD_STACK_BYTES};
 
         pub(crate) const FRAME_BYTES: usize = 208;
 
-        pub const STACK_BYTES: usize = FRAME_BYTES + TUC_YIELD_STACK_BYTES;
+        pub(crate) const STACK_BYTES: usize =
+            FRAME_BYTES + TUC_YIELD_STACK_BYTES;
 
-        pub const WORKSPACE_BYTES: u64 = device_pairwise::WORKSPACE_BYTES;
-    }
-
-    pub(crate) mod native_probe {
-
-        /// Probe limit of one case.
-        pub const CASE_LIMIT: std::time::Duration =
-            std::time::Duration::from_secs(20);
+        pub(crate) const WORKSPACE_BYTES: u64 =
+            device_pairwise::WORKSPACE_BYTES;
     }
 
     pub(crate) mod native_reduce {
-        use crate::compiler::{
-            device::{NativeDeviceTask, sram_page_table},
-            device_reduce,
-            isa::{
-                Condition, Label, RngdAssembler, TUC_YIELD_STACK_BYTES,
-                TucCommand, TucOperand, Width,
-            },
-        };
+        use crate::compiler::{device_reduce, isa::TUC_YIELD_STACK_BYTES};
 
         pub(crate) const FRAME_BYTES: usize = 128;
 
-        pub const STACK_BYTES: usize = FRAME_BYTES + TUC_YIELD_STACK_BYTES;
+        pub(crate) const STACK_BYTES: usize =
+            FRAME_BYTES + TUC_YIELD_STACK_BYTES;
 
         pub(crate) const BATCH_PACKETS: u16 = device_reduce::PACKETS as u16;
 
         pub(crate) const INPUT_BYTES: u64 =
             BATCH_PACKETS as u64 * device_reduce::PACKET_ELEMENTS * 8;
 
-        pub const WORKSPACE_BYTES: u64 =
+        pub(crate) const WORKSPACE_BYTES: u64 =
             INPUT_BYTES + device_reduce::OUTPUT_BYTES;
 
         pub(crate) const FRESH_ELEMENTS: u64 =
@@ -3475,7 +2831,6 @@ pub(crate) mod compiler {
     }
 
     pub(crate) mod native_rows {
-
         pub(crate) use crate::consts::compiler::isa::{
             DC_CIVAC, DC_CVAC, DC_IVAC,
         };
@@ -3508,15 +2863,8 @@ pub(crate) mod compiler {
 
     pub(crate) mod native_scalar {
         use crate::compiler::{
-            device::NativeDeviceTask,
-            device_vector::{
-                self, BinaryFormat, BinaryOperation, UnaryOperation,
-            },
-            isa::{
-                Condition, Label, RngdAssembler, TUC_YIELD_STACK_BYTES,
-                TucCommand, TucOperand, Width,
-            },
-            native_reduce::{self, ReduceArguments, ReduceOperation},
+            isa::TUC_YIELD_STACK_BYTES,
+            native_reduce::{self},
         };
 
         pub(crate) const FRAME_BYTES: usize = 96;
@@ -3533,65 +2881,13 @@ pub(crate) mod compiler {
             FRAME_BYTES + TUC_YIELD_STACK_BYTES
         };
 
-        pub const STACK_BYTES: usize = COMPOSITE_FRAME_BYTES + PART_STACK_BYTES;
+        pub(crate) const STACK_BYTES: usize =
+            COMPOSITE_FRAME_BYTES + PART_STACK_BYTES;
     }
 
+    #[cfg(all(feature = "linux", target_os = "linux"))]
     pub(crate) mod native_scan {
-
-        /// Native stack of the body: twelve saved registers.
-        pub const STACK_BYTES: usize = 112;
-
-        pub(crate) const FRAME: u32 = 112;
-
-        /// One bit per row: the low bit of each row's nibble in the shifted
-        /// mask.
-        pub(crate) const ROW_BITS: u64 = 0x1111_1111_1111_1111;
-
-        /// Registers of the body.
-        pub(crate) const DATES: u8 = 21;
-
-        pub(crate) const DISCOUNTS: u8 = 22;
-
-        pub(crate) const QUANTITIES: u8 = 25;
-
-        pub(crate) const PRICES: u8 = 26;
-
-        pub(crate) const ROWS: u8 = 27;
-
-        pub(crate) const ROW: u8 = 28;
-
-        pub(crate) const START: u8 = 5;
-
-        pub(crate) const DAYS: u8 = 6;
-
-        pub(crate) const DISCOUNT_LOW: u8 = 7;
-
-        pub(crate) const SPAN: u8 = 8;
-
-        pub(crate) const LIMIT: u8 = 9;
-
-        pub(crate) const REVENUE_LOW: u8 = 10;
-
-        pub(crate) const REVENUE_HIGH: u8 = 11;
-
-        pub(crate) const OVERFLOW: u8 = 12;
-
-        pub(crate) const MASK: u8 = 13;
-
-        pub(crate) const TOTAL: u8 = 14;
-
-        pub(crate) const AHEAD: u8 = 15;
-
-        /// Rows the prefetches run ahead of the step.
-        pub(crate) const PREFETCH_ROWS: u32 = 64;
-
-        /// v28 = splat(start day), v29 = splat(days).
-        pub(crate) const START_LANES: u8 = 28;
-
-        pub(crate) const DAY_LANES: u8 = 29;
-
         pub(crate) mod q6 {
-
             use crate::compiler::native_scan::q6::Draw;
 
             /// Argument words of one call.
@@ -3624,7 +2920,7 @@ pub(crate) mod compiler {
     }
 
     pub(crate) mod native_scan_vector {
-
+        #[cfg(all(feature = "linux", target_os = "linux"))]
         pub(crate) use crate::consts::compiler::isa::{
             DC_CIVAC, DC_CVAC, DC_IVAC,
         };
@@ -3632,88 +2928,120 @@ pub(crate) mod compiler {
         /// SCM scratch of the body: the task ABI's Normal write-back window
         /// below the incoming task stack, which the linear launcher
         /// leaves to its body.
+        #[cfg(all(feature = "linux", target_os = "linux"))]
         pub(crate) const SCM: u64 = 0x31_4000;
 
+        #[cfg(all(feature = "linux", target_os = "linux"))]
         pub(crate) const SCM_PAGES: u64 = SCM;
 
         /// What the scratch holds between calls: the stamp of its templates,
         /// the rows a slice their counts name, and the call constants
         /// in their fields.
+        #[cfg(all(feature = "linux", target_os = "linux"))]
         pub(crate) const SCM_STATE: u64 = SCM + 0xc0;
 
+        #[cfg(all(feature = "linux", target_os = "linux"))]
         pub(crate) const SCM_DESCRIPTORS: u64 = SCM + 0x100;
 
+        #[cfg(all(feature = "linux", target_os = "linux"))]
         pub(crate) const SCM_MAINS: u64 = SCM + 0x1000;
 
         /// Byte step between two Main images in the scratch.
+        #[cfg(all(feature = "linux", target_os = "linux"))]
         pub(crate) const MAIN_STEP: u64 = 1344;
 
         /// Rows of one column block a slice takes in a pass, at most.
-        pub const MAX_ROWS: u64 = 2048;
+        #[cfg(all(feature = "linux", target_os = "linux"))]
+        pub(crate) const MAX_ROWS: u64 = 2048;
 
         /// A pass's rows a slice: a multiple of this, so that each alternating
         /// run holds whole chunks and each date block whole 32-byte
         /// flits.
+        #[cfg(all(feature = "linux", target_os = "linux"))]
         pub(crate) const GRAIN: u64 = if 4 * CHUNK as u64 > 8 {
             4 * CHUNK as u64
         } else {
             8
         };
 
+        #[cfg(all(feature = "linux", target_os = "linux"))]
         pub(crate) const SLICES: u64 = 64;
 
+        #[cfg(all(feature = "linux", target_os = "linux"))]
         pub(crate) const SLICE_WINDOW: u64 = 0x1000_0000;
 
+        #[cfg(all(feature = "linux", target_os = "linux"))]
         pub(crate) const SLICE_STRIDE: u64 = 0x40_0000;
 
+        #[cfg(all(feature = "linux", target_os = "linux"))]
         pub(crate) const EMPTY_SLOT: u64 = 0xffff_ffff;
 
         // Slice SRAM, for `MAX_ROWS` rows a slice.
+        #[cfg(all(feature = "linux", target_os = "linux"))]
         pub(crate) const S_DATES: u32 = 0x0_0000;
 
+        #[cfg(all(feature = "linux", target_os = "linux"))]
         pub(crate) const S_DISCOUNTS: u32 = 0x0_2000;
 
+        #[cfg(all(feature = "linux", target_os = "linux"))]
         pub(crate) const S_QUANTITIES: u32 = 0x0_6000;
 
+        #[cfg(all(feature = "linux", target_os = "linux"))]
         pub(crate) const S_PRICES: u32 = 0x0_a000;
 
+        #[cfg(all(feature = "linux", target_os = "linux"))]
         pub(crate) const S_DATE_SHIFT: u32 = 0x0_e000;
 
+        #[cfg(all(feature = "linux", target_os = "linux"))]
         pub(crate) const S_DATE_MASK: u32 = 0x1_0000;
 
+        #[cfg(all(feature = "linux", target_os = "linux"))]
         pub(crate) const S_DATE_WIDE: u32 = 0x1_2000;
 
+        #[cfg(all(feature = "linux", target_os = "linux"))]
         pub(crate) const S_DISCOUNT_SHIFT: u32 = 0x1_6000;
 
+        #[cfg(all(feature = "linux", target_os = "linux"))]
         pub(crate) const S_DISCOUNT_MASK: u32 = 0x1_a000;
 
+        #[cfg(all(feature = "linux", target_os = "linux"))]
         pub(crate) const S_QUANTITY_SHIFT: u32 = 0x1_e000;
 
+        #[cfg(all(feature = "linux", target_os = "linux"))]
         pub(crate) const S_QUANTITY_MASK: u32 = 0x2_2000;
 
+        #[cfg(all(feature = "linux", target_os = "linux"))]
         pub(crate) const S_MASK: u32 = 0x2_6000;
 
+        #[cfg(all(feature = "linux", target_os = "linux"))]
         pub(crate) const S_MASK2: u32 = 0x2_a000;
 
+        #[cfg(all(feature = "linux", target_os = "linux"))]
         pub(crate) const S_SELECTED: u32 = 0x2_e000;
 
+        #[cfg(all(feature = "linux", target_os = "linux"))]
         pub(crate) const S_PRODUCT: u32 = 0x3_2000;
 
         /// Result flits of a slice: product sums mod 2^32, high-half sums, and
         /// the unsigned maxima of the discounts, quantities and prices
         /// (sign-flipped).
+        #[cfg(all(feature = "linux", target_os = "linux"))]
         pub(crate) const S_RESULTS: u32 = 0x3_6000;
 
+        #[cfg(all(feature = "linux", target_os = "linux"))]
         pub(crate) const RESULT_BYTES: u64 = 160;
 
         /// Result bytes of one slice in the frame.
+        #[cfg(all(feature = "linux", target_os = "linux"))]
         pub(crate) const RESULT_STRIDE: u64 = 256;
 
         /// The second input set: the next pass's columns arrive there while the
         /// Mains read the current pass's.
+        #[cfg(all(feature = "linux", target_os = "linux"))]
         pub(crate) const SET_STRIDE: u32 = 0x4_0000;
 
         /// The four columns: argument slot of the base, row bytes, slice SRAM.
+        #[cfg(all(feature = "linux", target_os = "linux"))]
         pub(crate) const COLUMNS: [(u32, u64, u32); 4] = [
             (0, 4, S_DATES),
             (2, 8, S_DISCOUNTS),
@@ -3722,305 +3050,155 @@ pub(crate) mod compiler {
         ];
 
         // Unit offsets of the Main image.
+        #[cfg(all(feature = "linux", target_os = "linux"))]
         pub(crate) const LOGIC_AND: usize = 0x258;
 
+        #[cfg(all(feature = "linux", target_os = "linux"))]
         pub(crate) const LOGIC_XOR: usize = 0x288;
 
+        #[cfg(all(feature = "linux", target_os = "linux"))]
         pub(crate) const FXP_ADD: usize = 0x2d8;
 
+        #[cfg(all(feature = "linux", target_os = "linux"))]
         pub(crate) const FXP_MUL: usize = 0x308;
 
+        #[cfg(all(feature = "linux", target_os = "linux"))]
         pub(crate) const FXP_RSHIFT: usize = 0x320;
 
         // Operation codes.
+        #[cfg(all(feature = "linux", target_os = "linux"))]
         pub(crate) const ADD_WRAP: u64 = 2;
 
+        #[cfg(all(feature = "linux", target_os = "linux"))]
         pub(crate) const SUB_SAT: u64 = 4;
 
+        #[cfg(all(feature = "linux", target_os = "linux"))]
         pub(crate) const SHIFT: u64 = 1;
 
+        #[cfg(all(feature = "linux", target_os = "linux"))]
         pub(crate) const LOGIC_OP: u64 = 1;
 
+        #[cfg(all(feature = "linux", target_os = "linux"))]
         pub(crate) const MUL: u64 = 2;
 
+        #[cfg(all(feature = "linux", target_os = "linux"))]
         pub(crate) const INT_ADD: u32 = 0;
 
+        #[cfg(all(feature = "linux", target_os = "linux"))]
         pub(crate) const INT_MAX: u32 = 1;
 
         /// Alternating-run chunk: flits of one run before the other's.
+        #[cfg(all(feature = "linux", target_os = "linux"))]
         pub(crate) const CHUNK: u16 = 16;
 
         /// The constant slots of a call: the ring compare's shift and limit of
         /// the ship dates, discounts and quantities.
+        #[cfg(all(feature = "linux", target_os = "linux"))]
         pub(crate) const C_DATE: u8 = 0;
 
+        #[cfg(all(feature = "linux", target_os = "linux"))]
         pub(crate) const C_DISCOUNT: u8 = 2;
 
+        #[cfg(all(feature = "linux", target_os = "linux"))]
         pub(crate) const C_QUANTITY: u8 = 4;
 
         /// The shift that turns R date rows into a flit count.
+        #[cfg(all(feature = "linux", target_os = "linux"))]
         pub(crate) const DATE_FLITS: u8 = 3;
 
         /// The shift that turns R wide rows into a flit count.
+        #[cfg(all(feature = "linux", target_os = "linux"))]
         pub(crate) const WIDE_FLITS: u8 = 2;
 
         // Frame of the body (native stack, write-back alias).
+        #[cfg(all(feature = "linux", target_os = "linux"))]
         pub(crate) const SAVED: u32 = 96;
 
+        #[cfg(all(feature = "linux", target_os = "linux"))]
         pub(crate) const L_ROWS: u32 = SAVED;
 
+        #[cfg(all(feature = "linux", target_os = "linux"))]
         pub(crate) const L_DONE: u32 = SAVED + 8;
 
+        #[cfg(all(feature = "linux", target_os = "linux"))]
         pub(crate) const L_R: u32 = SAVED + 16;
 
         /// The rows a slice each input set's counts name.
+        #[cfg(all(feature = "linux", target_os = "linux"))]
         pub(crate) const L_PATCHED: u32 = SAVED + 24;
 
+        #[cfg(all(feature = "linux", target_os = "linux"))]
         pub(crate) const L_BASE: u32 = SAVED + 40;
 
+        #[cfg(all(feature = "linux", target_os = "linux"))]
         pub(crate) const L_TOTAL: u32 = SAVED + 48;
 
+        #[cfg(all(feature = "linux", target_os = "linux"))]
         pub(crate) const L_LOW: u32 = SAVED + 56;
 
+        #[cfg(all(feature = "linux", target_os = "linux"))]
         pub(crate) const L_HIGH: u32 = SAVED + 64;
 
+        #[cfg(all(feature = "linux", target_os = "linux"))]
         pub(crate) const L_OVERFLOW: u32 = SAVED + 72;
 
+        #[cfg(all(feature = "linux", target_os = "linux"))]
         pub(crate) const L_START: u32 = SAVED + 80;
 
+        #[cfg(all(feature = "linux", target_os = "linux"))]
         pub(crate) const L_DAYS: u32 = SAVED + 88;
 
+        #[cfg(all(feature = "linux", target_os = "linux"))]
         pub(crate) const L_DISCOUNT_LOW: u32 = SAVED + 96;
 
+        #[cfg(all(feature = "linux", target_os = "linux"))]
         pub(crate) const L_SPAN: u32 = SAVED + 104;
 
+        #[cfg(all(feature = "linux", target_os = "linux"))]
         pub(crate) const L_LIMIT: u32 = SAVED + 112;
 
+        #[cfg(all(feature = "linux", target_os = "linux"))]
         pub(crate) const L_RESULTS: u32 = SAVED + 120;
 
+        #[cfg(all(feature = "linux", target_os = "linux"))]
         pub(crate) const L_RESULTS_PA: u32 = SAVED + 128;
 
         /// Column bases (guest offsets), then the call constants (u32 each).
+        #[cfg(all(feature = "linux", target_os = "linux"))]
         pub(crate) const L_COLUMNS: u32 = SAVED + 136;
 
+        #[cfg(all(feature = "linux", target_os = "linux"))]
         pub(crate) const L_CONSTANTS: u32 = SAVED + 168;
 
         /// Nonzero while the scratch holds Main bytes its caches still have to
         /// clean.
+        #[cfg(all(feature = "linux", target_os = "linux"))]
         pub(crate) const L_DIRTY: u32 = SAVED + 192;
 
         /// The input set of the current pass, and the next pass's start and
         /// rows.
+        #[cfg(all(feature = "linux", target_os = "linux"))]
         pub(crate) const L_SET: u32 = SAVED + 200;
 
+        #[cfg(all(feature = "linux", target_os = "linux"))]
         pub(crate) const L_NEXT_DONE: u32 = SAVED + 208;
 
+        #[cfg(all(feature = "linux", target_os = "linux"))]
         pub(crate) const L_NEXT_R: u32 = SAVED + 216;
 
+        #[cfg(all(feature = "linux", target_os = "linux"))]
         pub(crate) const LOCALS_END: u32 = SAVED + 224;
 
+        #[cfg(all(feature = "linux", target_os = "linux"))]
         pub(crate) const FRAME: u32 =
             LOCALS_END + 256 + (SLICES * RESULT_STRIDE) as u32;
 
         /// Native stack of the body.
-        pub const STACK_BYTES: usize = FRAME as usize + 16;
-    }
-
-    pub(crate) mod native_sink_attention {
-
-        /// Mask columns of one chunk.
-        pub const CHUNK: u64 = 256;
-
-        /// Widest mask (and most query rows) of the tensor-unit path.
-        pub(crate) const TENSOR_COLUMNS: u64 = 256;
-
-        /// Calls with fewer query rows take the line path (the plan's default).
-        pub(crate) const TENSOR_MIN_ROWS: u64 = 16;
-
-        /// Query tokens of one softmax batch of the tensor-unit path.
-        pub(crate) const TOKEN_BATCH: u64 = 4;
-
-        /// Phase buffers of the tensor-unit path in the arena's union region:
-        /// staging (V rows, the built K or Vᵀ block), softmax (score columns,
-        /// probability rows, mask rows) and output (FP32 sums, BF16 rows).
-        pub(crate) const U_VSTAGE: u64 = 0;
-
-        pub(crate) const U_BUILD: u64 = 32 * 1024;
-
-        pub(crate) const U_SCORES: u64 = 0;
-
-        pub(crate) const U_PROBABILITIES: u64 = 32 * 1024;
-
-        pub(crate) const U_MASK: u64 = 48 * 1024;
-
-        pub(crate) const U_SUMS: u64 = 0;
-
-        pub(crate) const U_ROWS: u64 = 8 * 1024;
-
-        pub(crate) const UNION_BYTES: u64 = 64 * 1024;
-
-        /// Query heads of one KV head, at most eight: they share the FP32
-        /// lanes.
-        pub(crate) const LANES: u64 = 8;
-
-        /// Largest head width.
-        pub(crate) const MAX_WIDTH: u64 = 64;
-
-        /// Query heads and query-row bytes (Qh·D·2) of the one-chunk line path.
-        pub(crate) const MAX_HEADS: u64 = 64;
-
-        pub(crate) const LINE_BYTES: u64 = 2 * MAX_HEADS * MAX_WIDTH;
-
-        pub(crate) const EMPTY_SLOT: u64 = 0xffff_ffff;
-
-        /// Phases of a phased attention body.
-        pub const PHASE_NAMES: [&str; 6] =
-            ["setup", "operands", "scores", "softmax", "values", "output"];
-
-        // Frame: X19..X30 at 0, q8..q15 at 96, then the locals.
-        pub(crate) const QSAVE: u32 = 96;
-
-        pub(crate) const L_QUERY: u32 = 224;
-
-        pub(crate) const L_GATHER: u32 = 232;
-
-        pub(crate) const L_KEYS: u32 = 240;
-
-        pub(crate) const L_VALUES: u32 = 248;
-
-        pub(crate) const L_MASK: u32 = 256;
-
-        pub(crate) const L_SINKS: u32 = 264;
-
-        pub(crate) const L_OUTPUT: u32 = 272;
-
-        pub(crate) const L_B: u32 = 280;
-
-        pub(crate) const L_QN: u32 = 288;
-
-        pub(crate) const L_G: u32 = 296;
-
-        pub(crate) const L_M: u32 = 304;
-
-        pub(crate) const L_QH: u32 = 312;
-
-        pub(crate) const L_KVH: u32 = 320;
-
-        pub(crate) const L_D: u32 = 328;
-
-        pub(crate) const L_SCALE: u32 = 336;
-
-        pub(crate) const L_W: u32 = 344;
-
-        pub(crate) const L_GROUP: u32 = 352;
-
-        pub(crate) const L_LINE: u32 = 360;
-
-        pub(crate) const L_KV: u32 = 368;
-
-        pub(crate) const L_ORIGIN: u32 = 376;
-
-        pub(crate) const L_SEQ: u32 = 384;
-
-        pub(crate) const L_CHUNKS: u32 = 392;
-
-        pub(crate) const L_ROW_BYTES: u32 = 400;
-
-        pub(crate) const L_QUERY_BYTES: u32 = 408;
-
-        pub(crate) const L_ARENA: u32 = 416;
-
-        pub(crate) const L_SINGLE: u32 = 424;
-
-        pub(crate) const L_WORKSPACE: u32 = 432;
-
-        pub(crate) const L_K: u32 = 440;
-
-        pub(crate) const L_NSEL: u32 = 448;
-
-        pub(crate) const L_LOW: u32 = 456;
-
-        pub(crate) const L_SLICE: u32 = 472;
-
-        pub(crate) const L_QUARTER: u32 = 488;
-
-        pub(crate) const L_HIGH: u32 = 464;
-
-        /// One-chunk line path: staged mask, gather list and its count, chunk
-        /// width, staged query row and sinks, and the path flag.
-        pub(crate) const L_MPTR: u32 = 496;
-
-        pub(crate) const L_GPTR: u32 = 504;
-
-        pub(crate) const L_GCOUNT: u32 = 512;
-
-        pub(crate) const L_CW: u32 = 520;
-
-        pub(crate) const L_QPTR: u32 = 528;
-
-        pub(crate) const L_SPTR: u32 = 536;
-
-        pub(crate) const L_FAST: u32 = 544;
-
-        /// Tensor-unit path: the matrix register file (X, W, Y, M, N, K), the
-        /// available rows, the token batch, the token, the mask batch, and the
-        /// staged sinks.
-        pub(crate) const L_T_RF: u32 = 576;
-
-        pub(crate) const L_T_ROWS: u32 = 632;
-
-        pub(crate) const L_T_T0: u32 = 640;
-
-        pub(crate) const L_T_TOKEN: u32 = 648;
-
-        pub(crate) const L_T_MASK: u32 = 656;
-
-        pub(crate) const L_T_SINKS: u32 = 664;
-
-        /// CNTVCT of the last phase mark.
-        pub(crate) const L_T_PHASE: u32 = 672;
-
-        pub(crate) const LOCALS: u32 = 704;
-
-        // Vector registers held across the passes.
-        /// The value sums of the eight heads in the value pass.
-        pub(crate) const ACC: [u8; 16] =
-            [0, 1, 2, 3, 4, 5, 6, 7, 17, 18, 19, 20, 21, 22, 23, 28];
-
-        pub(crate) const PEAK: [u8; 2] = [8, 9];
-
-        pub(crate) const DEN: [u8; 2] = [10, 11];
-
-        pub(crate) const SCALE: u8 = 12;
-
-        pub(crate) const SINK: [u8; 2] = [13, 14];
-
-        /// Pointer registers, key loads, widened keys and the two accumulators
-        /// of the four slots of a [`chunk_scores`] step. The
-        /// exponential constants (v19..v25) are free here: the weight
-        /// pass loads them again.
-        pub(crate) const QUAD_POINTERS: [u8; 4] = [1, 4, 5, 6];
-
-        pub(crate) const QUAD_LOADS: [u8; 4] = [16, 28, 29, 15];
-
-        pub(crate) const QUAD_KEYS: [[u8; 2]; 4] =
-            [[4, 5], [6, 7], [24, 25], [26, 27]];
-
-        pub(crate) const QUAD_ACC: [[u8; 2]; 4] =
-            [[0, 1], [18, 19], [20, 21], [22, 23]];
+        #[cfg(all(feature = "linux", target_os = "linux"))]
+        pub(crate) const STACK_BYTES: usize = FRAME as usize + 16;
     }
 
     pub(crate) mod native_softmax {
-
-        use crate::compiler::{
-            device::NativeDeviceTask,
-            isa::{
-                Condition, Label, RngdAssembler, TucCommand, TucOperand, Width,
-            },
-            native_core::{
-                ELEMENTWISE_EXP, HALF, LSB, exp_constants, exp8, narrow8, three,
-            },
-        };
         pub(crate) use crate::consts::compiler::isa::{
             DC_CIVAC, DC_CVAC, DC_IVAC,
         };
@@ -4035,13 +3213,6 @@ pub(crate) mod compiler {
         pub(crate) const OUT_BYTES: u64 = 8 * 1024;
 
         pub(crate) const MASK_BYTES: u64 = 256;
-
-        /// Pipelined-path limits of one token: FP32 score bytes (`heads · kv ·
-        /// positions · 4`) and mask positions. Wider tokens take the direct
-        /// path.
-        pub const TOKEN_SCORE_BYTES: u64 = IN_BYTES;
-
-        pub const TOKEN_POSITIONS: u64 = MASK_BYTES;
 
         // Frame locals after the saved X19..X30.
         pub(crate) const S_PTR: u32 = 96;
@@ -4152,7 +3323,7 @@ pub(crate) mod compiler {
         pub(crate) const LANES_BYTES: u64 = 4096;
 
         /// Native stack of the softmax body.
-        pub const STACK_BYTES: usize = FRAME as usize + 16;
+        pub(crate) const STACK_BYTES: usize = FRAME as usize + 16;
 
         pub(crate) const FLOOR: u32 = 0xff7f_0000;
 
@@ -4168,7 +3339,7 @@ pub(crate) mod compiler {
         pub(crate) const VECTOR_TOKENS: u64 = 64;
 
         /// Heads of one token the vector-unit probabilities hold.
-        pub const VECTOR_HEADS: u64 = 16;
+        pub(crate) const VECTOR_HEADS: u64 = 16;
 
         /// Bytes of one [`decode_probability_images`] block: the maximum, sum
         /// and probability Mains `MAIN_STEP` apart and their three Sub
@@ -4260,7 +3431,7 @@ pub(crate) mod compiler {
         pub(crate) const ER_VECTOR: u64 = ER_PAIR + 2 * MAIN_STEP;
 
         pub(crate) const ER_ZERO: u64 =
-            (ER_VECTOR + 3 * MAIN_STEP + 3 * 64 + 255) / 256 * 256;
+            (ER_VECTOR + 3 * MAIN_STEP + 3 * 64).div_ceil(256) * 256;
 
         pub(crate) const ER_CHUNK: u64 = ER_ZERO + 256;
 
@@ -4268,34 +3439,15 @@ pub(crate) mod compiler {
             E_LOCALS + 256 + (ER_CHUNK + 4 * E_PES * 256) as u32;
 
         /// Native stack of the dense probabilities body.
-        pub const DENSE_STACK_BYTES: usize = E_FRAME as usize + 16;
+        pub(crate) const DENSE_STACK_BYTES: usize = E_FRAME as usize + 16;
     }
 
     pub(crate) mod native_stream {
-        use crate::compiler::native_stream::{Stream, max_usize};
+        use crate::compiler::native_stream::max_usize;
 
         pub(crate) use crate::consts::compiler::isa::{
             DC_CIVAC, DC_CVAC, DC_IVAC,
         };
-
-        /// Every stream, in engine order.
-        pub const STREAMS: [Stream; 15] = [
-            Stream::SiluF32ToBf16,
-            Stream::MulBf16,
-            Stream::AddF32Bf16ToBf16,
-            Stream::AddBf16,
-            Stream::SiluProductRoundedF32,
-            Stream::SiluProductBf16,
-            Stream::AddF32,
-            Stream::MulF32,
-            Stream::AddF32ToBf16,
-            Stream::MulF32ToBf16,
-            Stream::WidenBf16,
-            Stream::NarrowF32,
-            Stream::AddF32Bf16ToF32,
-            Stream::SigmoidF32,
-            Stream::ExpF32,
-        ];
 
         /// Branch unit count mode: the branch ID advances every 16 operands.
         pub(crate) const BRANCH_COUNT16: u64 = 0x1000_0002;
@@ -4404,7 +3556,7 @@ pub(crate) mod compiler {
         /// units.
         pub(crate) const UNIT_SEARCH: u16 = 31;
 
-        pub const STACK_BYTES: usize =
+        pub(crate) const STACK_BYTES: usize =
             S_FRAME as usize + crate::compiler::native_core::STACK_BYTES + 64;
 
         // RMSNorm rows on the lead PE's 64 slices: the core keeps the source's
@@ -4463,14 +3615,14 @@ pub(crate) mod compiler {
         /// Calls of at most this many rows run the core body: about 4 µs per
         /// row against a slice batch of about 12 µs plus 1.6 µs per
         /// row.
-        pub const CORE_NORM_ROWS: u64 = 4;
+        pub(crate) const CORE_NORM_ROWS: u64 = 4;
 
         pub(crate) const N_REGION_BYTES: u32 = 5120 + NORM_GROUP as u32 * 256;
 
         pub(crate) const N_FRAME: u32 = LOCALS + 256 + N_REGION_BYTES;
 
         /// Native stack of the RMSNorm body and its core fallback.
-        pub const NORM_STACK_BYTES: usize = N_FRAME as usize
+        pub(crate) const NORM_STACK_BYTES: usize = N_FRAME as usize
             + crate::compiler::native_core::NORM_STACK_BYTES
             + 64;
 
@@ -4521,7 +3673,7 @@ pub(crate) mod compiler {
 
         pub(crate) const R_FRAME: u32 = LOCALS + 256 + R_REGION_BYTES;
 
-        pub const RANGED_NORM_STACK_BYTES: usize = max_usize(
+        pub(crate) const RANGED_NORM_STACK_BYTES: usize = max_usize(
             R_FRAME as usize + crate::compiler::native_core::RANGED_STACK_BYTES,
             V_FRAME as usize,
         ) + 64;
@@ -4680,15 +3832,15 @@ pub(crate) mod compiler {
         /// Elements below which a call keeps the core body: 8 rows of 896 took
         /// 15.6 µs on the slices and 14.3 µs on the core, 64 rows of 128 17.5
         /// µs and 21.4 µs (`benchmarks/
-        /// rngd-rope-vector-20261003T010100`).
-        pub const CORE_PAIR_ELEMENTS: u64 = 8192;
+        /// rngd-rope-vector-*`).
+        pub(crate) const CORE_PAIR_ELEMENTS: u64 = 8192;
 
         /// Units of 128 elements a row holds at most (the FP32 runs' SRAM
         /// areas).
         pub(crate) const PAIR_UNITS: u64 = 16;
 
         /// Widest row the vector pair body admits, in elements.
-        pub const PAIR_ROW_ELEMENTS: u64 = PAIR_UNITS * 128;
+        pub(crate) const PAIR_ROW_ELEMENTS: u64 = PAIR_UNITS * 128;
 
         // Frame words.
         pub(crate) const Q_IN: u32 = 96;
@@ -4743,11 +3895,10 @@ pub(crate) mod compiler {
         pub(crate) const Q_FRAME: u32 = Q_LOCALS + 256 + QR_BYTES;
 
         /// Native stack of the pair-rotation body and its core fallback.
-        pub const PAIR_STACK_BYTES: usize = Q_FRAME as usize + 160;
+        pub(crate) const PAIR_STACK_BYTES: usize = Q_FRAME as usize + 160;
     }
 
     pub(crate) mod native_task {
-
         pub(crate) const SAVED_CONTEXT_BYTES: u16 = 112;
 
         /// Lowest SCM byte of the serving firmware's Normal WB task window,
@@ -4763,25 +3914,19 @@ pub(crate) mod compiler {
     }
 
     pub(crate) mod native_vector {
-        use crate::compiler::{
-            device::NativeDeviceTask,
-            device_vector,
-            isa::{
-                Condition, Label, RngdAssembler, TUC_YIELD_STACK_BYTES,
-                TucCommand, TucOperand, Width,
-            },
-        };
+        use crate::compiler::{device_vector, isa::TUC_YIELD_STACK_BYTES};
 
         pub(crate) const FRAME_BYTES: usize = 96;
 
-        pub const STACK_BYTES: usize = FRAME_BYTES + TUC_YIELD_STACK_BYTES;
+        pub(crate) const STACK_BYTES: usize =
+            FRAME_BYTES + TUC_YIELD_STACK_BYTES;
 
         /// Two 32-byte DMA packets, beginning at a 32-byte-aligned guest
         /// address.
-        pub const WORKSPACE_BYTES: u64 = 64;
+        pub(crate) const WORKSPACE_BYTES: u64 = 64;
 
         /// One input and one output packet for each physical vector slice.
-        pub const VECTOR_WORKSPACE_BYTES: u64 =
+        pub(crate) const VECTOR_WORKSPACE_BYTES: u64 =
             2 * device_vector::PHYSICAL_SLICES * device_vector::PACKET_BYTES;
 
         pub(crate) const VECTOR_BATCH_ELEMENTS: u64 =
@@ -4793,63 +3938,26 @@ pub(crate) mod compiler {
         /// Callee-saved registers, current array pointers, and packet counters.
         pub(crate) const VECTOR_FRAME_BYTES: usize = 128;
 
-        pub const VECTOR_STACK_BYTES: usize =
+        pub(crate) const VECTOR_STACK_BYTES: usize =
             VECTOR_FRAME_BYTES + TUC_YIELD_STACK_BYTES;
     }
 
     pub(crate) mod source {
+        #[cfg(all(feature = "linux", target_os = "linux"))]
         pub(crate) mod differential {
+            /// The reference image's heap ceiling as a share of the 32-bit
+            /// guest stack base: the guest allocator owns the low quarter.
+            pub(crate) const REFERENCE_HEAP_SHARE: u64 = 4;
 
-            use crate::compiler::source::differential::{
-                CaseStyle, DifferentialCase,
-            };
+            /// Bytes of the stack every reference call steps on.
+            pub(crate) const REFERENCE_STACK_BYTES: u64 = 8 << 20;
 
-            /// Random rows, edge values, then a second random draw that the
-            /// runtime writes over the first draw's host buffers
-            /// and tensor identities.
-            pub const DIFFERENTIAL_CASES: [DifferentialCase; 3] = [
-                DifferentialCase {
-                    seed: 0x9e37_79b9_7f4a_7c15,
-                    style: CaseStyle::Random,
-                    distinct_rows: 2,
-                },
-                DifferentialCase {
-                    seed: 0xd1b5_4a32_d192_ed03,
-                    style: CaseStyle::Edge,
-                    distinct_rows: 2,
-                },
-                DifferentialCase {
-                    seed: 0x8cb9_2ba7_2f3d_8dd7,
-                    style: CaseStyle::Random,
-                    distinct_rows: 1,
-                },
-            ];
-
-            /// Finite values whose reductions stay finite over every Qwen-sized
-            /// contraction: signed zeros, unit values, binade edges and
-            /// subnormals.
-            pub(crate) const EDGE_VALUES: [f64; 12] = [
-                0.0,
-                -0.0,
-                1.0,
-                -1.0,
-                0.5,
-                -2.0,
-                1.0e-30,
-                -1.0e-30,
-                64.0,
-                -64.0,
-                1.1754942e-38,
-                3.0,
-            ];
-
-            /// Rows of a stage the agreement bounds hold for unwidened.
-            pub const DEPTH_ROWS: usize = 128;
+            /// Alignment of the reference stack's base.
+            pub(crate) const REFERENCE_STACK_ALIGN: u64 = 4096;
         }
     }
 
     pub(crate) mod telemetry {
-
         /// Counter area: the phase pairs past the matrix bodies' sixteen in IPC
         /// queue 56, up to the end of the queues.
         pub(crate) const AREA_START: u64 = 0x40_e100;
@@ -4858,12 +3966,26 @@ pub(crate) mod compiler {
     }
 
     pub(crate) mod trace {
+        /// Operand levels a stop names below the condition whose form the
+        /// walk holds none of.
+        pub(crate) const EXPLAIN_DEPTH: u32 = 5;
+
+        /// Field-deriving walks a data walk takes to settle the fields it
+        /// keys.
+        pub(crate) const DATA_ROUNDS: usize = 4;
+
+        /// Value words a finished trace names in its log line.
+        pub(crate) const LOGGED_VALUE_WORDS: usize = 16;
 
         /// Argument words a words-protocol trace reads from the array register
         /// 0 names.
-        pub const MAX_WORDS: usize = 48;
+        pub(crate) const MAX_WORDS: usize = 48;
 
         pub(crate) const PAGE: u64 = 4096;
+
+        /// Ranges one truth value of row-written integers reads
+        /// (`Derived::Ranges`).
+        pub(crate) const RANGE_PARTS: usize = 8;
 
         /// Private stack window of a words-protocol call: register 0 names its
         /// argument array, so its frame stands outside guest memory.
@@ -4872,7 +3994,7 @@ pub(crate) mod compiler {
         /// Statements one trace evaluates before it stops.
         pub(crate) const TRACE_STATEMENTS: u64 = 1 << 30;
 
-        /// Iterations one stood-in loop may count.
+        /// Most iterations one stood-in loop counts.
         pub(crate) const TRIP_LIMIT: i128 = 1 << 40;
 
         /// Calls nested inside one trace.
@@ -4901,166 +4023,71 @@ pub(crate) mod compiler {
         /// argument structures stays below it.
         pub(crate) const ORIGIN_BYTES: u64 = 1 << 16;
 
-        /// Statements one guest allocation may take.
+        /// Most statements one guest allocation takes.
+        #[cfg(all(feature = "linux", target_os = "linux"))]
         pub(crate) const ALLOCATION_STATEMENTS: u64 = 1 << 24;
 
-        /// The bytes [`identity_backing`] compares before it reads a whole
-        /// span.
-        pub(crate) const BACKING_PROBE: u64 = 64;
+        /// Distinct values of the runtime word whose replays a class's laws
+        /// fit over at least: a law of degree two over one residue and one
+        /// point that holds it.
+        #[cfg(all(feature = "linux", target_os = "linux"))]
+        pub(crate) const CLASS_REPLAY_POINTS: usize = 4;
 
-        /// The bytes [`identity_backing`] reads at a time.
-        pub(crate) const BACKING_CHUNK: u64 = 64 << 20;
+        /// The magnitude below which a binary64 descriptor value reads as an
+        /// integer law: every integer below it is exact.
+        #[cfg(all(feature = "linux", target_os = "linux"))]
+        pub(crate) const CLASS_REPLAY_FLOAT_LIMIT: f64 =
+            9.007_199_254_740_992e15;
+
+        /// Most capacity copies of one loop whose trip a row-written integer
+        /// decides: the iterations its control leaves that integer stay
+        /// within them.
+        pub(crate) const TRIP_COPIES: usize = 4096;
+
+        /// The widest extent a loop's capacity copies take: an allocation of
+        /// the loop or ahead of it bounds the extent below it.
+        pub(crate) const LIVE_LIMIT: u64 = 1 << 24;
     }
 }
 
 #[cfg(feature = "std")]
 pub(crate) mod lift {
-
     pub(crate) mod access {
-
         /// How deep one affine reading looks through operations.
         pub(crate) const DEPTH: u32 = 64;
     }
 
-    pub(crate) mod elemental {
-
-        /// The top of the scratch stack an elemental record runs on.
-        pub(crate) const SCRATCH_STACK: u64 = 0x7000_0000;
-    }
-
     pub(crate) mod eval {
-
         pub(crate) const NARROW_SIGN: u64 = 0x8000_0000;
 
         pub(crate) const WIDE_SIGN: u64 = 1 << 63;
 
+        #[cfg(all(feature = "linux", target_os = "linux"))]
         pub(crate) const DEPTH: u32 = 4096;
     }
 
-    pub(crate) mod format {
-        use crate::lift::format::{Block, Format, NanForm, float, integer};
-
-        /// Every format the lift reads.
-        pub const FORMATS: &[Format] = &[
-            float("f64", 11, 52, true, NanForm::Ieee, None),
-            float("f32", 8, 23, true, NanForm::Ieee, None),
-            float("bf16", 8, 7, true, NanForm::Ieee, None),
-            float("f16", 5, 10, true, NanForm::Ieee, None),
-            float("f8e4m3", 4, 3, false, NanForm::AllOnes, None),
-            float("f8e5m2", 5, 2, true, NanForm::Ieee, None),
-            Format {
-                name: "e8m0",
-                bits: 8,
-                exponent: 8,
-                mantissa: 0,
-                bias: 127,
-                signed: false,
-                infinity: false,
-                nan: NanForm::AllOnes,
-                block: None,
-            },
-            float(
-                "mxfp4",
-                2,
-                1,
-                false,
-                NanForm::Absent,
-                Some(Block {
-                    elements: 32,
-                    scale: "e8m0",
-                }),
-            ),
-            float(
-                "mxfp6e2m3",
-                2,
-                3,
-                false,
-                NanForm::Absent,
-                Some(Block {
-                    elements: 32,
-                    scale: "e8m0",
-                }),
-            ),
-            float(
-                "mxfp6e3m2",
-                3,
-                2,
-                false,
-                NanForm::Absent,
-                Some(Block {
-                    elements: 32,
-                    scale: "e8m0",
-                }),
-            ),
-            float(
-                "mxfp8e4m3",
-                4,
-                3,
-                false,
-                NanForm::AllOnes,
-                Some(Block {
-                    elements: 32,
-                    scale: "e8m0",
-                }),
-            ),
-            integer(
-                "mxint8",
-                8,
-                true,
-                Some(Block {
-                    elements: 32,
-                    scale: "e8m0",
-                }),
-            ),
-            float(
-                "nvfp4",
-                2,
-                1,
-                false,
-                NanForm::Absent,
-                Some(Block {
-                    elements: 16,
-                    scale: "f8e4m3",
-                }),
-            ),
-            integer("i4", 4, true, None),
-            integer("u4", 4, false, None),
-            integer("i8", 8, true, None),
-            integer("u8", 8, false, None),
-            integer("i16", 16, true, None),
-            integer("u16", 16, false, None),
-            integer("i32", 32, true, None),
-            integer("u32", 32, false, None),
-            integer("i64", 64, true, None),
-            integer("u64", 64, false, None),
-            integer("bool", 1, false, None),
-        ];
-    }
-
     pub(crate) mod ir {
-
         /// Registers per file.
-        pub const REGISTERS: usize = 32;
+        pub(crate) const REGISTERS: usize = 32;
 
         /// The stack pointer's integer register.
-        pub const STACK: u8 = 30;
+        pub(crate) const STACK: u8 = 30;
 
         /// Registers a call hands over and answers, in one order: integers,
         /// floats, vectors.
-        pub const FILE: usize = 3 * REGISTERS;
+        pub(crate) const FILE: usize = 3 * REGISTERS;
     }
 
     pub(crate) mod observe {
-
         /// Bytes of one capture page.
-        pub const PAGE: u64 = 4096;
+        pub(crate) const PAGE: u64 = 4096;
 
         pub(crate) const WORDS: usize = (PAGE / 64) as usize;
 
-        /// Pages one capture may touch before it is given up.
+        /// Most pages one capture touches; a capture past them ends.
         pub(crate) const CAPTURE_PAGES: usize = 1 << 16;
 
-        /// Steps one capture may span before it is given up.
+        /// Most steps one capture spans; a capture past them ends.
         pub(crate) const CAPTURE_STEPS: u64 = 400_000_000;
 
         /// Captures kept per record.
@@ -5074,14 +4101,7 @@ pub(crate) mod lift {
     }
 
     pub(crate) mod ssa {
-        use crate::lift::{
-            ir::{
-                Bank, Bin, Callee, Element, FILE, Kind, Loop, LoopExit, Mem,
-                Node, REGISTERS, Region, STACK, Stmt, Un, V, Wide, register_at,
-                slot,
-            },
-            loops::{Edge, End, Shape, Unshaped},
-        };
+        use crate::lift::ir::FILE;
 
         /// The location a dispatch block chooses its successor by, past every
         /// register.
@@ -5094,26 +4114,284 @@ pub(crate) mod lift {
     }
 }
 
+#[cfg(feature = "std")]
+pub(crate) mod machine {
+    /// The directory of the stage sets under the stage root, one
+    /// subdirectory per record, a deployment names no other.
+    pub(crate) const DIRECTORY: &str = "stages";
+
+    /// The PEs each device stage spans, a deployment names no other.
+    pub(crate) const PES: u32 = 1;
+
+    /// The share of the outer time a stored profile ranks a candidate by:
+    /// a candidate whose inclusive time reaches one part in this many.
+    pub(crate) const PROFILE_SHARE: u64 = 100;
+
+    /// The register file the RNGD machine holds: the specification's width.
+    pub(crate) const REGISTERS: usize =
+        polyasm_format::register::Register::WIDTH;
+}
+
+#[cfg(all(feature = "linux", target_os = "linux"))]
+pub(crate) mod offload {
+    /// Bytes of one guest page the host protects and opens as a unit.
+    pub(crate) const PAGE: u64 = 4096;
+    /// Bytes each of the start, middle and end probes of a file-backed
+    /// region compares with the file.
+    pub(crate) const FILE_PROBE_BYTES: u64 = 64;
+
+    /// Pages the fault handler opens for one runtime operation before
+    /// `Execution::settle` closes them again; more fall back to every record
+    /// page.
+    pub(crate) const OPENED_SLOTS: usize = 64;
+
+    /// Pages the guest touched beside device bytes whose record pieces ride
+    /// along with every D2H.
+    pub(crate) const HOT_PAGES: usize = 256;
+
+    /// Stepped guest accesses the host-visibility trace reports.
+    #[cfg(feature = "tracing")]
+    pub(crate) const TRACED_STEPS: u64 = 4000;
+
+    /// Answered works the observation spans at most.
+    pub(crate) const OBSERVE_WORKS: usize = 8;
+
+    /// Value words in which a bucket differs from every held bucket of its
+    /// variant once its key carries call data: a class reads one runtime
+    /// word (a position) at run time, so a callee whose calls vary in two
+    /// value words, such as a token id beside the position, carries call
+    /// data in its key.
+    pub(crate) const CALL_DATA_WORDS: usize = 2;
+
+    /// Shape families a callee holds before a call that differs from every
+    /// held bucket in [`CALL_DATA_WORDS`] or more value words reads as call
+    /// data: a callee takes the calls of a prefill and of a decode, each with
+    /// its own position and extent words, and a family varies in one runtime
+    /// word within itself, while a token id beside the position starts a
+    /// family at every call.
+    pub(crate) const CALL_DATA_FAMILIES: usize = 2;
+
+    /// Calls in a row of one callee whose stage answers with the CPU body,
+    /// after which the callee's calls run their CPU bodies at once.
+    pub(crate) const ANSWERED_CALLS: usize = 4;
+
+    /// Words of a stop verdict whose cause lies in the rows the stopped
+    /// call computes itself (bytes a row wrote, a row the units leave
+    /// unlowered): every candidate enclosing that call meets the same stop
+    /// and takes the verdict without a trace of its own.
+    pub(crate) const ENCLOSED_STOPS: [&str; 2] =
+        ["row-written", "no unit program"];
+
+    /// Host-held inputs up to this size renew their watch at every call; wider
+    /// ones keep the seal epoch of their sealed pages.
+    pub(crate) const WATCH_RENEW_BYTES: u64 = 64 << 10;
+
+    /// Fresh ports from this size on take whole guest pages of their own.
+    pub(crate) const OWN_PAGES_BYTES: u64 = 64 << 10;
+
+    /// Host-updated inputs from this size on compare the pages opened since
+    /// their last call alone.
+    pub(crate) const CHANGED_PAGES_BYTES: usize = 1 << 20;
+
+    /// Bytes one guest access to device-held output bytes brings back at least:
+    /// the aligned span around the access, within the dirty record.
+    pub(crate) const GUEST_READ_SPAN: usize = 64 << 10;
+
+    /// The deployment lifecycle of one image: PROFILING → OBSERVING → PLANNING
+    /// → DEPLOYING → ADMITTING → SERVING, or CPU_ONLY from any of them. Calls
+    /// run their CPU bodies in every phase but SERVING.
+    pub(crate) const OBSERVING: u8 = 0;
+
+    /// The plan groups are held and their stages load.
+    pub(crate) const DEPLOYING: u8 = 1;
+
+    /// Admitted stages serve their calls on the device.
+    pub(crate) const SERVING: u8 = 2;
+
+    /// Every call runs its CPU body for the rest of the process.
+    pub(crate) const CPU_ONLY: u8 = 3;
+
+    /// The first warm-up work ranks the candidates before any is traced.
+    pub(crate) const PROFILING: u8 = 4;
+
+    /// Stages derive from the observed buckets and compile.
+    pub(crate) const PLANNING: u8 = 5;
+
+    /// Every captured call runs on the device against its CPU result.
+    pub(crate) const ADMITTING: u8 = 6;
+
+    /// Stopped roots discovery reports, the widest closures first.
+    pub(crate) const RETAINED_SHOWN: usize = 16;
+
+    /// Characters of a deployment stop the stored outcome keeps.
+    pub(crate) const OUTCOME_REASON: usize = 400;
+
+    /// What a lowering stop writes before the record of the device callable
+    /// whose emission stopped: every stage entered at that record keeps its
+    /// CPU body.
+    pub(crate) const DEVICE_CALLABLE: &str = "device callable ";
+
+    /// Words of the host file a call site fills: the argument registers of the
+    /// register protocol, the array address of the words protocol.
+    pub(crate) const FILE_WORDS: usize =
+        polytime_machine_host::consts::HOST_CALL_WIDTH;
+
+    /// Inputs from this size on share their captured bytes.
+    pub(crate) const SHARED_CAPTURE: usize = 1 << 20;
+
+    /// Seal losses kept for the inputs' write checks.
+    pub(crate) const SEAL_LOG: usize = 256;
+
+    /// Host-updated inputs from this size on seal once their bytes hold still.
+    pub(crate) const STABLE_INPUT_BYTES: u64 = 1 << 16;
+
+    pub(crate) mod admission {
+        /// Inputs from this size on take the live-bytes comparison of
+        /// [`live_constants`].
+        pub(crate) const STABLE_BYTES: u64 = 1 << 16;
+    }
+
+    pub(crate) mod cache {
+        /// Where the compiled artifacts of this process live.
+        pub(crate) const AREA: &str = "artifacts/stages";
+    }
+
+    pub(crate) mod classes {
+        pub(crate) use crate::consts::offload::PAGE;
+
+        /// Guard bytes between the regions of one replica.
+        pub(crate) const GAP: u64 = 1 << 20;
+
+        /// Interpreter steps one fitting trace set takes at most before it
+        /// thins out.
+        pub(crate) const DENSE_STEPS: u64 = 400_000_000;
+
+        /// Identity base of the runtime ports: above every host address.
+        pub(crate) const RUNTIME_PORT: u64 = 1 << 62;
+
+        /// Bytes of the private stack a register-protocol copy enters with.
+        pub(crate) const STACK_BYTES: u64 = 8 << 20;
+
+        /// Exact buckets one callee takes at most: every exact bucket compiles
+        /// and loads a stage of its own, and a callee whose calls
+        /// spread over more buckets keeps its CPU body.
+        pub(crate) const EXACT_BUCKETS: usize = 64;
+    }
+
+    pub(crate) mod linear {
+        use crate::compiler::linear as program;
+
+        pub(crate) use crate::consts::offload::PAGE;
+
+        /// Pages of the scratch mapping one write-fault timing protects.
+        pub(crate) const FAULT_PROBE_PAGES: u64 = 256;
+
+        /// Pagemap entries one read of `/proc/self/pagemap` takes.
+        pub(crate) const PAGEMAP_BATCH: u64 = 1 << 16;
+
+        /// The linear program compiles and loads on its PE.
+        pub(crate) const DEPLOYING: u8 = 0;
+
+        /// The loaded linear program serves its callees.
+        pub(crate) const SERVING: u8 = 1;
+
+        /// Every callee runs its CPU body for the rest of the process.
+        pub(crate) const CPU_ONLY: u8 = 2;
+
+        /// Bytes one entry of the page log covers.
+        pub(crate) const GRANULE: u64 = 1 << program::PAGE_LOG_GRANULE_SHIFT;
+
+        /// The 32-bit guest address space.
+        pub(crate) const GUEST_BLOCK: u64 = 1 << 32;
+
+        /// A 32-bit guest's addresses and counts fill the low half of a
+        /// register.
+        pub(crate) const GUEST_MASK: u64 = GUEST_BLOCK - 1;
+
+        /// Register file and native stack.
+        pub(crate) const LOCAL_BYTES: u64 = 8 << 20;
+
+        /// Region bytes between the guest block and the local area: a store
+        /// through a native address marks the granule `(address -
+        /// linear) mod 2^32`, and this gap puts every such granule in
+        /// the middle of the guest address space, far from data, heap
+        /// and stack.
+        pub(crate) const LOCAL_GAP: u64 = 2 << 30;
+
+        /// Bytes of the local area the register file takes at most; the
+        /// native stack takes the rest.
+        pub(crate) const REGISTER_FILE_LIMIT: u64 = 64 << 10;
+
+        /// (start, bytes) pairs the launcher discards from the PE caches.
+        pub(crate) const UPLOAD_ENTRIES: u64 = 1 << 16;
+
+        /// Argument registers one call hands the device: every register the
+        /// linear call protocol stores into the host file.
+        pub(crate) const ARGUMENTS: usize =
+            polytime_machine_host::consts::HOST_CALL_WIDTH;
+
+        /// Objects a mirror tracks at most; the least recently read leave
+        /// first.
+        pub(crate) const OBJECT_LIMIT: usize = 1 << 16;
+    }
+
+    pub(crate) mod protect {
+        pub(crate) use crate::consts::offload::PAGE;
+
+        /// A guest page readable and writable.
+        pub(crate) const OPEN: u8 = 0;
+
+        /// A guest page whose bytes live on the device: every access faults.
+        pub(crate) const CLOSED: u8 = 1;
+
+        /// A guest page readable alone: a write faults.
+        pub(crate) const SEALED: u8 = 2;
+
+        /// The protection site that materializes device bytes.
+        pub(crate) const MATERIALIZE: usize = 0;
+
+        /// The protection site of an input edge.
+        pub(crate) const EDGE: usize = 1;
+
+        /// The protection site of a copy-back.
+        pub(crate) const COPY_BACK: usize = 2;
+
+        /// The protection site of a bulk change.
+        pub(crate) const BULK: usize = 3;
+
+        /// The protection site that closes settled pages.
+        pub(crate) const SETTLE_CLOSE: usize = 4;
+
+        /// The protection site that opens settled pages.
+        pub(crate) const SETTLE_OPEN: usize = 5;
+
+        /// The protection site of a single step.
+        pub(crate) const STEP: usize = 6;
+
+        /// The protection site of a guest fault.
+        pub(crate) const FAULT: usize = 7;
+
+        /// The protection site that seals pages.
+        pub(crate) const SEAL: usize = 8;
+
+        /// Faults in a row one thread takes at one address of a page the table
+        /// holds open, before the fault goes to the handler this one replaced:
+        /// the table holds a page open only while the kernel does, so a
+        /// second fault there comes from elsewhere.
+        pub(crate) const REOPEN_LIMIT: u32 = 2;
+
+        /// Single steps one page takes between two device calls.
+        pub(crate) const STEP_BUDGET: u8 = 8;
+    }
+}
+
 #[cfg(all(feature = "linux", target_os = "linux"))]
 pub(crate) mod runtime {
-
     pub(crate) mod backend {
-        use crate::{
-            arch::furiosa::{Architecture, rngd},
-            pci::Address,
-            stage::{DeviceStage, PublicPort},
-        };
-        use std::{
-            any::Any,
-            fs, io,
-            path::{Path, PathBuf},
-            sync::{Arc, OnceLock},
-            thread,
-            time::{Duration, Instant},
-        };
+        use std::time::Duration;
 
         /// The runtime target the RNGD class names.
-        pub const TARGET: &str = "rngd";
+        pub(crate) const TARGET: &str = "rngd";
 
         /// The longest a leased function takes to show a healthy management
         /// device of the own module.
@@ -5121,18 +4399,10 @@ pub(crate) mod runtime {
     }
 
     pub(crate) mod claim {
-        use crate::arch::furiosa::{Architecture, PCI_VENDOR_ID, rngd};
-        use std::{
-            fs,
-            future::Future,
-            io,
-            path::{Path, PathBuf},
-            thread,
-            time::Duration,
-        };
+        use std::time::Duration;
 
         /// The resource name of the class.
-        pub const CLASS_NAME: &str = "furiosa.ai/rngd";
+        pub(crate) const CLASS_NAME: &str = "furiosa.ai/rngd";
 
         pub(crate) const MODULE_FILE: &str = "furiosa_rngd.ko";
 
@@ -5158,29 +4428,20 @@ pub(crate) mod runtime {
     }
 
     pub(crate) mod driver {
-        use std::{
-            collections::BTreeMap,
-            fs::{File, OpenOptions},
-            io::{self, Read, Seek, SeekFrom, Write},
-            os::fd::{AsRawFd, RawFd},
-            path::{Path, PathBuf},
-            time::{Duration, Instant},
-        };
+        use std::time::Duration;
 
         /// Remote members one peer-group request carries beside the local card.
-        pub const PEER_REMOTES: usize = 7;
+        pub(crate) const PEER_REMOTES: usize = 7;
 
-        pub const HBM_BASE: u64 = 0xc0_0000_0000;
+        pub(crate) const HBM_BASE: u64 = 0xc0_0000_0000;
 
-        pub const PE_MEMORY_BASE: u64 = HBM_BASE + (512 << 20);
+        pub(crate) const PE_MEMORY_BASE: u64 = HBM_BASE + (512 << 20);
 
-        pub const PF_HBM_OFFSET: u64 = 256 << 20;
+        pub(crate) const HBM_USABLE: u64 = (48 << 30) - (512 << 20);
 
-        pub const HBM_USABLE: u64 = (48 << 30) - (512 << 20);
+        pub(crate) const MAX_PE_REQUEST: usize = 1000;
 
-        pub const MAX_PE_REQUEST: usize = 1000;
-
-        pub const MAX_PE_REPLY: usize = 2032;
+        pub(crate) const MAX_PE_REPLY: usize = 2032;
 
         /// How long a caller spins on the completion queue before it sleeps in
         /// the kernel. Queued PE work of one decode step and every DMA
@@ -5188,6 +4449,11 @@ pub(crate) mod runtime {
         /// completion itself instead of after the wake-up of a sleeping
         /// thread and its halted vCPU.
         pub(crate) const COMPLETION_SPIN: Duration = Duration::from_millis(50);
+
+        /// How long a caller waits for one PE request's completion: a PE
+        /// that answers none within it stands stalled, and the request
+        /// answers its PE report.
+        pub(crate) const COMPLETION_LIMIT: Duration = Duration::from_secs(120);
 
         /// Device-to-host spans of at least this many bytes land in the
         /// session's staging pages first.
@@ -5203,7 +4469,6 @@ pub(crate) mod runtime {
     }
 
     pub(crate) mod linear {
-
         /// The PE group the launcher runs on.
         pub(crate) const GROUP: usize = 0;
 
@@ -5251,7 +4516,7 @@ pub(crate) mod runtime {
         /// The two PE SPM regions that keep task programs between runs,
         /// `[start, end)`. A task outside them streams its program to
         /// PE address 0 before each run.
-        pub const PROGRAM_CACHE_REGIONS: [(u32, u32); 2] = [
+        pub(crate) const PROGRAM_CACHE_REGIONS: [(u32, u32); 2] = [
             (PROGRAM_CACHE as u32, BASE as u32),
             (PROGRAM_CACHE_EXTRA as u32, PROGRAM_CACHE_LIMIT as u32),
         ];
@@ -5298,7 +4563,7 @@ pub(crate) mod runtime {
         /// MAIR index 1 (Normal write-back), beside the identity Device
         /// map every GiB keeps. A task reads and writes HBM through its
         /// PE caches at the alias.
-        pub const HBM_WRITE_BACK_ALIAS: u64 = 0x10_0000_0000;
+        pub(crate) const HBM_WRITE_BACK_ALIAS: u64 = 0x10_0000_0000;
 
         pub(crate) const TUC: u64 = 0x0c00_0000;
 
@@ -5308,17 +4573,16 @@ pub(crate) mod runtime {
 
         /// Boot stage and exception words in the PE's IPC tail, readable
         /// through BAR2.
-        pub const BOOT_REPORT: u64 = 0x40_ffc0;
+        pub(crate) const BOOT_REPORT: u64 = 0x40_ffc0;
 
         /// TUC command cells (64 u32) then operand cells (64 u64) of the last
         /// failed command, in the lead PE's IPC range.
-        pub const TUC_RING_REPORT: u64 = 0x40_f800;
+        pub(crate) const TUC_RING_REPORT: u64 = 0x40_f800;
 
         pub(crate) const EVENTS: u64 = TUC + 0x50;
     }
 
     pub(crate) mod pe_window {
-
         pub(crate) const PE_STRIDE: u64 = 0x2000_0000;
 
         pub(crate) const SPM_BYTES: u64 = 0x38_0000;
@@ -5329,6 +4593,7 @@ pub(crate) mod runtime {
     }
 
     pub(crate) mod sfr {
+        use crate::runtime::sfr::FirmwareFields;
 
         pub(crate) const IMAGE_BASE: u64 = 0xffff_ffc0_1000_0000;
 
@@ -5356,66 +4621,63 @@ pub(crate) mod runtime {
     }
 
     pub(crate) mod target {
-
         /// The attribute the image loader writes the installed PE task cells
         /// into.
-        pub const FIRMWARE_SLOTS: &str = "firmware_slots";
+        pub(crate) const FIRMWARE_SLOTS: &str = "firmware_slots";
     }
 
     pub(crate) mod wire {
+        pub(crate) const MAGIC: u32 = 0x304e_5450;
 
-        pub const MAGIC: u32 = 0x304e_5450;
+        pub(crate) const HEADER_BYTES: usize = 16;
 
-        pub const HEADER_BYTES: usize = 16;
+        pub(crate) const REPLY_BYTES: usize = 16;
 
-        pub const REPLY_BYTES: usize = 16;
+        pub(crate) const INIT: u16 = 1;
 
-        pub const INIT: u16 = 1;
+        pub(crate) const LOAD: u16 = 2;
 
-        pub const LOAD: u16 = 2;
+        pub(crate) const RUN: u16 = 3;
 
-        pub const RUN: u16 = 3;
+        pub(crate) const COPY: u16 = 4;
 
-        pub const COPY: u16 = 4;
+        pub(crate) const RUN_COPIES: u16 = 5;
 
-        pub const RUN_COPIES: u16 = 5;
-
-        pub const RUN_CACHED: u16 = 6;
+        pub(crate) const RUN_CACHED: u16 = 6;
 
         /// Runs remembered RUN frames one after another and answers once.
-        pub const RUN_BATCH: u16 = 7;
+        pub(crate) const RUN_BATCH: u16 = 7;
 
         /// Entries one RUN_BATCH frame holds: 24 header bytes and one u64 per
         /// entry.
-        pub const BATCH_LIMIT: usize = (1000 - 24) / 8;
+        pub(crate) const BATCH_LIMIT: usize = (1000 - 24) / 8;
 
         /// Names the PE program cache address of each listed task: the PE keeps
         /// the task's program there, and a task listed at address 0
         /// streams its program before each run. From the first PLACE
         /// on, the host owns every placement.
-        pub const PLACE: u16 = 8;
+        pub(crate) const PLACE: u16 = 8;
 
-        pub const COMMAND_CACHE_BYTES: usize = 256 * 1024;
+        pub(crate) const COMMAND_CACHE_BYTES: usize = 256 * 1024;
 
         /// Argument words one RUN frame carries in place.
-        pub const FRAME_ARGV: usize = 122;
+        pub(crate) const FRAME_ARGV: usize = 122;
 
         /// A RUN frame whose two argument words are `[ARGV_MARKER, count]`
         /// hands the task `count` words at [`ARGV_AREA`]: the frame's
         /// copy records write them there before the task enters.
-        pub const ARGV_MARKER: u64 = 0x5344_524f_5756_4752;
+        pub(crate) const ARGV_MARKER: u64 = 0x5344_524f_5756_4752;
 
         /// PE SPM bytes past the reply frame that hold a task's argument words.
-        pub const ARGV_AREA: u64 = 0x2a_1000;
+        pub(crate) const ARGV_AREA: u64 = 0x2a_1000;
 
         /// Argument words [`ARGV_AREA`] holds.
-        pub const ARGV_LIMIT: usize = (0x2b_0000 - 0x2a_1000) / 8;
+        pub(crate) const ARGV_LIMIT: usize = (0x2b_0000 - 0x2a_1000) / 8;
 
-        pub const TASK_LIMIT: u32 = 4096;
+        pub(crate) const TASK_LIMIT: u32 = 4096;
     }
 
     pub(crate) mod write_watch {
-
         pub(crate) const PAGE: u64 = 4096;
 
         pub(crate) const UFFD_API: u64 = 0xaa;
@@ -5453,49 +4715,12 @@ pub(crate) mod runtime {
 }
 
 #[cfg(feature = "std")]
-pub(crate) mod schedule {
-
-    pub(crate) mod domain {
-
-        /// Guest address of the block's first byte: clear of zero, 4 KiB
-        /// aligned.
-        pub(crate) const BLOCK_BASE: u64 = 0x10_0000;
-
-        /// Object alignment in the block.
-        pub(crate) const ALIGN: u64 = 256;
-
-        /// Bytes of an object holding pointers and scalars.
-        pub(crate) const CELLS: u64 = 4096;
-
-        /// Largest block a call places.
-        pub(crate) const MAX_BLOCK: u64 = 1 << 30;
-    }
-
-    pub(crate) mod eval {
-
-        /// Points one evaluation runs at most.
-        pub const MAX_POINTS: u64 = 1 << 28;
-    }
-}
-
-#[cfg(feature = "std")]
 pub(crate) mod target {
-
     /// The cell a program yields and leaves through.
-    pub const YIELD: &str = "yield";
-
-    /// The cell a program starts a peer transfer through.
-    pub const PEER_DMA: &str = "peer_dma";
+    pub(crate) const YIELD: &str = "yield";
 
     pub(crate) mod cost {
-
         /// Band of a fit over every band of its class and element type.
-        pub const ALL_BANDS: i32 = i32::MAX;
-    }
-
-    pub(crate) mod numerics {
-
-        /// Guard bits of the root alignment (MAC_FP32.md).
-        pub(crate) const GUARD: u32 = 14;
+        pub(crate) const ALL_BANDS: i32 = i32::MAX;
     }
 }

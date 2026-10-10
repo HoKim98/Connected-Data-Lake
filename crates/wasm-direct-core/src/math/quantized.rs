@@ -290,7 +290,13 @@ impl<'a> Mxfp4Planes<'a> {
         }
         if start % QUANT_BLOCK_ELEMENTS == ZERO
             && output.len() % QUANT_BLOCK_ELEMENTS == ZERO
-            && super::kernel::convert_micro_scaled(self.blocks, self.scales, start, output).is_some()
+            && super::kernel::convert_micro_scaled(
+                self.blocks,
+                self.scales,
+                start,
+                output,
+            )
+            .is_some()
         {
             return Some(());
         }

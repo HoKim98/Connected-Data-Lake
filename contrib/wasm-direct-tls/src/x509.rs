@@ -3,10 +3,11 @@
 use alloc::vec::Vec;
 use core::net::Ipv4Addr;
 
+use crate::consts::scheme::{ECDSA_P256_SHA256, ECDSA_P384_SHA384};
 use crate::consts::x509::{
-    CERTIFICATE_BEGIN, CERTIFICATE_END, DEPTH_MAX, RSA_BITS, RSA_KEY_BEGIN,
-    RSA_KEY_END,
+    CERTIFICATE_BEGIN, CERTIFICATE_END, DEPTH_MAX, RSA_BITS,
 };
+use base64::{Engine, engine::general_purpose::STANDARD};
 use p256::ecdsa::signature::hazmat::PrehashVerifier;
 use rsa::{BigUint, Pkcs1v15Sign, Pss, RsaPublicKey, traits::SignatureScheme};
 use sha2::{Digest, Sha256, Sha384, Sha512};
@@ -14,6 +15,14 @@ use wasm_direct_core::{
     error::{bail, error},
     result::Result,
 };
+use zeroize::Zeroizing;
+
+/// The big endian unsigned integer `digits` spell.
+fn unsigned(digits: &[u8]) -> usize {
+    digits
+        .iter()
+        .fold(0, |value, digit| (value << 8) | usize::from(*digit))
+}
 
 /// A DER reader over one definite length encoding.
 struct Der<'a> {
@@ -44,10 +53,9 @@ impl<'a> Der<'a> {
             self.bytes.get(start).copied().ok_or_else(|| {
                 error!(InvalidData, "the encoding ended early")
             })?;
-        let first = *self
-            .bytes
-            .get(start + 1)
-            .ok_or_else(|| error!(InvalidData, "the encoding has no length"))?;
+        let first = *self.bytes.get(start + 1).ok_or_else(|| {
+            error!(InvalidData, "the encoding ends before its length")
+        })?;
         let (length, header) = if first < 0x80 {
             (usize::from(first), 2)
         } else {
@@ -59,11 +67,7 @@ impl<'a> Der<'a> {
                 .bytes
                 .get(start + 2..start + 2 + count)
                 .ok_or_else(|| error!(InvalidData, "the length is cut off"))?;
-            let mut length = 0_usize;
-            for digit in digits {
-                length = (length << 8) | usize::from(*digit);
-            }
-            (length, 2 + count)
+            (unsigned(digits), 2 + count)
         };
         let end = start
             .checked_add(header)
@@ -169,7 +173,7 @@ fn digits(bytes: &[u8], offset: usize) -> Result<i64> {
         .get(offset..offset + 2)
         .ok_or_else(|| error!(InvalidData, "the time is truncated"))?;
     if !pair.iter().all(u8::is_ascii_digit) {
-        bail!(InvalidData, "the time is not decimal");
+        bail!(InvalidData, "the time requires decimal digits");
     }
     Ok(i64::from(pair[0] - b'0') * 10 + i64::from(pair[1] - b'0'))
 }
@@ -211,7 +215,7 @@ fn time(tag: u8, bytes: &[u8]) -> Result<i64> {
     let minute = digits(bytes, rest + 6)?;
     let second = digits(bytes, rest + 8)?;
     if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
-        bail!(InvalidData, "the validity names no date");
+        bail!(InvalidData, "the validity names an out-of-range date");
     }
     Ok(days_from_civil(year, month, day) * 86_400
         + hour * 3_600
@@ -316,11 +320,7 @@ impl<'a> Certificate<'a> {
                     }
                     if body.peek() == Some(0x02) {
                         let (length, _) = body.expect(0x02)?;
-                        let mut limit = 0_usize;
-                        for digit in length {
-                            limit = (limit << 8) | usize::from(*digit);
-                        }
-                        self.path_len = Some(limit);
+                        self.path_len = Some(unsigned(length));
                     }
                 }
                 // id-ce-subjectAltName
@@ -358,6 +358,28 @@ impl<'a> Certificate<'a> {
         Ok(())
     }
 
+    /// Returns `true` when the validity period holds the second `now`.
+    const fn current(&self, now: i64) -> bool {
+        self.not_before <= now && now <= self.not_after
+    }
+
+    /// Returns `true` when this certificate is the authority named `issuer`,
+    /// its path length reaches `depth`, and its key signs `tbs` as
+    /// `signature`.
+    fn issues(
+        &self,
+        issuer: &[u8],
+        depth: usize,
+        kind: SignatureKind,
+        tbs: &[u8],
+        signature: &[u8],
+    ) -> bool {
+        self.subject == issuer
+            && self.is_authority
+            && self.path_len.is_none_or(|limit| limit >= depth)
+            && self.check_signature(kind, tbs, signature).is_ok()
+    }
+
     /// Returns `true` when the subject alternative names cover the host name.
     fn covers(&self, host: &str) -> Result<bool> {
         let address = host.parse::<Ipv4Addr>().ok();
@@ -388,7 +410,7 @@ impl<'a> Certificate<'a> {
         signature: &[u8],
     ) -> Result<()> {
         let key_kind = self.key_kind.ok_or_else(|| {
-            error!(Unsupported, "the key algorithm is unknown")
+            error!(Unsupported, "the check requires an RSA, P-256 or P-384 key")
         })?;
         let key = self.key;
         let accepted = match (key_kind, kind) {
@@ -429,21 +451,21 @@ impl<'a> Certificate<'a> {
                 signature,
             ),
             (KeyKind::P256, SignatureKind::EcdsaSha256) => {
-                p256_accepts(key, &Sha256::digest(message), signature)
+                ecdsa_accepts!(p256, key, &Sha256::digest(message), signature)
             }
             (KeyKind::P256, SignatureKind::EcdsaSha384) => {
-                p256_accepts(key, &Sha384::digest(message), signature)
+                ecdsa_accepts!(p256, key, &Sha384::digest(message), signature)
             }
             (KeyKind::P384, SignatureKind::EcdsaSha256) => {
-                p384_accepts(key, &Sha256::digest(message), signature)
+                ecdsa_accepts!(p384, key, &Sha256::digest(message), signature)
             }
             (KeyKind::P384, SignatureKind::EcdsaSha384) => {
-                p384_accepts(key, &Sha384::digest(message), signature)
+                ecdsa_accepts!(p384, key, &Sha384::digest(message), signature)
             }
             _ => bail!(PermissionDenied, "the key and the signature disagree"),
         };
         if !accepted {
-            bail!(PermissionDenied, "a signature is invalid");
+            bail!(PermissionDenied, "a signature disagrees with its key");
         }
         Ok(())
     }
@@ -451,7 +473,7 @@ impl<'a> Certificate<'a> {
     /// Returns the PKCS#1 public key of an RSA client certificate.
     pub fn rsa_public_key(&self) -> Result<&'a [u8]> {
         if self.key_kind != Some(KeyKind::Rsa) {
-            bail!(Unsupported, "the client certificate is not RSA");
+            bail!(Unsupported, "the client certificate requires an RSA key");
         }
         Ok(self.key)
     }
@@ -459,8 +481,8 @@ impl<'a> Certificate<'a> {
     /// Returns the TLS scheme and SEC1 point of an EC client certificate.
     pub fn ec_public_key(&self) -> Option<(u16, &'a [u8])> {
         match self.key_kind {
-            Some(KeyKind::P256) => Some((0x0403, self.key)),
-            Some(KeyKind::P384) => Some((0x0503, self.key)),
+            Some(KeyKind::P256) => Some((ECDSA_P256_SHA256, self.key)),
+            Some(KeyKind::P384) => Some((ECDSA_P384_SHA384, self.key)),
             _ => None,
         }
     }
@@ -500,28 +522,25 @@ fn rsa_accepts<S: SignatureScheme>(
         .is_ok_and(|public| public.verify(scheme, summed, signature).is_ok())
 }
 
-/// Returns `true` when an ASN.1 ECDSA P-256 signature over the message sum
-/// holds; a longer sum keeps its leftmost 256 bits.
-fn p256_accepts(point: &[u8], summed: &[u8], signature: &[u8]) -> bool {
-    let (Ok(key), Ok(signature)) = (
-        p256::ecdsa::VerifyingKey::from_sec1_bytes(point),
-        p256::ecdsa::Signature::from_der(signature),
-    ) else {
-        return false;
-    };
-    key.verify_prehash(summed, &signature).is_ok()
-}
-
-/// Returns `true` when an ASN.1 ECDSA P-384 signature over the message sum
-/// holds; a shorter sum reads as a left-padded integer.
-fn p384_accepts(point: &[u8], summed: &[u8], signature: &[u8]) -> bool {
-    let (Ok(key), Ok(signature)) = (
-        p384::ecdsa::VerifyingKey::from_sec1_bytes(point),
-        p384::ecdsa::Signature::from_der(signature),
-    ) else {
-        return false;
-    };
-    key.verify_prehash(summed, &signature).is_ok()
+/// Returns `true` when an ASN.1 ECDSA signature of the EC curve crate
+/// `$curve` over the message sum `$summed` holds for the SEC1 point
+/// `$point`; P-256 keeps the leftmost 256 bits of a longer sum, and P-384
+/// reads a shorter sum as a left-padded integer.
+macro ecdsa_accepts(
+    $curve:ident,
+    $point:expr,
+    $summed:expr,
+    $signature:expr
+) {
+    match (
+        $curve::ecdsa::VerifyingKey::from_sec1_bytes($point),
+        $curve::ecdsa::Signature::from_der($signature),
+    ) {
+        (Ok(key), Ok(signature)) => {
+            key.verify_prehash($summed, &signature).is_ok()
+        }
+        _ => false,
+    }
 }
 
 /// Returns `true` when a certificate name covers a host name.
@@ -578,7 +597,7 @@ fn signature_kind(oid: &[u8], parameters: &[u8]) -> Result<SignatureKind> {
             let (body, _) = Der::new(parameters).expect(0x30)?;
             let mut body = Der::new(body);
             if body.peek() != Some(0xa0) {
-                bail!(Unsupported, "the padding names no sum algorithm");
+                bail!(Unsupported, "the padding requires a sum algorithm");
             }
             let (sum_algorithm, _) = body.expect(0xa0)?;
             let (sum_algorithm, _) = Der::new(sum_algorithm).expect(0x30)?;
@@ -612,38 +631,24 @@ fn signature_kind(oid: &[u8], parameters: &[u8]) -> Result<SignatureKind> {
 }
 
 /// Finds the first position of a pattern.
-fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+pub(crate) fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     haystack
         .windows(needle.len())
         .position(|window| window == needle)
 }
 
-/// Decodes base64, skipping the line breaks a bundle carries.
-fn decode_base64(text: &[u8]) -> Result<Vec<u8>> {
-    let mut output = Vec::with_capacity(text.len() * 3 / 4);
-    let mut accumulator = 0_u32;
-    let mut bits = 0_u32;
-    for byte in text {
-        let value = match byte {
-            b'A'..=b'Z' => byte - b'A',
-            b'a'..=b'z' => byte - b'a' + 26,
-            b'0'..=b'9' => byte - b'0' + 52,
-            b'+' => 62,
-            b'/' => 63,
-            b'=' => break,
-            b'\r' | b'\n' | b' ' | b'\t' => continue,
-            _ => bail!(InvalidData, "the bundle is not base64"),
-        };
-        accumulator = (accumulator << 6) | u32::from(value);
-        bits += 6;
-        if bits >= 8 {
-            bits -= 8;
-            output.push(
-                u8::try_from((accumulator >> bits) & 0xff).unwrap_or_default(),
-            );
-        }
-    }
-    Ok(output)
+/// Decodes the base64 body of one PEM block, skipping its line breaks; the
+/// packed copy is wiped, since a private key passes through here as well.
+pub(crate) fn decode_base64(text: &[u8]) -> Result<Vec<u8>> {
+    let packed = Zeroizing::new(
+        text.iter()
+            .copied()
+            .filter(|byte| !byte.is_ascii_whitespace())
+            .collect::<Vec<u8>>(),
+    );
+    STANDARD
+        .decode(packed.as_slice())
+        .map_err(|_| error!(InvalidData, "the PEM block requires base64"))
 }
 
 /// Splits the certificates out of a PEM bundle.
@@ -659,28 +664,9 @@ pub fn read_pem(bundle: &[u8]) -> Result<Vec<Vec<u8>>> {
         offset = body + stop + CERTIFICATE_END.len();
     }
     if roots.is_empty() {
-        bail!(NotFound, "the trust bundle holds no certificate");
+        bail!(NotFound, "the trust bundle requires a certificate");
     }
     Ok(roots)
-}
-
-/// Decodes one PKCS#1 RSA private key and keeps its contents out of errors.
-pub fn read_rsa_key_pem(bundle: &[u8]) -> Result<Vec<u8>> {
-    if bundle.len() > 32 * 1024 {
-        bail!(InvalidInput, "the client private key is too large");
-    }
-    let start = find(bundle, RSA_KEY_BEGIN).ok_or_else(|| {
-        error!(Unsupported, "the client private key must be PKCS#1 RSA PEM")
-    })?;
-    let body = start + RSA_KEY_BEGIN.len();
-    let stop = find(&bundle[body..], RSA_KEY_END).ok_or_else(|| {
-        error!(InvalidData, "the client private key PEM is incomplete")
-    })?;
-    if find(&bundle[body + stop + RSA_KEY_END.len()..], RSA_KEY_BEGIN).is_some()
-    {
-        bail!(InvalidInput, "the client private key PEM has multiple keys");
-    }
-    decode_base64(&bundle[body..body + stop])
 }
 
 /// Checks the server's certificate chain and returns its leaf.
@@ -691,10 +677,10 @@ pub fn check_chain<'a>(
     now: i64,
 ) -> Result<Certificate<'a>> {
     let leaf = chain.first().ok_or_else(|| {
-        error!(PermissionDenied, "the server sent no certificate")
+        error!(PermissionDenied, "the server certificate list is empty")
     })?;
     let leaf = Certificate::parse(leaf)?;
-    if now < leaf.not_before || now > leaf.not_after {
+    if !leaf.current(now) {
         bail!(PermissionDenied, "the server certificate is out of date");
     }
     if !leaf.covers(host)? {
@@ -706,7 +692,7 @@ pub fn check_chain<'a>(
     if !leaf.serves {
         bail!(
             PermissionDenied,
-            "the server certificate is not for servers"
+            "the server certificate requires the server authentication usage"
         );
     }
 
@@ -725,31 +711,27 @@ pub fn check_chain<'a>(
     let mut issuer = leaf.issuer;
     let mut tbs = leaf.tbs;
     let mut signature = leaf.signature;
-    let mut kind = leaf
-        .signature_kind
-        .ok_or_else(|| error!(Unsupported, "the leaf signature is unknown"))?;
+    let mut kind = leaf.signature_kind.ok_or_else(|| {
+        error!(
+            Unsupported,
+            "the leaf signature requires a supported algorithm"
+        )
+    })?;
 
     for depth in 0..DEPTH_MAX {
-        let anchor = anchors.iter().find(|anchor| {
-            anchor.subject == issuer
-                && anchor.is_authority
-                && anchor.path_len.is_none_or(|limit| limit >= depth)
-                && anchor.check_signature(kind, tbs, signature).is_ok()
-        });
+        let anchor = anchors
+            .iter()
+            .find(|anchor| anchor.issues(issuer, depth, kind, tbs, signature));
         if let Some(anchor) = anchor {
-            if now < anchor.not_before || now > anchor.not_after {
+            if !anchor.current(now) {
                 bail!(PermissionDenied, "the trust anchor is out of date");
             }
             return Ok(leaf);
         }
         let next = issuers.iter().enumerate().find(|(index, candidate)| {
             !used[*index]
-                && candidate.subject == issuer
-                && candidate.is_authority
-                && candidate.path_len.is_none_or(|limit| limit >= depth)
-                && now >= candidate.not_before
-                && now <= candidate.not_after
-                && candidate.check_signature(kind, tbs, signature).is_ok()
+                && candidate.current(now)
+                && candidate.issues(issuer, depth, kind, tbs, signature)
         });
         let Some((index, candidate)) = next else {
             break;
@@ -759,11 +741,14 @@ pub fn check_chain<'a>(
         tbs = candidate.tbs;
         signature = candidate.signature;
         kind = candidate.signature_kind.ok_or_else(|| {
-            error!(Unsupported, "an issuer signature is unknown")
+            error!(
+                Unsupported,
+                "an issuer signature requires a supported algorithm"
+            )
         })?;
     }
     bail!(
         PermissionDenied,
-        "the certificate path reaches no trusted root"
+        "the certificate path requires a trusted root"
     )
 }

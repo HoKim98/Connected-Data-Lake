@@ -22,7 +22,12 @@ workspace = true
 default = []
 
 # Tracing
-tracing = ["dep:tracing-subscriber", "wasm-direct-core/tracing"]
+tracing = [
+    "wasm-direct-core/clap",
+    "wasm-direct-core/edma-blocking",
+    "wasm-direct-core/opentelemetry",
+    "wasm-direct-core/tracing",
+]
 
 [dependencies]
 wasm-direct-core = { workspace = true, features = ["std"] }
@@ -51,9 +56,3 @@ serde-json = { workspace = true, features = ["std"] }
 
 # Stat
 sysinfo = { workspace = true, features = ["disk", "serde", "system"] }
-
-# Tracing
-tracing-subscriber = { workspace = true, optional = true, features = [
-    "fmt",
-    "std",
-] }

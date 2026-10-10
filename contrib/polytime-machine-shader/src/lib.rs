@@ -1,3 +1,6 @@
+//! Shader machine: is the target `shader`, under the Machine impl of
+//! [`ShaderMachine`].
+//!
 //! PolyASM kernels and fragment programs for native and browser `wgpu` engines.
 //!
 //! The default build only emits WGSL and needs `core` and `alloc`.
@@ -15,15 +18,14 @@ extern crate alloc;
 extern crate std;
 
 mod arch;
-pub mod artifact;
+mod artifact;
 #[cfg(feature = "engine")]
 pub mod engine;
 
+// `wasm-direct`'s machine route, `polyverse` and `polyverse-render` hand a
+// compiled program and its memory to the engine through these.
+pub use self::arch::wgsl::ShaderMachine;
 pub use self::artifact::{
     Compute, ComputeShader, ExecutionStatus, Fragment, FragmentColor,
-    FragmentShader, Invocation, LinearMemory, Register, RegisterFile,
-    RgbaReturn, Selected,
+    FragmentShader, Invocation, LinearMemory, RgbaReturn,
 };
-pub type NativeEmitter = self::arch::wgsl::ShaderEmitter;
-pub type NativeMachine = self::arch::wgsl::ShaderMachine;
-pub use ::polytime_core::Result;

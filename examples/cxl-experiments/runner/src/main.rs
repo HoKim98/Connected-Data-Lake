@@ -3,7 +3,7 @@
 use std::{
     ffi::OsString,
     io,
-    path::{Path, PathBuf},
+    path::PathBuf,
     process::{Command, ExitCode},
 };
 
@@ -22,6 +22,11 @@ struct Args {
     /// Cargo target directory; a relative path names a repository child.
     #[arg(long, env = "CARGO_TARGET_DIR", default_value = "target")]
     target_dir: PathBuf,
+
+    /// The log level and export of every event the entrypoint records.
+    #[cfg(feature = "tracing")]
+    #[command(flatten)]
+    runtime: ::wasm_direct_core::RuntimeBuilder,
 }
 
 /// One entrypoint action.
@@ -77,40 +82,38 @@ impl Tool {
     }
 }
 
-/// Builds `options` of the experiment manifest in release mode into `target`.
-fn build(cargo: &Path, target: &Path, options: &[&str]) -> io::Result<()> {
-    let status = Command::new(cargo)
-        .current_dir(wasm_direct_example_base::repository())
-        .args(["build", "--release", "--manifest-path", MANIFEST])
-        .arg("--target-dir")
-        .arg(target)
-        .args(options)
-        .status()?;
-    if status.success() {
-        Ok(())
-    } else {
-        Err(io::Error::other("experiment tool build failed"))
-    }
-}
-
 fn run() -> io::Result<ExitCode> {
     let Args {
         command,
         cargo,
         target_dir,
+        #[cfg(feature = "tracing")]
+        runtime,
     } = Args::parse();
-    let target = wasm_direct_example_base::repository().join(target_dir);
+    #[cfg(feature = "tracing")]
+    ::wasm_direct_core::edma::EDMABuilder::observe(runtime.edma.openark);
+    let target = wasm_direct_example_base::target(&target_dir);
     let action = command.unwrap_or(Action::Run {
         tool: Tool::Rttbaseline,
         arguments: Vec::new(),
     });
     match action {
         Action::Build => {
-            build(&cargo, &target, &["--bins"])?;
+            wasm_direct_example_base::build(
+                &cargo,
+                &target,
+                MANIFEST,
+                &["--bins"],
+            )?;
             Ok(ExitCode::SUCCESS)
         }
         Action::Run { tool, arguments } => {
-            build(&cargo, &target, &["--bin", tool.binary()])?;
+            wasm_direct_example_base::build(
+                &cargo,
+                &target,
+                MANIFEST,
+                &["--bin", tool.binary()],
+            )?;
             let status =
                 Command::new(target.join("release").join(tool.binary()))
                     .args(arguments)

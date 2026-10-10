@@ -1,9 +1,9 @@
 //! Calling boundaries preserved by the portable executable.
 //!
 //! The scalar domain is an optional specialization of that executable. A
-//! Rust aggregate returned through caller-owned memory has no scalar result;
-//! its leading argument still describes a real address that an executor must
-//! supply. An empty domain record does not turn that function into `fn()`.
+//! Rust aggregate returned through caller-owned memory has zero scalar results;
+//! its leading argument still describes a real address that an executor
+//! supplies. An empty domain record keeps that function's real signature.
 
 use crate::{
     ValueType,
@@ -14,27 +14,28 @@ use crate::{
 
 /// Caller-owned storage receiving an aggregate result.
 ///
-/// This describes the calling convention, not the aggregate's layout or a
-/// memory-safety proof. The executable has no aggregate-size field for this
-/// argument. A caller must obtain the layout from its typed call contract and
-/// provide suitably aligned, writable storage before invoking the function.
+/// This describes the calling convention alone; the aggregate's layout and its
+/// memory safety live with the caller. The executable has zero aggregate-size
+/// field for this argument. A caller obtains the layout from its typed call
+/// signature and provides suitably aligned, writable storage before invoking
+/// the function.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct AggregateReturn {
     /// The leading argument carrying the destination address.
     pub parameter_index: usize,
 
-    /// The exact unsigned address type, with no narrowing or sign extension.
+    /// The exact unsigned address type, kept at full width and unsigned.
     pub pointer_type: ValueType,
 }
 
 /// Reads an aggregate-return convention, and stops on an ambiguous boundary.
 ///
-/// One leading `StructReturn` pointer and no register returns describe this
-/// convention. Remaining arguments must be normal scalar values. Other
-/// special-purpose arguments cannot be silently interpreted as scalars.
+/// One leading `StructReturn` pointer and zero register returns describe this
+/// convention. Remaining arguments are normal scalar values, and every other
+/// special-purpose argument is an error rather than a scalar.
 ///
-/// `None` means the signature contains no aggregate-return marker; it does
-/// not certify any other calling convention.
+/// `None` means the signature contains zero aggregate-return markers; every
+/// other calling convention stays for its own reader to settle.
 pub fn aggregate_return(
     function: &Function,
 ) -> Result<Option<AggregateReturn>> {

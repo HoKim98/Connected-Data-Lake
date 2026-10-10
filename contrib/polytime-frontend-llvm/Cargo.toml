@@ -17,39 +17,49 @@ version = { workspace = true }
 workspace = true
 
 [features]
-default = []
-# The lowering reads `std` paths and its options struct is a `clap` one, so
-# this crate builds on `std` in every configuration; `std` forwards to the
-# crates below.
+default = ["linked"]
+# Binds the LLVM of the process that loads this crate: `rustc_codegen_llvm`
+# links it into the compiler, which carries its own LLVM 23, and names this
+# feature with the default features off. The compiler is a `dylib` that
+# publishes every symbol it links, so the local runtime over the blocking eDMA
+# defines the work entries `wasm-direct-core`'s wakers call. The lowering
+# speaks through the compiler's own `tracing` subscriber, so `RUSTC_LOG` names
+# every record it stubs.
+hosted = [
+    "inkwell/llvm23-1-hosted",
+    "wasm-direct-core/edma-blocking",
+    "wasm-direct-core/tracing",
+]
+# Links LLVM 23 into a host binary that composes this frontend, the default
+# for every build of this workspace. The repository's `.cargo/config.toml`
+# names the compiler fork's own LLVM build in `LLVM_SYS_231_PREFIX`, so a host
+# links the LLVM the compiler lowers with.
+linked = ["inkwell/llvm23-1-prefer-static"]
+# The lowering reads `std` paths and its settings are `clap` fields, so this
+# crate builds on `std` in every configuration; `std` forwards to the crates
+# below.
 std = [
+    "polytime-backend-jit/std",
     "polytime-core/std",
+    "polytime-machine-host/std",
     "polytime-machine-polyasm/std",
     "wasm-direct-core/std",
 ]
-tracing = ["wasm-direct-core/tracing"]
-tracing-debug = ["tracing", "wasm-direct-core/tracing-debug"]
 
 [dependencies]
 clap = { workspace = true, features = ["derive", "env", "std"] }
 inkwell = { workspace = true, features = [
-    "llvm21-1-prefer-static",
+    "llvm23-1",
     "target-webassembly",
     "target-x86",
 ] }
-# `llvm-sys` builds with exactly one of its four linking preferences, and
-# cargo unifies features across the workspace: `wasmer-compiler-llvm` names
-# `inkwell/llvm21-1-prefer-static`, so the workspace links LLVM statically and
-# this crate asks for the same mode. `polyasm-llvm-emit` runs as a process of
-# its own because `rustc` carries its own LLVM.
-llvm-sys = { workspace = true, features = ["prefer-static"] }
+llvm-sys = { workspace = true }
 polyasm-format = { workspace = true }
+# The steps of a PolyASM image, read once by the translation into target code.
+polytime-backend-jit = { workspace = true, features = ["std"] }
 polytime-core = { workspace = true }
+# The host target's own names: role entries, host calls, the linear memory
+# base and the statuses an entry answers.
+polytime-machine-host = { workspace = true, features = ["std"] }
 polytime-machine-polyasm = { workspace = true }
 wasm-direct-core = { workspace = true, features = ["std"] }
-
-[[bin]]
-name = "polyasm-llvm-emit"
-path = "src/bin/polyasm-llvm-emit/main.rs"
-# The binary installs a subscriber and reports the emitted size and every
-# record it leaves out through it, so it builds with `tracing` on.
-required-features = ["tracing"]

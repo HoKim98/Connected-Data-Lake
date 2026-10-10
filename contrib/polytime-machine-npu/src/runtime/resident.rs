@@ -16,7 +16,7 @@ use crate::layout::{CopyFragment, CopySlice, TaskTensorBinding};
 use crate::stage::{DeviceStage, PublicPort, StageSet};
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub enum InputResidency {
+pub(crate) enum InputResidency {
     HostUpdated,
     ReadOnly,
     Mutable,
@@ -24,69 +24,66 @@ pub enum InputResidency {
     DeviceResidentMutable,
 }
 
-pub struct InputPort<'a> {
-    pub ordinal: usize,
+pub(crate) struct InputPort<'a> {
+    pub(crate) ordinal: usize,
     /// Stable address in the guest memory, independent of padding scratch.
-    pub identity: u64,
-    pub bytes: &'a [u8],
-    pub residency: InputResidency,
-    pub zero_padded_prefix: bool,
+    pub(crate) identity: u64,
+    pub(crate) bytes: &'a [u8],
+    pub(crate) residency: InputResidency,
+    pub(crate) zero_padded_prefix: bool,
     /// The caller observed no host write to these bytes since this
     /// identity's previous call: a read-only input skips the write watch and
     /// a host-updated input skips its comparison.
-    pub unwritten: bool,
-    /// Byte ranges `[start, end)` the host may have written since this
+    pub(crate) unwritten: bool,
+    /// Byte ranges `[start, end)` the host wrote or touched since this
     /// identity's previous call, every other byte unwritten: a host-updated
     /// input compares these alone.
-    pub changed: Option<&'a [(u64, u64)]>,
+    pub(crate) changed: Option<&'a [(u64, u64)]>,
 }
 
 /// One device-held byte range of a tensor: an output port's bytes, or rows
 /// a call wrote in place into a mutable input, in the layout of `stage`.
-pub struct HeldPiece<'a> {
-    pub stage: usize,
-    pub port: usize,
-    pub identity: u64,
+pub(crate) struct HeldPiece<'a> {
+    pub(crate) stage: usize,
+    pub(crate) port: usize,
+    pub(crate) identity: u64,
     /// Mutable input rows in place of output bytes.
-    pub input: bool,
+    pub(crate) input: bool,
     /// The tensor's public host bytes: pieces of one tensor share them.
-    pub bytes: *mut u8,
-    pub size: usize,
-    pub offset: u64,
-    pub length: u64,
-    pub marker: core::marker::PhantomData<&'a mut [u8]>,
+    pub(crate) bytes: *mut u8,
+    pub(crate) size: usize,
+    pub(crate) offset: u64,
+    pub(crate) length: u64,
+    pub(crate) marker: core::marker::PhantomData<&'a mut [u8]>,
 }
 
-impl HeldPiece<'_> {
+impl<'a> HeldPiece<'a> {
     /// SAFETY: the caller holds the tensor's host bytes for the piece's
     /// lifetime, and no other reference to them is live.
-    unsafe fn host(&self) -> &mut [u8] {
+    unsafe fn host(&self) -> &'a mut [u8] {
         unsafe { std::slice::from_raw_parts_mut(self.bytes, self.size) }
     }
 }
 
-pub struct OutputPort<'a> {
-    pub ordinal: usize,
-    pub identity: u64,
+pub(crate) struct OutputPort<'a> {
+    pub(crate) ordinal: usize,
+    pub(crate) identity: u64,
     /// Host-visible contiguous prefix; the complete bucket remains on device.
-    pub bytes: &'a mut [u8],
+    pub(crate) bytes: &'a mut [u8],
 }
 
 #[derive(Clone, Debug)]
 pub(crate) struct ResidentTask {
-    pub chip: usize,
-    pub group: usize,
-    pub task_id: u32,
-    pub program: DeviceBuffer,
-    pub entry_offset: u32,
+    pub(crate) chip: usize,
+    pub(crate) group: usize,
+    pub(crate) task_id: u32,
 }
 
 pub(crate) struct ResidentStage {
-    pub member: String,
-    pub compiled: DeviceStage,
-    pub tasks: Vec<ResidentTask>,
-    pub constants: Vec<Option<DeviceBuffer>>,
-    pub stacks: Vec<Vec<Option<DeviceBuffer>>>,
+    pub(crate) compiled: DeviceStage,
+    pub(crate) tasks: Vec<ResidentTask>,
+    pub(crate) constants: Vec<Option<DeviceBuffer>>,
+    pub(crate) stacks: Vec<Vec<Option<DeviceBuffer>>>,
     fallback_blocks: Vec<Vec<Option<DeviceBuffer>>>,
     active_blocks: Vec<Vec<DeviceBuffer>>,
     active_inputs: Vec<u64>,
@@ -178,16 +175,15 @@ struct TensorAllocation {
 /// Host-to-device bytes a program moved, by the residency its callers
 /// declared: read-only inputs (constants) and every other input.
 #[derive(Copy, Clone, Debug, Default)]
-pub struct Moved {
-    pub read_only: u64,
-    pub other: u64,
+pub(crate) struct Moved {
+    pub(crate) read_only: u64,
+    pub(crate) other: u64,
 }
 
 /// A mutable program owns its driver rings and serializes the model schedule.
 /// Program images, constant arenas and DRAM stacks load during construction.
-pub struct ResidentProgram {
-    pub set: StageSet,
-    pub stages: Vec<ResidentStage>,
+pub(crate) struct ResidentProgram {
+    pub(crate) stages: Vec<ResidentStage>,
     sessions: Vec<RngdSession>,
     workers: rayon::ThreadPool,
     tensors: BTreeMap<u64, Vec<TensorAllocation>>,
@@ -313,7 +309,7 @@ impl Drop for ResidentProgram {
 impl ResidentProgram {
     /// `stage_members` follows compiler PreparedStage ordinals exactly.
     /// Sessions arrive with their ATU, bootstrap and PE nodes configured.
-    pub fn load(
+    pub(crate) fn load(
         set: StageSet,
         stage_members: &[String],
         mut sessions: Vec<RngdSession>,
@@ -354,18 +350,18 @@ impl ResidentProgram {
         for session in &mut sessions {
             session
                 .reserve_shared_arena()
-                .map_err(|error| error.to_string())?;
+                .map_err(|error| format!("shared arena: {error}"))?;
             for group in 0..session.group_count() {
-                session
-                    .init_runtime(group, 600_000)
-                    .map_err(|error| error.to_string())?;
+                session.init_runtime(group, 600_000).map_err(|error| {
+                    format!("runtime of PE group {group}: {error}")
+                })?;
             }
             let zero = session
                 .allocate(zeroes.len() as u64, 256)
-                .map_err(|error| error.to_string())?;
+                .map_err(|error| format!("zero buffer: {error}"))?;
             session
                 .upload(zero.address, &zeroes)
-                .map_err(|error| error.to_string())?;
+                .map_err(|error| format!("zero buffer upload: {error}"))?;
             zero_buffers.push(Some(zero));
             let mut pool = BTreeMap::new();
             for (key, &size) in &stack_sizes {
@@ -378,9 +374,9 @@ impl ResidentProgram {
                         buffer.address,
                         buffer.size,
                     );
-                    session
-                        .copy_hbm_many(&copies)
-                        .map_err(|error| error.to_string())?;
+                    session.copy_hbm_many(&copies).map_err(|error| {
+                        format!("stack clear of {}: {error}", key.1)
+                    })?;
                 }
                 pool.insert(key.clone(), allocation);
             }
@@ -400,19 +396,29 @@ impl ResidentProgram {
                         arena.chip_copy(chip, compiled.chip_count)?;
                     let buffer =
                         allocate_block(session, size, &arena.block.kind)?;
-                    if let Some(bytes) = &arena.block.initial {
-                        if let Some(buffer) = buffer {
-                            for (host, device, length) in pairs(&fragment)? {
-                                let span = bytes.slice(host, length)?;
-                                session
-                                    .upload_file(
-                                        buffer.address + device,
-                                        &span.path,
+                    if let Some(bytes) = &arena.block.initial
+                        && let Some(buffer) = buffer
+                    {
+                        for (host, device, length) in pairs(&fragment)? {
+                            let span = bytes.slice(host, length)?;
+                            session
+                                .upload_file(
+                                    buffer.address + device,
+                                    &span.path,
+                                    span.offset,
+                                    span.length,
+                                )
+                                .map_err(|error| {
+                                    format!(
+                                        "{member} constants of chip {chip} at \
+                                         {:#x}+{device:#x} from {}+{:#x} ({} \
+                                         bytes): {error}",
+                                        buffer.address,
+                                        span.path.display(),
                                         span.offset,
-                                        span.length,
+                                        span.length
                                     )
-                                    .map_err(|error| error.to_string())?;
-                            }
+                                })?;
                         }
                     }
                     buffer
@@ -436,7 +442,12 @@ impl ResidentProgram {
                 let session = &mut sessions[image.chip];
                 let program = session
                     .allocate(image.bytes.length, image.load_alignment)
-                    .map_err(|error| error.to_string())?;
+                    .map_err(|error| {
+                        format!(
+                            "{member} program of {} bytes: {error}",
+                            image.bytes.length
+                        )
+                    })?;
                 session
                     .upload_file(
                         program.address,
@@ -444,7 +455,9 @@ impl ResidentProgram {
                         image.bytes.offset,
                         image.bytes.length,
                     )
-                    .map_err(|error| error.to_string())?;
+                    .map_err(|error| {
+                        format!("{member} program upload: {error}")
+                    })?;
                 let entry_offset = u32::try_from(image.entry_offset)
                     .map_err(|error| error.to_string())?;
                 session
@@ -456,13 +469,17 @@ impl ResidentProgram {
                             .map_err(|error| error.to_string())?,
                         entry_offset,
                     )
-                    .map_err(|error| error.to_string())?;
+                    .map_err(|error| {
+                        format!(
+                            "{member} task {task_id} of {} bytes on PE group \
+                             {}: {error}",
+                            image.actual_bytes, image.cluster
+                        )
+                    })?;
                 tasks.push(ResidentTask {
                     chip: image.chip,
                     group: image.cluster,
                     task_id,
-                    program,
-                    entry_offset,
                 });
             }
             let fallback_blocks =
@@ -481,8 +498,10 @@ impl ResidentProgram {
                     .map(|port| resident_port(&compiled, port, false))
                     .collect::<Result<Vec<_>, _>>()?,
             );
-            if std::env::var_os("POLYTIME_RESIDENT_TIMING").is_some() {
-                ::wasm_direct_core::tracing::info!(
+            if ::wasm_direct_core::tracing::enabled!(
+                ::wasm_direct_core::tracing::Level::DEBUG
+            ) {
+                ::wasm_direct_core::tracing::debug!(
                     "Polytime resident layout stage={} inputs={:?} outputs={:?}",
                     stages.len(),
                     input_plans
@@ -504,7 +523,6 @@ impl ResidentProgram {
                 );
             }
             stages.push(ResidentStage {
-                member: member.clone(),
                 compiled,
                 tasks,
                 constants,
@@ -526,7 +544,6 @@ impl ResidentProgram {
             ::wasm_direct_core::tracing::warn!("Polytime resident write watch: {error}; read-only inputs compare host bytes on each call");
         }).ok();
         Ok(Self {
-            set,
             stages,
             sessions,
             workers,
@@ -537,26 +554,59 @@ impl ResidentProgram {
             whole_outputs: BTreeSet::new(),
             zeroes,
             zero_buffers,
-            timing: std::env::var_os("POLYTIME_RESIDENT_TIMING")
-                .map(|_| ResidentTiming::default()),
+            timing: (crate::offload::settings().resident_timing
+                || ::wasm_direct_core::tracing::enabled!(
+                    ::wasm_direct_core::tracing::Level::DEBUG
+                ))
+            .then(ResidentTiming::default),
             watch,
             moved: Moved::default(),
         })
     }
 
-    pub fn chip_count(&self) -> usize {
-        self.sessions.len()
+    /// The profile pairs the lead PE of each chip's first group holds: every
+    /// stage's pair and, under layout `profile` "kinds", each program's,
+    /// named by the slot the compile log gives them.
+    fn report_profile(&self) {
+        use crate::consts::compiler::descriptor::{PROFILE_BASE, PROFILE_END};
+        for (chip, session) in self.sessions.iter().enumerate() {
+            let Some(lead) = session
+                .group_mask(0)
+                .and_then(|mask| u8::try_from(mask.trailing_zeros()).ok())
+            else {
+                continue;
+            };
+            let pairs =
+                super::pe_window::PeWindow::open(session).and_then(|window| {
+                    window.profile(lead, PROFILE_BASE, PROFILE_END)
+                });
+            match pairs {
+                Ok(pairs) => ::wasm_direct_core::tracing::info!(
+                    "Polytime stage profile chip={chip} pe={lead} {}",
+                    pairs
+                        .iter()
+                        .map(|(slot, count, ticks)| format!(
+                            "{slot:#x}={count}/{ticks}"
+                        ))
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                ),
+                Err(error) => ::wasm_direct_core::tracing::info!(
+                    "Polytime stage profile chip={chip}: {error}"
+                ),
+            }
+        }
     }
 
     /// Host-to-device bytes the calls moved so far.
-    pub fn moved(&self) -> Moved {
+    pub(crate) fn moved(&self) -> Moved {
         self.moved
     }
 
     /// Complete every queued task run of every chip.
     /// Complete every queued device call; the programs the finished work ran
     /// most keep their PE cache places for the next one.
-    pub fn flush(&mut self) -> Result<(), String> {
+    pub(crate) fn flush(&mut self) -> Result<(), String> {
         for session in &mut self.sessions {
             session.note_flush(4);
             session.flush_runs().map_err(|error| error.to_string())?;
@@ -569,14 +619,14 @@ impl ResidentProgram {
 
     /// Drop the host records of every tensor identity `released` selects.
     /// Their device allocations stay with the program's sessions.
-    pub fn release(&mut self, released: &dyn Fn(u64) -> bool) {
+    pub(crate) fn release(&mut self, released: &dyn Fn(u64) -> bool) {
         self.tensors.retain(|&identity, _| !released(identity));
         self.generations.retain(|&identity, _| !released(identity));
         self.host_contents
             .retain(|&identity, _| !released(identity));
     }
 
-    pub fn can_reuse_device_input(
+    pub(crate) fn can_reuse_device_input(
         &self,
         stage_ordinal: usize,
         port_ordinal: usize,
@@ -612,7 +662,7 @@ impl ResidentProgram {
 
     /// Stage `stage_ordinal` writes every byte of output port
     /// `port_ordinal`: its fresh allocations take no clearing.
-    pub fn mark_whole_output(
+    pub(crate) fn mark_whole_output(
         &mut self,
         stage_ordinal: usize,
         port_ordinal: usize,
@@ -622,7 +672,7 @@ impl ResidentProgram {
 
     /// The guest returns `identity`'s bytes to its allocator: its device
     /// buffers join the spare ones a later tensor takes.
-    pub fn retire(&mut self, identity: u64) {
+    pub(crate) fn retire(&mut self, identity: u64) {
         if identity == 0 {
             return;
         }
@@ -637,7 +687,7 @@ impl ResidentProgram {
 
     /// The guest replaces `identity`'s bytes: its device allocations stop
     /// standing for them and its host record goes.
-    pub fn invalidate(&mut self, identity: u64) {
+    pub(crate) fn invalidate(&mut self, identity: u64) {
         if identity == 0 {
             return;
         }
@@ -648,7 +698,7 @@ impl ResidentProgram {
 
     /// Whether a mutable input's device allocation of this stage's layout
     /// holds the identity's latest generation, as an earlier call left it.
-    pub fn can_reuse_mutable_input(
+    pub(crate) fn can_reuse_mutable_input(
         &self,
         stage_ordinal: usize,
         port_ordinal: usize,
@@ -681,7 +731,7 @@ impl ResidentProgram {
     /// places every byte of the old one at the same device offset, so one
     /// device copy moves the old allocation and the rest of the new one reads
     /// as zero. Answers whether the stage's layout now holds the rows.
-    pub fn relayout_mutable_input(
+    pub(crate) fn relayout_mutable_input(
         &mut self,
         stage_ordinal: usize,
         port_ordinal: usize,
@@ -767,7 +817,7 @@ impl ResidentProgram {
 
     /// Whether two input ports keep one tensor in the same device layout, so
     /// rows one wrote in place are the rows the other reads.
-    pub fn input_layouts_agree(
+    pub(crate) fn input_layouts_agree(
         &self,
         stage: usize,
         port: usize,
@@ -786,7 +836,7 @@ impl ResidentProgram {
 
     /// Bring `[offset, offset + length)` of a mutable input's public bytes from
     /// the device allocation the stage's layout names into `bytes`.
-    pub fn download_input_range(
+    pub(crate) fn download_input_range(
         &mut self,
         stage_ordinal: usize,
         port_ordinal: usize,
@@ -889,7 +939,7 @@ impl ResidentProgram {
 
     /// Bring every piece back from its device allocation in one submission
     /// per chip.
-    pub fn download_pieces(
+    pub(crate) fn download_pieces(
         &mut self,
         pieces: &[HeldPiece<'_>],
     ) -> Result<(), String> {
@@ -1055,7 +1105,7 @@ impl ResidentProgram {
     /// nothing and reads no host byte.
     /// Whether the last call of the stage met the port's host bytes equal to
     /// the call before's.
-    pub fn input_unchanged(
+    pub(crate) fn input_unchanged(
         &self,
         stage_ordinal: usize,
         port_ordinal: usize,
@@ -1069,7 +1119,7 @@ impl ResidentProgram {
 
     /// Whether an initialized device tensor of the port's layout holds
     /// `identity` at its latest generation.
-    pub fn holds_input(
+    pub(crate) fn holds_input(
         &self,
         stage_ordinal: usize,
         port_ordinal: usize,
@@ -1094,7 +1144,7 @@ impl ResidentProgram {
             })
     }
 
-    pub fn input_current(
+    pub(crate) fn input_current(
         &self,
         stage_ordinal: usize,
         port_ordinal: usize,
@@ -1153,7 +1203,7 @@ impl ResidentProgram {
         }
     }
 
-    pub fn can_defer_output(
+    pub(crate) fn can_defer_output(
         &self,
         stage_ordinal: usize,
         port_ordinal: usize,
@@ -1164,7 +1214,7 @@ impl ResidentProgram {
             .is_some_and(|plan| plan.reusable)
     }
 
-    pub fn output_shares_input_block(
+    pub(crate) fn output_shares_input_block(
         &self,
         stage_ordinal: usize,
         port_ordinal: usize,
@@ -1180,7 +1230,7 @@ impl ResidentProgram {
         })
     }
 
-    pub fn holds_output(
+    pub(crate) fn holds_output(
         &self,
         stage_ordinal: usize,
         port_ordinal: usize,
@@ -1217,20 +1267,7 @@ impl ResidentProgram {
             )
     }
 
-    /// Public bytes hold the selected bucket's padded tensor extent.
-    /// Mutable inputs keep their device state until download_mutables is
-    /// called.
-    pub fn invoke(
-        &mut self,
-        stage_ordinal: usize,
-        inputs: &[InputPort<'_>],
-        outputs: &mut [OutputPort<'_>],
-    ) -> Result<(), String> {
-        self.execute(stage_ordinal, inputs, outputs)?;
-        self.download_results(stage_ordinal, outputs, &mut [])
-    }
-
-    pub fn execute(
+    pub(crate) fn execute(
         &mut self,
         stage_ordinal: usize,
         inputs: &[InputPort<'_>],
@@ -1239,7 +1276,7 @@ impl ResidentProgram {
         self.execute_inner(stage_ordinal, inputs, outputs, None)
     }
 
-    pub fn execute_and_download(
+    pub(crate) fn execute_and_download(
         &mut self,
         stage_ordinal: usize,
         inputs: &[InputPort<'_>],
@@ -1260,10 +1297,7 @@ impl ResidentProgram {
         stage_ordinal: usize,
         inputs: &[InputPort<'_>],
         outputs: &mut [OutputPort<'_>],
-        mut completion: Option<(
-            &mut [(usize, &mut [u8])],
-            &BTreeMap<usize, Vec<(u64, u64)>>,
-        )>,
+        mut completion: Option<Completion<'_, '_, '_>>,
     ) -> Result<(), String> {
         let started = self.timing.as_ref().map(|_| Instant::now());
         let stage = self
@@ -1672,9 +1706,11 @@ impl ResidentProgram {
             }
             if let Some(input_started) = input_started
                 && input_started.elapsed() >= Duration::from_micros(200)
-                && std::env::var_os("POLYTIME_RESIDENT_TRACE").is_some()
+                && ::wasm_direct_core::tracing::enabled!(
+                    ::wasm_direct_core::tracing::Level::TRACE
+                )
             {
-                ::wasm_direct_core::tracing::info!(
+                ::wasm_direct_core::tracing::trace!(
                     "Polytime resident input stage={stage_ordinal} port={} bytes={} residency={:?} unwritten={} us={}",
                     input.ordinal,
                     input.bytes.len(),
@@ -1696,9 +1732,11 @@ impl ResidentProgram {
             }
             if let Some(timing) = &mut self.timing {
                 if input.bytes.len() <= 512
-                    && std::env::var_os("POLYTIME_RESIDENT_TRACE").is_some()
+                    && ::wasm_direct_core::tracing::enabled!(
+                        ::wasm_direct_core::tracing::Level::TRACE
+                    )
                 {
-                    ::wasm_direct_core::tracing::info!(
+                    ::wasm_direct_core::tracing::trace!(
                         "Polytime trace call={} stage={} port={} id={:x} at={:x} len={} res={:?} written={:?} moved={} gen={}",
                         timing.calls,
                         stage_ordinal,
@@ -1780,17 +1818,17 @@ impl ResidentProgram {
                     &mut self.sessions,
                     &mut self.spare,
                     output.identity,
-                    &layout,
+                    layout,
                 )?;
-                if let Some(backing) = backing {
-                    if !allocation.buffers.iter().any(|buffers| {
+                if let Some(backing) = backing
+                    && !allocation.buffers.iter().any(|buffers| {
                         buffers
                             .iter()
                             .zip(&backing)
                             .all(|(left, right)| left.address == right.address)
-                    }) {
-                        allocation.buffers.push(backing);
-                    }
+                    })
+                {
+                    allocation.buffers.push(backing);
                 }
                 let available = allocation
                     .buffers
@@ -1810,7 +1848,7 @@ impl ResidentProgram {
                         allocation.buffers.push(allocate_tensor(
                             &mut self.sessions,
                             &mut self.spare,
-                            &layout,
+                            layout,
                         )?);
                         allocation.buffers.len() - 1
                     }
@@ -2041,18 +2079,23 @@ impl ResidentProgram {
         if let Some((targets, _)) = completion {
             self.record_host_contents(stage_ordinal, outputs, targets)?;
         }
+        let mut profiled = false;
         if let Some(timing) = &mut self.timing {
             if timing.calls % 392 == 0 {
                 timing.report();
             }
             if timing.calls % 16 == 0 {
                 timing.report_window();
+                profiled = true;
             }
+        }
+        if profiled {
+            self.report_profile();
         }
         Ok(())
     }
 
-    pub fn download_results(
+    pub(crate) fn download_results(
         &mut self,
         stage_ordinal: usize,
         outputs: &mut [OutputPort<'_>],
@@ -2066,7 +2109,7 @@ impl ResidentProgram {
         )
     }
 
-    pub fn download_result_spans(
+    pub(crate) fn download_result_spans(
         &mut self,
         stage_ordinal: usize,
         outputs: &mut [OutputPort<'_>],
@@ -2128,7 +2171,7 @@ impl ResidentProgram {
         Ok(())
     }
 
-    pub fn download_output_range(
+    pub(crate) fn download_output_range(
         &mut self,
         stage_ordinal: usize,
         output: &mut OutputPort<'_>,
@@ -2307,14 +2350,6 @@ impl ResidentProgram {
             }
         }
         Ok(())
-    }
-
-    pub(crate) fn download_mutables(
-        &mut self,
-        stage_ordinal: usize,
-        targets: &mut [(usize, &mut [u8])],
-    ) -> Result<(), String> {
-        self.download_results(stage_ordinal, &mut [], targets)
     }
 }
 
@@ -2500,9 +2535,7 @@ fn resident_port(
     })
 }
 
-fn download_owners(
-    transfers: &[Vec<(u64, u64, u64)>],
-) -> Result<Vec<Vec<(u64, u64, u64)>>, String> {
+fn download_owners(transfers: &[Spans]) -> Result<Vec<Spans>, String> {
     let mut result = vec![Vec::new(); transfers.len()];
     let mut covered: Vec<(u64, u64)> = Vec::new();
     // Preserve the final writer of each host byte in ascending chip order.
@@ -2604,7 +2637,9 @@ fn allocate_block(
         } else {
             session.allocate(size, 256)
         };
-        result.map(Some).map_err(|error| error.to_string())
+        result
+            .map(Some)
+            .map_err(|error| format!("{kind} block of {size} bytes: {error}"))
     }
 }
 
@@ -2944,6 +2979,12 @@ fn pairs(fragment: &CopyFragment) -> Result<Vec<(u64, u64, u64)>, String> {
     Ok(result)
 }
 
+/// The transfers that move `spans` between the device buffer at `offset`
+/// and the host bytes (`source`, or `target` where a download writes).
+#[allow(
+    clippy::too_many_arguments,
+    reason = "each argument is one independent input of the transfer list"
+)]
 fn host_transfers(
     session: &RngdSession,
     buffer: DeviceBuffer,
@@ -3098,3 +3139,12 @@ fn submit_transfers(
     }
     Ok(())
 }
+
+/// The outputs a call completes into, and the ranges each one keeps.
+type Completion<'a, 'b, 'c> = (
+    &'a mut [(usize, &'b mut [u8])],
+    &'c BTreeMap<usize, Vec<(u64, u64)>>,
+);
+
+/// Download spans `(host offset, device offset, bytes)` of one chip.
+type Spans = Vec<(u64, u64, u64)>;

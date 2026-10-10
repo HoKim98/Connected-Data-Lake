@@ -61,7 +61,7 @@ pub fn classes(bound: u64) -> Vec<u64> {
 }
 
 /// The least class at or above `value`.
-pub(crate) fn class_of(value: u64, classes: &[u64]) -> Option<u64> {
+pub fn class_of(value: u64, classes: &[u64]) -> Option<u64> {
     classes.iter().copied().find(|&class| class >= value)
 }
 

@@ -33,7 +33,8 @@ enum Address {
     Constant(i16),
     Borrowed(i16),
     // The borrowed alternative retains its exact displacement; the other
-    // alternative is a scalar whose access is checked by the native verifier.
+    // alternative is a scalar whose access is checked by the native kernel
+    // checker.
     MaybeBorrowed(i16),
     Stack(i16),
     UnknownBorrowed,
@@ -200,7 +201,7 @@ struct Packing<'a> {
 }
 
 /// Reuse an inaccessible word only after its previous value is dead on
-/// every outgoing path. Semantic slot identities and initialization proofs
+/// every outgoing path. Semantic slot identities and initialization facts
 /// stay separate; only the final native displacements share storage.
 fn pack<const STEPS: usize>(packing: Packing<'_>) -> ([u8; PRIVATE_SLOTS], u8) {
     let Packing {
@@ -305,7 +306,7 @@ fn access(accessing: Accessing<'_>) -> Result<()> {
     if !load && width == 8 && instruction.opcode & 7 == 3 {
         match state.registers[source] {
             Address::Stack(offset) => {
-                // An addressable guest object may itself hold an address.
+                // An addressable guest object itself holds an address at times.
                 // Reserve every escaping local boundary before placing the
                 // inaccessible slots below it.
                 *peak = (*peak).max(u32::from(offset.unsigned_abs()));
@@ -349,7 +350,7 @@ fn access(accessing: Accessing<'_>) -> Result<()> {
             if offset < 0 {
                 bail!(
                     Unsupported,
-                    "a borrowed pointer access could precede its caller-owned guest object"
+                    "a borrowed pointer access reaches below its caller-owned guest object"
                 )
             }
             if load {
@@ -380,7 +381,7 @@ fn access(accessing: Accessing<'_>) -> Result<()> {
             } else if load {
                 state.registers[destination] = Address::Other;
             } else {
-                // A partial overwrite never retains a pointer identity.
+                // A partial overwrite drops the pointer identity.
                 state.guest[word] = Address::Other;
             }
         }
@@ -636,8 +637,9 @@ pub(crate) fn resolve<const STEPS: usize>(
                 }
                 advanced?;
                 // LD_IMM64 owns both instruction words. Only a literal whose
-                // complete value fits a displacement can refine an address;
-                // pseudo map and symbol loads are not numeric constants.
+                // complete value fits a displacement refines an address;
+                // pseudo map and symbol loads stay symbolic rather than
+                // numeric.
                 if instruction.opcode == 0x18
                     && instruction.source() == 0
                     && !addresses.get(index).copied().unwrap_or(false)

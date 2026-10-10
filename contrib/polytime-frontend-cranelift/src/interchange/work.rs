@@ -3,46 +3,46 @@
 //! The compiler names every guest work by symbol, one
 //! [`::polyasm::object::work::Fragment`] per object, and the final link turns
 //! those names into the function indexes of the `polyasm_format::work` table.
-//! Every contract and every manifest rule here is the format's own, the one
+//! Every signature and every manifest rule here is the format's own, the one
 //! the LLVM lane builds its table by as well.
 
 use ::alloc::{
     borrow::ToOwned, collections::BTreeMap, format, string::String, vec::Vec,
 };
 use ::polyasm::object::{
-    FunctionContract,
+    FunctionSignature,
     work::{Fragment, WorkRecord},
 };
 use ::polyasm_format::{
     Section,
     executable::AbiParam,
     syscall::PointerWidth,
-    work::{self, Contract, Table, Work},
+    work::{self, AbiPlace, Table, Work},
 };
 
 /// Closes every object's lifecycle fragment into one work section, through
 /// `polyasm-format`'s one closing, [`work::closed`].
 ///
-/// Answers `None` where no object defines a work.
+/// Answers `None` where zero objects define a work.
 ///
 /// # Errors
 ///
 /// Answers `Err` where a lifecycle record is absent after the link, its ABI
 /// departs from its role's signature, two objects disagree about a work, or
 /// the table stops at closing.
-pub fn finish(
+pub(crate) fn finish(
     width: PointerWidth,
-    contracts: &[FunctionContract],
+    signatures: &[FunctionSignature],
     fragments: Vec<Fragment>,
 ) -> Result<Option<Section>, String> {
     let Some(first) = fragments.first() else {
         return Ok(None);
     };
     let mut indices = BTreeMap::new();
-    for (index, contract) in contracts.iter().enumerate() {
+    for (index, signature) in signatures.iter().enumerate() {
         let index = u32::try_from(index)
             .map_err(|_| "PolyASM function index exceeds u32".to_owned())?;
-        indices.insert(contract.name.as_str(), index);
+        indices.insert(signature.name.as_str(), index);
     }
     let index = |name: &str, role: &str| {
         indices.get(name).copied().ok_or_else(|| {
@@ -61,12 +61,12 @@ pub fn finish(
             );
         }
     }
-    verify_contract(width, contracts, &first.heap_alloc, Contract::HeapAlloc)?;
-    verify_contract(
+    check_signature(width, signatures, &first.heap_alloc, AbiPlace::HeapAlloc)?;
+    check_signature(
         width,
-        contracts,
+        signatures,
         &first.heap_dealloc,
-        Contract::HeapDealloc,
+        AbiPlace::HeapDealloc,
     )?;
     let heap_alloc = first.heap_alloc.clone();
     let heap_dealloc = first.heap_dealloc.clone();
@@ -91,12 +91,12 @@ pub fn finish(
     };
     for record in merged.into_values() {
         let id = record.id;
-        verify_contract(width, contracts, &record.alloc, Contract::Alloc)?;
+        check_signature(width, signatures, &record.alloc, AbiPlace::Alloc)?;
         for name in [&record.start, &record.poll] {
-            verify_contract(width, contracts, name, Contract::Advance)?;
+            check_signature(width, signatures, name, AbiPlace::Advance)?;
         }
         for name in [&record.drop, &record.dealloc] {
-            verify_contract(width, contracts, name, Contract::Release)?;
+            check_signature(width, signatures, name, AbiPlace::Release)?;
         }
         let Some(manifest) = work::terminated(record.manifest) else {
             return Err(format!(
@@ -113,7 +113,7 @@ pub fn finish(
             start: index(&record.start, "work start")?,
         });
     }
-    let function_count = u32::try_from(contracts.len())
+    let function_count = u32::try_from(signatures.len())
         .map_err(|_| "work lifecycle function count exceeds u32".to_owned())?;
     work::closed(table, function_count)
         .map(Some)
@@ -123,14 +123,14 @@ pub fn finish(
 }
 
 /// Holds one linked lifecycle record to the ABI its role takes.
-fn verify_contract(
+fn check_signature(
     width: PointerWidth,
-    contracts: &[FunctionContract],
+    signatures: &[FunctionSignature],
     name: &str,
-    role: Contract,
+    role: AbiPlace,
 ) -> Result<(), String> {
-    let Some(contract) =
-        contracts.iter().find(|contract| contract.name == name)
+    let Some(signature) =
+        signatures.iter().find(|signature| signature.name == name)
     else {
         return Err(format!(
             "required lifecycle function `{name}` is absent after final linkage"
@@ -138,12 +138,12 @@ fn verify_contract(
     };
     let (expected_params, expected_returns): (Vec<AbiParam>, Vec<AbiParam>) =
         role.signature_at(width);
-    if contract.params != expected_params
-        || contract.returns != expected_returns
+    if signature.params != expected_params
+        || signature.returns != expected_returns
     {
         return Err(format!(
             "lifecycle function `{name}` has ABI {:?} -> {:?}, expected {expected_params:?} -> {expected_returns:?}",
-            contract.params, contract.returns
+            signature.params, signature.returns
         ));
     }
     Ok(())

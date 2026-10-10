@@ -1,5 +1,5 @@
 use crate::property::{
-    Always, Architecture, CompilerStaticClockEvidence, NotAlways, Property,
+    Always, Architecture, CompilerStaticClockCertificate, NotAlways, Property,
     StaticCallable, StaticClock, StaticClockArchitecture,
 };
 
@@ -69,7 +69,7 @@ pub fn __polyasm_compiler_bind_static_clock<Arch, F, const CYCLES: u64>(
 ) -> StaticCallable<F, Arch, CYCLES>
 where
     Arch: StaticClockArchitecture,
-    F: Always<StaticClock, Arch> + CompilerStaticClockEvidence<Arch, CYCLES>,
+    F: Always<StaticClock, Arch> + CompilerStaticClockCertificate<Arch, CYCLES>,
 {
     StaticCallable::from_compiler(function)
 }
@@ -133,10 +133,10 @@ where
 /// body with `Arch`'s immutable registered board timing table, and
 /// completes the compilation exactly when the derived cycle count is
 /// `CYCLES`. The check takes a function item, which carries the body
-/// identity a function pointer drops. Generic [`super::arch::Fpga`] is not
-/// a static-clock architecture; select one concrete board architecture
-/// instead. Binding measures a body without running it, so a bound
-/// callable is lowered only where something actually calls it.
+/// identity a function pointer drops. Generic [`super::arch::Fpga`] lies
+/// outside the static-clock architectures; select one concrete board
+/// architecture instead. Binding measures a body ahead of any run, so a
+/// bound callable is lowered only where something actually calls it.
 pub use __polyasm_compiler_bind_static_clock as bind_static_clock;
 /// Asks that one concrete function item or closure be moved onto `Arch`,
 /// and answers that same callable back.
@@ -156,16 +156,17 @@ pub use __polyasm_compiler_bind_static_clock as bind_static_clock;
 /// ```
 ///
 /// Returning the callable is what separates this from [`require_always`].
-/// That one proves a property and answers nothing, so it stands as a
-/// statement of its own beside the code it is about. This one is written
+/// That one proves a property and answers the unit value, so it stands as
+/// a statement of its own beside the code it is about. This one is written
 /// into the expression that names the function, so the request travels
 /// with the body it names.
 ///
 /// `F: Always<P, Arch>` is the compiler's source check. The host still
-/// independently proves the record before placement, because a guest may
-/// alter its image after compilation.
+/// independently proves the record before placement, because a guest is
+/// free to alter its image after compilation.
 ///
-/// **The proof does not travel; the request does.** What reaches the image
+/// **The request travels; the certificate stays behind.** What reaches the
+/// image
 /// is the pair [`super::Property::REQUEST`] and
 /// [`super::Architecture::REQUEST`] spell, which is `P`'s claims beside
 /// `Arch`'s row. It is written onto the exact direct-call instruction
@@ -173,15 +174,15 @@ pub use __polyasm_compiler_bind_static_clock as bind_static_clock;
 /// `::polyasm_format::ir::Request`. Each call carries its own request,
 /// including calls to the same function from one body.
 ///
-/// An image is a file whose bytes whoever holds it may rewrite. A host
-/// reads the request to decide which machines are worth weighing and
+/// An image is a file whose bytes whoever holds it is free to rewrite. A
+/// host reads the request to decide which machines are worth weighing and
 /// proves the property for itself before it moves anything.
 pub use __polyasm_compiler_offload as offload;
-/// Requests `Arch` placement for a concrete callable without asserting
-/// that the callable satisfies `P` on that machine. The compiler records
-/// only the function identity and requested property and architecture. The
-/// host treats these bytes as untrusted and admits the target only after
-/// its own proof.
+/// Requests `Arch` placement for a concrete callable and leaves open
+/// whether the callable satisfies `P` on that machine. The compiler
+/// records only the function identity and requested property and
+/// architecture. The host treats these bytes as untrusted and admits the
+/// target only after it proves the property itself.
 ///
 /// ```ignore
 /// let outputs = request_offload::<Accelerator, arch::Npu, _>(matmul)(inputs).await;
@@ -225,11 +226,11 @@ pub use __polyasm_compiler_approximate_dot as approximate_dot;
 /// The `polyasm-unknown-unknown` compiler recognizes this call in rustc
 /// MIR, resolves `function` to its normalized function body, and checks
 /// the body with the same analyzer used for target admission. The call has
-/// no runtime effect. Failure is a source-located `Always<P, Arch>`
+/// zero runtime effect. Failure is a source-located `Always<P, Arch>`
 /// compilation error.
 ///
-/// A function pointer is intentionally not accepted: the compiler must
-/// retain the identity of the callable body it proves.
+/// A function pointer is intentionally rejected: the compiler retains the
+/// identity of the callable body it proves.
 pub use __polyasm_compiler_require_always as require_always;
 /// Requires the PolyASM compiler to disprove one property for a concrete
 /// function item or closure.
@@ -243,17 +244,18 @@ pub use __polyasm_compiler_require_not_always as require_not_always;
 /// evaluated argument expression.
 ///
 /// The target compiler derives an automatic `Always` scope for
-/// every normalized statement without requiring this call. This marker is
+/// every normalized statement on its own. This marker is
 /// the source-level assertion used when compilation must fail unless one
 /// exact expression range has the requested property. Rust statements are
-/// not types, so the assertion deliberately does not attach an `Always`
-/// implementation to `T`: two unrelated expressions can produce the same
-/// value type. The compiler retains the identity call in MIR, proves the
-/// argument's source scope after monomorphization, and records its exact
-/// lowered instruction range in the resulting `.poly` artifact. The
+/// values rather than types, so the assertion deliberately leaves `T` free
+/// of an `Always` implementation: two unrelated expressions produce the
+/// same value type. The compiler retains the identity call in MIR, proves
+/// the argument's source scope after monomorphization, and records its
+/// exact lowered instruction range in the resulting `.poly` artifact. The
 /// returned value is unchanged.
 ///
-/// Blocks are accepted, so one proof can cover multiple source statements:
+/// Blocks are accepted, so one certificate covers multiple source
+/// statements:
 ///
 /// ```ignore
 /// let value = require_statement::<EBPF, arch::Ebpf, _>({

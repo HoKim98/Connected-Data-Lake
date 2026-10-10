@@ -2,26 +2,15 @@
 //! file: `l_shipdate` (INT32 days), `l_discount`, `l_quantity` and
 //! `l_extendedprice` (INT64 decimals), each a little-endian byte run.
 //!
-//! [`q6_scan`] carries a placement hint: `marker::<Accelerator, arch::Host,
-//! _>` by default, `marker::<Accelerator, arch::Npu, _>` under the `npu`
-//! feature. A host that admits the callee against the PolyASM interpreter
-//! runs a native scan over guest memory, a runtime with an RNGD card serves
-//! the NPU hint there, and every other host runs the guest body. Every
-//! placement gives the same total.
+//! [`q6_scan`] is plain Rust over guest memory; the runtime places it.
 
-use polyasm::property::{Accelerator, arch, marker};
 use wasm_direct_core::result::Result;
 
 use crate::{
-    OUTPUT_SCALE, Q6_END_DAY, Q6_START_DAY, decimal_constant, invalid_data,
-    rescale,
+    Constants, Rescale,
+    consts::{Q6_END_DAY, Q6_START_DAY},
+    invalid_data,
 };
-
-/// The architecture the call site of [`q6_scan`] names.
-#[cfg(not(feature = "npu"))]
-type Placement = arch::Host;
-#[cfg(feature = "npu")]
-type Placement = arch::Npu;
 
 /// The Q6 constants at the decimal scales of one file's columns, by the
 /// rules of `q6_batch`. C layout: [`q6_scan`] reads the first five fields
@@ -48,15 +37,19 @@ impl Bounds {
         quantity_scale: i8,
         price_scale: i8,
     ) -> Result<Self> {
+        let Constants {
+            discount_low,
+            discount_high,
+            quantity_limit,
+            product_scale,
+        } = Constants::new(discount_scale, quantity_scale, price_scale)?;
         Ok(Self {
             start_day: Q6_START_DAY,
             end_day: Q6_END_DAY,
-            discount_low: narrow(decimal_constant(5, discount_scale)? / 100)?,
-            discount_high: narrow(decimal_constant(7, discount_scale)? / 100)?,
-            quantity_limit: narrow(decimal_constant(24, quantity_scale)?)?,
-            product_scale: price_scale.checked_add(discount_scale).ok_or_else(
-                || invalid_data("decimal product scale overflow"),
-            )?,
+            discount_low: narrow(discount_low)?,
+            discount_high: narrow(discount_high)?,
+            quantity_limit: narrow(quantity_limit)?,
+            product_scale,
         })
     }
 }
@@ -73,10 +66,68 @@ pub struct Total {
     pub overflow: bool,
 }
 
-/// The Q6 revenue of one file at [`OUTPUT_SCALE`]. A product scale at or
-/// below the output scale rescales the file total of [`q6_scan`] once,
-/// which equals the sum of the rescaled rows; a larger one rescales each
-/// row, as `q6_batch` does.
+/// Runs `$body` with `$product` bound to `price × discount` of every row of
+/// the four column slices that passes the Q6 predicate of `$bounds`. The
+/// shortest column decides the rows; the ship date decides first, the other
+/// columns load only for the rows it lets through, and each range check is
+/// one unsigned compare of wrapped differences.
+macro passing(
+    $dates:expr,
+    $discounts:expr,
+    $quantities:expr,
+    $prices:expr,
+    $bounds:expr,
+    |$product:ident| $body:block
+) {{
+    let dates: &[[u8; 4]] = $dates;
+    let discounts: &[[u8; 8]] = $discounts;
+    let quantities: &[[u8; 8]] = $quantities;
+    let prices: &[[u8; 8]] = $prices;
+    let bounds: &Bounds = $bounds;
+    let rows = dates
+        .len()
+        .min(discounts.len())
+        .min(quantities.len())
+        .min(prices.len());
+    let days = bounds
+        .end_day
+        .wrapping_sub(bounds.start_day)
+        .cast_unsigned();
+    let discounts_span = bounds
+        .discount_high
+        .wrapping_sub(bounds.discount_low)
+        .cast_unsigned();
+    for row in 0..rows {
+        // SAFETY: `row` stays below `rows`, the length of the shortest of
+        // the four columns.
+        let date = i32::from_le_bytes(unsafe { *dates.get_unchecked(row) });
+        if date.wrapping_sub(bounds.start_day).cast_unsigned() >= days {
+            continue;
+        }
+        // SAFETY: as above.
+        let discount =
+            i64::from_le_bytes(unsafe { *discounts.get_unchecked(row) });
+        if discount.wrapping_sub(bounds.discount_low).cast_unsigned()
+            > discounts_span
+        {
+            continue;
+        }
+        // SAFETY: as above.
+        if i64::from_le_bytes(unsafe { *quantities.get_unchecked(row) })
+            >= bounds.quantity_limit
+        {
+            continue;
+        }
+        // SAFETY: as above.
+        let price = i64::from_le_bytes(unsafe { *prices.get_unchecked(row) });
+        let $product = i128::from(price) * i128::from(discount);
+        $body
+    }
+}}
+
+/// The Q6 revenue of one file at the output scale by the rule of
+/// [`Rescale`]: a product scale at or below the output scale rescales the
+/// file total of [`q6_scan`] once, and a larger one rescales each row.
 pub fn q6(
     shipdate: &[u8],
     discount: &[u8],
@@ -95,26 +146,27 @@ pub fn q6(
     {
         return Err(invalid_data("Q6 columns differ in length"));
     }
-    if bounds.product_scale <= OUTPUT_SCALE {
+    let rescale = Rescale::new(bounds.product_scale)?;
+    if let Rescale::Total(_) = rescale {
         let mut total = Total::default();
-        marker::<Accelerator, Placement, _>(q6_scan)(
-            dates, discounts, quantities, prices, bounds, &mut total,
-        );
+        q6_scan(dates, discounts, quantities, prices, bounds, &mut total);
         if total.overflow {
             return Err(invalid_data("Q6 revenue overflow"));
         }
-        return rescale(total.revenue, bounds.product_scale, OUTPUT_SCALE);
+        return rescale.total(total.revenue);
     }
-    sum(dates, discounts, quantities, prices, bounds, |product| {
-        rescale(product, bounds.product_scale, OUTPUT_SCALE)
-    })
+    let mut revenue = 0_i128;
+    passing!(dates, discounts, quantities, prices, bounds, |product| {
+        revenue = revenue
+            .checked_add(rescale.row(product))
+            .ok_or_else(|| invalid_data("Q6 revenue overflow"))?;
+    });
+    Ok(revenue)
 }
 
 /// The sum of `price × discount` over the rows of the four columns that
 /// pass the Q6 predicate, into `total`: `i128` products, a wrapping sum and
-/// its overflow. The shortest column decides the rows; the ship date
-/// decides first, the other columns load only for the rows it lets through,
-/// and each range check is one unsigned compare of wrapped differences.
+/// its overflow.
 pub fn q6_scan(
     dates: &[[u8; 4]],
     discounts: &[[u8; 8]],
@@ -123,106 +175,13 @@ pub fn q6_scan(
     bounds: &Bounds,
     total: &mut Total,
 ) {
-    let rows = dates
-        .len()
-        .min(discounts.len())
-        .min(quantities.len())
-        .min(prices.len());
-    let days = bounds
-        .end_day
-        .wrapping_sub(bounds.start_day)
-        .cast_unsigned();
-    let discounts_span = bounds
-        .discount_high
-        .wrapping_sub(bounds.discount_low)
-        .cast_unsigned();
     let mut revenue = 0_i128;
     let mut overflow = false;
-    for row in 0..rows {
-        // SAFETY: `row` stays below `rows`, the length of the shortest of
-        // the four columns.
-        let date = i32::from_le_bytes(unsafe { *dates.get_unchecked(row) });
-        if date.wrapping_sub(bounds.start_day).cast_unsigned() >= days {
-            continue;
-        }
-        // SAFETY: as above.
-        let discount =
-            i64::from_le_bytes(unsafe { *discounts.get_unchecked(row) });
-        if discount.wrapping_sub(bounds.discount_low).cast_unsigned()
-            > discounts_span
-        {
-            continue;
-        }
-        // SAFETY: as above.
-        if i64::from_le_bytes(unsafe { *quantities.get_unchecked(row) })
-            >= bounds.quantity_limit
-        {
-            continue;
-        }
-        // SAFETY: as above.
-        let price = i64::from_le_bytes(unsafe { *prices.get_unchecked(row) });
-        let (sum, carried) =
-            revenue.overflowing_add(i128::from(price) * i128::from(discount));
+    passing!(dates, discounts, quantities, prices, bounds, |product| {
+        let (sum, carried) = revenue.overflowing_add(product);
         revenue = sum;
         overflow |= carried;
-    }
+    });
     total.revenue = revenue;
     total.overflow = overflow;
-}
-
-/// The sum of `scale(price × discount)` over the rows that pass the Q6
-/// predicate, for a product scale above [`OUTPUT_SCALE`]. The ship date
-/// decides first, and the other columns load only for the rows it lets
-/// through; each range check is one unsigned compare.
-#[inline(always)]
-fn sum(
-    dates: &[[u8; 4]],
-    discounts: &[[u8; 8]],
-    quantities: &[[u8; 8]],
-    prices: &[[u8; 8]],
-    bounds: &Bounds,
-    scale: impl Fn(i128) -> Result<i128>,
-) -> Result<i128> {
-    let rows = dates
-        .len()
-        .min(discounts.len())
-        .min(quantities.len())
-        .min(prices.len());
-    let days = bounds
-        .end_day
-        .wrapping_sub(bounds.start_day)
-        .cast_unsigned();
-    let discounts_span = bounds
-        .discount_high
-        .wrapping_sub(bounds.discount_low)
-        .cast_unsigned();
-    let mut total = 0_i128;
-    for row in 0..rows {
-        // SAFETY: `row` stays below `rows`, the length of the shortest of
-        // the four columns.
-        let date = i32::from_le_bytes(unsafe { *dates.get_unchecked(row) });
-        if date.wrapping_sub(bounds.start_day).cast_unsigned() >= days {
-            continue;
-        }
-        // SAFETY: as above.
-        let discount =
-            i64::from_le_bytes(unsafe { *discounts.get_unchecked(row) });
-        if discount.wrapping_sub(bounds.discount_low).cast_unsigned()
-            > discounts_span
-        {
-            continue;
-        }
-        // SAFETY: as above.
-        if i64::from_le_bytes(unsafe { *quantities.get_unchecked(row) })
-            >= bounds.quantity_limit
-        {
-            continue;
-        }
-        // SAFETY: as above.
-        let price = i64::from_le_bytes(unsafe { *prices.get_unchecked(row) });
-        total = total
-            .checked_add(scale(i128::from(price) * i128::from(discount))?)
-            .ok_or_else(|| invalid_data("Q6 revenue overflow"))?;
-    }
-    Ok(total)
 }

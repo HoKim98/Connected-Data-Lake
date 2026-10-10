@@ -46,7 +46,7 @@ impl Error<'_> {
 pub enum Rejection {
     /// The body outruns the read bound.
     Oversized,
-    /// The body is outside the supported text-chat requests.
+    /// The body is outside the supported completion requests.
     Malformed,
     /// The body names a model other than the one this container serves.
     UnknownModel,
@@ -58,6 +58,10 @@ pub enum Rejection {
     CheckpointRejected,
     /// The body needs one user message.
     EmptyConversation,
+    /// The body needs one prompt token.
+    EmptyPrompt,
+    /// The prompt names a token past the vocabulary.
+    UnknownToken,
     /// The template takes a system message as the first message alone.
     UnsupportedConversation,
     /// The prompt holds text outside the vocabulary.
@@ -75,6 +79,8 @@ impl Rejection {
             Self::Malformed
             | Self::LimitExceeded
             | Self::EmptyConversation
+            | Self::EmptyPrompt
+            | Self::UnknownToken
             | Self::UnsupportedConversation
             | Self::UnencodablePrompt => BAD_REQUEST,
             Self::UnknownModel => NOT_FOUND,
@@ -91,6 +97,8 @@ impl Rejection {
             | Self::Malformed
             | Self::LimitExceeded
             | Self::EmptyConversation
+            | Self::EmptyPrompt
+            | Self::UnknownToken
             | Self::UnsupportedConversation
             | Self::UnencodablePrompt
             | Self::ContextExceeded => INVALID_REQUEST,
@@ -116,6 +124,10 @@ impl Rejection {
                 "The checkpoint disagrees with the decoder shape it publishes."
             }
             Self::EmptyConversation => "The request needs one user message.",
+            Self::EmptyPrompt => "The request needs one prompt token.",
+            Self::UnknownToken => {
+                "The prompt names a token past the vocabulary."
+            }
             Self::UnsupportedConversation => {
                 "The template takes a system message as the first message alone."
             }

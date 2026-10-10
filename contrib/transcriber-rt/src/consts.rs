@@ -21,7 +21,4 @@ pub(crate) mod asr {
 pub(crate) mod segment {
     /// The milliseconds one whisper timestamp unit spans.
     pub(crate) const TIMESTAMP_UNIT_MS: i64 = 10;
-    /// The widest drift, in milliseconds, at either end of two words of the
-    /// same text that still count as one word.
-    pub(crate) const WORD_TOLERANCE_MS: u64 = 1_000;
 }

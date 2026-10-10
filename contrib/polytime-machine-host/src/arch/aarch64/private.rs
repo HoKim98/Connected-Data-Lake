@@ -37,7 +37,7 @@ impl super::Emitter<'_> {
         let entered = self.assembler.pending_call()?;
         if self.freestanding {
             // Each return status leaves through the invocation's saved base.
-            // A source frame may still be active after a nested device return.
+            // A source frame stays active after a nested device return.
             self.assembler.word(0x9100_039f)?; // mov sp, x28
         }
         self.assembler

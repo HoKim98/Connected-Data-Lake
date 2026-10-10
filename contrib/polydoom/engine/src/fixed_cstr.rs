@@ -7,14 +7,14 @@
 //! fixed-width `char[N]` field did, rather than growing like a `String`. Some
 //! of these widths are load-bearing for file format compatibility (WAD lump
 //! directory entries are exactly 8 bytes on disk), so this type intentionally
-//! never becomes a `String` outright.
+//! keeps its fixed byte array.
 //!
-//! Not every `char[N]` field in this codebase uses this type -- only ones
-//! acting as a name/identifier compared or keyed as a unit. A buffer that's
+//! The `char[N]` fields that use this type are the ones acting as a
+//! name/identifier compared or keyed as a unit. A buffer that's
 //! just scratch space for `snprintf`-style formatting stays a plain array.
 use alloc::string::String;
 
-#[derive(Clone, Copy, Eq, PartialEq)]
+#[derive(Copy, Clone, PartialEq, Eq)]
 #[repr(transparent)]
 pub struct FixedCStr<const N: usize>(pub [u8; N]);
 
@@ -56,8 +56,8 @@ impl<const N: usize> FixedCStr<N> {
         self.len() == 0
     }
 
-    /// Lossy conversion for display/formatting -- WAD data isn't guaranteed to
-    /// be valid UTF-8 (or even ASCII), so this never panics.
+    /// Lossy conversion for display/formatting -- WAD data holds arbitrary
+    /// bytes, so this replaces invalid UTF-8 and always returns.
     pub fn as_str(&self) -> alloc::borrow::Cow<'_, str> {
         String::from_utf8_lossy(&self.0[..self.len()])
     }
@@ -68,10 +68,9 @@ impl<const N: usize> FixedCStr<N> {
 
     /// Matches C's `strncasecmp(self, other, N) == 0` exactly: compares up to N
     /// bytes, stopping early (as equal) if both sides hit a NUL at the same
-    /// position, and never looking at `other` past N bytes even if it's longer.
+    /// position, and reading at most N bytes of `other`.
     pub fn eq_bytes_ignore_ascii_case(&self, other_bytes: &[u8]) -> bool {
-        for i in 0..N {
-            let a = self.0[i];
+        for (i, &a) in self.0.iter().enumerate() {
             let b = other_bytes.get(i).copied().unwrap_or(0);
             if a == 0 && b == 0 {
                 return true;
@@ -95,8 +94,7 @@ impl<const N: usize> FixedCStr<N> {
         other_bytes: &[u8],
         n: usize,
     ) -> bool {
-        for i in 0..n.min(N) {
-            let a = self.0[i];
+        for (i, &a) in self.0.iter().enumerate().take(n) {
             let b = other_bytes.get(i).copied().unwrap_or(0);
             if a == 0 && b == 0 {
                 return true;

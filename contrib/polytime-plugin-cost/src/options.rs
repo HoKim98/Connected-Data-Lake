@@ -1,15 +1,14 @@
 //! What one body is charged, and the most it is charged before it stops.
 //!
-//! Every price is a tuning choice, so every price is an option: every number
-//! this crate reads is named here first. The defaults are named once, so the
-//! value a flag falls back to and the value [`Default`] answers stay equal.
+//! Each default is read from `consts` beside the option it sets, so the value
+//! a flag falls back to and the value [`Default`] answers read one constant.
 
 use alloc::string::String;
 
 use ::wasm_direct_core::primitive::U64Primitive;
 
 use crate::class::CostClass;
-pub use crate::consts::{
+use crate::consts::{
     DEFAULT_ACCESS_BYTE_PRICE, DEFAULT_ATOMIC_PRICE, DEFAULT_CALL_PRICE,
     DEFAULT_CONTROL_PRICE, DEFAULT_DEPTH_PRICE, DEFAULT_DIVISION_PRICE,
     DEFAULT_ENTRY_PRICE, DEFAULT_FLOAT_PRICE, DEFAULT_MEMORY_PRICE,
@@ -18,16 +17,16 @@ pub use crate::consts::{
 };
 
 /// Every price one body is charged, and the budget it is charged against.
-#[derive(Copy, Clone, Debug, PartialEq, Eq, ::clap::Parser)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, ::clap::Args)]
 #[command(next_help_heading = "PolyASM cost")]
-pub struct CostOptions {
+pub(crate) struct CostOptions {
     /// The price of entering one body, charged once per record.
     #[arg(
         long = "cost-entry",
         env = "POLYTIME_COST_ENTRY",
         default_value_t = DEFAULT_ENTRY_PRICE,
     )]
-    pub entry_price: u64,
+    pub(crate) entry_price: u64,
 
     /// The price of one integer operation on registers alone.
     #[arg(
@@ -35,7 +34,7 @@ pub struct CostOptions {
         env = "POLYTIME_COST_SCALAR",
         default_value_t = DEFAULT_SCALAR_PRICE,
     )]
-    pub scalar_price: u64,
+    pub(crate) scalar_price: u64,
 
     /// The price of one touch of linear memory or of the frame.
     #[arg(
@@ -43,7 +42,7 @@ pub struct CostOptions {
         env = "POLYTIME_COST_MEMORY",
         default_value_t = DEFAULT_MEMORY_PRICE,
     )]
-    pub memory_price: u64,
+    pub(crate) memory_price: u64,
 
     /// The price of one floating-point operation.
     #[arg(
@@ -51,7 +50,7 @@ pub struct CostOptions {
         env = "POLYTIME_COST_FLOAT",
         default_value_t = DEFAULT_FLOAT_PRICE,
     )]
-    pub float_price: u64,
+    pub(crate) float_price: u64,
 
     /// The price of one quotient or remainder.
     #[arg(
@@ -59,7 +58,7 @@ pub struct CostOptions {
         env = "POLYTIME_COST_DIVISION",
         default_value_t = DEFAULT_DIVISION_PRICE,
     )]
-    pub division_price: u64,
+    pub(crate) division_price: u64,
 
     /// The price of one atomic read-modify-write or fence.
     #[arg(
@@ -67,7 +66,7 @@ pub struct CostOptions {
         env = "POLYTIME_COST_ATOMIC",
         default_value_t = DEFAULT_ATOMIC_PRICE,
     )]
-    pub atomic_price: u64,
+    pub(crate) atomic_price: u64,
 
     /// The price of one lane-parallel operation.
     #[arg(
@@ -75,7 +74,7 @@ pub struct CostOptions {
         env = "POLYTIME_COST_VECTOR",
         default_value_t = DEFAULT_VECTOR_PRICE,
     )]
-    pub vector_price: u64,
+    pub(crate) vector_price: u64,
 
     /// The price of one transfer into another body.
     #[arg(
@@ -83,7 +82,7 @@ pub struct CostOptions {
         env = "POLYTIME_COST_CALL",
         default_value_t = DEFAULT_CALL_PRICE,
     )]
-    pub call_price: u64,
+    pub(crate) call_price: u64,
 
     /// The price of one operator row: the call of its portable body.
     #[arg(
@@ -91,7 +90,7 @@ pub struct CostOptions {
         env = "POLYTIME_COST_OPERATOR",
         default_value_t = DEFAULT_OPERATOR_PRICE,
     )]
-    pub operator_price: u64,
+    pub(crate) operator_price: u64,
 
     /// The price of one transfer inside a body.
     #[arg(
@@ -99,7 +98,7 @@ pub struct CostOptions {
         env = "POLYTIME_COST_CONTROL",
         default_value_t = DEFAULT_CONTROL_PRICE,
     )]
-    pub control_price: u64,
+    pub(crate) control_price: u64,
 
     /// The price of one byte an access names.
     #[arg(
@@ -107,7 +106,7 @@ pub struct CostOptions {
         env = "POLYTIME_COST_ACCESS_BYTE",
         default_value_t = DEFAULT_ACCESS_BYTE_PRICE,
     )]
-    pub access_byte_price: u64,
+    pub(crate) access_byte_price: u64,
 
     /// The price a store pays on top of the bytes it names.
     #[arg(
@@ -115,7 +114,7 @@ pub struct CostOptions {
         env = "POLYTIME_COST_WRITE",
         default_value_t = DEFAULT_WRITE_PRICE,
     )]
-    pub write_price: u64,
+    pub(crate) write_price: u64,
 
     /// The price one frame of call depth is charged.
     #[arg(
@@ -123,25 +122,18 @@ pub struct CostOptions {
         env = "POLYTIME_COST_DEPTH",
         default_value_t = DEFAULT_DEPTH_PRICE,
     )]
-    pub depth_price: u64,
+    pub(crate) depth_price: u64,
 
     /// The price one body accrues before it is stopped, where a caller names
     /// a ceiling.
     ///
-    /// Absent by default. A ceiling is a threshold for one body, and a body
-    /// priced under a ceiling and a body priced under none are different
-    /// runs: one is stopped at the number its caller chose, and the other is
-    /// priced and runs whatever the price. Assembling this plugin says the
-    /// caller wants a body priced; what the caller does with the price is the
-    /// caller's own answer, so the ceiling starts absent.
-    ///
-    /// Every other option here is a price rather than a ceiling, and a price
-    /// is a number by nature: what one instruction costs is the answer
-    /// itself, so those stay plain and carry their defaults.
+    /// Unset by default. Assembling this plugin prices a body, and a caller
+    /// that wants a body stopped names the number it stops at; a body under
+    /// an unset ceiling runs at whatever price it accrues.
     #[arg(long = "cost-budget", env = "POLYTIME_COST_BUDGET")]
-    pub budget: Option<u64>,
+    pub(crate) budget: Option<u64>,
 
-    /// Whether a body runs without being charged for its turn.
+    /// Whether a body takes its turn uncharged.
     #[arg(
         long = "cost-unmetered",
         env = "POLYTIME_COST_UNMETERED",
@@ -152,7 +144,7 @@ pub struct CostOptions {
         default_missing_value = "true",
         value_parser = ::clap::builder::BoolishValueParser::new(),
     )]
-    pub unmetered: bool,
+    pub(crate) unmetered: bool,
 }
 
 impl Default for CostOptions {
@@ -181,7 +173,7 @@ impl Default for CostOptions {
 impl CostOptions {
     /// Answers what one instruction of `class` is charged.
     #[inline]
-    pub const fn price(&self, class: CostClass) -> u64 {
+    pub(crate) const fn price(&self, class: CostClass) -> u64 {
         match class {
             CostClass::Scalar => self.scalar_price,
             CostClass::Memory => self.memory_price,
@@ -197,19 +189,19 @@ impl CostOptions {
 
     /// Answers what an access of `width` bytes is charged.
     #[inline]
-    pub const fn access_price(&self, width: u32) -> u64 {
+    pub(crate) const fn access_price(&self, width: u32) -> u64 {
         self.access_byte_price.saturating_mul(width.to_u64())
     }
 
     /// Answers what a store of `width` bytes is charged.
     #[inline]
-    pub const fn store_price(&self, width: u32) -> u64 {
+    pub(crate) const fn store_price(&self, width: u32) -> u64 {
         self.write_price.saturating_add(self.access_price(width))
     }
 
     /// Answers what a call entered at `depth` is charged.
     #[inline]
-    pub const fn frame_price(&self, depth: u32) -> u64 {
+    pub(crate) const fn frame_price(&self, depth: u32) -> u64 {
         self.depth_price.saturating_mul(depth.to_u64())
     }
 }

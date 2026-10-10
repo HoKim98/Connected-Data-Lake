@@ -11,8 +11,8 @@ aws-sign-v4 = { git = "https://github.com/ulagbulag/polyasm-aws-sign-v4", branch
 bstr = { git = "https://github.com/ulagbulag/polyasm-bstr", branch = "feat/polyasm" }
 cranelift-codegen = { git = "https://github.com/ulagbulag/polyasm-wasmtime", branch = "feat/polyasm" }
 cranelift-frontend = { git = "https://github.com/ulagbulag/polyasm-wasmtime", branch = "feat/polyasm" }
-cranelift-interpreter = { git = "https://github.com/ulagbulag/polyasm-wasmtime", branch = "feat/polyasm" }
-cranelift-reader = { git = "https://github.com/ulagbulag/polyasm-wasmtime", branch = "feat/polyasm" }
+cranelift-module = { git = "https://github.com/ulagbulag/polyasm-wasmtime", branch = "feat/polyasm" }
+cranelift-object = { git = "https://github.com/ulagbulag/polyasm-wasmtime", branch = "feat/polyasm" }
 dlmalloc = { git = "https://github.com/ulagbulag/polyasm-dlmalloc-rs", branch = "feat/polyasm" }
 futures = { git = "https://github.com/ulagbulag/polyasm-futures-rs", branch = "feat/polyasm" }
 futures-channel = { git = "https://github.com/ulagbulag/polyasm-futures-rs", branch = "feat/polyasm" }
@@ -35,6 +35,7 @@ icu_normalizer_data = { git = "https://github.com/ulagbulag/polyasm-icu4x", bran
 icu_properties = { git = "https://github.com/ulagbulag/polyasm-icu4x", branch = "feat/polyasm" }
 icu_properties_data = { git = "https://github.com/ulagbulag/polyasm-icu4x", branch = "feat/polyasm" }
 icu_provider = { git = "https://github.com/ulagbulag/polyasm-icu4x", branch = "feat/polyasm" }
+inkwell = { git = "https://github.com/ulagbulag/polyasm-inkwell", branch = "feat/polyasm" }
 io-uring = { git = "https://github.com/ulagbulag/polyasm-io-uring", branch = "feat/polyasm" }
 jiff = { git = "https://github.com/ulagbulag/polyasm-jiff", branch = "feat/polyasm" }
 litemap = { git = "https://github.com/ulagbulag/polyasm-icu4x", branch = "feat/polyasm" }

@@ -6,11 +6,11 @@ use polyasm_format::executable::AbiParam;
 /// Compiler-preserved source callable identity.
 ///
 /// The compiler reads it off the monomorphized item a record came from, so a
-/// final link can tell a closure from a function without the source.
+/// final link tells a closure from a function from the record alone.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 #[repr(u8)]
 pub enum CallableKind {
-    /// A declaration whose definition this object does not describe.
+    /// A declaration whose definition lies outside this object.
     Unknown = 0,
     /// A function, an associated function or a constructor.
     Function = 1,
@@ -19,8 +19,8 @@ pub enum CallableKind {
 }
 
 impl CallableKind {
-    /// Answers the kind two declarations of one symbol share, and nothing
-    /// where they name two different kinds.
+    /// Answers the kind two declarations of one symbol share, and an empty
+    /// answer where they name two different kinds.
     pub const fn merge(self, other: Self) -> Option<Self> {
         match (self, other) {
             (Self::Unknown, kind) | (kind, Self::Unknown) => Some(kind),
@@ -34,7 +34,7 @@ impl CallableKind {
 
 /// The ABI and source identity one linked record promises its callers.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct FunctionContract {
+pub struct FunctionSignature {
     /// What the record was in the source.
     pub callable_kind: CallableKind,
     /// The symbol the record is linked under.

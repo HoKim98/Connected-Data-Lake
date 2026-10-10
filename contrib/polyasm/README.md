@@ -55,9 +55,9 @@ monomorphization 단계의 검사도 `.poly` 생성과 함께 실행됩니다. `
 | --------------------------------------------------------------- | ------------------------------------ |
 | `polyasm-format`                                                | 명령·operand·레지스터·컨테이너 형식  |
 | `polyasm`                                                       | 바이트코드 모델과 컴파일러 조건 API  |
-| `polytime-core`                                                 | Emitter, Machine, Plugin, Guard 계약 |
+| `polytime-core`                                                 | Emitter, Machine, Plugin, Guard 규약 |
 | `polytime-backend-jit`                                          | 분석한 명령을 해당 machine으로 전달  |
-| `polytime-machine-ebpf`, `polytime-machine-linux`               | eBPF 생성과 Linux verifier·XDP 실행  |
+| `polytime-machine-ebpf`, `polytime-machine-linux`               | eBPF 생성과 Linux 커널 적재·XDP 실행 |
 | `polytime-machine-ubpf`                                         | 독립 Rust eBPF 실행기                |
 | `polytime-machine-verilog`                                      | FPGA 보드별 HDL과 원자적 연산 실행   |
 | `polytime-machine-host`                                         | CPU별 네이티브 코드 생성             |

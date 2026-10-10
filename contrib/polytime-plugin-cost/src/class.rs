@@ -1,24 +1,23 @@
 //! What one PolyASM instruction is priced as.
 //!
-//! A price is charged per class rather than per opcode, so the table below is
-//! the only place an opcode is read as anything but its own name. Every name
-//! comes from [`::polyasm_format::executable::Opcode`]: the bytecode spec owns
-//! the registry and this crate imports it rather than restating a tag.
+//! A price is charged per class, so the table below is the one place an
+//! opcode is read as a class. Every name comes from
+//! [`::polyasm_format::executable::Opcode`]: the bytecode spec owns the
+//! registry and this crate imports it.
 //!
 //! The classes a board schedule names too are its own: an opcode the board's
 //! [`InstructionClass`] classes is priced through
 //! [`CostClass::of_instruction`], so the cost table and the board schedule read
 //! one opcode taxonomy.
 //!
-//! Every opcode is named explicitly. Adding one to the registry therefore
-//! makes this table fail to compile until the new instruction is assigned its
-//! own class, instead of silently pricing unfamiliar work as a scalar.
+//! Every opcode is named explicitly, so a new registry opcode compiles here
+//! once it holds a class of its own.
 
 use ::polyasm_format::{board::InstructionClass, executable::Opcode};
 
 /// The class one instruction is priced under.
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum CostClass {
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum CostClass {
     /// One integer operation on registers alone.
     #[default]
     Scalar,
@@ -60,7 +59,7 @@ impl CostClass {
     /// this for every class the two share, so an opcode has one class in
     /// both.
     #[inline]
-    pub const fn of_instruction(class: InstructionClass) -> Self {
+    pub(crate) const fn of_instruction(class: InstructionClass) -> Self {
         match class {
             InstructionClass::Constant
             | InstructionClass::Integer
@@ -79,7 +78,7 @@ impl CostClass {
     /// [`CostClass::of_instruction`]; division, vector work and operator
     /// rows are this table's own classes, priced apart from the board's.
     #[inline]
-    pub const fn of_opcode(opcode: Opcode) -> Self {
+    pub(crate) const fn of_opcode(opcode: Opcode) -> Self {
         match opcode {
             Opcode::Call
             | Opcode::Call1
@@ -740,15 +739,5 @@ impl CostClass {
                 Self::of_instruction(InstructionClass::Integer)
             }
         }
-    }
-
-    /// Answers the class one wire tag is priced under.
-    ///
-    /// `None` is an opcode the spec leaves unnamed, which has no price here
-    /// and so is stopped rather than charged.
-    #[inline]
-    pub fn of_tag(tag: u32) -> Option<Self> {
-        let tag = u16::try_from(tag).ok()?;
-        Opcode::from_tag(tag).map(Self::of_opcode)
     }
 }

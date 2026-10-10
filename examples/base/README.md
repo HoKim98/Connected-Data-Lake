@@ -5,13 +5,14 @@ the caller names, host facts and path-list helpers. Each runner parses its own
 settings through clap and hands the values to these helpers as parameters.
 
 The `render` utility fills `@ENV{NAME}@` placeholders from its own clap
-options; each option reads the variable of the placeholder name.
+options, each option reading the variable of the placeholder name, and writes
+the rendered template to the output path it receives.
 
 ```sh
 just example base --help
-just render-env path/to/template.sql
-just with-env ./hack/cxl-experiments/run.sh list
+just example base render path/to/template.sql /path/outside/the/repository/rendered.sql
 ```
 
-Set machine-specific values in `.env`. Templates use `@ENV{NAME}@` placeholders.
-Rendered configurations can contain credentials; keep them outside tracked files.
+Machine-specific values live in `.env`, and templates name them through
+`@ENV{NAME}@` placeholders. Rendered configurations carry credentials and stay
+outside tracked files.

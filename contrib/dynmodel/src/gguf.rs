@@ -47,7 +47,7 @@ impl<'a> Cursor<'a> {
     }
 
     /// Steps over one metadata value of type `kind`, iteratively, so nested
-    /// arrays run without recursive guest calls.
+    /// arrays run in one guest call frame.
     fn skip<const DEPTH: usize>(&mut self, kind: u32) -> Option<()> {
         let mut parents = [None; DEPTH];
         let mut depth = ZERO;

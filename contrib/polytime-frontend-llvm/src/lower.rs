@@ -2,14 +2,19 @@ mod address;
 mod constant_address;
 mod float_chain;
 mod float_destination;
+mod float_extremum;
 mod gep32;
 mod indexed_displacement;
 mod intrinsic_rows;
-mod library_rows;
+pub(crate) mod library_rows;
 mod odd_store;
 pub(crate) mod packet;
+pub(crate) mod quad_comparison;
 mod reclaimed_seats;
 mod small_memory_set;
+mod spent_parameter;
+mod wide_switch;
+mod wide_three_way;
 
 use std::collections::{HashMap, HashSet};
 
@@ -42,17 +47,19 @@ use ::wasm_direct_core::{
 
 use crate::options::LlvmFrontendOptions;
 
-/// Reading one operand where the value a register could hold is the answer.
+/// Reading one operand where the value a register holds is the answer.
 ///
 /// `inkwell` answers every operand as a basic value and reaches an
-/// `unreachable` for one whose type is none: a metadata argument, a token, a
-/// label used as a value. LLVM writes those, and a real module reaches this
-/// frontend holding them — `llvm.experimental.noalias.scope.decl` carries a
-/// metadata argument and the inliner writes one per inlined `&mut`. Whether a
-/// type is a basic one is a fact the type itself answers, so it is asked here
-/// and an operand no register could ever hold is absent rather than fatal.
+/// `unreachable` for one whose type lies outside the basic types: a metadata
+/// argument, a token, a label used as a value. LLVM writes those, and a real
+/// module reaches this frontend holding them —
+/// `llvm.experimental.noalias.scope.decl` carries a metadata argument and the
+/// inliner writes one per inlined `&mut`. Whether a type is a basic one is a
+/// fact the type itself answers, so it is asked here and an operand outside
+/// every register is absent rather than fatal.
 pub(crate) trait BasicOperand<'ctx> {
-    /// Answers operand `index`, or nothing where no register holds it.
+    /// Answers operand `index`, or an absent operand where it lies outside
+    /// every register.
     fn basic_operand(self, index: u32) -> Option<Operand<'ctx>>;
 }
 
@@ -100,7 +107,7 @@ impl<'ctx> BasicOperand<'ctx> for InstructionValue<'ctx> {
 
 #[derive(Copy, Clone, Debug)]
 /// What one callee resolves to.
-pub enum Callee {
+pub(crate) enum Callee {
     Record(u32),
     Host(u8),
     EpipeRunHost,
@@ -112,8 +119,8 @@ pub enum Callee {
 
 #[derive(Copy, Clone, Debug)]
 /// Where one global ended up in the emitted image.
-pub struct Placed {
-    pub index: u32,
+pub(crate) struct Placed {
+    pub(crate) index: u32,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -122,9 +129,9 @@ pub struct Placed {
 /// A predicate over two floats asks at most one of the two, and the two are
 /// the same step with its sources named the other way round. Naming which is
 /// wanted, rather than computing both and choosing, is what keeps a
-/// comparison that asks about neither from emitting one at all.
+/// comparison that asks about both from emitting either.
 enum Ordering {
-    /// The predicate asks about no ordering, only equality or unorderedness.
+    /// The predicate asks about equality or unorderedness alone.
     Neither,
 
     /// Whether the value named first stands below the other.
@@ -137,9 +144,9 @@ enum Ordering {
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 /// One of the three vector register widths the registry settles.
 ///
-/// A closed set of three and not a number, because the registry names twelve
-/// operations at each width and nothing in between: a body asking for a
-/// register of some other width is asking for an opcode that does not exist,
+/// A closed set of three rather than a number, because the registry names
+/// twelve operations at each width and those widths alone: a body asking for
+/// a register of some other width asks for an opcode absent from the registry,
 /// and a number would let it ask. The two hundred and fifty-six and five
 /// hundred and twelve bit swizzle and shuffle are outside what a width alone
 /// settles and are stopped by name wherever they would be reached, because a
@@ -154,7 +161,7 @@ impl Vector {
     /// Every width, narrowest first.
     ///
     /// One statement of the set, so a lookup by bits and a lowering by
-    /// operation walk the same three and cannot go short of each other.
+    /// operation walk the same three and stay in step with each other.
     #[inline]
     const fn widths() -> [Self; 3] {
         [Self::X128, Self::X256, Self::X512]
@@ -162,8 +169,8 @@ impl Vector {
 
     /// Answers the load whose declared access states this width.
     ///
-    /// How wide a vector register is, is not written down in this crate at
-    /// all: it is read off the access the registry attaches to each width's
+    /// The width of a vector register is read off the access the registry
+    /// attaches to each width's
     /// own load, which is the same reading the interpreter makes.
     #[inline]
     const fn load(self) -> Opcode {
@@ -214,12 +221,25 @@ impl Vector {
         }
     }
 
+    /// Answers the exclusive disjunction over a register of this width, where
+    /// the registry states one.
+    ///
+    /// The registry states it at the narrowest width alone, so the two wider
+    /// widths answer an absent row and their caller stops by name.
+    #[inline]
+    const fn exclusive(self) -> Option<Opcode> {
+        match self {
+            Self::X128 => Some(Opcode::VectorXorX128),
+            Self::X256 | Self::X512 => None,
+        }
+    }
+
     /// Answers the lane-wise byte equality over a register of this width.
     ///
-    /// Every width carries it. It answers a whole lane or none of it, which
+    /// Every width carries it. It answers a whole lane or an empty one, which
     /// is why the LLVM pair it stands for is an equality followed by a sign
-    /// extension and never a zero extension: widening a bit with zeroes
-    /// answers one, and no step here writes that.
+    /// extension rather than a zero extension: widening a bit with zeroes
+    /// answers one, and every step here leaves that unwritten.
     #[inline]
     const fn equality(self) -> Opcode {
         match self {
@@ -285,7 +305,7 @@ impl Vector {
         }
     }
 
-    /// Answers the lane-wise shift this LLVM opcode names, or nothing.
+    /// Answers the lane-wise shift this LLVM opcode names, or an absent shift.
     ///
     /// Three directions and one width each. The count is an integer register
     /// in every one of them, which is what makes a vector shift here a
@@ -327,8 +347,8 @@ impl Vector {
 
     /// Answers how many bits one register of this width carries.
     ///
-    /// Nothing where the registry declares no access for the load, which is
-    /// the registry saying it settles no such width, and never a guess.
+    /// An absent width where the registry declares zero accesses for the load,
+    /// which is the registry saying it settles zero such widths.
     #[inline]
     fn bits(self) -> Option<u32> {
         Some(access(self.load())?.width.bits())
@@ -348,11 +368,11 @@ impl Vector {
     /// Answers the gather in which every one of this width's lanes answered.
     ///
     /// A bitmask writes one bit per lane and leaves the rest of the register
-    /// clear, so this is the largest gather such a register can answer and it
+    /// clear, so this is the largest gather such a register answers and it
     /// is what a gather of the negated comparison is one exclusive
     /// disjunction away from: a lane an equality left clear is a lane its
     /// inequality sets. The count is the width's own, read where [`lanes`]
-    /// reads it, so nothing here writes a lane count down.
+    /// reads it, so every lane count here is read rather than written down.
     ///
     /// [`lanes`]: Self::lanes
     #[inline]
@@ -372,9 +392,9 @@ impl Vector {
 
 /// One counter a branch steps, and the distance it steps it by.
 ///
-/// The addition that wrote it emitted nothing where it stood: the whole of it
+/// The addition that wrote it emitted zero rows where it stood: the whole of it
 /// is one row below, which adds the distance to the register and branches on
-/// what the sum is not equal to. So this is what the branch needs to write
+/// what the sum differs from. So this is what the branch needs to write
 /// that row and what the addition had to hand over rather than emit.
 #[derive(Copy, Clone, Debug)]
 struct Stepped {
@@ -408,11 +428,11 @@ struct Candidate {
 }
 
 /// Everything one body's selection needs from the image around it.
-pub struct Environment<'a> {
-    pub callees: &'a HashMap<String, (Callee, String)>,
-    pub globals: &'a HashMap<String, Placed>,
-    pub layout: &'a TargetData,
-    pub options: &'a LlvmFrontendOptions,
+pub(crate) struct Environment<'a> {
+    pub(crate) callees: &'a HashMap<String, (Callee, String)>,
+    pub(crate) globals: &'a HashMap<String, Placed>,
+    pub(crate) layout: &'a TargetData,
+    pub(crate) options: &'a LlvmFrontendOptions,
     /// The bodies that are one counted run over their own parameters.
     pub(crate) runs: &'a std::collections::BTreeMap<String, crate::Run>,
 }
@@ -435,10 +455,10 @@ pub(crate) struct LoweringInput<'a, 'ctx> {
 
 /// What one body's register file is opened against.
 ///
-/// Three readings that decide the same list and read nothing alike, so they
-/// are named rather than ordered: a window and a file width are both counts
-/// of registers, and handing one where the other was meant is a mistake no
-/// signature of three positions can stop.
+/// Three readings that decide the same list and read in three different ways,
+/// so they are named rather than ordered: a window and a file width are both
+/// counts of registers, and handing one where the other was meant is a mistake
+/// every signature of three positions passes.
 struct Opening<'a> {
     /// Whether this body enters another, which is the only thing that makes
     /// the bank worth its cost.
@@ -462,54 +482,54 @@ struct Registers {
     ///
     /// # Why the file is where a write is recorded
     ///
-    /// A lowering cannot ask its own emitted body what a register holds, and
-    /// asking every row what it wrote means holding a register beside every
-    /// one of a thousand five hundred and seventy-six emissions. It does not
-    /// have to: **a register this file still holds is a register no step can
-    /// name as a destination**, because every destination a body writes came
-    /// out of one of the doors below. So the question *did anything write
-    /// this register* is answered by *did this file give it away*, and the
-    /// file is the one place that knows.
+    /// A lowering asks its own emitted body zero questions about what a
+    /// register holds, and asking every row what it wrote means holding a
+    /// register beside every one of a thousand five hundred and
+    /// seventy-six emissions. The file answers instead: **a register this
+    /// file still holds is a register every step leaves out of its
+    /// destinations**, because every destination a body writes came out of
+    /// one of the doors below. So the question *did anything write this
+    /// register* is answered by *did this file give it away*, and the file
+    /// is the one place that knows.
     ///
-    /// [`Registers::hand`] is not that place and cannot become it: it records
+    /// [`Registers::hand`] stays outside that role: it records
     /// only the bank registers [`saved::naming`] answers for, because what it
     /// exists to say is what a body owes its caller. A volatile register
-    /// handed to a step leaves no mark there at all.
+    /// handed to a step leaves zero marks there.
     ///
-    /// The two writers no file sees are the rows that write registers they do
-    /// not name — the frame directives and the calls — and those are asked of
-    /// [`Body::writes_unnamed_registers`], which reads the registry rather
-    /// than a list kept here.
+    /// The two writers every file misses are the rows that write registers
+    /// they leave unnamed — the frame directives and the calls — and those
+    /// are asked of [`Body::writes_unnamed_registers`], which reads the
+    /// registry rather than a list kept here.
     ///
     /// It is cleared one register at a time, where a value is written to its
-    /// frame slot, and never wholesale: a mark this body set for some other
+    /// frame slot, and always singly: a mark this body set for some other
     /// register is a fact about that register and dropping it would answer
-    /// that nothing had been given away.
+    /// that every register had stayed home.
     lending: RegisterSet,
 
     /// The lowest register this file allocates out of.
     ///
-    /// What stands below it is the argument window, which no door here ever
-    /// hands out and which a call's own operand placement writes without
-    /// asking anything. So a register below this is one the file's marks say
-    /// nothing about, and [`Registers::lending`] must never be read as
-    /// answering for one.
+    /// What stands below it is the argument window, which every door here
+    /// keeps back and which a call's own operand placement writes while
+    /// asking zero questions. So a register below this is one the file's marks
+    /// stay silent about, and [`Registers::lending`] answers for zero of
+    /// them.
     ///
-    /// It is the body's own window and not the ABI's floor.
+    /// It is the body's own window, distinct from the ABI's floor.
     /// [`Registers::reserve`] opens the file above the widest call one body
     /// actually makes, which stands *above* the floor wherever a body calls
     /// anything with more arguments than the floor names. Read as the floor,
-    /// this answered that every register of that gap was one the file speaks
-    /// for — and a reading answered out of one of them is answered out of a
-    /// register the next call's own argument had been written into. The
-    /// regex builder faulted on exactly that.
+    /// it would claim every register of that gap, and a reading answered out
+    /// of one of them reads a register the next call's argument occupies.
     first: u8,
 
     integer_filed: u32,
     elsewhere_filed: u32,
-    /// Bank registers whose latest handing no filing has answered yet. A
-    /// value no door filed is an integer value, so a register handed again
-    /// while its bit stands here joins the integer mask.
+    /// Bank registers whose latest handing every filing has left unanswered so
+    /// far. A value every door left unfiled is an integer value, so a
+    /// register handed again while its bit stands here joins the integer
+    /// mask.
     unfiled: u32,
     preserved: u32,
     banked: usize,
@@ -519,8 +539,8 @@ struct Registers {
 ///
 /// A register number is one name over three files and a frame save speaks for
 /// one of them. So "which register was handed out" and "which file the value
-/// in it occupies" are two facts, and a caller that could pass only the first
-/// was passing half of what the promise needs.
+/// in it occupies" are two facts, and a caller passing only the first passes
+/// half of what the promise needs.
 #[derive(Copy, Clone, Debug)]
 struct Filing {
     /// The register the value was given.
@@ -560,152 +580,33 @@ impl Registers {
     /// Rebuilds the free list above a body's own argument window.
     ///
     /// Reserving the whole ABI argument file in every body starves the
-    /// general allocator in bodies that call nothing with that many
+    /// general allocator in bodies that make zero calls with that many
     /// arguments, so the window is the widest call one body actually makes.
+    ///
+    /// Every body holds every register above its window; what the order
+    /// decides is which register a body is handed first, and the allocator
+    /// takes from the end of the list.
     ///
     /// A body that calls hands the saved bank out first. PolyASM's register
     /// file is one region of memory every body of the image reads and writes,
     /// so a callee that touches a register destroys it for its caller, and the
-    /// bank is the only part of the file a callee gives back. Handing it out
-    /// first is what puts a body's longest-lived values where a call cannot
-    /// reach them: the prologue seats parameters, then constants, then
-    /// everything the plan holds across a block, and only what is left over is
-    /// the working register one instruction borrows and gives back before the
-    /// next call.
+    /// bank is the one part of the file a callee gives back. Handing it out
+    /// first puts a body's longest-lived values beyond a call's reach: the
+    /// prologue seats parameters, then constants, then everything the plan
+    /// holds across a block, and what is left over is the working register
+    /// one instruction borrows and gives back before the next call. The
+    /// registers below the bank stay in the file for values read before the
+    /// next call and dead after it, which is most of them.
     ///
-    /// The registers below the bank stay in the file rather than being
-    /// withheld. Withholding them left one instruction's own working values
-    /// competing for the same fifteen registers the plan had already seated,
-    /// and a body that ran out of working registers is a body this selection
-    /// stops outright. They are the right place for a value that is read
-    /// before the next call and never after it, which is most of them.
-    ///
-    /// A body that calls nothing is handed no bank register at all, and
-    /// therefore owes none. The promise is collected by this body's caller and
-    /// never by this body, so a leaf that *took* the bank would owe it exactly
-    /// as any other body does: a caller seated a value in the bank because a
-    /// call stood between the seating and the reading, this body is that call,
-    /// and a leaf that took the bank as volatile wrote over exactly the seats
-    /// its caller had been promised. What decides the debt is what a body
-    /// writes, never what it enters, and a caller cannot tell a leaf callee
-    /// from any other.
-    ///
-    /// So the debt is not narrowed here — it is not incurred. Nothing can
-    /// destroy a register inside a body that enters no other, so the bank
-    /// buys such a body nothing at all and costs it a save and a restore for
-    /// every register of it that is taken; withholding it leaves the leaf the
-    /// volatile registers, its frame, and no promise to write.
-    ///
-    /// Withholding rather than measuring, because measuring is what fails.
-    /// Promising exactly what a first selection destroyed and writing that
-    /// save on a second was tried: the shared object came out 586 kibibytes
-    /// smaller, two of the six names answered an illegal instruction, and
-    /// `lli` disagreed with a different body on each run of one unchanged
-    /// tree, because the second selection is not the first one repeated. A
-    /// leaf too crowded for the volatile registers is stopped here and
-    /// answered by the narrowing ladder or, at the end of it, by a stub —
-    /// which the census counts. That is the whole difference: this can cost
-    /// a body, and it cannot cost a caller a seat.
-    ///
-    /// # What withholding it costs, measured, and what closes when it stops
-    ///
-    /// Both statements above are true and neither is the whole reading. The
-    /// file is one region and both halves of it are somebody's seats, so
-    /// withholding the bank from a leaf costs two things at once and they are
-    /// the whole of what `tests/against_lli.rs` reports red:
-    ///
-    /// A leaf handed only the volatile half runs out of the volatile half.
-    /// `__divti3` and `__modti3` of `tests/fixtures/divide-pair.ll`, which fix
-    /// a sign around the same long division the two unsigned records carry, are
-    /// stopped with the whole bank standing idle — every exhaustion stop in
-    /// the whole judgement says `a bank of no call` — and the four entries that
-    /// reach them answer forty arguments with a stub.
-    ///
-    /// And a leaf handed only the volatile half *writes* the volatile half,
-    /// which is the half its caller was forced to overflow into.
-    /// [`Lowering::seat_across`] seats a value read past a call in the bank,
-    /// and a leaf callee is then aimed at exactly those seats. So withholding
-    /// does not protect a caller's seats, it is what destroys them.
-    /// `quad_ordering`, which holds twelve orderings past each other,
-    /// answered all eleven of its arguments with bits no comparison of it had
-    /// written.
-    ///
-    /// Handing the leaf the bank and the debt that comes with it — this
-    /// function's two arms made one — closes both groups together, and the
-    /// second closes because a body that spends the bank first and gives it
-    /// back never reaches the volatile half at all unless it is crowded.
-    /// `against_lli` went from 40 stopped and 11 answered otherwise of 1791
-    /// arguments over 5 of 208 bodies to 1791 agreed with nothing stopped, and
-    /// `tests/steps.rs` recorded nine of ten bodies spelled *shorter* for it,
-    /// `right_low` at 48 steps where 54 stood, because fifteen more seats is
-    /// fifteen fewer evictions.
-    ///
-    /// What it cost was the frame. Every body of the image wrote a bank save
-    /// and a restore, an empty body included, and `tests/scenarios.rs`
-    /// held four statements that said otherwise — a body doing nothing never
-    /// touches the stack pointer, a one-word copy needs no frame. Those were
-    /// about what a call costs and not about what an answer is, so the count
-    /// that decides them is a benchmark and not a judgement, and the arms
-    /// stayed two until one was taken.
-    ///
-    /// # What the benchmark answered
-    ///
-    /// It was taken, over `wasm-direct-example-polyasm-bench-guest`, four arms
-    /// with every gate green: the same emitter run twice against the same
-    /// emitter with this function's two arms made one, both objects
-    /// measured before and after, ABBA, pinned to one pair and one memory
-    /// node. **No name the two arms share moves.** `noop` reads 19.259 and
-    /// 19.268 against 19.351 and 19.275, `copy-8` 20.186 and 20.102 against
-    /// 20.103 and 20.087, `regex-stage-1` 138.47 and 139.31 against 139.16
-    /// and 138.84, `epipe-stage-1` 2.1642 and 2.1528 against 2.1576 and
-    /// 2.1539. Five more names split against their own repeats and the band
-    /// throws them out — `epipe-stage-2` read 6.6123 ms and 11.103 ms on
-    /// one arm alone. So the save and the restore cost nothing this guest
-    /// can measure, and the four statements in `tests/scenarios.rs` are
-    /// rewritten to say what the frame now holds rather than that it is
-    /// empty.
-    ///
-    /// One sentence narrows how far that reaches. The two arms emitted the
-    /// same 7,190,372 bytes and their `.poly` differed by two bytes, so this
-    /// handle barely applies in `wasm-direct-example-polyasm-bench-guest` at
-    /// all. What the measurement ruled out is the cost; what it could not
-    /// rule out is the cost in a guest with more leaves in it, and a guest
-    /// whose bodies are mostly leaves has yet to be put on the same four
-    /// arms. # Why the order below is not the withholding this closed
-    ///
-    /// The two groups above are what withholding the bank from a leaf cost,
-    /// and neither of them is what an order costs. Withholding took the bank
-    /// out of a leaf's file: the leaf then ran out of the volatile half and
-    /// was stopped, and where it did reach a bank register it wrote one it had
-    /// promised nothing about. The order below takes nothing out of anybody's
-    /// file. Every body still holds every register, a crowded leaf still
-    /// reaches the bank and `divide-pair.ll` still finds it, and every bank
-    /// register any body is handed is promised and saved — by
-    /// [`Lowering::settle_promises`], which reads what the finished selection
-    /// took rather than what the file could have given. What moves is which
-    /// end of the list the first value is served from.
-    ///
-    /// # Why only a body that calls hands the bank out first
-    ///
-    /// The bank is worth something to a body exactly when something can
-    /// destroy a register, and the only thing that destroys one is entering
-    /// another body. A body that enters none is handed a file nothing can
-    /// reach into, so every register in it is as safe as every other and the
-    /// bank's one property buys nothing.
-    ///
-    /// What it costs is not nothing. A register of the bank is one this body
-    /// then owes its caller a reading of, so touching one is a store at
-    /// entry, a load at exit and the frame to hold them — and the allocator
-    /// takes from the end of this list, so a bank-first order handed the
-    /// bank's highest register to the very first value every leaf defined.
-    /// Every leaf in the tree paid a frame for a promise it made only because
-    /// the list was in that order.
-    ///
-    /// So a leaf takes its volatile registers first and reaches the bank only
-    /// where its own pressure runs the volatile half out. The file is the
-    /// same size either way and no body loses a register: what moves is which
-    /// register a body is handed first, and for a leaf that is the whole
-    /// difference between a frame and none.
+    /// A leaf takes its volatile registers first and reaches the bank only
+    /// where its own pressure runs the volatile half out. Entering another
+    /// body is the one thing that destroys a register, so inside a leaf every
+    /// register is as safe as every other, and a bank register costs a store
+    /// at entry, a load at exit and the frame to hold them. A crowded leaf
+    /// still reaches the bank, and every bank register any body is handed is
+    /// promised and saved by [`Lowering::settle_promises`], which reads what
+    /// the finished selection took. For a leaf the order is the whole
+    /// difference between a frame and an empty one.
     fn reserve(&mut self, opening: Opening<'_>) {
         let Opening {
             calls,
@@ -760,28 +661,24 @@ impl Registers {
     }
 
     /// Answers the mask of registers this body promises to give back, and
-    /// nothing where it promises none.
+    /// an absent mask where it promises zero registers.
     ///
     /// A body owes its caller exactly the bank registers it destroys. Which
-    /// those are is not known until the body is selected, and the prologue
+    /// those are is known once the body is selected, and the prologue
     /// that carries the promise is written before that, so a selection told
-    /// nothing promises every register of the bank the file may hand out:
-    /// the wider promise is never the wrong one, and what it costs is stores
-    /// and loads the body may not need rather than a register a caller loses.
+    /// zero facts promises every register of the bank the file hands out:
+    /// the wider promise is always a safe one, and what it costs is stores
+    /// and loads rather than a register a caller loses.
     ///
-    /// A file that hands the bank out to nobody promises nothing, and a body
-    /// that owes nothing writes no row at all, so the emptiness is answered
-    /// as absence rather than as a mask of no bits: a save of no registers
-    /// and no save are the same instruction count only when the second one is
-    /// what gets written.
+    /// A file that hands the bank out to zero values promises zero registers,
+    /// and a body that owes zero registers writes zero rows, so the
+    /// emptiness is answered as absence rather than as a mask of zero bits:
+    /// a save of zero registers and an absent save are the same instruction
+    /// count only when the second one is what gets written.
     ///
-    /// Measuring the promise against what one selection actually handed out
-    /// was tried, by selecting each body twice and telling the second what
-    /// the first destroyed. It answered a shared object 586 kibibytes smaller
-    /// and two of the six names an illegal instruction, because the second
-    /// selection is not the first one repeated: `lli` disagreed with a
-    /// different body on every run of the same tree. A promise measured off a
-    /// selection nobody can reproduce is a promise about another body.
+    /// The promise is fixed before selection because a second selection
+    /// differs from the first one: a promise measured off one selection is a
+    /// promise about another body.
     #[inline]
     const fn preserving(&self) -> Option<u32> {
         match self.preserved {
@@ -790,46 +687,45 @@ impl Registers {
         }
     }
 
-    /// Answers how many of the free registers a call cannot destroy.
+    /// Answers how many of the free registers survive every call.
     ///
-    /// What the plan may seat. Seating more than this would place a value the
-    /// plan holds across a block below the bank, where the first call the body
-    /// makes overwrites it, and the plan is the one decision selection cannot
-    /// take back.
+    /// The ceiling on what the plan seats. Seating more than this would place
+    /// a value the plan holds across a block below the bank, where the first
+    /// call the body makes overwrites it, and the plan is the one decision
+    /// selection keeps for good.
     #[inline]
     const fn banked(&self) -> usize {
         self.banked
     }
 
-    /// Answers a free register none of `beside` names, or nothing when the
-    /// file has none.
+    /// Answers a free register outside `beside`, or an absent register when the
+    /// file has zero free registers.
     ///
     /// This asks rather than stops. A caller that runs out here goes on to
     /// evict something, so a stop raised at this point would be a stop
-    /// nobody acted on, and it would still be reported, which is what made
+    /// every caller ignored, and it would still be reported, which is what made
     /// every later stop in a crowded body read as an exhausted file.
     ///
-    /// # Why a free register is not always one that may be handed out
+    /// # Why a free register is sometimes one to keep
     ///
-    /// A register in the free list is not thereby a register nothing is owed
+    /// A register in the free list is sometimes still owed
     /// a reading of. [`Lowering::define`] retires an instruction's operands
     /// before that instruction's own steps are written, so an operand whose
     /// last reading is the step under construction sits in the free list
-    /// while the step that reads it does not exist yet. Popping it there
+    /// while the step that reads it is still unwritten. Popping it there
     /// hands one value's register to another value's working copy, and what
     /// the step then reads is what the working copy wrote.
     ///
-    /// That is not a stop and not a fault the census can see. A GEP whose
-    /// base was retired this way had its base register handed straight back
-    /// as the register the index is widened into: the widening destroyed the
-    /// base, the address add read the widened index twice, and the address
-    /// that came out was the index scaled and nothing else — a pointer with
-    /// no base under it, storing a live heap pointer at seventy-two. It
-    /// links, it runs, and it writes somewhere else.
+    /// That is a silent fault outside the census. A GEP whose base was
+    /// retired this way gets its base register handed straight back as the
+    /// register the index is widened into: the widening destroys the base,
+    /// the address add reads the widened index twice, and the address that
+    /// comes out is the index scaled alone. It links, it runs,
+    /// and it writes somewhere else.
     ///
     /// [`Lowering::evict`] already asks this question of the same set, so
-    /// the answer here is the same set asked one door earlier. Nothing is
-    /// guarded during ordinary selection, and this then pops the same
+    /// the answer here is the same set asked one door earlier. The guard is
+    /// empty during ordinary selection, and this then pops the same
     /// register the list's end held before.
     #[inline]
     fn take(&mut self, beside: &[Register]) -> Option<Register> {
@@ -842,16 +738,18 @@ impl Registers {
         Some(register)
     }
 
-    /// Answers a free register held for a seat, without calling it written.
+    /// Answers a free register held for a seat, and leaves it counted
+    /// unwritten.
     ///
     /// [`Self::take`] answers a register a step is about to write, and a seat
-    /// is not that. The plan hands a seat out before any block is selected
-    /// and to a value whose defining instruction may write nothing at all —
-    /// an alias, a swallowed insertion, a comparison emitted where it is read
-    /// — and a seat nothing ever wrote is a bank register this body owes its
-    /// caller no reading of. So the free list gives it up and the promise
-    /// does not grow, and [`Lowering::define`] and [`Lowering::crossed`] mark
-    /// it where a step really does write into it.
+    /// differs from that. The plan hands a seat out before any block is
+    /// selected and to a value whose defining instruction writes zero registers
+    /// in some cases — an alias, a swallowed insertion, a comparison
+    /// emitted where it is read — and a seat every step left unwritten is a
+    /// bank register this body owes its caller zero readings of. So the
+    /// free list gives it up and the promise stays as it is, and
+    /// [`Lowering::define`] and [`Lowering::crossed`] mark it where a step
+    /// really does write into it.
     #[inline]
     fn seat(&mut self, beside: &[Register]) -> Option<Register> {
         let position = self
@@ -866,15 +764,15 @@ impl Registers {
     /// [`Self::seat`] takes from the end of the list, and a body that calls
     /// holds the bank at that end, so every seat the plan hands out lands in
     /// the half a callee gives back. That is the right end for a value a call
-    /// reaches and the wrong one for a value no call reaches: the second kind
-    /// takes a register it does not need the property of, and the body then
-    /// promises a reading of it that costs a store at entry and a load at
-    /// exit.
+    /// reaches and the wrong one for a value every call leaves alone: the
+    /// second kind takes a register whose property it leaves unused, and
+    /// the body then promises a reading of it that costs a store at entry
+    /// and a load at exit.
     ///
     /// So a seat asked for here is served out of the volatile half instead,
     /// from its end for the same reason [`Self::take`] takes from the end. It
-    /// answers nothing where the volatile half is spent, and the caller falls
-    /// back the way every other door does.
+    /// answers an absent register where the volatile half is spent, and the
+    /// caller falls back the way every other door does.
     #[inline]
     fn seat_volatile(&mut self, beside: &[Register]) -> Option<Register> {
         let position = self.free.iter().rposition(|register| {
@@ -888,13 +786,12 @@ impl Registers {
     /// A body destroys every register it is ever handed, and it owes its
     /// caller a reading of the ones the bank promises back. This is the only
     /// place that fact is written down, and every door that hands a register
-    /// to a step passes through it, so the set cannot be one door's opinion.
+    /// to a step passes through it, so the set is the file's single record.
     ///
-    /// It never forgets. A register handed out and given back is still a
-    /// register this body wrote, so the set only grows: what
-    /// [`Self::release`] returns is a seat, not the writing that happened in
-    /// it. What it never learns in the first place is a seat, which is
-    /// [`Self::seat`].
+    /// It only grows. A register handed out and given back is still a
+    /// register this body wrote: what [`Self::release`] returns is a seat,
+    /// while the writing that happened in it stands. A register this body
+    /// holds unwritten is a seat, which is [`Self::seat`].
     #[inline]
     fn hand(&mut self, register: Register) {
         if let Some(bit) = saved::naming(register) {
@@ -913,16 +810,16 @@ impl Registers {
     /// The two are separate because the doors that hand a register out are
     /// asked for one by a hundred and eighty-one callers and only some of
     /// them know what will be written into it, and a door that demanded the
-    /// file would have every caller that does not know one invent an answer.
+    /// file would have every caller that lacks one invent an answer.
     ///
     /// # Why an unfiled register stays promised
     ///
     /// A promise is wrong in one direction only. Promising a register this
-    /// body never wrote costs a store, a load and eight bytes of frame;
+    /// body left unwritten costs a store, a load and eight bytes of frame;
     /// failing to promise one it did write hands the caller back a register
     /// holding this body's working value, and the caller reads it as its own.
-    /// So silence here is read as the integer file, which is the answer that
-    /// can only cost instructions.
+    /// So silence here is read as the integer file, the answer whose one
+    /// cost is instructions.
     ///
     /// # What separates the two masks
     ///
@@ -944,35 +841,31 @@ impl Registers {
         }
     }
 
-    /// Answers the bank registers this body actually destroyed, and nothing
-    /// where it destroyed none.
+    /// Answers the bank registers this body actually destroyed, and an absent
+    /// mask where it destroyed zero registers.
     ///
-    /// [`Self::preserving`] is what the file *may* hand out and this is what
+    /// [`Self::preserving`] is what the file *offers* and this is what
     /// it *did*, so the two are the same question asked before and after the
     /// selection. The prologue is written before the answer exists, which is
     /// why the row it writes is come back to rather than decided here.
     ///
-    /// # Why a handed register is not always a promised one
+    /// # Why a handed register is sometimes left unpromised
     ///
-    /// The word a frame save carries names the **integer** file and nothing
-    /// else — `polyasm-format`'s `saved` module says so, and a machine reading
+    /// The word a frame save carries names the **integer** file and that file
+    /// alone — `polyasm-format`'s `saved` module says so, and a machine reading
     /// a bit of it writes an integer store. A register number is one name over
     /// three files, and this file hands the same numbers out to every value
     /// whatever file its bytes live in, so a body that put a `double` in the
     /// bank's top register promised the integer register of that number, which
-    /// no step of it names.
+    /// every step of it leaves unnamed.
     ///
-    /// Measured over the standing guest, static, one lowering: 1170 of 50971
-    /// promised registers were named by no step of the record that promised
-    /// them, and 1001 of those 1170 stood for a register the same record held
-    /// a floating-point or vector value in. `fabsf` is the whole shape in six
-    /// steps — three `F` rows over the float file, a promise of two integer
-    /// registers, and not one integer step.
+    /// `fabsf` is the whole shape in six steps: three `F` rows over the float
+    /// file, a promise of two integer registers, and zero integer steps.
     ///
     /// So a register every value of it filed elsewhere is taken back out of
-    /// the promise here, and a register no value filed at all is left in it:
-    /// [`Self::filed`] says which is which and says nothing at all for the
-    /// doors that do not know. Silence is counted per handing: a register
+    /// the promise here, and a register every value left unfiled is left in it:
+    /// [`Self::filed`] says which is which and stays silent for the doors
+    /// that lack a file. Silence is counted per handing: a register
     /// that one door handed to an unfiled integer value, such as a frame
     /// address, and another filed as a float stays promised.
     #[inline]
@@ -984,8 +877,8 @@ impl Registers {
         }
     }
 
-    /// Answers a free register of the bank a call gives back that none of
-    /// `beside` names, or nothing.
+    /// Answers a free register of the bank a call gives back that lies outside
+    /// `beside`, or an absent register.
     ///
     /// The file hands the bank out first, so this differs from [`Self::take`]
     /// only after something has been given back: a released register goes to
@@ -1005,12 +898,12 @@ impl Registers {
     }
 
     /// Answers one named register where the file still has it free, and
-    /// nothing where anything else has been given it.
+    /// an absent register where anything else has been given it.
     ///
     /// Every other door here asks for *a* register and this one asks for a
-    /// named one, because its caller is not looking for room to write in: it
-    /// is looking for the register a value is already standing in, and any
-    /// other register is not an answer to that question. Absence is the whole
+    /// named one, because its caller looks for the register a value already
+    /// stands in rather than for room to write in, and any other register
+    /// leaves that question open. Absence is the whole
     /// point of the answer — a register that has been handed to something
     /// else since is one whose bytes belong to that something, and the caller
     /// then loads the slot the way it always did.
@@ -1030,8 +923,8 @@ impl Registers {
     /// it away.
     ///
     /// Every door above answers a register by removing it from this list, and
-    /// each removed it itself. Held here, the mark cannot be one door's
-    /// opinion: a door added beside these that took a register without this
+    /// each removed it itself. Held here, the mark is the file's one record:
+    /// a door added beside these that took a register and skipped this
     /// would hand a step a register the file still calls its own, and the one
     /// reading that rests on the mark would answer out of a register that
     /// step had written.
@@ -1045,9 +938,9 @@ impl Registers {
     /// Records that one named register has been given to a step.
     ///
     /// The door [`Lowering::surrender`] uses, which answers a register the
-    /// file was never holding: an eviction takes back what a seated value
-    /// stood in and hands it straight on, so the register never passes
-    /// through the free list and [`Registers::given`] never sees it.
+    /// file has handed out already: an eviction takes back what a seated
+    /// value stood in and hands it straight on, so the register skips the
+    /// free list and [`Registers::given`] stays blind to it.
     #[inline]
     fn lend(&mut self, register: Register) {
         self.lending = self.lending.with(register);
@@ -1056,8 +949,8 @@ impl Registers {
     /// Records that one register holds what a frame slot holds, from here.
     ///
     /// The mark is dropped for that register alone. What the file gave away
-    /// before this moment is not a fact about what happens after it, and a
-    /// reading taken from here is asking only about the register it names.
+    /// before this moment stays silent about what happens after it, and a
+    /// reading taken from here asks only about the register it names.
     #[inline]
     fn keep(&mut self, register: Register) {
         self.lending = self.lending.without(register);
@@ -1069,11 +962,11 @@ impl Registers {
     /// answer for a register that was handed out and given back: a register
     /// returned to the list is a register something wrote while it held it.
     ///
-    /// A register below the file answers `true` and not what the marks hold.
-    /// The window is written by a call's own operand placement, which asks no
-    /// door here, so a mark for one of those registers is a mark nothing
-    /// maintains — and the reading that rests on it would answer out of a
-    /// register the next call had filled with an argument.
+    /// A register below the file answers `true` whatever the marks hold.
+    /// The window is written by a call's own operand placement, which asks zero
+    /// doors here, so a mark for one of those registers is a mark every step
+    /// leaves maintains — and the reading that rests on it would answer out
+    /// of a register the next call had filled with an argument.
     #[inline]
     fn lent(&self, register: Register) -> bool {
         !self.allocatable(register) || self.lending.contains(register)
@@ -1082,8 +975,8 @@ impl Registers {
     /// Whether one register is one this file allocates out of.
     ///
     /// The floor is the argument window's ceiling, and it is read here rather
-    /// than compared against at each caller: a register below it is neither
-    /// marked when something writes it nor free to be given back, so both the
+    /// than compared against at each caller: a register below it stays unmarked
+    /// when something writes it and stays out of the free list, so both the
     /// reading that rests on the marks and the site that returns a register to
     /// the list ask this first.
     #[inline]
@@ -1102,14 +995,14 @@ impl Registers {
 
 /// One comparison over byte lanes, recorded where it is met.
 ///
-/// LLVM answers a lane comparison as a vector of bits, and no PolyASM
-/// register holds one: the third file's narrowest lane is a byte. So a
-/// comparison alone has no spelling at all and nothing is emitted where it
-/// stands. What it is the first half of is decided by what reads it, a sign
-/// extension makes it the lane-wise equality and a bitcast to an integer
+/// LLVM answers a lane comparison as a vector of bits, and every PolyASM
+/// register falls outside that shape: the third file's narrowest lane is a
+/// byte. So a comparison alone has zero spellings and zero rows are emitted
+/// where it stands. What it is the first half of is decided by what reads it, a
+/// sign extension makes it the lane-wise equality and a bitcast to an integer
 /// makes it the bitmask, and this is what the second half needs to know.
 ///
-/// A comparison nothing reads in either shape finds no register for itself
+/// A comparison read in some third shape finds zero registers for itself
 /// and is stopped where it is asked for, which is what keeps this from being
 /// a lowering that quietly drops a comparison.
 #[derive(Copy, Clone, Debug)]
@@ -1132,8 +1025,8 @@ struct Compared<'ctx> {
 /// Both halves are blocks of the same body, so a positional pair let a caller
 /// name the block an edge leaves where the block it enters belonged and carry
 /// the phi moves of the wrong side. Named fields make that exchange a
-/// compile error rather than a body that links and answers a value no path
-/// ever wrote.
+/// compile error rather than a body that links and answers a value every path
+/// left unwritten.
 #[derive(Copy, Clone, Debug)]
 struct Crossed<'ctx> {
     /// The block the edge leaves.
@@ -1146,7 +1039,7 @@ struct Crossed<'ctx> {
 /// The place one taken edge is given to carry its phi moves in.
 ///
 /// The pair this replaces was `(usize, bool)`, where the reader of a call site
-/// had nothing but the position to say which half was the label. The label of
+/// had the position alone to say which half was the label. The label of
 /// a block and the answer to "has this still to be bound" are two different
 /// facts about one place, and only one of them is a number.
 #[derive(Copy, Clone, Debug)]
@@ -1213,11 +1106,68 @@ struct Reserving {
     align: u32,
 }
 
+/// The step a seat is lent out under.
+///
+/// A step that ends its block writes the edges its successors are owed, and a
+/// seat lent there would be read by those edges before it is given back, so
+/// such a step lends zero seats. The values it reads and the value it defines
+/// stand in the registers the step itself works on.
+#[derive(Clone, Debug)]
+struct Lending {
+    /// The value the step defines.
+    defined: usize,
+
+    /// The values the step reads.
+    read: Vec<usize>,
+}
+
+/// One seat a step holds on loan: the value that sat in it waits in an arena
+/// slot until the step ends and is read back into the same register.
+///
+/// A seat on loan leaves every other step's picture of the file as it was,
+/// which is what separates a loan from an eviction. An evicted value lives in
+/// the frame from the eviction on, and a loop that reads it again before that
+/// point reads a register the eviction gave away; a lent value stands in its
+/// own register again before the next step, so every reading on every turn
+/// finds it where the plan seated it. That is why a loan reaches the values
+/// eviction passes over: phis an edge writes, parameters a loop reads and
+/// values a turn carries through.
+#[derive(Copy, Clone, Debug)]
+struct Borrowed {
+    /// The value whose seat is lent.
+    key: usize,
+
+    /// The seat.
+    register: Register,
+
+    /// The arena slot the value waits in.
+    offset: u32,
+
+    /// The value's width and file.
+    width: u32,
+    bank: Bank,
+
+    /// Whether the plan seated the value, in place of a selection handing it
+    /// a register at its definition.
+    pinned: bool,
+}
+
+/// One emitted frame row whose word carries the frame's extent.
+#[derive(Copy, Clone, Debug)]
+enum FrameRow {
+    /// A `PushFrame` or `PopFrame`, which a body with zero frame bytes and
+    /// zero calls leaves out.
+    Opening(usize),
+
+    /// A `StackAlloc32` or `StackFree32`, whose word is the extent.
+    Extent(usize),
+}
+
 /// One register written into the frame slot a value is given.
 ///
 /// The offset and the width are both byte counts of one type, and a call that
-/// exchanged them stored a value at the offset its own width names — which is
-/// a frame that lays out and holds a value nobody can read back.
+/// exchanged them stored a value at the offset its own width names, which is
+/// a frame that lays out and holds a value every reader skips.
 #[derive(Copy, Clone, Debug)]
 struct Spilling {
     /// Where in the frame the slot stands.
@@ -1236,10 +1186,10 @@ struct Spilling {
 /// One reading of a frame slot, asked of the register the slot was last
 /// stored out of.
 ///
-/// The width and the file travel beside the offset because a slot is not an
-/// identity: a frame lays out one offset per value and a reading that named
-/// only the offset would answer a register holding another width's bytes if
-/// the layout ever gave two values one place.
+/// The width and the file travel beside the offset because a slot is a place
+/// rather than an identity: a frame lays out one offset per value and a reading
+/// that named only the offset would answer a register holding another width's
+/// bytes if the layout ever gave two values one place.
 #[derive(Copy, Clone, Debug)]
 struct Residing {
     /// Which register file the reading is answered in.
@@ -1259,8 +1209,8 @@ struct Residing {
 /// names.
 ///
 /// The two registers are one type and the class travelled as an unnamed pair,
-/// so a call site said neither which register was written nor which half of
-/// the pair was the width.
+/// so a call site stayed silent about which register was written and which half
+/// of the pair was the width.
 #[derive(Copy, Clone, Debug)]
 struct Moving {
     /// How many bits the value occupies.
@@ -1311,9 +1261,9 @@ struct Addressing<'ctx> {
     /// The value the address stands on, where the whole of the computation
     /// folds away.
     ///
-    /// Nothing where an index of the address is a register: the scaling and
-    /// the addition still have to stand, and what folds is the constant they
-    /// carry on top.
+    /// An absent fold where an index of the address is a register: the scaling
+    /// and the addition still have to stand, and what folds is the
+    /// constant they carry on top.
     base: Option<BasicValueEnum<'ctx>>,
 
     /// The byte distance every reader carries in its own row.
@@ -1323,7 +1273,7 @@ struct Addressing<'ctx> {
     index: Option<(BasicValueEnum<'ctx>, i64)>,
 }
 
-/// A scalar load that can carry its GEP's index in the memory instruction.
+/// A scalar load that carries its GEP's index in the memory instruction.
 #[derive(Copy, Clone, Debug)]
 struct IndexedLoad<'ctx> {
     base: BasicValueEnum<'ctx>,
@@ -1332,8 +1282,8 @@ struct IndexedLoad<'ctx> {
     displacement: i32,
 }
 
-/// What reads one address computation, counted by whether the reader could
-/// spell the distance for itself.
+/// What reads one address computation, counted by whether the reader spells
+/// the distance for itself.
 #[derive(Copy, Clone, Debug)]
 struct Reading {
     /// Readers whose own row carries a displacement.
@@ -1364,22 +1314,23 @@ struct PendingValue {
 ///
 /// # Why a row count says a register still holds a slot
 ///
-/// The one thing a lowering cannot ask its own emitted body is what a
-/// register holds: the rows are pushed and never read back, and a hundred
-/// and eighty-one call sites write one. So the question is asked the other
-/// way round — not *what* has happened since the store, but *whether
-/// anything has*. A body counts its own rows, and a count that has not moved
-/// since the store is a body in which no register was written, no slot was
-/// written, and no branch was taken, because every one of those is a row.
+/// A lowering has zero ways to ask its own emitted body what a register
+/// holds: the rows are pushed and stay unread, and a hundred and eighty-one
+/// call sites write one. So the question is asked the other way round:
+/// rather than *what* has happened since the store, *whether anything has*.
+/// A body counts its own rows, and a count that stands still
+/// since the store is a body in which zero registers were written, zero slots
+/// were written, and zero branches were taken, because every one of those is a
+/// row.
 ///
-/// That is why this carries a position and not a validity flag. A flag would
-/// have to be cleared by every site that emits anything, and the site that
-/// forgot would be a reading answered out of a register something else wrote
-/// — a fault that links, runs, and reads the wrong number.
+/// That is why this carries a position rather than a flag of its own. A flag
+/// would have to be cleared by every site that emits anything, and the site
+/// that forgot would be a reading answered out of a register something else
+/// wrote — a fault that links, runs, and reads the wrong number.
 ///
-/// A label binds no row, so a label bound between the store and the reading
+/// A label binds zero rows, so a label bound between the store and the reading
 /// would leave the count standing while a branch arrives from somewhere the
-/// store never ran. Every site that binds one clears this for that reason.
+/// store skipped. Every site that binds one clears this for that reason.
 #[derive(Copy, Clone, Debug)]
 struct Resident {
     /// Which register file the value stands in.
@@ -1387,7 +1338,7 @@ struct Resident {
 
     /// Whether this reading is what holds the register out of the file.
     ///
-    /// # Why the store alone does not say
+    /// # Why the store alone leaves the question open
     ///
     /// Three kinds of site write a value to a frame slot and they leave the
     /// register in three different states. [`Lowering::flush`] stores the
@@ -1398,11 +1349,11 @@ struct Resident {
     /// stores write a **live** value's own register into the phi's slot, and
     /// that register goes on standing for the value that is still in it.
     ///
-    /// A reading that could not tell the three apart answered the third one
-    /// out of a register another value owns, and the reader then gives that
-    /// register back to the file as if it were its own — the next value
-    /// served is served a register a live value is standing in. So this is
-    /// set at the one site that withholds, and nowhere else.
+    /// A reading blind to the three answers the third one out of a register
+    /// another value owns, and the reader then gives that register back to
+    /// the file as its own, so the next value served is served a register a
+    /// live value is standing in. So this is set at the one site that
+    /// withholds, and there alone.
     held: bool,
 
     /// Where in the frame the slot the register mirrors stands.
@@ -1461,11 +1412,11 @@ pub(crate) struct Divided {
 ///
 /// The budget is one subtraction of four terms and the stop that follows a
 /// spent file used to carry only its answer, which named the arithmetic and
-/// none of its parts: a body stopped at nought seats says the same thing
+/// zero of its parts: a body stopped at nought seats says the same thing
 /// whether the file was narrow, the scratch wide, the parameters many or the
 /// narrowing at its last attempt, and those are four different bodies to
 /// answer. Each term is kept as it was read so the stop names which one
-/// took the file, and none of them is recomputed anywhere.
+/// took the file, and each is computed once.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 struct Priced {
     /// How many registers the file held above this body's argument window.
@@ -1475,10 +1426,10 @@ struct Priced {
     /// values.
     scratch: usize,
 
-    /// The bank a call cannot destroy, where this body calls anything.
+    /// The bank every call leaves intact, where this body calls anything.
     ///
-    /// Nothing where the body calls nothing at all, which is the statement
-    /// that the whole file is seatable and never a bank of no registers.
+    /// An absent bank where the body makes zero calls, which is the statement
+    /// that the whole file is seatable rather than a bank of zero registers.
     banked: Option<usize>,
 
     /// How many seats the parameters take before anything else is seated.
@@ -1494,18 +1445,18 @@ struct Priced {
     /// A narrowed attempt gives up seats, and which seats it gives up is what
     /// separates a rung from the same rung again. Counting them here is what
     /// lets a stop say whether the attempt that wrote it had aimed the
-    /// narrowing at the values selection cannot evict or had merely held back
+    /// narrowing at the values selection keeps seated or had merely held back
     /// six more registers from the same ranking.
     replayed: usize,
 }
 
-/// One emitted frame row, and the two words it may end up carrying.
+/// One emitted frame row, and the two words it ends up carrying.
 ///
 /// A frame row is written before the body is selected and states a promise
 /// only the finished selection knows the truth of. Both readings are settled
 /// here at the point the row is emitted, so the pass that comes back to it
-/// asks one question — did this body destroy any of the bank — and never has
-/// to work out again what the row was for.
+/// asks one question — did this body destroy any of the bank — and keeps
+/// what the row was for from the moment it is written.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 struct Promise {
     /// Which emitted row this is, as `Body::position` answered it.
@@ -1515,30 +1466,30 @@ struct Promise {
     /// bank, which is the extent it was emitted with.
     promised_extent: u32,
 
-    /// What becomes of the row where the body destroyed none of the bank:
+    /// What becomes of the row where the body destroyed zero bank registers:
     /// the frame extent it is written again with, or its absence where the
-    /// row has nothing left to do.
+    /// row has zero work left.
     unpromised_extent: Option<u32>,
 }
 
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 /// What one lowered body answers about its own frame and calls.
-pub struct Shape {
-    pub frame_bytes: u32,
-    pub calls: bool,
-    pub parameter_moves: u32,
+pub(crate) struct Shape {
+    pub(crate) frame_bytes: u32,
+    pub(crate) calls: bool,
+    pub(crate) parameter_moves: u32,
     /// Eviction bytes the plan reserved in the frame.
-    pub arena_reserved: u32,
+    pub(crate) arena_reserved: u32,
     /// Eviction bytes the selection wrote into that reservation.
-    pub arena_used: u32,
+    pub(crate) arena_used: u32,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 /// What one selection did to a frame slot.
 ///
 /// The two are kept apart rather than counted together because the question
-/// asked of them is an ordering and not a total: a slot written once and read
-/// twenty-seven times is right, and a slot read once before it is ever
+/// asked of them is an ordering rather than a total: a slot written once and
+/// read twenty-seven times is right, and a slot read once before it is ever
 /// written is a body that reads whatever the frame happened to hold.
 enum Touch {
     /// The slot was written.
@@ -1561,7 +1512,7 @@ struct TurnSpan {
 impl TurnSpan {
     /// How many blocks the span stands over.
     ///
-    /// Asked so the narrowest span holding one block can be picked out of
+    /// Asked so the narrowest span holding one block is picked out of
     /// several that hold it, which for a nest of loops is the innermost of
     /// them.
     #[inline]
@@ -1586,22 +1537,22 @@ struct Turning {
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-/// Why a frame writing made where the selection stands is no answer for one
+/// Why a frame writing made where the selection stands fails to answer for one
 /// value.
 ///
-/// [`Lowering::unwritable`] answers one of these and nothing where the
-/// writing stands. They are five facts and not one, so the eviction that has
-/// to stop a whole file can say which of the five every value it passed
+/// [`Lowering::unwritable`] answers one of these and an absent reason where the
+/// writing stands. They are five distinct facts, so the eviction that has
+/// to stop a whole file says which of the five every value it passed
 /// over left by.
 enum Unwritable {
-    /// No block is bound yet, so there is no point for the writing to stand
-    /// at and nothing to ask dominance of.
+    /// Zero blocks are bound so far, so the writing has zero points to stand
+    /// at and zero blocks to ask dominance of.
     NoBlockStandsYet,
 
-    /// The selection stands inside a turn of a loop and the survey names no
-    /// block that defines the value, so nothing says the turn remakes it. A
-    /// parameter is the shape of this: it is defined by its arrival and by no
-    /// instruction of any block.
+    /// The selection stands inside a turn of a loop and the survey names zero
+    /// blocks that define the value, so every fact stays silent on whether the
+    /// turn remakes it. A parameter is the shape of this: it is defined by
+    /// its arrival and by zero instruction of any block.
     DefinedWhereTheSurveyNamesNoBlock,
 
     /// The selection stands inside a turn of a loop and the value is defined
@@ -1609,8 +1560,8 @@ enum Unwritable {
     /// register holding whatever the eviction handed it to.
     DefinedOutsideTheTurn,
 
-    /// The value is defined inside the same turn, but in a block a turn can
-    /// reach this one without passing, so a turn can reach the writing with
+    /// The value is defined inside the same turn, but in a block a turn
+    /// reaches this one while passing it by, so a turn reaches the writing with
     /// the definition unmade.
     DefinedWhereTheTurnMayNotPass,
 
@@ -1622,7 +1573,7 @@ enum Unwritable {
     /// it out of the register.
     OwedToAComparison,
 
-    /// A reading of the value stands where this writing does not reach.
+    /// A reading of the value stands beyond this writing's reach.
     ReadWhereThisDoesNotReach,
 }
 
@@ -1662,7 +1613,7 @@ struct RankedPreload<'ctx> {
 }
 
 /// One function being selected.
-pub struct Lowering<'a, 'ctx> {
+pub(crate) struct Lowering<'a, 'ctx> {
     body: Body,
     environment: &'a Environment<'a>,
     function: FunctionValue<'ctx>,
@@ -1674,8 +1625,8 @@ pub struct Lowering<'a, 'ctx> {
     /// accesses that read it.
     ///
     /// An address computation whose every reader is an access is an addition
-    /// nothing has to stand for: the row the access is already spelled as
-    /// carries a signed displacement of its own, and every access this
+    /// that needs zero rows of its own: the row the access is already spelled
+    /// as carries a signed displacement of its own, and every access this
     /// frontend emits filled that field with nought. So the computation is
     /// aliased to its base, which is what the readers then ask the file for,
     /// and the constant it would have added is recorded here for the access
@@ -1686,35 +1637,36 @@ pub struct Lowering<'a, 'ctx> {
 
     /// Additions a branch of the same block steps its counter by.
     ///
-    /// The survey's answer and not the selection's: it says the shape is
+    /// The survey's answer rather than the selection's: it says the shape is
     /// there — an addition by a constant, read by the equality beside it and
     /// by phis, standing immediately above a comparison that stands
-    /// immediately above the branch. Whether the row can actually be written
-    /// turns on a register the survey cannot see, so the selection asks that
-    /// second question where the addition is reached and records the answer
-    /// in [`Lowering::stepped`].
+    /// immediately above the branch. Whether the row is actually writable
+    /// turns on a register outside the survey's sight, so the selection asks
+    /// that second question where the addition is reached and records the
+    /// answer in [`Lowering::stepped`].
     stepped_branches: HashSet<usize>,
 
     /// The additions the selection did fold into the branch below them.
     ///
-    /// An addition here emitted nothing where it stood, and the register it
+    /// An addition here emitted zero rows where it stood, and the register it
     /// names is the one the branch steps.
     ///
     /// # Why the seat is taken here rather than looked up
     ///
     /// The row steps its register in place, so the counter and the stepped
-    /// counter have to *be* one register, and the plan does not always make
-    /// them one: [`Lowering::coalescing`] gives a phi and its edge value one
+    /// counter have to *be* one register, and the plan makes them one only
+    /// sometimes: [`Lowering::coalescing`] gives a phi and its edge value one
     /// seat only where the phi's readings all stand above the writing, and a
-    /// counter read by the address arithmetic of its own turn does not. Such
-    /// a loop turned on two registers and a move.
+    /// counter read by the address arithmetic of its own turn falls outside
+    /// that, which turns such a loop on two registers and a move.
     ///
     /// So the sharing is made here instead, on the one condition that makes
-    /// it right: the addition is the counter's last reading. Nothing below it
-    /// reads the value the register held, so writing the sum over it destroys
-    /// nothing, and the edge that carried the move now reads and writes one
-    /// register and the move is dropped where it stood. The seat the plan had
-    /// given the sum goes back to the file.
+    /// it right: the addition is the counter's last reading. Every step below
+    /// it leaves the value the register held unread, so writing the sum
+    /// over it destroys zero live values, and the edge that carried the
+    /// move now reads and writes one register and the move is dropped
+    /// where it stood. The seat the plan had given the sum goes back to
+    /// the file.
     stepped: HashMap<usize, Stepped>,
 
     preload_plan: Vec<PreloadedValue<'ctx>>,
@@ -1730,29 +1682,29 @@ pub struct Lowering<'a, 'ctx> {
     /// last textual reading makes hands its register to whatever is defined
     /// next. That register is what the following turn reads, and what it
     /// holds by then is the other value. So the values a turn reaches again
-    /// are held rather than released, and what cannot be held that long is
+    /// are held rather than released, and what outlives the hold is
     /// written to the frame at its definition by a narrower plan.
     replayed: HashSet<usize>,
 
-    /// Values a turn of a loop carries through that no turn of it defines.
+    /// Values a turn of a loop carries through that every turn of it leaves
+    /// undefined.
     ///
     /// [`Lowering::unwritable`] stops a frame write of a value wherever
     /// the selection stands inside a turn the value's own definition is
     /// outside of, and it is right to: the store is reached again on the next
     /// turn, by which time the register it stores has been handed to
     /// something else. So a register holding such a value is a register the
-    /// body never gets back for as long as the value is live, and no amount
-    /// of narrowing the plan reaches it — every rung hands the value the same
-    /// seat and the same turn runs out at the same place.
+    /// body gets back only once the value is dead, and narrowing the plan
+    /// leaves it out of reach: every rung hands the value the same seat and
+    /// the same turn runs out at the same place.
     ///
     /// This is that set, read off the layout rather than off the readings:
-    /// a value is in it where some turning block neither defines it nor
-    /// stands wholly outside the span from its definition to its last
+    /// a value is in it where some turning block leaves it undefined and
+    /// stands partly inside the span from its definition to its last
     /// reading. [`Lowering::replayed`] is the part of it a turn actually
-    /// reads, and it is not the whole, because a value defined above a loop
-    /// and read only below it is live across every turn while being read by
-    /// none — which is exactly the shape `divide-pair.ll` answered a negated
-    /// quotient for.
+    /// reads, and it is a part of the whole, because a value defined above a
+    /// loop and read only below it is live across every turn while being read
+    /// by zero turns.
     ///
     /// What it is for is the plan: a narrowed attempt gives these the frame
     /// at their definition, where a store stands once above the loop or once
@@ -1762,7 +1714,7 @@ pub struct Lowering<'a, 'ctx> {
     /// Which blocks a turn of a loop reaches again.
     ///
     /// [`Lowering::turning`] answers it once and this is that answer kept, so
-    /// the selection can ask of the block it stands in what the survey asked
+    /// the selection asks of the block it stands in what the survey asked
     /// of the block a reading stood in.
     turning: Vec<bool>,
 
@@ -1770,7 +1722,7 @@ pub struct Lowering<'a, 'ctx> {
     ///
     /// The flags above answer "does a turn read this block again" and these
     /// answer "which turn", which is what [`Lowering::unwritable`] needs to
-    /// tell a definition the turn remakes from one it does not.
+    /// tell a definition the turn remakes from one it leaves alone.
     turns: Vec<TurnSpan>,
 
     /// Which block of the layout each value is defined in.
@@ -1785,14 +1737,11 @@ pub struct Lowering<'a, 'ctx> {
     /// Registers of held values the instruction under selection has already
     /// been answered as operands.
     ///
-    /// An operand is read by a step that does not exist yet, so its register
-    /// stays the operand's until that step is written. Eviction answering
-    /// one of these registers to a later operand of the same instruction
-    /// writes the later operand over the earlier one: a selection whose
-    /// condition was written to the frame for a call after it took the
-    /// condition's register for its untaken constant, and chose the taken
-    /// value for every row count. A call places its arguments through its
-    /// own moves and answers nothing here.
+    /// An operand is read by a step still unwritten, so its register stays
+    /// the operand's until that step is written. Eviction answering one of
+    /// these registers to a later operand of the same instruction writes the
+    /// later operand over the earlier one. A call places its arguments
+    /// through its own moves and answers an empty list here.
     acquired: Vec<Register>,
 
     /// Whether the instruction under selection enters its operands in
@@ -1822,10 +1771,10 @@ pub struct Lowering<'a, 'ctx> {
     /// count worn down: [`Lowering::read_once`] takes one off wherever a
     /// reading is actually emitted, so a value standing at nought here is one
     /// whose every counted reading has been made. It is the fact
-    /// [`Lowering::last_use`] cannot state — a position says where a reading
-    /// was *written down*, and this frontend emits several of them somewhere
-    /// else — and it is what lets a seat be handed back while the body is
-    /// still being selected.
+    /// [`Lowering::last_use`] leaves unstated: a position says where a
+    /// reading stands in the text, and this frontend emits several of them
+    /// somewhere else. It is what lets a seat be handed back while the body
+    /// is still being selected.
     owing: HashMap<usize, u32>,
     copy8_sources: HashMap<usize, PointerValue<'ctx>>,
     copy8_destinations: HashMap<usize, PointerValue<'ctx>>,
@@ -1836,8 +1785,8 @@ pub struct Lowering<'a, 'ctx> {
     ///
     /// The vendored compiler spells `simd_swizzle_dyn` one lane at a time and
     /// says in its own comment that a machine owning a byte-shuffle unit
-    /// folds the spelling back into it. Nothing between that spelling and
-    /// this frontend does the folding, so a sixteen-lane gather arrived here
+    /// folds the spelling back into it. Every stage between that spelling and
+    /// this frontend skips the folding, so a sixteen-lane gather arrived here
     /// as sixty-four instructions and left as sixteen lane windows: a whole
     /// register stored and reloaded for every byte of it. This is where the
     /// fold is made instead, and the pair is the table the lanes are taken
@@ -1847,10 +1796,10 @@ pub struct Lowering<'a, 'ctx> {
     /// Every instruction one folded byte gather swallowed.
     ///
     /// The insertion that answers the gather is selected; the sixty-three
-    /// before it are not, and neither the survey nor the selection reads
-    /// them. They are kept as one set rather than as a shape asked about
-    /// twice, because a value the survey counted a reading of and the
-    /// selection never emitted is a seat nothing ever hands back.
+    /// before it stay unselected, and both the survey and the selection
+    /// leave them unread. They are kept as one set rather than as a shape
+    /// asked about twice, because a value the survey counted a reading of
+    /// and the selection skipped is a seat every door keeps.
     gathered: HashSet<usize>,
     pending: Option<PendingValue>,
 
@@ -1866,7 +1815,7 @@ pub struct Lowering<'a, 'ctx> {
 
     /// The frame slot the row last pushed left standing in a register.
     ///
-    /// Nothing here decides what is emitted anywhere but at a reading of the
+    /// This decides what is emitted only at a reading of the
     /// slot it names, and it is right only while the body's row count stands
     /// where [`Resident::position`] says. See [`Resident`] for why that count
     /// is the whole condition.
@@ -1878,62 +1827,57 @@ pub struct Lowering<'a, 'ctx> {
     /// A body has one prologue and as many epilogues as it has returns, and
     /// all of them state the same promise, so all of them are here and all of
     /// them are settled together. A row missing from this list is a row that
-    /// would keep the promise the file could have made rather than the one
-    /// the body made.
+    /// keeps the promise the file offered rather than the one the body made.
     promises: Vec<Promise>,
     registers: Registers,
     /// How many frame bytes the promise of the whole bank reserved.
     ///
     /// [`Lowering::reserve_saves`] widened the frame by this much so that the
     /// saved registers would land above every slot the plan handed out. A
-    /// body that promises nothing wants none of it back, and this is what
-    /// says how much that is.
+    /// body that promises zero registers wants zero bytes of it back, and this
+    /// is what says how much that is.
     saved_bytes: u32,
     shape: Shape,
     slots: HashMap<usize, u32>,
     /// Where the frame's one lane window sits, and how wide it is.
     ///
     /// The registry carries thirteen rows that read or write one lane
-    /// (`XExtractV8x16`, `VInsertX8` and their eleven neighbours). They were
-    /// declared and unwalked, so a body emitting one was a body no
-    /// interpreter and no machine could perform, and every lane went instead
-    /// through the whole register's own load and store, which every machine
-    /// carries: a body naming a lane at all is given one window in its frame,
-    /// wide enough for the widest register it names, and every lane it reads
-    /// or writes goes through that one window rather than through a slot of
-    /// its own.
-    ///
-    /// The thirteen are walked now, by the interpreter and by the host
-    /// machine both, so the window is no longer the only way a lane can be
-    /// reached. It is still the only way a lane named by a register can be:
-    /// each of the thirteen carries its lane as an immediate, so a lane whose
-    /// index is computed rather than written has no row and the window is its
-    /// answer. What the rows would replace is the constant-index half, and
-    /// what that is worth is a step count `tests/steps.rs` records: two of
-    /// its bodies are lane bodies, and a change that reaches for the rows has
-    /// to move those two numbers down or say why it did not.
+    /// (`XExtractV8x16`, `VInsertX8` and their eleven neighbours), each with
+    /// its lane as an immediate. A lane whose index is computed rather than
+    /// written has zero rows, so a body naming such a lane is given one window
+    /// in its frame, wide enough for the widest register it names, and every
+    /// lane it reads or writes goes through that one window by the whole
+    /// register's own load and store, which every machine carries.
     lane_window: Option<(u32, Vector)>,
     arena: u32,
     arena_used: u32,
-    /// Eviction slots whose value no reading is owed any longer, as
+    /// Eviction slots whose value every reading has already taken, as
     /// `(bytes, offset)`, for [`Lowering::slot`] to hand out again.
     free_slots: Vec<(u32, u32)>,
-    /// How many bytes of this body's frame eviction may write, and nothing
-    /// where the plan gave the body no arena at all.
+    /// How many bytes of this body's frame eviction writes at most, and
+    /// an absent size where the body defines zero values to evict.
     ///
-    /// The two are different answers and not one number: an arena of zero
-    /// bytes and no arena read the same as a count, and a selection that
-    /// asks for a slot has to be able to tell "the arena this body was given
-    /// is full" from "this body was given none". The first is a body that
-    /// evicted more than its ceiling allowed and is answered by the
-    /// narrowing ladder; the second is a plan that decided nothing here
-    /// could ever need the frame, and a selection that reaches it has found
-    /// that decision wrong. Naming them apart is what puts the second in the
-    /// census instead of letting it read as the first.
+    /// The two are different answers rather than one number: an arena of
+    /// zero bytes and an absent arena read the same as a count, and a
+    /// selection that asks for a slot has to tell "the arena this body was
+    /// given is full" from "this body was given zero arenas". The first is
+    /// a body that evicted more than its ceiling allowed and is answered
+    /// by the narrowing ladder; the second is a body whose plan names zero
+    /// values, and naming them apart keeps both readable in the census.
     arena_limit: Option<u32>,
-    /// The most eviction bytes the plan may reserve, where a caller names it
-    /// ([`Lowering::arena`]).
+    /// The bytes a second selection grants the arena: the bytes the first
+    /// selection of the same body wrote ([`Self::arena`]).
     arena_cap: Option<u32>,
+    /// The step a seat is lent out under, and the values it reads and
+    /// defines, which keep their seats; absent outside a step and inside a
+    /// step that ends its block.
+    lending: Option<Lending>,
+    /// The seats the step under selection holds on loan, in the order it
+    /// took them.
+    borrowed: Vec<Borrowed>,
+    /// The frame rows whose word states the frame's extent, for
+    /// [`Lowering::trim_arena`] to state again once the arena's use is known.
+    frame_rows: Vec<FrameRow>,
     capacity: usize,
     priced: Priced,
     demand: usize,
@@ -1941,47 +1885,48 @@ pub struct Lowering<'a, 'ctx> {
     shapes: HashMap<usize, Vec<(u32, bool)>>,
     strewn: HashMap<usize, Vec<(u32, u32, Bank)>>,
     edged: HashSet<usize>,
-    /// Values the plan seats below the bank, where no call reaches them.
+    /// Values the plan seats below the bank, where every call leaves them
+    /// untouched.
     ///
     /// [`Lowering::plan`] caps what it seats at the bank whenever the body
     /// calls anything, because a seat is held from entry to exit and a callee
-    /// writes over every register outside the bank. That cap is the whole
-    /// reason the three hottest bodies of the standing guest name twenty-five
-    /// registers each and are promised fifteen.
+    /// writes over every register outside the bank.
     ///
-    /// A value no call reaches needs nothing the bank gives back, so the cap
-    /// is not about it. This is that set, and it is the one thing
+    /// A value every call leaves untouched needs zero bank seats, so the cap
+    /// leaves it aside. This is that set, and it is the one thing
     /// [`Lowering::blocks`] needs to know to hand such a value a register out
     /// of the volatile half rather than out of the bank.
     ///
     /// [`Lowering::unreached_by_a_call`] is what decides membership, and its
-    /// own paragraph says why the positional crossing set alone would not.
+    /// own paragraph says why the positional crossing set alone falls short.
     spared: HashSet<usize>,
     spilled: HashMap<usize, (u32, u32, Bank)>,
     /// Which block of the layout each block is dominated by, one step up.
     ///
-    /// The entry answers itself and a block no edge reaches answers nothing,
-    /// so a walk up the chain either arrives at the block asked about or ends,
-    /// and neither ever runs on. It is the whole of what
-    /// [`Lowering::unwritable`] asks: a writing made in one block is read by
-    /// every reading in a block this chain reaches that block from.
+    /// The entry answers itself and a block every edge leaves unreached
+    /// answers an absent block, so a walk up the chain either arrives at
+    /// the block asked about or ends, and both stop. It is the whole of
+    /// what [`Lowering::unwritable`] asks: a writing made in one block is
+    /// read by every reading in a block this chain reaches that block
+    /// from.
     idom: Vec<Option<usize>>,
-    /// Values a later pass reads again in a block no survey names.
+    /// Values a later pass reads again in a block every survey leaves unnamed.
     ///
     /// What [`defers`] answers, gathered once so the eviction that has to
-    /// stop such a value can ask about it without walking the body.
+    /// stop such a value asks about it and walks the body zero times.
     deferring: HashSet<usize>,
     /// Which blocks read each value, and at what position of the survey.
     ///
     /// A last use is one position and this is every one of them, because the
-    /// question a frame writing has to answer is not where a value dies but
-    /// where it is read, and a value read in three blocks is written to its
-    /// slot correctly only where the writing stands above all three.
+    /// question a frame writing has to answer is where a value is read rather
+    /// than where it dies, and a value read in three blocks is written to
+    /// its slot correctly only where the writing stands above all three.
     read_in: HashMap<usize, Vec<(usize, usize)>>,
     /// Which block of the layout the selection is emitting into.
     ///
-    /// Nothing before the first block is bound: the prologue stands above
-    /// every block, so a writing it makes reaches every reading there is.
+    /// The span before the first block stays unbound: the prologue stands
+    /// above every block, so a writing it makes reaches every reading
+    /// there is.
     witnessing: Option<usize>,
     /// Which instruction of the survey the selection stands at.
     staged: usize,
@@ -1993,7 +1938,7 @@ pub struct Lowering<'a, 'ctx> {
 
 impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// Opens a selection over one LLVM function definition.
-    pub fn new(input: LoweringInput<'a, 'ctx>) -> Self {
+    pub(crate) fn new(input: LoweringInput<'a, 'ctx>) -> Self {
         let LoweringInput {
             function,
             environment,
@@ -2059,6 +2004,9 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             free_slots: Vec::new(),
             arena_limit: None,
             arena_cap: None,
+            lending: None,
+            borrowed: Vec::new(),
+            frame_rows: Vec::new(),
             capacity: 0,
             priced: Priced::default(),
             demand: 0,
@@ -2079,24 +2027,24 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         }
     }
 
-    /// Promises this many fewer registers than the file could hold.
+    /// Promises this many fewer registers than the file holds.
     ///
     /// A caller re-selects a body the file ran out under, and this is what it
     /// changes between attempts: every register withheld from the plan is one
-    /// the selection has left over for the working values no plan can
-    /// foresee. A narrowed plan also buys the frame room to evict into,
+    /// the selection has left over for the working values every plan leaves
+    /// unforeseen. A narrowed plan also buys the frame room to evict into,
     /// unasked, because a body that ran out once is a body whose first plan
-    /// is wrong about what it would need.
+    /// is wrong about what it needs.
     #[inline]
-    pub const fn narrowing(mut self, registers: usize) -> Self {
+    pub(crate) const fn narrowing(mut self, registers: usize) -> Self {
         self.narrowing = registers;
         self
     }
 
-    /// Reserves at most this many eviction bytes in the frame.
+    /// Grants the arena exactly these bytes.
     ///
     /// A first selection reserves one slot per value the body defines, the
-    /// most it could ever evict, because the prologue states the frame's size
+    /// most it ever evicts, because the prologue states the frame's size
     /// before the first eviction is known. What selection emits follows from
     /// the body and the plan, and the arena's size enters only as the
     /// ceiling a slot is checked against. So selecting the body again with
@@ -2105,7 +2053,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// inside the first-level cache, and a frame within the AOT lane's
     /// promotion window becomes a native stack frame there.
     #[inline]
-    pub const fn arena(mut self, bytes: u32) -> Self {
+    pub(crate) const fn arena(mut self, bytes: u32) -> Self {
         self.arena_cap = Some(bytes);
         self
     }
@@ -2113,15 +2061,17 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     #[::wasm_direct_core::tracing::instrument(
         name = "llvm_lower_record",
         level = Level::INFO,
+        skip_all,
+        fields(record = %self.function.get_name().to_string_lossy()),
         err(Display),
     )]
     /// Selects the whole body and answers the instructions it becomes.
     ///
     /// The order is fixed: what a body needs is surveyed, the register file is
     /// planned against it, and only then is anything emitted, because the
-    /// frame's size is written in the prologue and cannot be revised once the
-    /// body has begun.
-    pub fn build(mut self) -> Result<(Body, Shape)> {
+    /// frame's size is written in the prologue and stays fixed once the body
+    /// has begun.
+    pub(crate) fn build(mut self) -> Result<(Body, Shape)> {
         self.arrange();
         self.survey()?;
         self.window = self.window()?;
@@ -2135,6 +2085,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         self.prologue()?;
         self.preload()?;
         self.blocks()?;
+        self.trim_arena()?;
         self.settle_promises()?;
         self.dominated()?;
         self.shape.arena_reserved = self.arena_limit.unwrap_or(0);
@@ -2142,31 +2093,30 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         Ok((self.body, self.shape))
     }
 
-    /// Stops a body with a frame reading no writing of that slot reaches.
+    /// Stops a body with a frame reading every writing of that slot leaves
+    /// unreached.
     ///
     /// Every frame slot this selection writes and reads is marked where it
     /// stands, and the marks are read back here as one question per slot: is
-    /// there a path from the body's entry to this reading along which no
-    /// writing of the slot was made. A slot holds one value and is written by
+    /// there a path from the body's entry to this reading along which zero
+    /// writings of the slot were made. A slot holds one value and is written by
     /// one selection, so a reading such a path reaches is a reading of
-    /// whatever the frame happened to hold, which is what a released pointer
-    /// coming back as `0` and as the bytes `4849` both were.
+    /// whatever the frame happened to hold.
     ///
-    /// It is a must-analysis over the blocks and not a dominance test,
+    /// It is a must-analysis over the blocks rather than a dominance query,
     /// because a phi the plan framed is written by every edge into its block
-    /// and by no single block above it: the writings together reach the
-    /// reading where no one of them does. A block reached by nothing is
-    /// answered as though it were written, because a block the layout never
-    /// enters is a block no run performs.
+    /// and by zero single blocks above it: the writings together reach the
+    /// reading where each alone falls short. A block every edge leaves
+    /// unreached is answered as though it were written, because a block
+    /// outside the layout's reach is a block every run skips.
     ///
-    /// What it does not see is the control flow the selection emits inside
-    /// one block — the loops a byte copy is, the arms a comparison is. A
+    /// The control flow the selection emits inside one block — the loops a
+    /// byte copy is, the arms a comparison is — stays outside its sight. A
     /// writing inside one of those is counted as though the block always made
-    /// it, so this can call a body green that a path through such an arm
-    /// would still find unwritten. It can never call a body red that is not:
-    /// every reading it stops has a path from the entry that reaches no
-    /// writing at the granularity of blocks, and a finer granularity only
-    /// removes writings.
+    /// it, so this calls green some body a path through such an arm finds
+    /// unwritten. Every body it calls red is red: every reading it stops has
+    /// a path from the entry that reaches zero writings at the granularity of
+    /// blocks, and a finer granularity only removes writings.
     fn dominated(&self) -> Result<()> {
         let count = self.layout.len();
         let mut blocks = HashMap::new();
@@ -2206,7 +2156,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         Ok(())
     }
 
-    /// Stops one slot whose reading a writing does not reach.
+    /// Stops one slot whose reading every writing leaves unreached.
     fn reaching(
         &self,
         offset: u32,
@@ -2282,7 +2232,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     if !state {
                         bail!(
                             Unsupported,
-                            "the frame slot at {offset} is read where no \
+                            "the frame slot at {offset} is read where zero \
                              writing of it reaches: the reading stands in \
                              block {} of the body's {count}, the body writes \
                              the slot in {} of them and reads it {readings} \
@@ -2306,18 +2256,20 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// walk where a block reaching another is walked first, and SSA says
     /// every definition outside a phi is reached before every reading of it,
     /// so this is what makes an operand's register exist by the time the
-    /// block that reads it is selected. LLVM's own layout promises no such
+    /// block that reads it is selected. LLVM's own layout promises zero such
     /// thing: it is free to write the arms of a branch in either order and to
     /// leave a loop's body above its own header, and a selection walking that
-    /// layout meets readings whose operands nothing has computed yet.
+    /// layout meets readings whose operands every step has left uncomputed so
+    /// far.
     ///
-    /// A block no edge reaches keeps its place at the end, in the order it
-    /// arrived in, because a block dropped here is a block whose instructions
-    /// are never selected and whose label nothing ever binds.
+    /// A block every edge leaves unreached keeps its place at the end, in the
+    /// order it arrived in, because a block dropped here is a block whose
+    /// instructions are left unselected and whose label every step leaves
+    /// unbound.
     ///
-    /// Nothing about control flow changes: every edge this frontend emits
-    /// names a label and no block falls through into the next one, so the
-    /// order blocks are written in is a layout and not a meaning.
+    /// Control flow stays exactly as it was: every edge this frontend emits
+    /// names a label and every block ends in its own transfer, so the
+    /// order blocks are written in is a layout rather than a meaning.
     fn arrange(&mut self) {
         let blocks = self.function.get_basic_blocks();
         let mut seen = HashSet::new();
@@ -2395,16 +2347,16 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// and a reading of it is right exactly when a writing of it stands above
     /// the reading on every path.
     ///
-    /// The answer is the chain and not the set because the question is asked
-    /// of one pair at a time and a chain answers a pair in the depth of the
-    /// block rather than in the width of the body, which is what keeps a body
-    /// of four thousand blocks from costing sixteen million bits to ask one
-    /// question of.
+    /// The answer is the chain rather than the set because the question is
+    /// asked of one pair at a time and a chain answers a pair in the depth
+    /// of the block rather than in the width of the body, which is what
+    /// keeps a body of four thousand blocks from costing sixteen million
+    /// bits to ask one question of.
     ///
-    /// The entry answers itself, so a walk that reaches it stops; a block no
-    /// edge reaches answers nothing, so a walk that reaches one stops too. A
-    /// body whose layout is empty answers an empty chain, which every
-    /// question over it declines rather than reaches past.
+    /// The entry answers itself, so a walk that reaches it stops; a block every
+    /// edge leaves unreached answers an absent block, so a walk that reaches
+    /// one stops too. A body whose layout is empty answers an empty chain,
+    /// which every question over it declines rather than reaches past.
     fn dominating(
         layout: &[BasicBlock<'ctx>],
         blocks: &HashMap<usize, usize>,
@@ -2475,7 +2427,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     ///
     /// The two walks climb whichever side stands later in the layout, which
     /// is the reverse post-order the layout is, so the two meet at the block
-    /// that dominates both and at no block below it.
+    /// that dominates both and at that block alone.
     fn meeting(meeting: Meeting<'_>) -> Option<usize> {
         let Meeting { idom, left, right } = meeting;
         let mut below = left;
@@ -2527,11 +2479,11 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// every block from the one it reaches to the one it leaves stands inside
     /// the turn: whatever the turn reads, it reads again.
     ///
-    /// It is spans and not a set of loops because what the answer is for is
-    /// one question asked of one block, and a span is what a walk over
-    /// terminators can answer without a second walk over dominance. A block
-    /// no edge closes over answers `false`, which is a body with no loop
-    /// answering nothing for every block it has.
+    /// It is spans rather than a set of loops because what the answer is for
+    /// is one question asked of one block, and a span is what a walk over
+    /// terminators answers with zero second walks over dominance. A block
+    /// every edge leaves unclosed answers `false`, which is a body with zero
+    /// loops answering `false` for every block it has.
     /// The spans are answered beside the flags rather than thrown away,
     /// because "is this block turned through" and "are these two blocks
     /// turned through by the same edge" are two questions and the second one
@@ -2581,35 +2533,30 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     ///
     /// Frame slots, last uses and which values escape their block are all
     /// decided here, because the prologue is emitted before the first block and
-    /// cannot be revisited.
+    /// stays as emitted.
     ///
-    /// # Why a last use is not always where the reading is written
+    /// # Why a last use sometimes moves from where the reading is written
     ///
     /// A reading is counted where the instruction that names the operand
-    /// stands, and two kinds of instruction are not selected where they
-    /// stand. A phi is read on the edge that carries it, which is why the
-    /// pass below raises every phi incoming to its predecessor's terminator.
-    /// A **branch comparison** is the other: `Lowering::plan` records an
-    /// `icmp` whose one reader is its own block's branch and emits it there
-    /// instead, as the branch row's own compare, so the operands the `icmp`
-    /// names are read at the branch and not at the `icmp`.
+    /// stands, and two kinds of instruction are selected somewhere else. A
+    /// phi is read on the edge that carries it, which is why the pass below
+    /// raises every phi incoming to its predecessor's terminator. A **branch
+    /// comparison** is the other: `Lowering::plan` records an `icmp` whose one
+    /// reader is its own block's branch and emits it there instead, as the
+    /// branch row's own compare, so the operands the `icmp` names are read at
+    /// the branch rather than at the `icmp`.
     ///
-    /// Counted where they stand, those operands were retired by
+    /// Counted where they stand, those operands would be retired by
     /// [`Lowering::expire`] at the `icmp`, their registers handed to whatever
-    /// came next, and the branch then asked [`Lowering::value`] for a value no
-    /// map of this selection held any more — the stop that stubbed
-    /// `compiler_builtins`' `rem_pio2_large` and its specialization, and the
-    /// last two stubs of the standing guest. `read_in` says exactly this:
-    /// three readings recorded at 657, 658 and 661 of one block, the branch
-    /// asking again at 665, `escaping` false because no phi is involved and
-    /// `owing` spent because every counted reading had already happened.
+    /// comes next, and the branch would then ask [`Lowering::value`] for a
+    /// value every map of this selection leaves out.
     ///
     /// So the second pass below moves the reading to where the row is
     /// written. It raises rather than replaces, because a value read after
     /// the branch by another block is read later still, and it records the
     /// reading in `read_in` as well as in `last_use` so an eviction asked
     /// whether its store reaches every remaining reading is asked about the
-    /// branch and not about the `icmp` above it.
+    /// branch rather than about the `icmp` above it.
     fn survey(&mut self) -> Result<()> {
         self.number();
         for block in self.layout.clone() {
@@ -2714,9 +2661,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             let Some(branch) = block.get_terminator() else {
                 continue;
             };
-            if branch.get_opcode() != InstructionOpcode::Br
-                || branch.get_num_operands() != 3
-            {
+            if branch.get_opcode() != InstructionOpcode::CondBr {
                 continue;
             }
             let Some(condition) =
@@ -2972,7 +2917,10 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 }
                 if opcode == InstructionOpcode::Alloca {
                     let Ok(allocated) = instruction.get_allocated_type() else {
-                        bail!(Unsupported, "an alloca names no allocated type");
+                        bail!(
+                            Unsupported,
+                            "an alloca names zero allocated type"
+                        );
                     };
                     let size = self.store_size(allocated)?;
                     let rounded = size.next_multiple_of(align);
@@ -3092,7 +3040,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     continue;
                 }
                 let Ok(phi) = PhiValue::try_from(instruction) else {
-                    bail!(Unsupported, "a phi does not read as one");
+                    bail!(Unsupported, "a phi reads as some other instruction");
                 };
                 for incoming in 0..phi.count_incoming() {
                     let Some((value, from)) = phi.get_incoming(incoming) else {
@@ -3142,29 +3090,27 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         Ok(())
     }
 
-    /// Records which values a turn of a loop carries through without
-    /// defining.
+    /// Records which values a turn of a loop carries through and leaves
+    /// undefined.
     ///
     /// [`Lowering::held_through`] is what it fills and says why the set
     /// matters. This says how it is read, which is off the layout: the survey
     /// numbers every instruction of every block in one sequence, so a block
     /// is a span of that sequence and a value is a span from its definition
     /// to its last reading. A value is carried through a turning block where
-    /// the two spans meet and the block is not the one that defines it.
+    /// the two spans meet and the block is some other than the one that
+    /// defines it.
     ///
-    /// A parameter is defined by its arrival and not by any instruction, so
-    /// its span opens at nought and it is carried through every turning block
-    /// its last reading reaches or passes. That is the whole of why the four
-    /// halves of `__divti3`'s two `i128` parameters could never be written to
-    /// the frame from anywhere in the body.
+    /// A parameter is defined by its arrival rather than by any instruction,
+    /// so its span opens at nought and it is carried through every turning
+    /// block its last reading reaches or passes.
     ///
-    /// The span is not a live range: a value defined in one arm of a branch
-    /// and read in the other's successor is spanned across a turning block
-    /// standing between them that no path reaches with the value live. What
-    /// that costs is a frame slot for a value that did not need one, on a
-    /// narrowed attempt, in a body that has already been stopped once. What
-    /// the other direction would cost is the stop standing, so the reading
-    /// is the wide one.
+    /// The span is wider than a live range: a value defined in one arm of a
+    /// branch and read in the other's successor is spanned across a turning
+    /// block standing between them that every path reaches with the value dead.
+    /// What that costs is a spare frame slot, on a narrowed attempt, in a body
+    /// that has already been stopped once. What the other direction would
+    /// cost is the stop standing, so the reading is the wide one.
     fn held_through(
         &mut self,
         defined_in: &HashMap<usize, usize>,
@@ -3200,13 +3146,13 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// PolyASM's register file is one region of memory every body of the image
     /// shares, so a callee writing a register destroys it for its caller, and
     /// the saved bank is the only part of the file a callee gives back. A
-    /// value read after a call it was defined before therefore cannot be left
-    /// wherever selection happened to put it.
+    /// value read after a call it was defined before therefore needs a place
+    /// the call leaves intact.
     ///
-    /// The reading a value is owed at the call itself does not count. A value
-    /// whose last read *is* the call is an argument the call consumes, and a
-    /// value the call defines is written after the call has returned; neither
-    /// is live while the callee runs.
+    /// The reading a value is owed at the call itself stays out of the count.
+    /// A value whose last read *is* the call is an argument the call consumes,
+    /// and a value the call defines is written after the call has returned;
+    /// both are dead while the callee runs.
     fn cross(&mut self, defined_at: &HashMap<usize, usize>, entered: &[usize]) {
         if entered.is_empty() {
             return;
@@ -3225,7 +3171,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     ///
     /// What [`Lowering::cross`] recorded, asked at the one place a register is
     /// handed out: a value in this set is given the saved bank ahead of a
-    /// value that is not, because the bank is what a call gives back.
+    /// value outside it, because the bank is what a call gives back.
     #[inline]
     fn crosses(&self, key: usize) -> bool {
         self.crossing.contains(&key)
@@ -3236,9 +3182,9 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     ///
     /// SSA writes a value once and the eviction arena hands each value a slot
     /// of its own, so a slot written once holds that value for the rest of
-    /// the body: the only reading that can be wrong is one reached before the
+    /// the body: the one reading that goes wrong is one reached before the
     /// writing is. A reading already emitted was emitted as a register
-    /// reading and is not one of those, so the question is asked of the
+    /// reading and stays outside those, so the question is asked of the
     /// readings at or after where the selection stands, and of those it is
     /// the plain dominance question over the blocks they stand in.
     ///
@@ -3246,28 +3192,23 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// answers. Its earlier readings are register readings the turn performs
     /// a second time, and the register is what this eviction hands away.
     ///
-    /// # What may be written to the frame from inside a turn, and what may not
+    /// # What a turn writes to the frame from inside itself
     ///
     /// The paragraph above holds "a slot written once holds that value for
     /// the rest of the body", and a writing standing inside a loop is the one
     /// place that is false: control reaches the same store again, and by then
     /// the register it stores has been handed to whatever the eviction was
     /// asked for. So the second turn writes the working value over the slot
-    /// and every reading after the loop reads that. It is not about which
-    /// readings the writing reaches — the writing reaches all of them, with
-    /// the wrong bytes.
+    /// and every reading after the loop reads that. The writing reaches every
+    /// reading, with the wrong bytes.
     ///
     /// [`Lowering::replayed`] is the same fault seen from the reading side and
     /// covers only a value the turn itself reads. A parameter read once after
-    /// the loop is read by no turn and is exactly what the loop evicted:
-    /// `__divti3` and `__modti3` of `tests/fixtures/divide-pair.ll` answered
-    /// their own sign out of a slot the turn had written over, which is a body
-    /// that links, runs and answers the negation of the right number, and
-    /// `lli` reads all fourteen of those arguments as such.
+    /// the loop is read by zero turns and is exactly what the loop evicts.
     ///
-    /// # Why the block is not the question, and the turn is
+    /// # Why the turn is the question rather than the block
     ///
-    /// "Defined in this same block" is one case of being remade and not the
+    /// "Defined in this same block" is one case of being remade within the
     /// whole of it. A value defined in a block the turn passes through before
     /// it reaches this one is written into its register again on that same
     /// turn, for exactly the reason the paragraph above gives, and the two
@@ -3278,27 +3219,14 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// it most often rather than about one further out; the second is the
     /// plain dominance this function already asks of readings.
     ///
-    /// What the narrower reading cost was a whole class of body. One guest
-    /// lowering stubbed twenty-five records, and every register-file
-    /// exhaustion among them named this door and only this door: twenty-one
-    /// values held, nought stopped for dominance, nought for a turn that
-    /// reads them again, nought for a comparison, nought framed, and a free
-    /// list of nought. A loop body whose values are defined across its own
-    /// blocks could evict nothing anywhere in itself, however much arena the
-    /// plan had left — one of them had used 64 of 7608 bytes.
+    /// Every value is unwritable before the first block is bound, because the
+    /// selection holds zero blocks to ask the question of and the prologue
+    /// evicts zero values.
     ///
-    /// Nothing is writable before the first block is bound, because there is
-    /// no block to ask the question of and the prologue evicts nothing.
+    /// # Why this answers a reason rather than a bool
     ///
-    /// # Why this answers a reason and not a bool
-    ///
-    /// Five separate facts stop here and a stop that counted them as one
-    /// number said "a reading a writing made here would not reach" of all
-    /// five. A whole guest lowering was read that way: nineteen of its
-    /// twenty-five stubs were this stop, every one of them naming a count
-    /// between eighteen and twenty-six, and not one of them said which of the
-    /// five doors those values left by. So the answer is which door, and the
-    /// eviction's stop names each of them apart.
+    /// Five separate facts stop here, and the eviction's stop names each of
+    /// them apart, so a stop says which of the five doors its values left by.
     fn unwritable(&self, key: usize) -> Option<Unwritable> {
         let Some(standing) = self.witnessing else {
             return Some(Unwritable::NoBlockStandsYet);
@@ -3344,9 +3272,9 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// Answers how many registers one call's arguments flatten into.
     ///
     /// An operator this frontend emits as a call is counted the same way as a
-    /// call the module wrote. It names no callee among its operands, which is
-    /// the whole of the difference: a call's last operand is the record it
-    /// enters and a division's last operand is its divisor.
+    /// call the module wrote. It names zero callees among its operands, which
+    /// is the whole of the difference: a call's last operand is the record
+    /// it enters and a division's last operand is its divisor.
     fn flattened(&self, instruction: InstructionValue<'ctx>) -> usize {
         let named = instruction.get_num_operands();
         let arity = if entered_as_operator(instruction) {
@@ -3375,7 +3303,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// allocator, so the window is the widest call this body actually makes.
     ///
     /// A division of a pair is one of those calls even though the module
-    /// wrote no call for it. A window narrower than its four halves would
+    /// wrote zero calls for it. A window narrower than its four halves would
     /// place an argument over a register the plan had already seated a value
     /// in, so what the selection places and what this counts are asked of the
     /// same predicate.
@@ -3411,21 +3339,25 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     ///
     /// There are more values that outlive their block than there are registers,
     /// so they compete: a phi is asked first because an edge writes it and
-    /// selection can never take it back, a constant used twice earns one
-    /// because it is never reloaded, and the rest are ranked by how often they
-    /// are read. Losing means a frame slot, not a stop, for a phi as much as
-    /// for anything else, because a body whose phis alone outnumber the file is
-    /// otherwise a body that cannot be compiled at all.
+    /// selection keeps it for good, a constant used twice earns one because
+    /// it is held rather than reloaded, and the rest are ranked by how often
+    /// they are read. Losing means a frame slot rather than a stop, for a phi
+    /// as much as for anything else, because a body whose phis alone
+    /// outnumber the file is otherwise a body beyond compiling.
     ///
-    /// # Who gets an eviction arena, and who is stopped one by name
+    /// # Why every body is given an eviction arena
     ///
-    /// A body where every candidate fit is planned no arena, and a selection
-    /// there that runs out of working registers is stopped rather than given
-    /// a slot. That stop is the first rung of the narrowing ladder and not
-    /// the end of the body: the next attempt carries a narrowing, a body that
-    /// narrows is crowded by that alone, and a crowded body is given the
-    /// arena. So the absence is a rung and the census has to be able to read
-    /// it as one.
+    /// The plan counts the values that outlive their block, and the working
+    /// registers one step needs are counted by the step: a pair's shift
+    /// borrows five beside its answer, and a quadruple's borrows more. So
+    /// every body reserves the arena, one slot per value it defines, and
+    /// a step that runs out of working registers evicts or borrows into it
+    /// on the first plan. [`Lowering::trim_arena`] then states the frame
+    /// again with the bytes the selection wrote, so a body that evicted zero
+    /// values keeps the frame it would have had without one.
+    ///
+    /// A first plan keeps the arena inside the extent one fused frame-save
+    /// row carries, so the arena leaves the prologue's shape as it was.
     fn plan(&mut self) {
         let options = self.environment.options;
         let mut uses = HashMap::new();
@@ -3530,7 +3462,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 }
                 let key = key_value(instruction);
                 // A stack allocation's address is written again at each
-                // reading ([`Lowering::alloca`]), so it takes no seat.
+                // reading ([`Lowering::alloca`]), so it takes zero seats.
                 if self.aliases.contains_key(&key)
                     || self.branch_comparisons.contains(&key)
                     || self.slots.contains_key(&key)
@@ -3656,17 +3588,14 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 .count()
         );
         let mut left = budget;
-        let mut crowded = false;
         let mut replayed = framed_parameters;
         for candidate in phis {
             if turned && self.held_through.contains(&candidate.key) {
-                crowded = true;
                 replayed += 1;
                 self.frame_planned(&candidate, align);
                 continue;
             }
             if self.unsaved_across(&candidate) {
-                crowded = true;
                 self.frame_planned(&candidate, align);
                 continue;
             }
@@ -3686,7 +3615,6 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 self.held.push((candidate.key, candidate.spread));
                 continue;
             }
-            crowded = true;
             self.frame_planned(&candidate, align);
         }
 
@@ -3742,13 +3670,11 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
 
         for candidate in &others {
             if turned && self.held_through.contains(&candidate.key) {
-                crowded = true;
                 replayed += 1;
                 self.frame_planned(candidate, align);
                 continue;
             }
             if self.unsaved_across(candidate) {
-                crowded = true;
                 self.frame_planned(candidate, align);
                 continue;
             }
@@ -3766,7 +3692,6 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 self.held.push((candidate.key, candidate.spread));
                 continue;
             }
-            crowded = true;
             if candidate.spread != 1 {
                 continue;
             }
@@ -3789,14 +3714,27 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             self.lane_window = Some((offset, width));
         }
         self.arena = self.shape.frame_bytes;
-        let crowded =
-            crowded || self.shape.frame_bytes != 0 || self.narrowing != 0;
         self.demand = defines;
         self.capacity = capacity;
+        // A body whose plan put every value in a register and that runs on
+        // the full file evicts nothing, so it takes zero arena bytes.
+        let crowded = self.shape.frame_bytes != 0 || self.narrowing != 0;
         if crowded {
             let slots =
                 u32::from_usize_or_max(defines).min(options.spill_slots);
-            let limit = slots.saturating_mul(widest);
+            let mut limit = slots.saturating_mul(widest);
+            let fused = self
+                .shape
+                .frame_bytes
+                .saturating_add(self.saved_extent(align));
+            if self.narrowing == 0
+                && fused < crate::consts::FRAME_SAVE_EXTENT_CEILING
+            {
+                let room = crate::consts::FRAME_SAVE_EXTENT_CEILING
+                    .saturating_sub(fused)
+                    .saturating_sub(1);
+                limit = limit.min(room - room % align);
+            }
             let limit = self.arena_cap.map_or(limit, |cap| cap.min(limit));
             self.arena_limit = (limit != 0).then_some(limit);
             let arena = limit.next_multiple_of(align);
@@ -3809,50 +3747,43 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// Decides which parameters arrive into a frame slot rather than into a
     /// register, and answers how many of each.
     ///
-    /// A parameter is not an instruction, so [`Lowering::plan`] never sees
-    /// one: the prologue reads it out of the argument window into a register
-    /// of its own and it holds that register until the body returns. Where
-    /// the parameter is one a loop reads, [`Lowering::unwritable`] stops a
-    /// frame write of it wherever the selection stands, so that register
-    /// is one the body never gets back and the narrowing ladder cannot reach
-    /// it — every rung hands the same parameter the same seat and runs out at
-    /// the same place.
+    /// A parameter is an arrival rather than an instruction, so
+    /// [`Lowering::plan`] passes it by: the prologue reads it out of the
+    /// argument window into a register of its own and it holds that register
+    /// until the body returns. Where the parameter is one a loop reads,
+    /// [`Lowering::unwritable`] stops a frame write of it wherever the
+    /// selection stands, so that register stays the parameter's for the whole
+    /// body and the narrowing ladder leaves it alone: every rung hands the
+    /// same parameter the same seat and runs out at the same place.
     ///
-    /// That is the whole of what `__divti3` and `__modti3` of
-    /// `tests/fixtures/divide-pair.ll` are. Two `i128` parameters are four
-    /// registers, the long division reads all four on every turn, and the
-    /// stop they answered counted nought at every door it names because
-    /// the file's whole content was those four halves and none of them is in
-    /// the two maps the stop reads.
+    /// So a narrowed attempt gives such parameters slots here instead. The
+    /// store stands in the prologue, which every loop reaches once at most, and
+    /// every reading is a load, which is what [`Lowering::frame_seat`] says
+    /// of a definition, and a parameter's definition is its arrival.
     ///
-    /// So a narrowed attempt gives them slots here instead. The store stands
-    /// in the prologue, which no loop reaches twice, and every reading is a
-    /// load — which is what [`Lowering::frame_seat`] says of a definition and
-    /// a parameter's definition is its arrival.
+    /// # The second parameter this frames, which stands outside every loop
     ///
-    /// # The second parameter this frames, which no loop is behind
+    /// A body whose parameters outnumber the file above its window, such as
+    /// `core::fmt::Formatter::debug_struct_field5_finish` with nineteen fields
+    /// into sixteen registers, spends the file before its first instruction:
+    /// the prologue reads every parameter out of the window into a register
+    /// of its own, because the first call the body makes writes the window
+    /// over, and [`Lowering::expire`] keeps a parameter's seat for the whole
+    /// body. Narrowing the plan reaches zero of that: the plan seats what is
+    /// left over and zero registers are left over.
     ///
-    /// `core::fmt::Formatter::debug_struct_field5_finish` arrives with
-    /// nineteen fields into a file of sixteen registers above its window. The
-    /// prologue reads every one of them out of the window into a register of
-    /// its own, because the first call the body makes writes the window over,
-    /// so the file is spent before the body's first instruction and
-    /// [`Lowering::expire`] never releases a parameter's seat however long
-    /// ago its last reading stood. Narrowing the plan reaches none of that:
-    /// the plan seats what is left over and there is nothing left over.
+    /// So every attempt of such a body keeps the parameters the file holds
+    /// above the window and frames the rest, warmest kept and coldest framed,
+    /// counting in registers rather than in parameters because a pair takes
+    /// two of them. The count is known before the first plan, so the first
+    /// plan already frames them.
     ///
-    /// So a narrowed attempt keeps the parameters the file can hold above the
-    /// window and frames the rest, warmest kept and coldest framed, counting
-    /// in registers rather than in parameters because a pair takes two of
-    /// them. A parameter carried through a turn is framed before any of that
-    /// is counted, since a register holding one is a register the body never
-    /// gets back at all.
-    ///
-    /// A first attempt frames nothing. Every body that lowers today lowers
-    /// with its parameters in registers, and a load per reading is a cost no
-    /// body should pay for a file it never ran out of; the ladder is where
-    /// the cost belongs, because a body that reaches its second rung has
-    /// already been stopped once.
+    /// A narrowed attempt also frames a parameter carried through a turn
+    /// before any of that is counted, since a register holding one stays the
+    /// parameter's for the whole body. A first attempt keeps those in
+    /// registers: a step that runs out of working registers inside the turn
+    /// borrows a seat for its own length ([`Lowering::borrow`]), and a load
+    /// per reading is a cost the ladder alone pays.
     fn frame_parameters(
         &mut self,
         turned: bool,
@@ -3877,7 +3808,15 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 }
             }
         }
-        if !turned && framing.is_empty() {
+        let arriving: usize = (0..self.function.count_params())
+            .filter_map(|index| self.function.get_nth_param(index))
+            .map(|parameter| {
+                self.spread_fields(parameter.get_type())
+                    .map_or(1, |held| held.len().max(1))
+            })
+            .sum();
+        let overflowing = self.shape.calls && arriving > seatable;
+        if !turned && !overflowing && framing.is_empty() {
             return (0, count);
         }
         let mut ranked = Vec::new();
@@ -3905,10 +3844,10 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         });
         let mut taken = 0_usize;
         for (held, _, _, key, fields) in &ranked {
-            if !turned || framing.contains(key) {
+            if !(turned || overflowing) || framing.contains(key) {
                 continue;
             }
-            if !*held && taken.saturating_add(*fields) <= seatable {
+            if !(turned && *held) && taken.saturating_add(*fields) <= seatable {
                 taken += *fields;
                 continue;
             }
@@ -3962,33 +3901,197 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// base is the stack pointer as it stood before the allocation, so the
     /// saves land on the frame's highest bytes. Every offset this plan handed
     /// out was counted upward from zero, so the bytes added here are above all
-    /// of them and no slot and no saved register name the same address.
+    /// of them and every slot and every saved register name an address of its
+    /// own.
     ///
     /// The widening is what makes the promise safe rather than what makes it
-    /// cheaper. A body that saves and allocates nothing would write its bank
+    /// cheaper. A body that saves and allocates zero bytes would write its bank
     /// below its own stack pointer, into the bytes the next call it makes
-    /// claims for its frame, so the count is added whether the body wanted a
-    /// frame or not.
+    /// claims for its frame, so the count is added whatever frame the body
+    /// asked for.
     fn reserve_saves(&mut self, align: u32) {
-        let Some(preserved) = self.registers.preserving() else {
-            return;
-        };
-        let word = u32::from_usize_or_max(
-            ::polyasm_format::executable::STACK_SLOT_BYTES,
-        );
-        let bank = saved::counted(preserved).saturating_mul(word);
-        let Some(bytes) = bank.checked_next_multiple_of(align) else {
-            return;
-        };
+        let bytes = self.saved_extent(align);
         self.saved_bytes = bytes;
         self.shape.frame_bytes = self.shape.frame_bytes.saturating_add(bytes);
     }
 
-    /// Answers the widest vector register this body reads or writes a lane
-    /// of, or nothing where it names no lane at all.
+    /// Answers the bytes the bank this body promises takes at the top of its
+    /// frame, rounded to `align`, and nought where it promises zero registers.
+    fn saved_extent(&self, align: u32) -> u32 {
+        let Some(preserved) = self.registers.preserving() else {
+            return 0;
+        };
+        let word = u32::from_usize_or_max(
+            ::polyasm_format::executable::STACK_SLOT_BYTES,
+        );
+        saved::counted(preserved)
+            .saturating_mul(word)
+            .checked_next_multiple_of(align)
+            .unwrap_or_default()
+    }
+
+    /// Answers the vector register one constant of unlike lanes stands in.
     ///
-    /// A body that never asks for a lane is given no window and pays nothing
-    /// for one, which is what keeps an empty frame empty.
+    /// A splat is one byte written into every lane, and a constant whose lanes
+    /// differ is that many bytes in their own order, so it is written through
+    /// the body's lane window: every eight bytes of it, little end first, as
+    /// one integer store, and the register read back whole. The bytes past the
+    /// constant are bytes the source left unnamed, the same reading a narrow
+    /// vector takes.
+    fn arranged_register(
+        &mut self,
+        vector: ::inkwell::values::VectorValue<'ctx>,
+        held: Vector,
+        temporary: &mut Vec<Register>,
+    ) -> Result<Register> {
+        let Some(bytes) = arranged_bytes(vector) else {
+            bail!(
+                Unsupported,
+                "the constant {} spells lanes outside an integer",
+                printed(vector.as_value_ref())
+            );
+        };
+        let Some((offset, window)) = self.lane_window else {
+            bail!(Unsupported, "this body reserved zero window for a lane");
+        };
+        if window.bits() < held.bits()
+            || held.bits().is_none_or(|bits| {
+                u32::try_from(bytes.len())
+                    .ok()
+                    .and_then(|length| length.checked_mul(u8::BITS))
+                    .is_none_or(|length| length > bits)
+            })
+        {
+            bail!(
+                Unsupported,
+                "a lane window narrower than the register it holds is one \
+                 this body left uncounted"
+            );
+        }
+        let (words, rest) = bytes.as_chunks::<8>();
+        let mut last = [0_u8; 8];
+        last.get_mut(..rest.len())
+            .ok_or_else(|| {
+                error!(InvalidData, "a constant tail outgrows a word")
+            })?
+            .copy_from_slice(rest);
+        let tail = (!rest.is_empty()).then_some(&last);
+        for (index, word) in words.iter().chain(tail).enumerate() {
+            let Some(displacement) = index
+                .checked_mul(8)
+                .and_then(|at| u32::try_from(at).ok())
+                .and_then(|at| at.checked_add(offset))
+                .and_then(|at| i32::try_from(at).ok())
+            else {
+                bail!(
+                    OutOfMemory,
+                    "a lane window sits past the end of a frame"
+                );
+            };
+            let value = self.take()?;
+            temporary.push(value);
+            Emitter::emit(
+                &mut self.body,
+                &OpCode::Xconst64(operands::Xconst64 {
+                    into: Banked {
+                        register: value,
+                        file: IntegerFile,
+                    },
+                    immediate: i64::from_le_bytes(*word),
+                }),
+            )?;
+            match self.frame_address_width()? {
+                address::Width::ThirtyTwo => Emitter::emit(
+                    &mut self.body,
+                    &OpCode::XStore64LeO32(operands::XStore64LeO32 {
+                        value: Banked {
+                            register: value,
+                            file: IntegerFile,
+                        },
+                        base: Banked {
+                            register: stack_pointer()?,
+                            file: IntegerFile,
+                        },
+                        displacement,
+                    }),
+                ),
+                address::Width::SixtyFour => Emitter::emit(
+                    &mut self.body,
+                    &OpCode::XStore64LeO64(operands::XStore64LeO64 {
+                        value: Banked {
+                            register: value,
+                            file: IntegerFile,
+                        },
+                        base: Banked {
+                            register: stack_pointer()?,
+                            file: IntegerFile,
+                        },
+                        displacement,
+                    }),
+                ),
+            }?;
+        }
+        let Ok(displacement) = i32::try_from(offset) else {
+            bail!(OutOfMemory, "a lane window sits past the end of a frame");
+        };
+        let register = self.take()?;
+        temporary.push(register);
+        match held.load() {
+            Opcode::VectorLoadX128 => Emitter::emit(
+                &mut self.body,
+                &OpCode::VectorLoadX128(operands::VectorLoadX128 {
+                    value: Banked {
+                        register,
+                        file: VectorFile,
+                    },
+                    base: Banked {
+                        register: stack_pointer()?,
+                        file: IntegerFile,
+                    },
+                    displacement,
+                }),
+            ),
+            Opcode::VectorLoadX256 => Emitter::emit(
+                &mut self.body,
+                &OpCode::VectorLoadX256(operands::VectorLoadX256 {
+                    value: Banked {
+                        register,
+                        file: VectorFile,
+                    },
+                    base: Banked {
+                        register: stack_pointer()?,
+                        file: IntegerFile,
+                    },
+                    displacement,
+                }),
+            ),
+            Opcode::VectorLoadX512 => Emitter::emit(
+                &mut self.body,
+                &OpCode::VectorLoadX512(operands::VectorLoadX512 {
+                    value: Banked {
+                        register,
+                        file: VectorFile,
+                    },
+                    base: Banked {
+                        register: stack_pointer()?,
+                        file: IntegerFile,
+                    },
+                    displacement,
+                }),
+            ),
+            other => bail!(
+                InvalidData,
+                "zero typed PolyASM emission rows match {other:?}"
+            ),
+        }?;
+        Ok(register)
+    }
+
+    /// Answers the widest vector register this body reads or writes a lane
+    /// of, or an absent register where it names zero lanes.
+    ///
+    /// A body that asks for zero lanes is given zero windows and pays zero
+    /// bytes for one, which is what keeps an empty frame empty.
     ///
     /// A load or a store of a byte vector narrower than any register names a
     /// lane too, and names it the same way: the window is where the object's
@@ -3997,7 +4100,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// insertion and the extraction, and a body whose only vector is a
     /// three-byte copy reserves the window that copy is moved through. Only
     /// the narrow ones — a load of a whole register reads that register
-    /// straight out of guest memory and asks the frame for nothing.
+    /// straight out of guest memory and asks the frame for zero bytes.
     fn widest_lane_register(&self) -> Option<Vector> {
         let mut widest = None;
         for block in self.layout.clone() {
@@ -4059,9 +4162,11 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                                 },
                             )
                         }),
-                    _ => continue,
+                    _ => None,
                 };
-                let Some(width) = width else {
+                let Some(width) =
+                    width.or_else(|| arranged_constant(instruction))
+                else {
                     continue;
                 };
                 let Some(bits) = width.bits() else {
@@ -4078,37 +4183,8 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         widest
     }
 
-    /// Gives one phi the frame, where a register would otherwise hold it.
-    ///
-    /// A phi is the one value selection cannot evict once it has begun: an
-    /// edge writes it before the block that reads it is reached, so a
-    /// register holding one is live along every path into that block. A body
-    /// with more phis than the file has registers is therefore decided here
-    /// or not at all, and this is the deciding: what the budget cannot seat
-    /// is given frame slots, an edge stores into them, and a use loads out of
-    /// them.
-    ///
-    /// # The second reason a planned value is framed
-    ///
-    /// A phi is not the only value selection cannot evict. A value a turn of
-    /// a loop reads again is stopped by [`Lowering::unwritable`] wherever the
-    /// selection stands, so a register holding one is a register the body
-    /// never gets back either, and the two are one decision made for two
-    /// reasons. So this is asked of any candidate and not only of a phi, and
-    /// what it writes is the same three lines in both cases: a slot as wide
-    /// as the value's own class, or one slot per field where the value is
-    /// spread over more than one register.
-    ///
-    /// The store into that slot stands at the value's definition and never
-    /// where the selection happens to run out, which is what makes it right
-    /// inside a loop as much as outside one. A definition inside a turn is
-    /// reached again on the next turn and writes that turn's own value over
-    /// the slot before anything reads it; a definition above the loop is
-    /// reached once and the slot is written once. It is the eviction standing
-    /// apart from the definition that the turn rule stops, and this is not
-    /// that.
-    /// Answers whether a planned value holds a field of a file no frame save
-    /// preserves and a call of this body reaches it.
+    /// Answers whether a planned value holds a field of a file every frame save
+    /// leaves unsaved, preserves and a call of this body reaches it.
     ///
     /// The frame save names the integer file alone ([`saved`]), so such a
     /// field seated in any register is a register the callee writes over.
@@ -4127,6 +4203,34 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 .is_some_and(|fields| fields.iter().any(|(_, float)| *float))
     }
 
+    /// Gives one planned value the frame, where a register would otherwise
+    /// hold it.
+    ///
+    /// A phi stays in its register once selection has begun: an edge writes
+    /// it before the block that reads it is reached, so a register holding
+    /// one is live along every path into that block. A body with more phis
+    /// than the file has registers is therefore decided here, and this is
+    /// the deciding: what the budget leaves unseated is given frame slots, an
+    /// edge stores into them, and a use loads out of them.
+    ///
+    /// # The second reason a planned value is framed
+    ///
+    /// A value a turn of a loop reads again is stopped by
+    /// [`Lowering::unwritable`] wherever the selection stands, so a register
+    /// holding one stays the value's for as long as it lives, like a phi's.
+    /// So this is asked of any candidate, and what it writes is the same
+    /// three lines in both cases: a slot as wide as the value's own class, or
+    /// one slot per field where the value is spread over more than one
+    /// register.
+    ///
+    /// The store into that slot stands at the value's definition rather than
+    /// where the selection happens to run out, which is what makes it right
+    /// inside a loop as much as outside one. A definition inside a turn is
+    /// reached again on the next turn and writes that turn's own value over
+    /// the slot before anything reads it; a definition above the loop is
+    /// reached once and the slot is written once. The turn rule stops the
+    /// eviction standing apart from the definition, and this writing stands
+    /// at the definition.
     fn frame_planned(&mut self, candidate: &Candidate, align: u32) {
         if candidate.spread == 1 {
             let offset = self.reserve_slot(Reserving {
@@ -4160,8 +4264,8 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// Reserves one frame slot wide enough to hold a value of that width.
     ///
     /// The slot is rounded to the frame's alignment rather than to the
-    /// value's, so that the next slot's offset is known without reading what
-    /// the previous one held.
+    /// value's, so that the next slot's offset is known while reading zero
+    /// facts about what the previous one held.
     fn reserve_slot(&mut self, reserving: Reserving) -> u32 {
         let Reserving { width, align } = reserving;
         let bytes = (width / 8).max(1).next_multiple_of(align);
@@ -4170,12 +4274,12 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         offset
     }
 
-    /// Answers a free register, making one if the file has none left.
+    /// Answers a free register, making one if the file has zero left.
     ///
-    /// The plan cannot see every working value a selection will need, so a
-    /// body that runs out is not a body that cannot be compiled. Something
-    /// holding a register is written to the frame and read back at its
-    /// following use, which is what an allocator does when it runs out.
+    /// The plan sees only part of the working values a selection needs, so a
+    /// body that runs out is still a body to compile. Something holding a
+    /// register is written to the frame and read back at its following use,
+    /// which is what an allocator does when it runs out.
     #[inline]
     fn take(&mut self) -> Result<Register> {
         match self.registers.take(&self.guarded) {
@@ -4188,13 +4292,14 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     ///
     /// The seat is the register a planned value holds from the body's entry
     /// to its exit, and it is chosen before a single step is written, so at
-    /// this point nothing is known about whether any step ever writes into
-    /// it. A seat is therefore taken out of the free list without being
-    /// counted a writing: [`Lowering::define`] counts it where the value is
-    /// defined and [`Lowering::crossed`] counts it where an edge writes a
-    /// phi, and a seated value that neither reaches — one whose definition is
-    /// an alias, a swallowed insertion or a comparison emitted where it is
-    /// read — leaves the bank register it sat in unpromised and unsaved.
+    /// this point the selection knows zero facts about whether any step ever
+    /// writes into it. A seat is therefore taken out of the free list and
+    /// stays uncounted as a writing: [`Lowering::define`] counts it where
+    /// the value is defined and [`Lowering::crossed`] counts it where an
+    /// edge writes a phi, and a seated value that both miss — one whose
+    /// definition is an alias, a swallowed insertion or a comparison
+    /// emitted where it is read — leaves the bank register it sat in
+    /// unpromised and unsaved.
     ///
     /// An exhausted file falls back on eviction, which hands a register to a
     /// step that is about to write it and counts it.
@@ -4210,10 +4315,10 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     ///
     /// The same door as [`Lowering::seat`] for a value
     /// [`Lowering::unreached_by_a_call`] has answered for, and the fallback is
-    /// the same one: a volatile half with nothing left in it sends the value
-    /// to the eviction ladder rather than to a bank register, because a bank
-    /// register handed out here would be a promise made for a value that
-    /// needs no promise.
+    /// the same one: a volatile half with zero registers left in it sends the
+    /// value to the eviction ladder rather than to a bank register, because
+    /// a bank register handed out here would be a promise made for a value
+    /// that needs zero promises.
     #[inline]
     fn seat_volatile(&mut self) -> Result<Register> {
         match self.registers.seat_volatile(&self.guarded) {
@@ -4222,33 +4327,33 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         }
     }
 
-    /// Answers whether no call of this body can reach one value.
+    /// Answers whether every call of this body leaves one value alone.
     ///
-    /// [`Lowering::crosses`] is not this question. It reads a position in the
-    /// layout against the positions of the calls, and its own paragraph says
-    /// what a position cannot see: a value defined above a loop and read at
-    /// its head is read again after every call the turn makes, and every one
-    /// of those calls stands at a position past the value's last reading. So
-    /// the crossing set is a preference and answers `false` for values a call
-    /// does reach.
+    /// [`Lowering::crosses`] answers a different question. It reads a
+    /// position in the layout against the positions of the calls, and its own
+    /// paragraph says what a position misses: a value defined above a loop
+    /// and read at its head is read again after every call the turn makes,
+    /// and every one of those calls stands at a position past the value's
+    /// last reading. So the crossing set is a preference and answers `false`
+    /// for values a call does reach.
     ///
     /// What closes that gap is the other set the survey already fills.
     /// [`Lowering::held_through`] is the values a turn carries through
-    /// without defining, read off spans rather than off live ranges, and it
+    /// and leaves undefined, read off spans rather than off live ranges, and it
     /// is deliberately the wide reading. A value a call reaches at a position
     /// outside its own span reaches it around a turn, and a value carried
-    /// around a turn it does not define is in that set. So the two together
-    /// leave nothing: a value in neither is a value whose whole liveness is
-    /// the span between its definition and its last reading, with no call in
-    /// it.
+    /// around a turn apart from its definition is in that set. So the two
+    /// together cover every case: a value outside both is a value whose
+    /// whole liveness is the span between its definition and its last
+    /// reading, with zero calls in it.
     ///
-    /// A body with no turning block at all fills the second set with nothing,
-    /// which is the same statement read the other way: with no loop, a
+    /// A body with zero turning blocks leaves the second set empty,
+    /// which is the same statement read the other way: with zero loops, a
     /// position is a live range and the crossing set alone is exact.
     ///
     /// Only a value of one register is answered for. A wider value is held in
     /// [`Lowering::aggregates`] and its fields are taken one at a time, so a
-    /// spared seat for it would be a spread of registers this never counted.
+    /// spared seat for it would be a spread of registers this leaves uncounted.
     #[inline]
     fn unreached_by_a_call(&self, key: usize) -> bool {
         !self.crossing.contains(&key) && !self.held_through.contains(&key)
@@ -4257,102 +4362,37 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// Answers a register for one value, asking for the bank where a call
     /// stands between the value and its last reading.
     ///
-    /// The preference is made here, at the definition, and never at the plan:
-    /// a value the plan seats holds its register from the body's entry to its
-    /// exit, which is the whole body for a value that lives over three
+    /// The preference is made here, at the definition, rather than at the
+    /// plan: a value the plan seats holds its register from the body's entry
+    /// to its exit, which is the whole body for a value that lives over three
     /// instructions, and the bank is fifteen registers wide. Asked here, the
-    /// value takes a bank register if one is free and is stopped a seat
-    /// otherwise.
+    /// value takes a bank register if one is free.
     ///
-    /// # Why the exhausted bank is a stop and not a volatile seat
+    /// # Why the exhausted bank leads to the frame
     ///
-    /// It stood here that taking whatever the file had left "costs nothing
-    /// when the bank is exhausted". That is false, and it is false in the one
-    /// direction nothing counts. A value in this set is read after a call;
-    /// PolyASM's file is one region every body of the image reads and writes,
-    /// so a callee destroys every register outside the bank; and nothing here
-    /// writes the value to the frame, so what the reading after the call
-    /// picks up is whatever the callee left. The body links, it runs, and it
-    /// answers a different number.
+    /// A value in this set is read after a call; PolyASM's file is one region
+    /// every body of the image reads and writes, so a callee destroys every
+    /// register outside the bank. A volatile seat would hand the reading
+    /// after the call whatever the callee left.
     ///
-    /// A ladder measured it. One predicate list truncated at five lengths,
-    /// with nothing changing from rung to rung but how many results stand at
-    /// once, answered every argument the way LLVM does at four, five and six
-    /// live values, and answered wrong at seven and eight. Nothing about
-    /// which comparison is asked moves, so it is not a predicate. And the
-    /// frontend's own report says the frame is empty on every rung of it —
-    /// no load, no store, no stack — so it is not the eviction arena and not
-    /// the narrowing ladder either. What runs out between the sixth and the
-    /// seventh is the bank: each of those comparisons is a call, so every
-    /// earlier result has to survive every later one, and a body of `n` of
-    /// them holds its two operands and `n - 1` answers across a call at once.
-    ///
-    /// Stopping here, so that the narrowing ladder selects the body again
-    /// with fewer seats promised to the plan, was tried against the standing
-    /// guest and backed out. It fired 1168 times over the six attempts, took
-    /// the stub census from 16 of 5711 records to 60 of 5712, and moved not
-    /// one of the six names: three answered before it and the same three
-    /// answer after, with `epipe-stage-2` turning from a run that never ended
-    /// into an illegal instruction. So the ladder does not free the bank —
-    /// narrowing gives seats back to the *plan*, and what runs out here is
-    /// the half of the file a call gives back, which narrowing does not
-    /// widen.
-    ///
-    /// What that measurement rules out is the cheap repair, and not the
-    /// fault. The fault stands where the ladder in
-    /// `tests/fixtures/quad-orderings-between.ll` put it, and the repair it
-    /// asks for is an eviction that can be pointed at the bank: a value that
-    /// crosses no call, holding a bank seat, written to the frame so that the
-    /// seat goes to the value that does cross one. That is
-    /// [`Lowering::evict_banked`], and it is the second thing asked here. It
-    /// answers nothing where the bank holds no such value, and this answers
-    /// nothing in turn — which sends [`Lowering::define`] to the frame, and
-    /// which is the whole of the repair this function's last line used to
-    /// stand in the way of.
-    ///
-    /// # How far the second door reaches
-    ///
-    /// Measured by stopping the volatile seat for one lowering of the standing
-    /// guest and counting the stop by the sentence only it writes. Without
-    /// the bank eviction that stop fired 1168 times and took the stub
-    /// census from 16 of 5712 to 60; with it, 344 times and to 21. So the
-    /// eviction seats 824 of the 1168, and the 344 that remain are the values
-    /// this still hands a volatile seat and a callee still writes over.
-    ///
-    /// What the seated 824 are worth is read where a wrong answer is visible:
-    /// `tests/against_lli.rs` agreed on 1693 of 1791 arguments without the
-    /// door and 1702 with it, over 9 wrong bodies rather than 10.
-    /// `quad_eight_orderings` answered all eleven of its arguments wrongly and
-    /// now answers all eleven the way LLVM's own evaluator does;
-    /// `quad_ordering`, whose body asks twelve predicates where that one asks
-    /// eight, went the other way by two. The guest is unmoved by it: the stub
-    /// census stands at 16 of 5712 and the six names answer what they
-    /// answered.
-    ///
-    /// # The volatile seat was the whole of what this frontend answered
-    /// wrongly, and it is gone
-    ///
-    /// The same run said what stopping costs: `half_class` and `quad_class`
-    /// turned from agreeing on all 33 of their arguments into stopping all 33
-    /// of them, because they hold more past a call than the bank seats and the
-    /// callees they enter happen not to reach that far. So the answer here
-    /// could not be a stop either. It is neither: a value that crosses a
-    /// call and finds no seat a callee preserves is given a slot in the frame
-    /// at its definition, which is [`Lowering::frame_seat`], and a frame slot
-    /// is a place no callee can reach at all.
-    ///
-    /// The guest paid nothing for it either. The frame seat can stop where
-    /// the arena is spent, and on the standing guest it stopped nowhere new:
-    /// the stub census read 10 of 5712 with the seat and the nine bodies it
-    /// gives up for a register are the same nine names it gave up before.
+    /// Narrowing gives seats back to the *plan*, and what runs out here is
+    /// the half of the file a call gives back, which narrowing leaves as it
+    /// is. So the second thing asked here is [`Lowering::evict_banked`]: a
+    /// value that crosses zero calls, holding a bank seat, is written to the
+    /// frame so that the seat goes to the value that does cross one. Where
+    /// the bank holds zero such values, this answers an absent register, and
+    /// [`Lowering::define`] gives the value a slot in the frame at its
+    /// definition, which is [`Lowering::frame_seat`], and a frame slot is a
+    /// place outside every callee's reach.
     ///
     /// # Why a floating or vector value read past a call takes the frame
     ///
-    /// The frame save names the integer file and nothing else
+    /// The frame save names the integer file alone
     /// ([`saved`]), so a bank number handed to a value of the floating or
-    /// vector file is a register no callee gives back: the callee's own
-    /// writing of that number reaches the reading after the call. Such a
-    /// value takes a slot at its definition, which no callee reaches.
+    /// vector file is a register every callee is free to overwrite: the
+    /// callee's own writing of that number reaches the reading after the
+    /// call. Such a value takes a slot at its definition, which every
+    /// callee leaves untouched.
     #[inline]
     fn seat_across(&mut self, key: usize) -> Result<Option<Register>> {
         if self.shape.calls
@@ -4373,28 +4413,6 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         self.evict_banked()
     }
 
-    /// Whether one register is an argument place a call would write over.
-    ///
-    /// The window is the leading registers a call passes its arguments in, so
-    /// a value seated there in a body that calls is a value the next call
-    /// destroys. Eviction passes such a register over: handing it to a working
-    /// value would be seating that value where the call it is read across
-    /// writes its own argument.
-    ///
-    /// A body that enters no other body makes no such call, and the window
-    /// there names nothing after the prologue has read it. Its parameters
-    /// arrive in those registers and stay in them because nothing can destroy
-    /// them, which is the same statement read the other way: a leaf's argument
-    /// places are ordinary seats, and the coldest of them is as evictable as
-    /// anything else the file holds.
-    ///
-    /// What that closes is not a corner. Every exhaustion stop the whole
-    /// `lli` judgement answered — 25882 of them over the narrowing ladder,
-    /// each one a body that calls nothing — had no candidate at all outside
-    /// this set: 20070 were stopped with eight, 3240 with four, and the rest
-    /// with the parameters spread across an aggregate the same guard hid. The
-    /// counter [`Lowering::evict`] prints for it was the whole of what was
-    /// left.
     /// Whether the block this selection stands in is one a loop turns through.
     ///
     /// Asked by the stop so that a body stopped for
@@ -4408,8 +4426,8 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             .unwrap_or_default()
     }
 
-    /// Answers the narrowest turn one block stands inside, and nothing where
-    /// no turn reaches it.
+    /// Answers the narrowest turn one block stands inside, and an absent turn
+    /// where every turn leaves it outside.
     ///
     /// A nest of loops holds one block in more than one span, and the
     /// question a frame writing asks is about the turn that reaches the
@@ -4426,6 +4444,20 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             .copied()
     }
 
+    /// Whether one register is an argument place a call would write over.
+    ///
+    /// The window is the leading registers a call passes its arguments in, so
+    /// a value seated there in a body that calls is a value the next call
+    /// destroys. Eviction passes such a register over: handing it to a working
+    /// value would be seating that value where the call it is read across
+    /// writes its own argument.
+    ///
+    /// A body that enters zero other bodies makes zero such calls, and the
+    /// window there names zero values after the prologue has read it. Its
+    /// parameters arrive in those registers and stay in them because every
+    /// step leaves them, which is the same statement read the other way: a
+    /// leaf's argument places are ordinary seats, and the coldest of them
+    /// is as evictable as anything else the file holds.
     #[inline]
     fn windowed(&self, register: Register) -> bool {
         self.shape.calls
@@ -4441,8 +4473,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     ///
     /// Two values whose last read is the same instruction are separated by
     /// where they are defined rather than by whichever the map answered
-    /// first, because a body that lowers on one run and is stopped on the
-    /// next is a body nobody can measure.
+    /// first, so a body that lowers on one run lowers on every run.
     ///
     /// # Which value the write this makes is allowed to be of
     ///
@@ -4450,11 +4481,8 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// value after it is a load from the slot. That is an answer only where
     /// the point the write stands at is on every path to every one of those
     /// readings: selection reaches the point down one path, a branch reaches
-    /// a reading down another, and the load takes a slot nothing ever wrote.
-    /// A body whose released pointer came back as a null was one store and
-    /// twenty-seven loads of a slot the store never reached, and the
-    /// allocator stopped the release rather than the frontend stopping the
-    /// body.
+    /// a reading down another, and the load takes a slot every step left
+    /// unwritten.
     ///
     /// A value a turn of a loop reads again is passed over whatever the
     /// dominance says, because its readings before this point were emitted as
@@ -4466,16 +4494,14 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// # Why the stop counts the spread values apart
     ///
     /// A value wider than one register is held in [`Lowering::aggregates`]
-    /// and in neither of the two maps the first loop reads, so a body whose
-    /// whole file is spent on pairs answered a stop saying every door held
-    /// nothing and no register was assigned at all. `__divti3` of
-    /// `tests/fixtures/divide-pair.ll` is that body: two `i128` parameters
-    /// are four registers held from the prologue to the return, the loop that
-    /// divides them reads all four, and the stop named none of them. So
-    /// the second loop's doors are counted the same way the first loop's are,
-    /// and a reader can tell a file that holds nothing from a file that holds
-    /// four halves nothing may write to the frame.
+    /// and outside both maps the first loop reads, so the second
+    /// loop's doors are counted the same way the first loop's are, and a
+    /// reader tells an empty file from a file that holds halves
+    /// every door leaves out of the frame.
     fn evict(&mut self) -> Result<Register> {
+        if let Some(register) = self.spent_parameter() {
+            return Ok(register);
+        }
         let mut chosen = None;
         let mut walked = 0_usize;
         let mut held_by_an_edge = 0_usize;
@@ -4593,25 +4619,35 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         if takes_more && let Some((key, _, _)) = spread {
             return self.evict_spread(key);
         }
+        if chosen.is_none()
+            && let Some(register) = self.spent_value()
+        {
+            return Ok(register);
+        }
+        if chosen.is_none()
+            && let Some(register) = self.borrow()?
+        {
+            return Ok(register);
+        }
         let Some((key, register, _, _)) = chosen else {
             bail!(
                 OutOfMemory,
                 "the guest register file is exhausted: the maps name {} \
                  values, {} of them ranked by the plan, {} carried \
-                 through a turn, {} that nothing reads at all and {} whose \
+                 through a turn, {} that every step leaves unread and {} whose \
                  last reading already stood, of which {} are phis an edge \
                  writes, {} hold a \
                  frame slot, {} are argument places below the window at {}, \
                  {} are sources an edge has still to read, {} are operands \
-                 the step under selection reads, and no frame \
+                 the step under selection reads, and zero frame \
                  writing answers for {} standing before any block, {} \
-                 defined where the survey names no block, {} \
+                 defined where the survey names zero block, {} \
                  defined outside the turn this stands in, {} defined where \
-                 the turn may reach here without passing, {} a turn reads \
-                 again, {} a comparison has still to read and {} read where \
-                 the writing would not reach ({}); of {} values spread over \
-                 more than one register, {} have a reading a writing made \
-                 here would not reach and {} hold an argument place or a \
+                 the turn reaches here past the writing, {} a turn reads \
+                 again, {} a comparison has still to read and {} read beyond \
+                 the writing's reach ({}); of {} values spread over \
+                 more than one register, {} have a reading beyond a writing \
+                 made here and {} hold an argument place or a \
                  guarded register; the file has {} free and {} guarded, and \
                  the frame holds {} of {} eviction bytes for {} values; the \
                  plan seated {} of the file's {} above the window, keeping \
@@ -4639,9 +4675,9 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 match self.turning_here() {
                     true =>
                         "the selection stands inside a turn of a loop, \
-                             where only a value this block defines may be \
+                             where only a value this block defines goes \
                              written to the frame",
-                    false => "the selection stands in no turn",
+                    false => "the selection stands in zero turn",
                 },
                 spread_values,
                 spread_read_past_their_block,
@@ -4658,7 +4694,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 self.priced.narrowing,
                 self.priced.replayed,
                 match self.priced.banked {
-                    None => "no call".to_string(),
+                    None => "zero calls".to_string(),
                     Some(held) => held.to_string(),
                 }
             );
@@ -4669,17 +4705,24 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// Writes one named value to the frame and answers the register it held.
     ///
     /// The choosing is the whole of what separates one eviction from another,
-    /// and the writing is not: whichever door picked the value, the frame slot
-    /// is as wide as the value's own class, the store is the one that class
-    /// names, and the value moves from the register file to the spilled map in
-    /// the same three lines. Keeping the writing in one place is what lets a
-    /// second door be opened without a second opinion about how wide a slot
-    /// is.
+    /// and the writing is shared: whichever door picked the value, the frame
+    /// slot is as wide as the value's own class, the store is the one that
+    /// class names, and the value moves from the register file to the
+    /// spilled map in the same three lines. Keeping the writing in one
+    /// place is what lets a second door be opened while holding one opinion
+    /// about how wide a slot is.
     ///
     /// The register is answered rather than released, because every caller of
     /// this is asking for a register to hand to something else. Releasing it
     /// and taking it again would let [`Registers::take`] answer with a
     /// different one and leave this one free beside it.
+    ///
+    /// The answered register is counted a writing through
+    /// [`Registers::hand`], because the caller writes its own value into it.
+    /// A seat the plan handed out stays uncounted until a step writes it, so
+    /// a bank register reaching a scratch step through this door is the
+    /// first writing of it the file sees, and the prologue's settled promise
+    /// saves it for the caller.
     fn surrender(
         &mut self,
         key: usize,
@@ -4693,7 +4736,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         let Some(bytes) = Self::slot_bytes(width, bank) else {
             bail!(
                 OutOfMemory,
-                "no frame slot holds a {width}-bit value of the {bank:?} file"
+                "zero frame slot holds a {width}-bit value of the {bank:?} file"
             );
         };
         let Some(offset) = self.slot(bytes)? else {
@@ -4713,7 +4756,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 Some(held) => held.store(),
                 None => bail!(
                     Unsupported,
-                    "no vector register carries {width} bits"
+                    "zero vector register carries {width} bits"
                 ),
             },
         };
@@ -4891,49 +4934,50 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             },
             other => bail!(
                 InvalidData,
-                "no typed PolyASM emission row was selected for {other:?}"
+                "zero typed PolyASM emission rows match {other:?}"
             ),
         }?;
         self.witness(offset, Touch::Written);
         self.registers.lend(register);
+        self.registers.hand(register);
         self.registers.assigned.remove(&key);
         self.pinned.remove(&key);
         self.spilled.insert(key, (offset, width, bank));
         Ok(register)
     }
 
-    /// Writes to the frame one value that holds a bank seat and does not need
-    /// one, and answers the seat; nothing where the bank holds no such value.
+    /// Writes to the frame one value that holds a bank seat it leaves idle,
+    /// and answers the seat; an absent register where the bank holds zero such
+    /// values.
     ///
     /// [`Lowering::evict`] weighs the whole file and answers the coldest value
-    /// in it. That is the right answer to "this body has no register left" and
-    /// the wrong one to "this body has no register a call gives back left":
-    /// the coldest value of the whole file is almost never one of the fifteen
-    /// the bank holds, so the volatile seat it frees is handed to a value that
-    /// is read after a call, and a callee writes over it. What was missing was
-    /// not an eviction but a way to ask the existing one for one half of the
-    /// file.
+    /// in it. That is the right answer to "this body has zero registers left"
+    /// and the wrong one to "this body has zero registers a call gives back
+    /// left": the coldest value of the whole file is almost always outside
+    /// the fifteen the bank holds, so the volatile seat it frees is handed
+    /// to a value that is read after a call, and a callee writes over it.
+    /// This is the existing eviction asked for one half of the file.
     ///
     /// So this asks the same question of a narrower set. A value is a
     /// candidate here only where it holds a bank register and
-    /// [`Lowering::crosses`] says no call stands between it and its last
-    /// reading — that is, a value sitting in the one place a call cannot
-    /// destroy while owing nothing to any call. Every guard
+    /// [`Lowering::crosses`] says zero calls stand between it and its last
+    /// reading — that is, a value sitting in the one place every call leaves
+    /// intact while owing zero readings to any call. Every guard
     /// [`Lowering::evict`] applies applies here for the reason it gives
     /// there, and the coldest of the narrowed set is chosen by the same reach
     /// and the same definition order, so a body that lowers on one run lowers
     /// on the next.
     ///
     /// A value that crosses a call is passed over rather than merely weighed
-    /// cold, because evicting one to seat another is a trade of nothing: both
+    /// cold, because evicting one to seat another is a trade of zero gain: both
     /// sides of it need the seat past the same call, and the one written to
     /// the frame here would be read back into a register the next call
     /// destroys again.
     ///
-    /// Aggregates are not candidates. One occupies a register per field and
-    /// [`Lowering::evict_spread`] frees all of them at once, which is a
-    /// different question from freeing the one seat this door was opened for,
-    /// and the fields of one aggregate are not all of the bank.
+    /// Aggregates stay out of the candidates. One occupies a register per
+    /// field and [`Lowering::evict_spread`] frees all of them at once, which
+    /// is a different question from freeing the one seat this door was opened
+    /// for, and the fields of one aggregate fill only part of the bank.
     ///
     /// The operands the step under selection already holds
     /// ([`Lowering::acquired`]) stay with that step here exactly as they do
@@ -5000,7 +5044,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             let Some(bytes) = Self::slot_bytes(width, bank) else {
                 bail!(
                     OutOfMemory,
-                    "no frame slot holds a {width}-bit field of the \
+                    "zero frame slot holds a {width}-bit field of the \
                      {bank:?} file"
                 );
             };
@@ -5023,7 +5067,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     Some(held) => held.store(),
                     None => bail!(
                         Unsupported,
-                        "no vector register carries {width} bits"
+                        "zero vector register carries {width} bits"
                     ),
                 },
             };
@@ -5201,7 +5245,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 },
                 other => bail!(
                     InvalidData,
-                    "no typed PolyASM emission row was selected for {other:?}"
+                    "zero typed PolyASM emission rows match {other:?}"
                 ),
             }?;
             self.witness(offset, Touch::Written);
@@ -5220,7 +5264,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
 
     /// Answers the next free eviction slot's frame offset.
     ///
-    /// The slot is as wide as the value it takes and never a fixed width. A
+    /// The slot is as wide as the value it takes rather than a fixed width. A
     /// slot narrower than the register it holds is how an evicted value comes
     /// back as part of itself: the store writes what fits and the load beside
     /// it reads a neighbour's bytes for the rest. So the caller states what
@@ -5230,10 +5274,10 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         let Some(limit) = self.arena_limit else {
             bail!(
                 OutOfMemory,
-                "this body was planned with no eviction arena, so a value \
-                 has nowhere to go: it defines {} values and holds {} \
-                 registers, and a plan that gives no arena is a plan stating \
-                 those two never meet",
+                "this body was planned with zero eviction arena, so a value \
+                 has zero places to go: it defines {} values and holds {} \
+                 registers, and a plan that gives zero arena is a plan stating \
+                 those two stay apart",
                 self.demand,
                 self.capacity
             )
@@ -5255,11 +5299,11 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// Answers what a stop should say this body's eviction arena is.
     ///
     /// A census reader counts the number it is given, so a body that was
-    /// planned no arena has to say that in words rather than in a zero a
-    /// full arena could also have written.
+    /// planned zero arenas has to say that in words rather than in a zero a
+    /// full arena also writes.
     fn named_arena(&self) -> String {
         match self.arena_limit {
-            None => String::from("no arena"),
+            None => String::from("zero arenas"),
             Some(limit) => limit.to_string(),
         }
     }
@@ -5270,10 +5314,11 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// registry's answer, read off the access its own width's load declares,
     /// which is the same reading every other vector path here makes.
     /// Everything else is evicted through the spread slot the frame is
-    /// measured in, so the two are one figure and not two.
+    /// measured in, so the two are one figure.
     ///
-    /// Nothing where the class names a vector register the registry settles
-    /// no width for, because there is no honest slot size for one.
+    /// An absent size where the class names a vector register the registry
+    /// settles zero widths for, because such a register has zero honest
+    /// slot sizes.
     fn slot_bytes(width: u32, bank: Bank) -> Option<u32> {
         match bank {
             Bank::Vector => Vector::holding(width)
@@ -5340,9 +5385,9 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     ///
     /// It carries the frame's extent as well as the bank, so what it becomes
     /// where the bank goes unpromised depends on whether anything but the
-    /// bank asked for that frame. Where nothing did — no call to make and no
-    /// slot to hold — there is no frame either and the row goes away, which
-    /// is the two steps a leaf body stops paying.
+    /// bank asked for that frame. Where the bank alone asked — zero calls to
+    /// make and zero slots to hold — the frame is empty too and the row
+    /// goes away, which is the two steps a leaf body stops paying.
     #[inline]
     fn fused_promise(&self) -> Promise {
         let bare = self.shape.frame_bytes.saturating_sub(self.saved_bytes);
@@ -5354,7 +5399,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     }
 
     /// Records the row about to be pushed as the one that carries this
-    /// body's bank and nothing else.
+    /// body's bank alone.
     #[inline]
     fn bare_promise(&self) -> Promise {
         Promise {
@@ -5364,26 +5409,73 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         }
     }
 
-    /// Writes every frame row again against the promise the body actually
-    /// made, and takes back the ones left with nothing to say.
+    /// States the frame again with the arena bytes the selection wrote.
     ///
-    /// # Why the promise is settled here and not written correctly the first
-    /// time
+    /// The arena stands at the top of the frame, below the bank's saves, and
+    /// every slot a step reads or writes stands below the bytes the selection
+    /// handed out, so the bytes above them are bytes every step leaves
+    /// unread. Taking them off the extent is the same shortening
+    /// [`Lowering::settle_promises`] makes when it takes the saves off a body
+    /// that destroyed zero bank registers: the rows that open and close the
+    /// frame carry the shorter extent, and a frame left with zero bytes in a
+    /// body that calls nothing is a frame left unopened.
+    fn trim_arena(&mut self) -> Result<()> {
+        let align = self.environment.options.frame_align.max(1);
+        let reserved =
+            self.arena_limit.unwrap_or_default().next_multiple_of(align);
+        let used = self.arena_used.next_multiple_of(align);
+        let unused = reserved.saturating_sub(used);
+        if unused == 0 {
+            return Ok(());
+        }
+        self.shape.frame_bytes = self.shape.frame_bytes.saturating_sub(unused);
+        for promise in &mut self.promises {
+            if promise.promised_extent == 0 {
+                continue;
+            }
+            promise.promised_extent =
+                promise.promised_extent.saturating_sub(unused);
+            let bare = promise.promised_extent.saturating_sub(self.saved_bytes);
+            promise.unpromised_extent =
+                (bare != 0 || self.shape.calls).then_some(bare);
+        }
+        for row in ::core::mem::take(&mut self.frame_rows) {
+            match row {
+                FrameRow::Opening(at) => {
+                    if self.shape.frame_bytes == 0 && !self.shape.calls {
+                        self.body.retract(Retracted { at })?;
+                    }
+                }
+                FrameRow::Extent(at) => match self.shape.frame_bytes {
+                    0 => self.body.retract(Retracted { at })?,
+                    extent => self.body.rewrite_frame_word(FrameWord {
+                        at,
+                        carried: extent,
+                    })?,
+                },
+            }
+        }
+        Ok(())
+    }
+
+    /// Writes every frame row again against the promise the body actually
+    /// made, and takes back the ones left with zero facts to say.
+    ///
+    /// # Why the promise is settled here rather than written once
     ///
     /// A body owes its caller the bank registers it destroys, and it has
-    /// destroyed none of them at the point its prologue is emitted. So the
-    /// prologue promised every register the file could hand out, which is
-    /// never the wrong promise and is very often a much larger one than the
-    /// body earns: a leaf that reads three argument registers and returns
-    /// promised fifteen, which is fifteen stores at entry, fifteen loads at
-    /// exit and a hundred and twenty bytes of frame to hold them, for a body
-    /// that writes none of the fifteen.
+    /// destroyed zero of them at the point its prologue is emitted. So the
+    /// prologue promises every register the file hands out, which is always
+    /// a safe promise and is very often a much larger one than the body
+    /// earns: a leaf that reads three argument registers and returns promises
+    /// fifteen, which is fifteen stores at entry, fifteen loads at exit and a
+    /// hundred and twenty bytes of frame to hold them, for a body that writes
+    /// zero of the fifteen.
     ///
-    /// Selecting the body twice and telling the second selection what the
-    /// first destroyed answers a promise about another body — two selections
-    /// of one function are not one function twice, and that is what it
-    /// measured. This is one selection, read after it finished, so the set is
-    /// the set of the body that is being emitted.
+    /// Two selections of one function differ, so a promise measured off a
+    /// second selection is a promise about another body. This is one
+    /// selection, read after it finished, so the set is the set of the body
+    /// that is being emitted.
     fn settle_promises(&mut self) -> Result<()> {
         let handed = self.registers.handed_bank();
         for promise in ::core::mem::take(&mut self.promises) {
@@ -5398,7 +5490,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 }) else {
                     bail!(
                         Unsupported,
-                        "a frame of {extent} bytes carries no empty promise"
+                        "a frame of {extent} bytes carries zero empty promise"
                     );
                 };
                 self.body.rewrite_frame_word(FrameWord {
@@ -5413,7 +5505,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             }) else {
                 bail!(
                     Unsupported,
-                    "a frame of {} bytes carries no promise of {mask:#x}",
+                    "a frame of {} bytes carries zero promise of {mask:#x}",
                     promise.promised_extent
                 );
             };
@@ -5429,9 +5521,9 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     ///
     /// Arguments past the register window arrive through the caller's frame,
     /// and where they sit is read from the one function both sides of a
-    /// call consult, so neither can hold a different opinion.
+    /// call consult, so both hold one opinion.
     ///
-    /// The three rows are in the order a machine needs and not in the order
+    /// The three rows are in the order a machine needs rather than in the order
     /// they read: the save is written before the allocation because a machine
     /// places what it saves below the frame base, and the frame base is the
     /// stack pointer as it stood *before* the allocation. A save written after
@@ -5440,7 +5532,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// A parameter the plan gave a frame slot is read out of the window the
     /// same way and then written straight into that slot, and the register it
     /// arrived in is handed back. Which parameters those are is
-    /// [`Lowering::frame_replayed_parameters`]; the reading is not skipped,
+    /// [`Lowering::frame_replayed_parameters`]; the reading stays,
     /// because the window is where the caller put the bytes and the first
     /// call this body makes writes over it.
     fn prologue(&mut self) -> Result<()> {
@@ -5461,6 +5553,8 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             )?;
         } else {
             if self.shape.calls || self.shape.frame_bytes != 0 {
+                self.frame_rows
+                    .push(FrameRow::Opening(self.body.position()));
                 Emitter::emit(
                     &mut self.body,
                     &OpCode::PushFrame(operands::PushFrame {}),
@@ -5484,6 +5578,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 )?;
             }
             if self.shape.frame_bytes != 0 {
+                self.frame_rows.push(FrameRow::Extent(self.body.position()));
                 Emitter::emit(
                     &mut self.body,
                     &OpCode::StackAlloc32(operands::StackAlloc32 {
@@ -5498,7 +5593,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 continue;
             };
             let Some(spread) = self.spread_fields(parameter.get_type()) else {
-                bail!(Unsupported, "a parameter has no PolyASM registers");
+                bail!(Unsupported, "a parameter has zero PolyASM registers");
             };
             if let Some(class) = self.classed(parameter.get_type()) {
                 self.classes.insert(key_basic(parameter), class);
@@ -5536,8 +5631,9 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         let mut incoming = 0_usize;
         // A register number names one value of this body in whichever bank
         // it lives. The integer and the floating parameter that arrive under
-        // the same number both keep theirs only while no other value holds
-        // that number, so the second of them moves to a register of its own.
+        // the same number both keep theirs only while every other value stays
+        // off that number, so the second of them moves to a register of
+        // its own.
         let mut seated_numbers = Vec::new();
         for (key, spread) in fields {
             let mut held = Vec::new();
@@ -5567,7 +5663,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     }
                 } else {
                     let Some(block) = block else {
-                        bail!(Unsupported, "an argument reaches no frame");
+                        bail!(Unsupported, "an argument reaches zero frame");
                     };
                     let Some(step) =
                         u32::try_from_usize(incoming.saturating_sub(carried))
@@ -5627,7 +5723,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                         },
                         other => bail!(
                             InvalidData,
-                            "no typed PolyASM emission row was selected for {other:?}"
+                            "zero typed PolyASM emission rows match {other:?}"
                         ),
                     }?;
                     taken.push(register);
@@ -5683,46 +5779,46 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         Ok(())
     }
 
-    /// Answers which seated value may hold the seat of which seated phi.
+    /// Answers which seated value holds the seat of which seated phi.
     ///
     /// A phi is a register an edge writes and the value the edge writes into
     /// it is a register of its own, so a loop whose counter is a phi and
     /// whose next counter is one instruction spends two registers and one
     /// move on a thing that is one value. Where the two hold the same
-    /// register the move is never emitted, because [`Lowering::edge`] drops a
+    /// register the move drops out, because [`Lowering::edge`] drops a
     /// move whose source and destination read alike, and the loop turns on
     /// one register instead of two.
     ///
     /// What that costs is the phi: the writing of the value stands in the
     /// same register the phi is read out of, so the phi is gone from the
     /// instant the value is defined. It is therefore right exactly where
-    /// nothing reads the phi between that writing and the edge that would
-    /// have carried the move, and the conditions below are that sentence
-    /// read off the survey.
+    /// every step leaves the phi unread between that writing and the edge that
+    /// would have carried the move, and the conditions below are that
+    /// sentence read off the survey.
     ///
     /// * The value is defined in the very block the edge leaves, so the whole
     ///   path from the writing to the edge is that block's own straight line
-    ///   and no other block can stand in it.
+    ///   and that block alone stands in it.
     /// * Every reading of the phi stands in its own block, or in a two-block
     ///   loop's body before the writing. That body has the header as its only
     ///   predecessor, so another body execution must first refresh the phi. A
     ///   scalar bitwise/add/sub update, scalar float arithmetic, or
-    ///   constant-offset GEP may read its operand in that same instruction
-    ///   because its row reads before it writes. The survey writes an edge's
-    ///   own reading down at the leaving block's terminator, which is below
-    ///   every instruction of it, so a phi some other phi's edge carries is
-    ///   stopped by this and needs no rule of its own.
+    ///   constant-offset GEP reads its operand in that same instruction because
+    ///   its row reads before it writes. The survey writes an edge's own
+    ///   reading down at the leaving block's terminator, which is below every
+    ///   instruction of it, so a phi some other phi's edge carries is stopped
+    ///   by this and needs zero rules of its own.
     /// * Every reading of the value stands in the block the edge leaves, so
-    ///   nothing reads it once the edge has handed the register on.
+    ///   every step leaves it unread once the edge has handed the register on.
     /// * One phi edge names the value, or the chosen phi is a local loop's
-    ///   carry. Other outgoing phi edges can read that same updated register
-    ///   after the old carry's last use, including LCSSA exit edges. The
-    ///   sharing map assigns the value to only one phi's seat.
+    ///   carry. Other outgoing phi edges read that same updated register after
+    ///   the old carry's last use, including LCSSA exit edges. The sharing map
+    ///   assigns the value to only one phi's seat.
     /// * Both are seats the plan handed out, of one register each, of the same
     ///   width and the same file.
     ///
     /// The value is marked [`Lowering::edged`] where this answers, because a
-    /// seat two values read is a seat eviction may not write to the frame:
+    /// seat two values read is a seat eviction keeps out of the frame:
     /// the frame would take the value and hand the register to something
     /// else, and the phi would be read out of it afterwards.
     fn coalescing(&self) -> HashMap<usize, usize> {
@@ -5834,7 +5930,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             }
         }
         // Prefer a loop's repeated update over its one-time entry copy.
-        // Both may fit the same phi, but only one may own that seat.
+        // Both fit the same phi, and one alone owns that seat.
         wanted.sort_by_key(|(_, _, leaving, entered)| {
             leaving != entered && !paired_loops.contains(&(*entered, *leaving))
         });
@@ -5936,7 +6032,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         for (index, block) in self.layout.clone().into_iter().enumerate() {
             let Some(label) = self.labels.get(&key_block(block)).copied()
             else {
-                bail!(Unsupported, "a block is never given a label");
+                bail!(Unsupported, "a block stands with zero labels");
             };
             self.witnessing = Some(index);
             self.unresident();
@@ -5968,8 +6064,298 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         instruction: InstructionValue<'ctx>,
         order: usize,
     ) -> Result<()> {
-        self.selection(block, instruction, order)?;
-        self.flush()
+        self.lending = self.lends(instruction);
+        if let Err(error) = self.selection(block, instruction, order) {
+            self.lending = None;
+            // The stop names its reason, and this names the step it stopped
+            // at, so a census of stubbed records reads both side by side.
+            ::wasm_direct_core::tracing::warn!(
+                step = %printed(instruction.as_value_ref()),
+                "the selection stops at this step"
+            );
+            return Err(error);
+        }
+        let flushed = self.flush();
+        self.lending = None;
+        flushed?;
+        self.give_back()
+    }
+
+    /// Answers the loan terms of one step: the values it reads and defines,
+    /// and an absent loan for a step that ends its block or is a phi.
+    fn lends(&self, instruction: InstructionValue<'ctx>) -> Option<Lending> {
+        if instruction.is_terminator()
+            || instruction.get_opcode() == InstructionOpcode::Phi
+        {
+            return None;
+        }
+        let read = (0..instruction.get_num_operands())
+            .filter_map(|index| {
+                instruction
+                    .basic_operand(index)
+                    .and_then(|held| held.value())
+            })
+            .map(|value| key_basic(self.resolved(value)))
+            .collect();
+        Some(Lending {
+            defined: key_value(instruction),
+            read,
+        })
+    }
+
+    /// Lends the step under selection the seat of the value it reaches
+    /// furthest from, and answers that seat; an absent seat outside a step,
+    /// or where every seat holds something the step itself works on.
+    ///
+    /// [`Lowering::evict`] asks this once every value the file holds is
+    /// one a frame writing made here would leave wrong. A loan writes the
+    /// value to an arena slot and [`Lowering::give_back`] reads it back into
+    /// the same register when the step ends, so the value stands where the
+    /// plan put it before and after the step, and the frame writing is one
+    /// every turn of a loop makes and reads in the same step.
+    ///
+    /// A seat qualifies where one value holds it alone, in the integer or
+    /// the floating file, and where the step neither reads nor defines that
+    /// value nor holds the register for an edge, an operand or the argument
+    /// window.
+    fn borrow(&mut self) -> Result<Option<Register>> {
+        let Some(lending) = self.lending.as_ref() else {
+            return Ok(None);
+        };
+        let mut chosen = None;
+        let held = self
+            .registers
+            .assigned
+            .iter()
+            .map(|(key, register)| (*key, *register, false))
+            .chain(
+                self.pinned
+                    .iter()
+                    .map(|(key, register)| (*key, *register, true)),
+            );
+        for (key, register, pinned) in held {
+            if lending.defined == key
+                || lending.read.contains(&key)
+                || self.guarded.contains(&register)
+                || self.acquired.contains(&register)
+                || self.windowed(register)
+                || self.spilled.contains_key(&key)
+                || self
+                    .classes
+                    .get(&key)
+                    .is_some_and(|(_, bank)| *bank == Bank::Vector)
+                || self.holders(register) != 1
+            {
+                continue;
+            }
+            let live = self.last_use.get(&key).copied().unwrap_or_default();
+            let place = self.ordinal.get(&key).copied().unwrap_or_default();
+            if chosen
+                .is_none_or(|(_, _, _, reach, at)| (live, place) > (reach, at))
+            {
+                chosen = Some((key, register, pinned, live, place));
+            }
+        }
+        let Some((key, register, pinned, _, _)) = chosen else {
+            return Ok(None);
+        };
+        let handed = self.surrender(key, register)?;
+        let Some((offset, width, bank)) = self.spilled.get(&key).copied()
+        else {
+            bail!(InvalidData, "a lent seat's value waits in zero slot");
+        };
+        self.borrowed.push(Borrowed {
+            key,
+            register,
+            offset,
+            width,
+            bank,
+            pinned,
+        });
+        Ok(Some(handed))
+    }
+
+    /// Answers how many values one register holds, counting every field of
+    /// a spread value that names it.
+    fn holders(&self, register: Register) -> usize {
+        self.registers
+            .assigned
+            .values()
+            .chain(self.pinned.values())
+            .filter(|held| **held == register)
+            .count()
+            + self
+                .aggregates
+                .values()
+                .flatten()
+                .filter(|held| **held == register)
+                .count()
+    }
+
+    /// Reads every lent value back into its own seat once the step that
+    /// borrowed the seats has ended.
+    ///
+    /// The seat is free again or holds a value the step defined. A value
+    /// the step defined moves to a free register, or to the frame where the
+    /// file holds zero free registers; it was defined in this block a row
+    /// ago, so every reading of it stands below this writing.
+    fn give_back(&mut self) -> Result<()> {
+        let borrowed = ::core::mem::take(&mut self.borrowed);
+        if borrowed.is_empty() {
+            return Ok(());
+        }
+        let seats: Vec<Register> =
+            borrowed.iter().map(|lent| lent.register).collect();
+        for lent in borrowed.into_iter().rev() {
+            let Borrowed {
+                key,
+                register,
+                offset,
+                width,
+                bank,
+                pinned,
+            } = lent;
+            if self.spilled.get(&key).map(|(at, _, _)| *at) != Some(offset) {
+                continue;
+            }
+            self.vacate(register, &seats)?;
+            let Ok(displacement) = i32::try_from(offset) else {
+                bail!(OutOfMemory, "a frame slot sits past the end of a frame");
+            };
+            self.frame_word(register, displacement, bank)?;
+            self.witness(offset, Touch::Read);
+            self.spilled.remove(&key);
+            if let Some(bytes) = Self::slot_bytes(width, bank) {
+                self.free_slots.push((bytes, offset));
+            }
+            match pinned {
+                true => self.pinned.insert(key, register),
+                false => self.registers.assigned.insert(key, register),
+            };
+            self.registers.filed(Filing { register, bank });
+        }
+        self.unresident();
+        Ok(())
+    }
+
+    /// Takes one lent seat back from whatever the step left in it, moving a
+    /// value the step defined there to a register outside `seats`.
+    fn vacate(&mut self, register: Register, seats: &[Register]) -> Result<()> {
+        if let Some(at) = self
+            .registers
+            .free
+            .iter()
+            .position(|held| *held == register)
+        {
+            self.registers.free.remove(at);
+            return Ok(());
+        }
+        let holder = self
+            .registers
+            .assigned
+            .iter()
+            .map(|(key, held)| (*key, *held, false))
+            .chain(self.pinned.iter().map(|(key, held)| (*key, *held, true)))
+            .find(|(_, held, _)| *held == register);
+        if let Some((holder, _, pinned)) = holder {
+            let float = self
+                .classes
+                .get(&holder)
+                .map(|(_, bank)| *bank)
+                .unwrap_or(Bank::Integer);
+            if float == Bank::Vector {
+                self.surrender(holder, register)?;
+                return Ok(());
+            }
+            let mut beside = self.guarded.clone();
+            beside.extend_from_slice(seats);
+            match self.registers.take(&beside) {
+                Some(other) => {
+                    self.shift(other, register, float == Bank::Float)?;
+                    self.registers.filed(Filing {
+                        register: other,
+                        bank: float,
+                    });
+                    match pinned {
+                        true => self.pinned.insert(holder, other),
+                        false => self.registers.assigned.insert(holder, other),
+                    };
+                }
+                None => {
+                    self.surrender(holder, register)?;
+                }
+            }
+            return Ok(());
+        }
+        let field = self.aggregates.iter().find_map(|(key, held)| {
+            held.iter()
+                .position(|field| *field == register)
+                .map(|index| (*key, index))
+        });
+        if let Some((key, index)) = field {
+            let mut beside = self.guarded.clone();
+            beside.extend_from_slice(seats);
+            let Some(other) = self.registers.take(&beside) else {
+                self.evict_spread(key)?;
+                return Ok(());
+            };
+            let float = self
+                .shapes
+                .get(&key)
+                .and_then(|shape| shape.get(index))
+                .is_some_and(|(_, float)| *float);
+            self.shift(other, register, float)?;
+            if let Some(held) = self.aggregates.get_mut(&key)
+                && let Some(field) = held.get_mut(index)
+            {
+                *field = other;
+            }
+        }
+        Ok(())
+    }
+
+    /// Reads one register back out of the frame slot at `displacement`, a
+    /// whole word wide, the width [`Lowering::surrender`] writes it at.
+    fn frame_word(
+        &mut self,
+        register: Register,
+        displacement: i32,
+        bank: Bank,
+    ) -> Result<()> {
+        if bank == Bank::Float {
+            return self.float_frame_memory(
+                register,
+                stack_pointer()?,
+                displacement,
+                false,
+            );
+        }
+        let value = Banked {
+            register,
+            file: IntegerFile,
+        };
+        let base = Banked {
+            register: stack_pointer()?,
+            file: IntegerFile,
+        };
+        match self.frame_address_width()? {
+            address::Width::ThirtyTwo => Emitter::emit(
+                &mut self.body,
+                &OpCode::XLoad64LeO32(operands::XLoad64LeO32 {
+                    value,
+                    base,
+                    displacement,
+                }),
+            ),
+            address::Width::SixtyFour => Emitter::emit(
+                &mut self.body,
+                &OpCode::XLoad64LeO64(operands::XLoad64LeO64 {
+                    value,
+                    base,
+                    displacement,
+                }),
+            ),
+        }
     }
 
     /// Writes back the value the last selection left in a scratch register.
@@ -6014,33 +6400,33 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         Ok(())
     }
 
-    /// Gives back the register a value was written to its slot out of, unless
-    /// the standing reading is the one held in it.
+    /// Gives back the register a value was written to its slot out of, except
+    /// where the standing reading is the one held in it.
     ///
-    /// # Why the register cannot simply go back
+    /// # Why the register is withheld
     ///
     /// The file hands out the end of its list first and a released register
     /// goes to that end, so the register a value was just stored out of is
     /// the very next one a working value takes. Released, a reading standing
     /// on it is a reading the first load of the next operand destroys, and
-    /// the widened rule would answer nothing it did not already answer with
-    /// the row count alone.
+    /// the widened rule would answer exactly what the row count alone
+    /// answers.
     ///
     /// So the reading holds the register, and [`Lowering::unresident`] is
-    /// where it goes back. The narrow rule releases it here as it always did,
-    /// because that rule reaches only the reading with no row between it and
-    /// the store, and no row means no chance for anything to have taken it.
+    /// where it goes back. The narrow rule releases it here, because that
+    /// rule reaches only the reading with zero rows between it and the store,
+    /// and zero rows means every door has left it free.
     ///
     /// # Why the withholding is written down on the reading
     ///
     /// This is the one site that withholds, and two others have to know
     /// whether it did: [`Lowering::unresident`] gives the register back only
     /// where it was kept, and [`Lowering::claimed_resident`] answers a
-    /// register the file no longer holds only where this reading is what
+    /// register the file has already given up only where this reading is what
     /// holds it. Every other store into a frame slot leaves the register
     /// somewhere else — the prologue hands it back to the file, a phi's edge
-    /// store never had it to give — and [`Resident::held`] is how those are
-    /// told from this one.
+    /// store keeps it in the live value it belongs to — and [`Resident::held`]
+    /// is how those are told from this one.
     #[inline]
     fn flushed(&mut self, register: Register) {
         if self.withholding()
@@ -6061,7 +6447,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// Both handles, read in one place, because three of this lowering's
     /// sites turn on the same conjunction and a site that read one of the two
     /// would release a register another site is still holding — or hold one
-    /// nothing ever gives back.
+    /// every door keeps.
     #[inline]
     const fn withholding(&self) -> bool {
         self.environment.options.resident_window
@@ -6071,34 +6457,34 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// Drops the reading one register is standing for and gives the register
     /// back to the file.
     ///
-    /// The two cannot part. A site that cleared the reading alone would leave
+    /// The two go together. A site that cleared the reading alone would leave
     /// the body a register short for the rest of its selection, and a site
     /// that released alone would hand out a register a reading still answers
     /// with.
     ///
-    /// Nothing is released under the narrow rule, where
+    /// Zero registers are released under the narrow rule, where
     /// [`Lowering::flushed`] gave the register back at the store: releasing
-    /// again there would push a register the file may since have handed to a
+    /// again there would push a register the file has since handed to a
     /// live value.
     ///
     /// # Why the widened rule asks the same question rather than assuming it
     ///
-    /// [`Lowering::flushed`] is not the only door a spilled register goes
+    /// [`Lowering::flushed`] is one of several doors a spilled register goes
     /// back through, and the widened rule's hold reaches only that one. The
     /// prologue spills a parameter and releases the register it spilled out
     /// of on the next line, and a phi's edge stores spill and then discard
     /// their scratch the same way. Both leave a reading standing on a
-    /// register the file is holding in its free list, and the file may hand
+    /// register the file is holding in its free list, and the file hands
     /// it to any working value that comes after.
     ///
-    /// Releasing it again there is not a second entry — [`Registers::release`]
-    /// passes over a register the list already holds — it is a **live**
-    /// register handed back: the value the file gave it to in the meantime is
-    /// still standing in it, and the next value served is served the same
-    /// register. So this releases exactly what [`Lowering::flushed`]
-    /// withheld, which is the one thing [`Resident::held`] records, and a
-    /// reading standing on a register that site never kept is dropped without
-    /// touching the file at all.
+    /// Releasing it again there is a second hand-out rather than a second entry
+    /// — [`Registers::release`] passes over a register the list already
+    /// holds — it is a **live** register handed back: the value the file
+    /// gave it to in the meantime is still standing in it, and the next
+    /// value served is served the same register. So this releases exactly
+    /// what [`Lowering::flushed`] withheld, which is the one thing
+    /// [`Resident::held`] records, and a reading standing on a register
+    /// that site left unkept is dropped and leaves the file untouched.
     #[inline]
     fn unresident(&mut self) {
         let Some(resident) = self.resident.take() else {
@@ -6223,7 +6609,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 Some(held) => held.store(),
                 None => bail!(
                     Unsupported,
-                    "no vector register carries {width} bits"
+                    "zero vector register carries {width} bits"
                 ),
             },
             Bank::Integer => store_opcode(width)?,
@@ -6402,7 +6788,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             },
             other => bail!(
                 InvalidData,
-                "no typed PolyASM emission row was selected for {other:?}"
+                "zero typed PolyASM emission rows match {other:?}"
             ),
         }?;
         self.witness(offset, Touch::Written);
@@ -6420,67 +6806,69 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         Ok(())
     }
 
-    /// Answers the register one frame slot is still standing in, and nothing
-    /// where the slot has to be loaded.
+    /// Answers the register one frame slot is still standing in, and an absent
+    /// register where the slot has to be loaded.
     ///
     /// # What the answer rests on
     ///
-    /// That **nothing has written the register since the slot was stored out
-    /// of it**, and that the slot, its width and its file are the ones that
-    /// were stored, and that the reading is one of the two integer widths a
-    /// register holds whole.
+    /// That **every step has left the register unwritten since the slot was
+    /// stored out of it**, and that the slot, its width and its file are
+    /// the ones that were stored, and that the reading is one of the two
+    /// integer widths a register holds whole.
     ///
     /// The first is asked in two halves, because there are two kinds of
-    /// writer and no one place sees both.
+    /// writer and each place sees one of them.
     ///
     /// * **The registers a row names.** Every destination this lowering writes
-    ///   came out of [`Registers`], so a register the file has not given away
-    ///   since the store is a register no row has named — one question of one
-    ///   bit, and no walk of the rows at all. That is [`Registers::lent`], and
-    ///   the mark it reads is set by the one door every hand-out passes
+    ///   came out of [`Registers`], so a register the file has kept since the
+    ///   store is a register every row has left unnamed — one question of one
+    ///   bit, and zero walk of the rows at all. That is [`Registers::lent`],
+    ///   and the mark it reads is set by the one door every hand-out passes
     ///   through. The argument window and the stack pointer stand outside the
-    ///   file and can never be a resident register, so what they write is not
-    ///   this question.
-    /// * **The registers a row does not name.** A restore writes the bank it
+    ///   file and are outside the set of resident registers, so what they write
+    ///   lies outside this question.
+    /// * **The registers a row leaves unnamed.** A restore writes the bank it
     ///   preserved and a call writes whatever the convention lets a callee
-    ///   destroy, and neither names a register in an operand, so no register
-    ///   file can see either. [`::polyasm_format::written::written`] answers
-    ///   exactly those two — `Unnamed` and `Called` — off the row's own schema,
-    ///   and [`Body::writes_unnamed_registers`] asks it of every row pushed
-    ///   since the store.
+    ///   destroy, and both leave their registers unnamed in their operands, so
+    ///   every register file misses both.
+    ///   [`::polyasm_format::written::written`] answers exactly those two —
+    ///   `Unnamed` and `Called` — off the row's own schema, and
+    ///   [`Body::writes_unnamed_registers`] asks it of every row pushed since
+    ///   the store.
     ///
-    /// A branch between the store and here changes nothing: a path reaching
-    /// this reading from anywhere but the store has to arrive at a bound
-    /// label, and every site that binds one clears the reading outright.
+    /// A branch between the store and here keeps the rule standing: a path
+    /// reaching this reading from anywhere but the store has to arrive at a
+    /// bound label, and every site that binds one clears the reading
+    /// outright.
     ///
-    /// # Why the row count is no longer the whole of it
+    /// # Why the row count is the narrow reading
     ///
-    /// It was, and it cost every reading but one: a value stored at the end
-    /// of one selection and read as the *second* operand of the next is
-    /// separated by whatever rows the first operand's own reading emitted, so
-    /// the count had moved and the slot was loaded back out of the frame it
-    /// was still standing in a register beside. The count is kept as the
-    /// narrow reading, under `--llvm-resident-window`, so the two can be
-    /// measured against each other from one source.
+    /// A value stored at the end of one selection and read as the *second*
+    /// operand of the next is separated by whatever rows the first operand's
+    /// own reading emitted, so the count moves and the slot is loaded back
+    /// out of the frame it still stands in a register beside. The count is
+    /// kept as the narrow reading, under `--llvm-resident-window`, so the two
+    /// are measured against each other from one source.
     ///
-    /// **A slot is written by nothing but its own spill.** The slots this
+    /// **A slot is written by its own spill alone.** The slots this
     /// reads are [`Lowering::spilled`]'s, which are this lowering's own, one
-    /// per value, and no address of one is ever taken — so no store of the
-    /// guest's and no counted copy reaches them, and the one thing that
-    /// writes a slot is the spill that replaces this reading with its own.
+    /// per value, and every address of one stays untaken — so every store of
+    /// the guest's and every counted copy misses them, and the one thing
+    /// that writes a slot is the spill that replaces this reading with its
+    /// own.
     ///
-    /// # Why the two widths and not every width
+    /// # Why the two widths rather than every width
     ///
     /// A load of fewer bits than a register holds answers the bits it read
-    /// and nothing above them, so a byte spilled out of a register whose
+    /// and zero bits above them, so a byte spilled out of a register whose
     /// upper half carried something else and loaded back is a register that
     /// has been narrowed. Answering out of the register instead would leave
     /// the upper half standing where the load would have cleared it. The word
-    /// and the whole register are the two readings this cannot happen to on a
-    /// machine whose thirty-two bit rows write the register whole, so they are
-    /// the two this answers for, and every other width loads.
+    /// and the whole register are the two readings this narrowing leaves
+    /// whole on a machine whose thirty-two bit rows write the register whole,
+    /// so they are the two this answers for, and every other width loads.
     ///
-    /// # Why the register is taken and not merely named
+    /// # Why the register is taken rather than merely named
     ///
     /// The reading's caller holds what it is answered until its own row is
     /// written, exactly as it holds the register a load would have been
@@ -6530,30 +6918,29 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// Under the narrow rule the register went back to the file at the store,
     /// and taking it out again is what makes the answer a register the reader
     /// owns. Under the widened rule [`Lowering::flushed`] withheld it, so
-    /// there is usually nothing in the file to take — but not always, and the
-    /// difference cannot be assumed from which rule stands.
+    /// the file usually holds zero registers to take, yet sometimes it holds
+    /// one, so the file is asked whichever rule stands.
     ///
     /// # Why the file is asked on both arms
     ///
     /// The hold in [`Lowering::flushed`] covers the store that goes through
-    /// it and no other. The prologue spills a parameter and releases the
-    /// register on the next line, and a phi's edge stores spill and then
-    /// discard their scratch, so under the widened rule too a reading can
+    /// it and that store alone. The prologue spills a parameter and releases
+    /// the register on the next line, and a phi's edge stores spill and
+    /// then discard their scratch, so under the widened rule too a reading
     /// stand on a register the free list is holding.
     ///
     /// Answered as it stands, that register is named to the reader and left
     /// in the list at the same time. The reader holds it while the rest of
     /// its own operands are selected, and the first of those to ask the file
     /// for room is handed the very register the reading is standing in —
-    /// which is the whole of what "the register is taken and not merely
+    /// which is the whole of what "the register is taken rather than merely
     /// named" above exists to prevent. So the register is taken out of the
     /// file wherever the file still has it, and answered as it stands only
-    /// where it does not.
+    /// where the file lacks it.
     ///
-    /// # Why a register the file does not hold is not simply answered
+    /// # Why a register missing from the file is answered with care
     ///
-    /// It was, and that is the third writer the widened rule was stopped
-    /// for. A register missing from the free list is missing for one of two
+    /// A register missing from the free list is missing for one of two
     /// unlike reasons: [`Lowering::flushed`] withheld it for this reading, or
     /// **something else owns it**. A phi's edge store writes a live value's
     /// own register into the phi's slot and the value goes on standing in it;
@@ -6561,17 +6948,17 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// reader, which writes it, reads it and gives it back to the file at the
     /// end of its own step.
     ///
-    /// Under the narrow rule [`Registers::claimed`] stopped exactly those and
+    /// Under the narrow rule [`Registers::claimed`] stops exactly those and
     /// the slot was loaded. So the answer is the file's wherever the file has
     /// it, and the reading's own register only where the reading is what
     /// holds it — which is [`Resident::held`], set at the one site that
-    /// withholds and nowhere else.
+    /// withholds and there alone.
     ///
-    /// Nothing changes on the narrow arm, where nothing is ever withheld:
+    /// The narrow arm stays as it is, where every register is handed back:
     /// `held` is false at every reading and this is [`Registers::claimed`]
-    /// and nothing more.
+    /// alone.
     ///
-    /// The reading is dropped by its caller without a release either way: the
+    /// The reading is dropped by its caller with zero releases either way: the
     /// register is handed on to the reader, which holds it exactly as it
     /// holds a register a load was emitted into and gives it back the same
     /// way. Releasing here would put a live register back in the file.
@@ -6587,7 +6974,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// Records one frame slot's writing or reading where it stands.
     ///
     /// The block is the selection's own, so a mark carries the one thing
-    /// [`Lowering::dominated`] cannot recover afterwards: which block emitted
+    /// [`Lowering::dominated`] loses afterwards: which block emitted
     /// it. The marks arrive in emission order and the blocks are emitted in
     /// layout order, so the marks of one block are a run of the list.
     #[inline]
@@ -6598,7 +6985,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// Selects one instruction by opcode.
     ///
     /// A wide type is routed before the scalar paths look at it, so a pair
-    /// never reaches a selection that would ask for its width as a single
+    /// stays clear of a selection that would ask for its width as a single
     /// register.
     fn selection(
         &mut self,
@@ -6672,11 +7059,14 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 bail!(
                     Unsupported,
                     "LLVM {opcode:?} answers a float wider than any PolyASM \
-                     register, and a pair of them is two doubles and never \
-                     one quad, so this is a software body and not a spelling"
+                     register, and a pair of them is two doubles rather than \
+                     one quad, so this is a software body rather than a spelling"
                 );
             }
-            bail!(Unsupported, "LLVM {opcode:?} has no PolyASM pair spelling");
+            bail!(
+                Unsupported,
+                "LLVM {opcode:?} has zero PolyASM pair spelling"
+            );
         }
         if matches!(
             opcode,
@@ -6705,6 +7095,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     | InstructionOpcode::Store
                     | InstructionOpcode::And
                     | InstructionOpcode::Or
+                    | InstructionOpcode::Xor
                     | InstructionOpcode::InsertElement
                     | InstructionOpcode::ShuffleVector
                     | InstructionOpcode::ICmp
@@ -6719,7 +7110,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         {
             bail!(
                 Unsupported,
-                "LLVM {opcode:?} has no PolyASM vector spelling"
+                "LLVM {opcode:?} has zero PolyASM vector spelling"
             );
         }
         match opcode {
@@ -6806,7 +7197,9 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 self.convert(instruction, order)
             }
             InstructionOpcode::Call => self.call(instruction, order),
-            InstructionOpcode::Br => self.branch(block, instruction, order),
+            InstructionOpcode::CondBr | InstructionOpcode::UncondBr => {
+                self.branch(block, instruction, order)
+            }
             InstructionOpcode::Switch => self.switch(block, instruction, order),
             InstructionOpcode::Return => self.ret(instruction, order),
             InstructionOpcode::Freeze => self.freeze(instruction, order),
@@ -6823,34 +7216,23 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 &OpCode::Trap(operands::Trap { site: 0 }),
             ),
             other => {
-                bail!(Unsupported, "LLVM {other:?} has no PolyASM spelling")
+                bail!(Unsupported, "LLVM {other:?} has zero PolyASM spelling")
             }
         }
     }
 
-    /// Whether one instruction names a value the vector file would hold.
-    ///
-    /// Its own type or any operand's. A store answers void and carries the
-    /// vector it writes as an operand, so a gate reading only the answer
-    /// would hand every vector store to a scalar path that goes on to ask a
-    /// vector for a scalar width.
     /// Whether one call enters a record this image names by number.
     ///
     /// A resolved call carries its target inside the step, as a relocation
-    /// the linker fills. Nothing reads the callee as a value and no register
-    /// ever holds it: [`Lowering::call`] asks for a register only where the
-    /// name resolves nowhere and the record has to be entered through one.
+    /// the linker fills. Every step leaves the callee unread as a value and
+    /// every register leaves it out: [`Lowering::call`] asks for a register
+    /// only where the name resolves to zero places and the record has to be
+    /// entered through one, and there the callee is read exactly where the
+    /// survey reads it. So only the resolved shape answers here.
     ///
-    /// Counting the callee operand as a reading all the same is what gave a
-    /// body naming one record twice a seat, an address step and a third
-    /// function relocation for a value neither of its two calls looks at. A
-    /// body naming it once escaped that only because one reading is not
-    /// enough to be given a seat, which is the shape of a miscount rather
-    /// than the shape of an answer.
-    ///
-    /// A callee resolving nowhere is entered through a register and is read
-    /// exactly where the survey reads it, so only the resolved shape answers
-    /// here.
+    /// A call [`library_rows::library_row`] answers as its row is that row
+    /// inline and names its callee by name alone, so the plan keeps the
+    /// instruction symbol out of the addresses it preloads.
     fn enters_a_named_record(
         &self,
         instruction: InstructionValue<'ctx>,
@@ -6866,20 +7248,20 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             return false;
         };
         let name = pointer.get_name().to_string_lossy().into_owned();
-        if packet::recognizes(&name)
+        packet::recognizes(&name)
             || crate::is_transparent(&name)
             || self.environment.run(&name).is_some()
             || name.starts_with(crate::consts::INTRINSIC_PREFIX)
             || self.environment.callees.contains_key(&name)
-        {
-            return true;
-        }
-        name.starts_with(crate::consts::INTRINSIC_PREFIX)
-            && intrinsic_record(name.as_str()).is_some_and(|under| {
-                self.environment.callees.contains_key(under)
-            })
+            || library_rows::library_row(instruction).is_some()
     }
 
+    /// Whether one instruction names a value the vector file would hold.
+    ///
+    /// Its own type or any operand's. A store answers void and carries the
+    /// vector it writes as an operand, so a gate reading only the answer
+    /// would hand every vector store to a scalar path that goes on to ask a
+    /// vector for a scalar width.
     fn touches_vector(&self, instruction: InstructionValue<'ctx>) -> bool {
         if BasicTypeEnum::try_from(instruction.get_type())
             .ok()
@@ -6899,13 +7281,13 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
 
     /// Remembers the byte one insertion wrote into the lowest lane.
     ///
-    /// Nothing is emitted. PolyASM has no step that writes one lane, so an
-    /// insertion standing alone has no spelling at all; the only shape it
+    /// Zero rows are emitted. PolyASM has zero steps that write one lane, so an
+    /// insertion standing alone has zero spellings; the only shape it
     /// carries here is the first half of a splat, and the splat is one step
     /// that reads the byte directly. So this records the byte and the step is
     /// emitted where the shuffle that broadcasts it is selected.
     ///
-    /// A use of the insertion that is not that shuffle finds no register for
+    /// A use of the insertion other than that shuffle finds zero registers for
     /// it and is stopped where it asks, which is what keeps this from being
     /// a lowering that quietly drops a lane.
     fn insert_lane(
@@ -6933,7 +7315,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             bail!(Unsupported, "an insertion names fewer than three operands");
         };
         let BasicValueEnum::VectorValue(held) = base else {
-            bail!(Unsupported, "an insertion writes into no vector");
+            bail!(Unsupported, "an insertion writes into zero vector");
         };
         let blank = held.is_undef() || held.is_null() || held.is_poison();
         let lowest = matches!(at, BasicValueEnum::IntValue(index)
@@ -6952,7 +7334,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// names the shuffle unit, and sixty-four instructions where it names
     /// each lane on its own. Only the insertion answering the last lane is
     /// selected; the sixty-three before it were swallowed by the survey and
-    /// never asked for a register, so nothing here releases one for them.
+    /// asked for zero registers, so this releases zero registers for them.
     ///
     /// The two registers the step reads are the ones the survey counted a
     /// reading of at this position, so both are retired here rather than by
@@ -6969,7 +7351,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             .ok()
             .and_then(vectored)
         else {
-            bail!(Unsupported, "no vector register holds this gather");
+            bail!(Unsupported, "zero vector register holds this gather");
         };
         let mut temporary = Vec::new();
         let source = self.value(table, &mut temporary)?;
@@ -7029,7 +7411,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             ),
             other => bail!(
                 InvalidData,
-                "no typed PolyASM emission row was selected for {other:?}"
+                "zero typed PolyASM emission rows match {other:?}"
             ),
         }?;
         self.discard(temporary);
@@ -7047,7 +7429,8 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// because LLVM answers poison for a lane index reaching past the vector
     /// and an address reaching past the window would be reading somebody
     /// else's frame. Any lane at all is a refinement of poison and reading
-    /// outside the window is not, so the cut is what makes the two agree.
+    /// outside the window falls outside every refinement of it, so the cut is
+    /// what makes the two agree.
     fn lane_address(
         &mut self,
         held: Vector,
@@ -7057,7 +7440,10 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         temporary: &mut Vec<Register>,
     ) -> Result<Register> {
         let Some(lanes) = held.lanes() else {
-            bail!(Unsupported, "no vector register states its own lane count");
+            bail!(
+                Unsupported,
+                "zero vector register states its own lane count"
+            );
         };
         let Ok(lanes) = u32::try_from(lanes) else {
             bail!(Unsupported, "a vector register holds uncountable lanes");
@@ -7066,7 +7452,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         temporary.push(address);
         if let Some(index) = literal(at) {
             let Ok(index) = u32::try_from(index) else {
-                bail!(Unsupported, "a lane index is no place in a register");
+                bail!(Unsupported, "a lane index is zero place in a register");
             };
             let Some(place) = index
                 .checked_rem(lanes)
@@ -7094,7 +7480,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         let mut named = Vec::new();
         let index = self.value(at, &mut named)?;
         let Some(mask) = lanes.checked_sub(1) else {
-            bail!(Unsupported, "a vector register holds no lanes");
+            bail!(Unsupported, "a vector register holds zero lanes");
         };
         Emitter::emit(
             &mut self.body,
@@ -7163,15 +7549,15 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
 
     /// Answers how many bytes apart two neighbouring lanes sit.
     ///
-    /// The lane's own width says it, and nothing here divides a register by a
-    /// lane count: a vector states its lane type and that type states its
-    /// width, which is both how far one lane is from the next and what the
-    /// scalar step moving one has to name.
+    /// The lane's own width says it, and every reading here skips dividing a
+    /// register by a lane count: a vector states its lane type and that
+    /// type states its width, which is both how far one lane is from the
+    /// next and what the scalar step moving one has to name.
     fn lane_stride(&self, width: u32) -> Result<u32> {
         let Some(stride) =
             width.checked_div(u8::BITS).filter(|held| *held != 0)
         else {
-            bail!(Unsupported, "a lane narrower than a byte has no place");
+            bail!(Unsupported, "a lane narrower than a byte has zero place");
         };
         Ok(stride)
     }
@@ -7180,20 +7566,21 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// width.
     ///
     /// The window is one frame slot as wide as the widest vector register the
-    /// body names a byte of, reserved by the plan and never here. So this
-    /// asks two things and states neither: that a window was reserved at all,
-    /// and that the one reserved is not narrower than the register about to
-    /// be moved through it. A body that reserved none is stopped by name
-    /// rather than writing over a frame slot that holds something else.
+    /// body names a byte of, reserved by the plan alone. So this
+    /// asks two things and states both elsewhere: that a window was reserved,
+    /// and that the one reserved is at least as wide as the register about to
+    /// be moved through it. A body that reserved zero windows is stopped by
+    /// name rather than writing over a frame slot that holds something
+    /// else.
     fn lane_seat(&self, held: Vector) -> Result<i32> {
         let Some((offset, window)) = self.lane_window else {
-            bail!(Unsupported, "this body reserved no window for a lane");
+            bail!(Unsupported, "this body reserved zero window for a lane");
         };
         if window.bits() < held.bits() {
             bail!(
                 Unsupported,
                 "a lane window narrower than the register it holds is one \
-                 this body never counted"
+                 this body left uncounted"
             );
         }
         let Ok(displacement) = i32::try_from(offset) else {
@@ -7238,16 +7625,16 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             bail!(Unsupported, "an extraction names fewer than two operands");
         };
         let Some((held, width)) = laned(source.get_type()) else {
-            bail!(Unsupported, "no vector register holds this extraction");
+            bail!(Unsupported, "zero vector register holds this extraction");
         };
         let Some((offset, window)) = self.lane_window else {
-            bail!(Unsupported, "this body reserved no window for a lane");
+            bail!(Unsupported, "this body reserved zero window for a lane");
         };
         if window.bits() < held.bits() {
             bail!(
                 Unsupported,
                 "a lane window narrower than the register it holds is one \
-                 this body never counted"
+                 this body left uncounted"
             );
         }
         let stride = self.lane_stride(width)?;
@@ -7301,7 +7688,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             ),
             other => bail!(
                 InvalidData,
-                "no typed PolyASM emission row was selected for {other:?}"
+                "zero typed PolyASM emission rows match {other:?}"
             ),
         }?;
         let address =
@@ -7430,7 +7817,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             },
             other => bail!(
                 InvalidData,
-                "no typed PolyASM emission row was selected for {other:?}"
+                "zero typed PolyASM emission rows match {other:?}"
             ),
         }?;
         self.discard(temporary);
@@ -7460,16 +7847,16 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 .ok()
                 .and_then(laned)
         else {
-            bail!(Unsupported, "no vector register holds this insertion");
+            bail!(Unsupported, "zero vector register holds this insertion");
         };
         let Some((offset, window)) = self.lane_window else {
-            bail!(Unsupported, "this body reserved no window for a lane");
+            bail!(Unsupported, "this body reserved zero window for a lane");
         };
         if window.bits() < held.bits() {
             bail!(
                 Unsupported,
                 "a lane window narrower than the register it holds is one \
-                 this body never counted"
+                 this body left uncounted"
             );
         }
         let stride = self.lane_stride(width)?;
@@ -7646,7 +8033,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 },
                 other => bail!(
                     InvalidData,
-                    "no typed PolyASM emission row was selected for {other:?}"
+                    "zero typed PolyASM emission rows match {other:?}"
                 ),
             }?;
         }
@@ -7818,7 +8205,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             },
             other => bail!(
                 InvalidData,
-                "no typed PolyASM emission row was selected for {other:?}"
+                "zero typed PolyASM emission rows match {other:?}"
             ),
         }?;
         let destination = self.define(instruction, order)?;
@@ -7867,7 +8254,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             ),
             other => bail!(
                 InvalidData,
-                "no typed PolyASM emission row was selected for {other:?}"
+                "zero typed PolyASM emission rows match {other:?}"
             ),
         }?;
         self.discard(temporary);
@@ -7892,7 +8279,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             .ok()
             .and_then(vectored)
         else {
-            bail!(Unsupported, "no vector register holds this shuffle");
+            bail!(Unsupported, "zero vector register holds this shuffle");
         };
         if broadcasts(instruction) {
             return self.splat(instruction, order, width);
@@ -7908,12 +8295,12 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// and a shuffle whose order is all zeroes) becomes one step.
     ///
     /// A broadcast every one of whose readers is a lane-wise shift's count is
-    /// not materialized at all. PolyASM names a shift's count once for the
+    /// left unmaterialized. PolyASM names a shift's count once for the
     /// whole register where LLVM names one per lane, so the step reads the
     /// byte the broadcast spreads and the broadcast itself is a value
-    /// nothing asks for. The byte is recorded here and released by the last
+    /// every reader skips. The byte is recorded here and released by the last
     /// shift that reads it; a broadcast with any other reader is emitted
-    /// exactly as one that never met a shift.
+    /// exactly as one with zero shifts beside it.
     fn splat(
         &mut self,
         instruction: InstructionValue<'ctx>,
@@ -7923,14 +8310,14 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         let Some(source) =
             instruction.basic_operand(0).and_then(|held| held.value())
         else {
-            bail!(Unsupported, "a shuffle names no first source");
+            bail!(Unsupported, "a shuffle names zero first source");
         };
         let Some((lane, seen)) = self.lanes.get(&key_basic(source)).copied()
         else {
             if wrote_a_lane(source) {
                 bail!(
                     Unsupported,
-                    "a broadcast reads a lane no insertion wrote"
+                    "a broadcast reads a lane zero insertion wrote"
                 );
             }
             return self.spread_register(instruction, order, width, source);
@@ -7984,7 +8371,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             ),
             other => bail!(
                 InvalidData,
-                "no typed PolyASM emission row was selected for {other:?}"
+                "zero typed PolyASM emission rows match {other:?}"
             ),
         }?;
         self.discard(temporary);
@@ -7998,17 +8385,17 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// The splat reads its byte out of an *integer* register, so it answers a
     /// broadcast only where this body held the lane as a scalar first, which
     /// is what the insertion beside it did. A register that arrived whole —
-    /// loaded from memory, joined at a phi, answered by a row — never held
-    /// its lowest lane as a scalar, and that shape stood stopped.
+    /// loaded from memory, joined at a phi, answered by a row — holds its
+    /// lowest lane only inside the register.
     ///
-    /// It needs no scalar. A broadcast's order names the lowest lane once per
-    /// lane, which is a constant lane order like any other, so the shuffle
-    /// row answers it with the register standing as both of its sources: no
-    /// index in an order of all zeroes counts past the left one, so the right
-    /// one is named and never read. The order travels as the number LLVM
-    /// wrote, read off the instruction rather than spelled here, so a
-    /// shuffle that reaches this having stopped being a broadcast carries its
-    /// own order and not an assumption about it.
+    /// It needs zero scalars. A broadcast's order names the lowest lane once
+    /// per lane, which is a constant lane order like any other, so the
+    /// shuffle row answers it with the register standing as both of its
+    /// sources: zero index in an order of all zeroes counts past the left
+    /// one, so the right one is named and left unread. The order travels as
+    /// the number LLVM wrote, read off the instruction rather than spelled
+    /// here, so a shuffle that reaches this having stopped being a
+    /// broadcast carries its own order rather than an assumption about it.
     ///
     /// Settled only where the order names every lane, which is the same bound
     /// [`Lowering::vector_shuffle`] states and for the same reason.
@@ -8020,7 +8407,10 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         source: BasicValueEnum<'ctx>,
     ) -> Result<()> {
         let Some(lanes) = width.lanes() else {
-            bail!(Unsupported, "no vector register states its own lane count");
+            bail!(
+                Unsupported,
+                "zero vector register states its own lane count"
+            );
         };
         if lanes != ordered_lanes() {
             bail!(
@@ -8031,12 +8421,12 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             );
         }
         let Some(held) = shuffled_lanes(instruction) else {
-            bail!(Unsupported, "a broadcast answers no vector of lanes");
+            bail!(Unsupported, "a broadcast answers zero vector of lanes");
         };
         let Some(named) = lane_order(instruction, held, lanes) else {
             bail!(
                 Unsupported,
-                "a broadcast names a lane order nothing here answers"
+                "a broadcast names a lane order outside every answer here"
             );
         };
         let mut temporary = Vec::new();
@@ -8099,7 +8489,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             ),
             other => bail!(
                 InvalidData,
-                "no typed PolyASM emission row was selected for {other:?}"
+                "zero typed PolyASM emission rows match {other:?}"
             ),
         }?;
         self.discard(temporary);
@@ -8116,9 +8506,9 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// It is settled only where the order names every lane the register
     /// holds. The order is a hundred and twenty-eight bits whatever the
     /// register is, so at the two wider widths it names a fraction of the
-    /// lanes, and nothing in this tree writes down what the rest take. An
-    /// order naming an undefined lane is not stopped for that reason and is
-    /// settled: an undefined lane says the answer's lane is poison, and the
+    /// lanes, and this tree leaves unwritten what the rest take. An
+    /// order naming an undefined lane is settled all the same:
+    /// an undefined lane says the answer's lane is poison, and the
     /// lowest lane of a source already read is one of the values poison
     /// permits.
     fn vector_shuffle(
@@ -8128,7 +8518,10 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         width: Vector,
     ) -> Result<()> {
         let Some(lanes) = width.lanes() else {
-            bail!(Unsupported, "no vector register states its own lane count");
+            bail!(
+                Unsupported,
+                "zero vector register states its own lane count"
+            );
         };
         if lanes != ordered_lanes() {
             bail!(
@@ -8138,12 +8531,12 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             );
         }
         let Some(held) = shuffled_lanes(instruction) else {
-            bail!(Unsupported, "a shuffle answers no vector of lanes");
+            bail!(Unsupported, "a shuffle answers zero vector of lanes");
         };
         let Some(named) = lane_order(instruction, held, lanes) else {
             bail!(
                 Unsupported,
-                "a lane order this shuffle names is one nothing here answers"
+                "a lane order this shuffle names lies outside every answer here"
             );
         };
         let (Some(left), Some(right)) = (
@@ -8159,7 +8552,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             bail!(
                 Unsupported,
                 "a shuffle reads two sources LLVM leaves undefined and there \
-                 are no bytes here to answer either with"
+                 are zero bytes here to answer either with"
             );
         }
         let mut temporary = Vec::new();
@@ -8235,7 +8628,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             ),
             other => bail!(
                 InvalidData,
-                "no typed PolyASM emission row was selected for {other:?}"
+                "zero typed PolyASM emission rows match {other:?}"
             ),
         }?;
         self.discard(temporary);
@@ -8246,14 +8639,14 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// Selects one arithmetic instruction over whole vector registers.
     ///
     /// Two shapes stand here. A conjunction and a disjunction are stated over
-    /// bits and never over lanes, so width and nothing else decides them. A
+    /// bits rather than over lanes, so width alone decides them. A
     /// shift is stated over lanes and carries a count, and the count is what
     /// separates the two: LLVM names one per lane and PolyASM names one for
     /// the whole register, so a shift is reached only where every lane's
     /// count is the same value.
     ///
     /// Everything else in the family is stopped, because the rest are
-    /// lane-wise operations the vector registry does not carry.
+    /// lane-wise operations outside the vector registry.
     fn vector_arithmetic(
         &mut self,
         instruction: InstructionValue<'ctx>,
@@ -8263,6 +8656,14 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         let opcode = match instruction.get_opcode() {
             InstructionOpcode::And => width.conjunction(),
             InstructionOpcode::Or => width.disjunction(),
+            InstructionOpcode::Xor => match width.exclusive() {
+                Some(opcode) => opcode,
+                None => bail!(
+                    Unsupported,
+                    "the registry states the exclusive disjunction over a \
+                     register of {width:?} at sixteen bytes alone"
+                ),
+            },
             InstructionOpcode::Shl
             | InstructionOpcode::LShr
             | InstructionOpcode::AShr => {
@@ -8274,14 +8675,14 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     bail!(
                         Unsupported,
                         "a lane-wise shift over lanes wider than a byte is \
-                         one no PolyASM row states"
+                         one every PolyASM row leaves unstated"
                     );
                 }
                 return self.vector_shift(instruction, order, width);
             }
             other => bail!(
                 Unsupported,
-                "LLVM {other:?} has no PolyASM vector spelling"
+                "LLVM {other:?} has zero PolyASM vector spelling"
             ),
         };
         let mut temporary = Vec::new();
@@ -8391,9 +8792,26 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     },
                 }),
             ),
+            Opcode::VectorXorX128 => Emitter::emit(
+                &mut self.body,
+                &OpCode::VectorXorX128(operands::VectorXorX128 {
+                    into: Banked {
+                        register: destination,
+                        file: VectorFile,
+                    },
+                    lhs: Banked {
+                        register: left,
+                        file: VectorFile,
+                    },
+                    rhs: Banked {
+                        register: right,
+                        file: VectorFile,
+                    },
+                }),
+            ),
             other => bail!(
                 InvalidData,
-                "no typed PolyASM emission row was selected for {other:?}"
+                "zero typed PolyASM emission rows match {other:?}"
             ),
         }?;
         self.discard(temporary);
@@ -8403,7 +8821,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
 
     /// Selects one lane-wise shift whose count is one value for the register.
     ///
-    /// The count reaches an integer register two ways and no third. A
+    /// The count reaches an integer register two ways alone. A
     /// constant vector every lane of which carries the same byte becomes that
     /// byte, materialized where the shift is; a broadcast becomes the byte it
     /// spreads, which is the register the splat beside it reads.
@@ -8420,14 +8838,14 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         let Some(opcode) = width.shift(instruction.get_opcode()) else {
             bail!(
                 Unsupported,
-                "LLVM {:?} names no lane-wise shift",
+                "LLVM {:?} names zero lane-wise shift",
                 instruction.get_opcode()
             );
         };
         let Some(counted) =
             instruction.basic_operand(1).and_then(|held| held.value())
         else {
-            bail!(Unsupported, "a shift names no count");
+            bail!(Unsupported, "a shift names zero count");
         };
         let mut temporary = Vec::new();
         let (count, released) =
@@ -8628,7 +9046,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             ),
             other => bail!(
                 InvalidData,
-                "no typed PolyASM emission row was selected for {other:?}"
+                "zero typed PolyASM emission rows match {other:?}"
             ),
         }?;
         self.discard(temporary);
@@ -8643,14 +9061,14 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
 
     /// Selects one lane order carried in a second register.
     ///
-    /// The one settled operation with no LLVM instruction behind it. A lane
-    /// order held in a register cannot be a `shufflevector` (that instruction
+    /// The one settled operation with zero LLVM instructions behind it. A lane
+    /// order held in a register is outside `shufflevector` (that instruction
     /// carries its order as a constant and LLVM stops any other), so the
     /// only spelling a module has for it is an intrinsic, and this reaches
     /// the one whose statement is the step's statement: each order byte
     /// carrying its high bit answers a zero lane and every other byte names a
     /// lane over the register's own count. An intrinsic that zeroes a lane
-    /// the other way round is a different operation and is not read here.
+    /// the other way round is a different operation and stays unread here.
     ///
     /// Answering `false` where the name is some other intrinsic leaves the
     /// caller to go on to whatever else that name spells, and a stop here
@@ -8668,16 +9086,19 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             .ok()
             .and_then(vectored)
         else {
-            bail!(Unsupported, "no vector register holds this swizzle");
+            bail!(Unsupported, "zero vector register holds this swizzle");
         };
         let Some(lanes) = width.lanes() else {
-            bail!(Unsupported, "no vector register states its own lane count");
+            bail!(
+                Unsupported,
+                "zero vector register states its own lane count"
+            );
         };
         if lanes != ordered_lanes() {
             bail!(
                 Unsupported,
                 "a swizzle over {lanes} lanes reads the register one way on \
-                 one machine and another on the next, and nothing here \
+                 one machine and another on the next, and this lowering leaves open \
                  settles which"
             );
         }
@@ -8739,7 +9160,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             ),
             other => bail!(
                 InvalidData,
-                "no typed PolyASM emission row was selected for {other:?}"
+                "zero typed PolyASM emission rows match {other:?}"
             ),
         }?;
         self.discard(temporary);
@@ -8747,20 +9168,20 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         Ok(true)
     }
 
-    /// Records one comparison over byte lanes, emitting nothing.
+    /// Records one comparison over byte lanes, emitting zero rows.
     ///
-    /// No PolyASM register holds a vector of bits, so a comparison standing
-    /// alone has no spelling. What it becomes is decided by what reads it, so
-    /// the operands and the predicate are kept and
+    /// Every PolyASM register holds lanes of a byte or wider, so a comparison
+    /// standing alone has zero spellings. What it becomes is decided by
+    /// what reads it, so the operands and the predicate are kept and
     /// [`Lowering::extend_comparison`] emits the step.
     ///
-    /// What each side is owed is counted in readers and not in comparisons.
+    /// What each side is owed is counted in readers rather than in comparisons.
     /// A comparison two steps read is emitted twice and both emissions read
     /// its sides, which is how a rare-byte prefilter is written: four windows
     /// are combined into one mask that says whether the needle is anywhere in
     /// them, and each comparison is then gathered again on its own to say
     /// which window holds it. Counting comparisons hands the sides back at the
-    /// first of the two readings and leaves the second with no register to
+    /// first of the two readings and leaves the second with zero registers to
     /// read, so what is counted is how many instructions read the comparison.
     fn record_comparison(
         &mut self,
@@ -8775,7 +9196,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             bail!(Unsupported, "a comparison names fewer than two sides");
         };
         let Some(predicate) = instruction.get_icmp_predicate() else {
-            bail!(Unsupported, "a comparison names no predicate");
+            bail!(Unsupported, "a comparison names zero predicate");
         };
         self.compared.insert(
             key_value(instruction),
@@ -8800,16 +9221,16 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
 
     /// Releases what one comparison read, once every comparison has read it.
     ///
-    /// A comparison is emitted where its answer is consumed and not where it
-    /// stands, so the order comparisons are emitted in is the order their
-    /// readers stand in and not their own. A needle compared against four
+    /// A comparison is emitted where its answer is consumed rather than where
+    /// it stands, so the order comparisons are emitted in is the order their
+    /// readers stand in rather than their own. A needle compared against four
     /// windows is read by four comparisons whose registers are written in
     /// whatever order the combination names them, and releasing it at the
-    /// first one to be emitted takes it away from three that have not run
-    /// yet. So the count of comparisons still owing a read is what decides,
-    /// and the order the release is asked at is the last comparison's, which
-    /// is the only order the value's own last use can be if no other
-    /// instruction reads it at all.
+    /// first one to be emitted takes it away from three still to run. So
+    /// the count of comparisons still owing a read is what decides, and the
+    /// order the release is asked at is the last comparison's, which is the
+    /// one order the value's own last use takes where every other instruction
+    /// leaves it unread.
     fn spent(&mut self, value: BasicValueEnum<'ctx>) {
         let key = key_basic(value);
         let Some(owing) = self.compared_uses.get_mut(&key) else {
@@ -8829,7 +9250,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         self.retire(value, order);
     }
 
-    /// Hands one value's register back where nothing else will read it.
+    /// Hands one value's register back where every later step leaves it unread.
     #[inline]
     fn released(&mut self, key: usize) {
         if self.pinned.contains_key(&key) || self.spilled.contains_key(&key) {
@@ -8844,26 +9265,26 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     ///
     /// Two shapes reach here and each names rows of the registry. A sign
     /// extension back to byte lanes is the lane-wise equality, which answers
-    /// a whole lane or none of it; a bitcast of the bits into one integer is
+    /// a whole lane or an empty one; a bitcast of the bits into one integer is
     /// the bitmask, which gathers each lane's high bit with the lowest lane
     /// in the lowest bit.
     ///
     /// A bitcast reads `<N x i1>`, one bit per lane, and what it gathers is
     /// each lane's own answer to the comparison rather than a byte's high
-    /// bit. So it is two steps and not always one. A sign comparison against
+    /// bit. So it is one step or two. A sign comparison against
     /// zero asks for the bit a lane already carries, and there the gather
-    /// stands alone. An equality asks for a bit no lane carries yet, and the
-    /// registry names the step that writes it: the lane-wise equality fills
-    /// an agreeing lane with ones, whose high bit is the answer, and the
-    /// gather reads that. Both are the same bit; they differ only in whether
-    /// a step had to put it there. That pair is what a byte search is
-    /// written as, so stopping it would leave every such search with no
-    /// spelling here at all.
+    /// stands alone. An equality asks for a bit every lane lacks so far, and
+    /// the registry names the step that writes it: the lane-wise equality
+    /// fills an agreeing lane with ones, whose high bit is the answer, and
+    /// the gather reads that. Both are the same bit; they differ only in
+    /// whether a step had to put it there. That pair is what a byte search
+    /// is written as, so stopping it would leave every such search with
+    /// zero spellings here.
     ///
     /// An inequality is the equality's gather with every lane flipped, which
     /// is one exclusive disjunction the width's own lane count states, so it
     /// is spelled here too rather than stopped: a byte search that asks which
-    /// lanes did *not* agree is the same search read the other way round.
+    /// lanes disagreed is the same search read the other way round.
     ///
     /// An ordering is spelled the same way as the equality: its row fills a
     /// lane that holds with ones and the gather reads that, so a byte range
@@ -8881,13 +9302,13 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         let Some(source) =
             instruction.basic_operand(0).and_then(|held| held.value())
         else {
-            bail!(Unsupported, "a conversion names no operand");
+            bail!(Unsupported, "a conversion names zero operand");
         };
         if let Some(width) = self.masked.get(&key_basic(source)).copied() {
             return self.read_lane_mask(instruction, order, source, width);
         }
         let Some(held) = self.compared.get(&key_basic(source)).copied() else {
-            bail!(Unsupported, "a conversion reads no recorded comparison");
+            bail!(Unsupported, "a conversion reads zero recorded comparison");
         };
         match instruction.get_opcode() {
             InstructionOpcode::SExt => {
@@ -8898,7 +9319,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     bail!(
                         Unsupported,
                         "a comparison is widened to a register its own sides \
-                         do not fill"
+                         leave unfilled"
                     );
                 }
                 let mut temporary = Vec::new();
@@ -8925,7 +9346,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 ) {
                     bail!(
                         Unsupported,
-                        "a comparison is cast to something that is no integer"
+                        "a comparison is cast to something that is zero integer"
                     );
                 }
                 match held.predicate {
@@ -8981,7 +9402,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                             ),
                             other => bail!(
                                 InvalidData,
-                                "no typed PolyASM emission row was selected for {other:?}"
+                                "zero typed PolyASM emission rows match {other:?}"
                             ),
                         }?;
                         self.discard(temporary);
@@ -9057,7 +9478,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                             ),
                             other => bail!(
                                 InvalidData,
-                                "no typed PolyASM emission row was selected for {other:?}"
+                                "zero typed PolyASM emission rows match {other:?}"
                             ),
                         }?;
                         if let Some(form) = flipped {
@@ -9077,7 +9498,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             }
             other => bail!(
                 Unsupported,
-                "LLVM {other:?} reads a lane comparison in a shape no \
+                "LLVM {other:?} reads a lane comparison in a shape zero \
                  PolyASM step spells"
             ),
         }
@@ -9085,20 +9506,20 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
 
     /// Answers the step that turns a gather of an equality into its negation.
     ///
-    /// A lane is equal or it is unequal and never neither, so the gather of
-    /// an inequality differs from the gather of the equality in every lane
-    /// and in no bit above them. Flipping exactly the lanes is the whole of
-    /// it, and the lanes come from the width's own count rather than from a
-    /// number written here.
+    /// A lane is equal or it is unequal and always one of the two, so the
+    /// gather of an inequality differs from the gather of the equality in
+    /// every lane and in zero bits above them. Flipping exactly the lanes is
+    /// the whole of it, and the lanes come from the width's own count
+    /// rather than from a number written here.
     ///
     /// The flip is spelled as the exclusive disjunction's own immediate, so a
-    /// negated gather costs one instruction and no register at all, which is
+    /// negated gather costs one instruction and zero registers, which is
     /// what keeps a body full of them from running the file down.
     ///
     /// The constant is stated at the width the gather is read at: sixteen
     /// lanes gathered into a thirty-two bit register leave the bits above
-    /// them clear, and a flip that reached those would answer a number no
-    /// lane spoke for.
+    /// them clear, and a flip that reached those would answer a number every
+    /// lane left unspoken.
     fn lane_negation(
         &self,
         instruction: InstructionValue<'ctx>,
@@ -9107,7 +9528,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         let Some(gathered) = width.gathered() else {
             bail!(
                 Unsupported,
-                "the vector registry declares no lane count for the register \
+                "the vector registry declares zero lane count for the register \
                  a bitmask gathers"
             );
         };
@@ -9128,7 +9549,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         let Some(form) = immediate(InstructionOpcode::Xor, wide, held) else {
             bail!(
                 Unsupported,
-                "no PolyASM exclusive disjunction carries this width's lanes \
+                "zero PolyASM exclusive disjunction carries this width's lanes \
                  inside itself"
             );
         };
@@ -9139,12 +9560,12 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     ///
     /// LLVM writes a prefilter that wants two bytes at once as two byte-lane
     /// equalities and one bitwise operation over the `<N x i1>` each answers.
-    /// PolyASM has no register of bits, so the mask each comparison answers is
-    /// materialized as the whole byte lanes the registry's equality writes,
-    /// and the registry's own conjunction or disjunction combines them. Both
-    /// spellings answer the same thing lane by lane, because a lane is all
-    /// ones or all zeroes in either reading, and the gather that follows reads
-    /// each lane's high bit either way.
+    /// PolyASM has zero registers of bits, so the mask each comparison answers
+    /// is materialized as the whole byte lanes the registry's equality
+    /// writes, and the registry's own conjunction or disjunction combines
+    /// them. Both spellings answer the same thing lane by lane, because a
+    /// lane is all ones or all zeroes in either reading, and the gather
+    /// that follows reads each lane's high bit either way.
     ///
     /// The result is recorded as a mask living in a register, so the gather
     /// that reads it finds it where [`Lowering::read_lane_mask`] looks. A
@@ -9162,7 +9583,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             other => bail!(
                 Unsupported,
                 "the vector registry combines masks by conjunction and by \
-                 disjunction, and LLVM {other:?} is neither"
+                 disjunction, and LLVM {other:?} is a third combination"
             ),
         };
         let (Some(left), Some(right)) = (
@@ -9280,7 +9701,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             ),
             other => bail!(
                 InvalidData,
-                "no typed PolyASM emission row was selected for {other:?}"
+                "zero typed PolyASM emission rows match {other:?}"
             ),
         }?;
         self.discard(temporary);
@@ -9291,10 +9712,10 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
 
     /// Answers a vector register holding one mask as whole byte lanes.
     ///
-    /// A recorded comparison holds no register, so its lanes are emitted
+    /// A recorded comparison holds zero registers, so its lanes are emitted
     /// here into one; a mask another combination leaves in a register is read
-    /// out of it. Anything else, a constant mask among them, holds no
-    /// register and names no step that writes one, and is stopped by name.
+    /// out of it. Anything else, a constant mask among them, holds zero
+    /// registers and names zero steps that write one, and is stopped by name.
     fn lane_register(
         &mut self,
         value: BasicValueEnum<'ctx>,
@@ -9321,7 +9742,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         if self.masked.get(&key_basic(value)).copied() == Some(width) {
             return self.value(value, temporary);
         }
-        bail!(Unsupported, "no vector register holds this mask")
+        bail!(Unsupported, "zero vector register holds this mask")
     }
 
     /// Writes one lane comparison into a vector register as whole lanes.
@@ -9421,7 +9842,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             ),
             other => bail!(
                 InvalidData,
-                "no typed PolyASM emission row was selected for {other:?}"
+                "zero typed PolyASM emission rows match {other:?}"
             ),
         }?;
         Ok(())
@@ -9430,10 +9851,11 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// Selects the step one combined mask's reader becomes.
     ///
     /// The mask stands in a register as whole byte lanes, so the gather is
-    /// one step and nothing writes the bit it reads. That is the one reading
-    /// spelled: widening a combined mask back to byte lanes names the bytes
-    /// the register holds, which no step here copies, and every other
-    /// conversion asks for something no lane carries.
+    /// one step and every other step leaves the bit it reads unwritten. That is
+    /// the one reading spelled: widening a combined mask back to byte lanes
+    /// names the bytes the register holds, which every step here leaves
+    /// uncopied, and every other conversion asks for something every lane
+    /// lacks.
     fn read_lane_mask(
         &mut self,
         instruction: InstructionValue<'ctx>,
@@ -9444,7 +9866,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         if instruction.get_opcode() != InstructionOpcode::BitCast {
             bail!(
                 Unsupported,
-                "LLVM {:?} reads a combined mask in a shape no PolyASM step \
+                "LLVM {:?} reads a combined mask in a shape zero PolyASM step \
                  spells",
                 instruction.get_opcode()
             );
@@ -9455,7 +9877,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         ) {
             bail!(
                 Unsupported,
-                "a combined mask is cast to something that is no integer"
+                "a combined mask is cast to something that is zero integer"
             );
         }
         let mut temporary = Vec::new();
@@ -9503,7 +9925,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             ),
             other => bail!(
                 InvalidData,
-                "no typed PolyASM emission row was selected for {other:?}"
+                "zero typed PolyASM emission rows match {other:?}"
             ),
         }?;
         self.discard(temporary);
@@ -9511,10 +9933,10 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         Ok(())
     }
 
-    /// Releases one value's register where nothing else will.
+    /// Releases one value's register where every other door leaves it held.
     ///
     /// A broadcast is two LLVM instructions and one PolyASM step, so the
-    /// insertion is never selected and never expires the byte it read.
+    /// insertion stays unselected and expires zero bytes it read.
     /// This is that expiry, made where the step the pair becomes is emitted,
     /// and it is what keeps a body full of broadcasts from running the file
     /// down one register at a time.
@@ -9529,7 +9951,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         self.released(key);
     }
 
-    /// Selects one stack allocation, which emits nothing where it stands.
+    /// Selects one stack allocation, which emits zero rows where it stands.
     ///
     /// The address is the stack pointer plus the slot's offset, and the stack
     /// pointer holds still between the prologue and the epilogue, so
@@ -9545,7 +9967,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         order: usize,
     ) -> Result<()> {
         if !self.slots.contains_key(&key_value(instruction)) {
-            bail!(Unsupported, "an alloca is never given a frame slot");
+            bail!(Unsupported, "an alloca stands with zero frame slots");
         }
         self.expire(instruction, order);
         Ok(())
@@ -10045,7 +10467,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 },
                 other => bail!(
                     InvalidData,
-                    "no typed PolyASM emission row was selected for {other:?}"
+                    "zero typed PolyASM emission rows match {other:?}"
                 ),
             }?;
             self.discard(temporary);
@@ -10168,7 +10590,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 ),
                 other => bail!(
                     InvalidData,
-                    "no typed PolyASM emission row was selected for {other:?}"
+                    "zero typed PolyASM emission rows match {other:?}"
                 ),
             }?;
             self.discard(temporary);
@@ -10182,7 +10604,10 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             let held = self.define_spread(instruction, fields.len())?;
             for (index, (width, float, offset)) in fields.iter().enumerate() {
                 let Some(register) = held.get(index).copied() else {
-                    bail!(Unsupported, "an aggregate carries no field {index}");
+                    bail!(
+                        Unsupported,
+                        "an aggregate carries zero field {index}"
+                    );
                 };
                 let opcode = if *float {
                     float_load_opcode(*width)?
@@ -10394,7 +10819,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     },
                     other => bail!(
                         InvalidData,
-                        "no typed PolyASM emission row was selected for {other:?}"
+                        "zero typed PolyASM emission rows match {other:?}"
                     ),
                 }?;
             }
@@ -10426,7 +10851,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             (false, 16) => Opcode::XLoad16LeU32O32,
             (false, 32) => Opcode::XLoad32LeO32,
             (false, 64) => Opcode::XLoad64LeO32,
-            (_, other) => bail!(Unsupported, "no {other}-bit PolyASM load"),
+            (_, other) => bail!(Unsupported, "zero {other}-bit PolyASM load"),
         };
         let destination = self.define(instruction, order)?;
         match opcode {
@@ -10622,7 +11047,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             },
             other => bail!(
                 InvalidData,
-                "no typed PolyASM emission row was selected for {other:?}"
+                "zero typed PolyASM emission rows match {other:?}"
             ),
         }?;
         self.odd_load(held, destination, width)?;
@@ -10807,7 +11232,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     displacement: indexed.displacement,
                 }),
             ),
-            _ => bail!(Unsupported, "an indexed load names no scalar width"),
+            _ => bail!(Unsupported, "an indexed load names zero scalar width"),
         }?;
         if float {
             self.guard(&[destination]);
@@ -10845,7 +11270,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 ),
                 _ => bail!(
                     Unsupported,
-                    "an indexed float load is not f32 or f64"
+                    "an indexed float load reads a width other than f32 or f64"
                 ),
             }?;
         }
@@ -10876,7 +11301,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             .basic_operand(0)
             .and_then(|operand| operand.value())
         else {
-            bail!(Unsupported, "a store names no value");
+            bail!(Unsupported, "a store names zero value");
         };
         if let Some(width) = whole_register(kept.get_type()) {
             let value = self.operand(instruction, 0, &mut temporary)?;
@@ -11087,7 +11512,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 },
                 other => bail!(
                     InvalidData,
-                    "no typed PolyASM emission row was selected for {other:?}"
+                    "zero typed PolyASM emission rows match {other:?}"
                 ),
             }?;
             self.discard(temporary);
@@ -11144,7 +11569,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 ),
                 other => bail!(
                     InvalidData,
-                    "no typed PolyASM emission row was selected for {other:?}"
+                    "zero typed PolyASM emission rows match {other:?}"
                 ),
             }?;
             let byte = self.take()?;
@@ -11225,7 +11650,10 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             let displacement = self.carried(instruction, 1);
             for (index, (width, float, offset)) in fields.iter().enumerate() {
                 let Some(register) = held.get(index).copied() else {
-                    bail!(Unsupported, "an aggregate carries no field {index}");
+                    bail!(
+                        Unsupported,
+                        "an aggregate carries zero field {index}"
+                    );
                 };
                 let opcode = if *float {
                     float_store_opcode(*width)?
@@ -11433,7 +11861,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     },
                     other => bail!(
                         InvalidData,
-                        "no typed PolyASM emission row was selected for {other:?}"
+                        "zero typed PolyASM emission rows match {other:?}"
                     ),
                 }?;
             }
@@ -11475,7 +11903,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             (false, 16) => Opcode::XStore16LeO32,
             (false, 32) => Opcode::XStore32LeO32,
             (false, 64) => Opcode::XStore64LeO32,
-            (_, other) => bail!(Unsupported, "no {other}-bit PolyASM store"),
+            (_, other) => bail!(Unsupported, "zero {other}-bit PolyASM store"),
         };
         match opcode {
             Opcode::Fstore32LeO32 => Emitter::emit(
@@ -11670,7 +12098,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             },
             other => bail!(
                 InvalidData,
-                "no typed PolyASM emission row was selected for {other:?}"
+                "zero typed PolyASM emission rows match {other:?}"
             ),
         }?;
         self.discard(temporary);
@@ -11684,57 +12112,57 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// A GEP whose indices are all constants is one addition of a constant to
     /// a pointer, and the `…O32` and `…O64` address rows carry a signed byte
     /// displacement beside their base
-    /// already. So the addition is a step nothing needs: the accesses read
+    /// already. So the addition is a step every reader skips: the accesses read
     /// the base and spell the constant themselves, and the row that built the
-    /// sum is never emitted. Cranelift emits none of them and this frontend
-    /// emitted one per GEP.
+    /// sum drops out, which matches Cranelift.
     ///
     /// # What is stopped
     ///
-    /// A reader that is not an access is stopped whole, because the register
-    /// the alias hands back holds the base and not the address, and anything
-    /// but an access would read the base as though it were the address. A
-    /// marker call is no reader: nothing is emitted where it stands.
+    /// A reader other than an access is stopped whole, because the register
+    /// the alias hands back holds the base rather than the address, and
+    /// anything but an access would read the base as though it were the
+    /// address. A marker call stands outside the readers: zero rows are emitted
+    /// where it stands.
     ///
     /// A store reading the GEP as the value it writes is stopped for the same
     /// reason, and so is one reading it on both sides.
     ///
     /// A fused eight-byte copy is stopped because the row it becomes carries
-    /// no displacement at all, and a wide access is stopped because its
-    /// halves are spelled somewhere this does not reach.
+    /// zero displacements, and a wide access is stopped because its
+    /// halves are spelled somewhere beyond this reach.
     ///
-    /// The base itself is never a question. Aliasing the GEP to it is what
+    /// The base itself is always settled. Aliasing the GEP to it is what
     /// makes the survey record the base's last reading at the access rather
     /// than at the GEP, so the file holds the base exactly as long as the
     /// address would have been held.
     ///
-    /// # What this answers and what it does not
+    /// # What this answers and what it leaves to others
     ///
     /// This answers the shape alone: what the GEP stands on and how far from
-    /// it, whether or not anything may fold. Who reads it is
-    /// [`Lowering::readable`]'s question, and the two are separate because a
-    /// GEP read by a GEP folds exactly when the reader folds, which is not
-    /// known until the sweep that settles them together has settled.
+    /// it, whatever folds. Who reads it is [`Lowering::readable`]'s question,
+    /// and the two are separate because a GEP read by a GEP folds exactly
+    /// when the reader folds, which is known once the sweep that settles them
+    /// together has settled.
     ///
-    /// # Why one sweep is not enough
+    /// # Why one sweep falls short
     ///
     /// A GEP standing on a GEP is a chain, and the whole chain's distance is
     /// one sum the reader at the end carries. So the one at the head folds
     /// exactly when every one above it folds, and asking that of each in a
-    /// single walk answers it against a set that has not settled: a reader
+    /// single walk answers it against an unsettled set: a reader
     /// dropped after its own base was already accepted leaves that base
-    /// aliased to something no row adds the distance to, which is an address
-    /// short by the chain's own constant.
+    /// aliased to something every row leaves short of the distance, which is an
+    /// address short by the chain's own constant.
     ///
     /// So the question is asked again over what is left, and again, until a
-    /// sweep drops nothing. The set only shrinks — a drop can drop the one
-    /// below it and can never seat one back — so the walk ends, and it ends
+    /// sweep drops zero members. The set only shrinks — a drop drops at most
+    /// the one below it and seats zero back — so the walk ends, and it ends
     /// where the sums it carries are the sums the rows will spell.
     ///
-    /// [`FOLD_SWEEP_CEILING`] is the standing bound and not the answer. A
-    /// module that reached it is one where the last sweep's sums do not match
-    /// the last sweep's set, and folding any of it would be folding by a
-    /// number nothing checked, so nothing is folded at all.
+    /// [`FOLD_SWEEP_CEILING`] is the standing bound rather than the answer. A
+    /// module that reaches it is one where the last sweep's sums differ from
+    /// the last sweep's set, and folding any of it would be folding by an
+    /// unchecked number, so zero addresses are folded.
     ///
     /// [`FOLD_SWEEP_CEILING`]: crate::consts::FOLD_SWEEP_CEILING
     fn folding(&mut self, layout: &[BasicBlock<'ctx>]) -> Result<()> {
@@ -11841,8 +12269,8 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// Counts what reads one address computation, accesses apart from the
     /// rest.
     ///
-    /// The count a partial fold would be worth, asked of the GEPs no whole
-    /// fold reached. An access reading such a GEP could still spell the
+    /// The count a partial fold would be worth, asked of the GEPs every whole
+    /// fold missed. An access reading such a GEP still spells the
     /// distance itself and leave the row standing for whatever else reads it,
     /// so what the row would still be carrying is the second count and what
     /// would come off the accesses is the first.
@@ -11981,7 +12409,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         })
     }
 
-    /// Inbounds GEPs with unsigned indices need no separate address value.
+    /// Inbounds GEPs with unsigned indices need zero separate address values.
     /// Zero extension excludes negative indices; alternatively, NUW scaling
     /// by at least two excludes a set sign bit in a full-width index. The
     /// inbounds promise excludes pointer wrap in either case. A pointer with
@@ -12116,20 +12544,20 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         Ok(())
     }
 
-    /// Whether nothing reads one address computation but the rows that can
-    /// spell its distance for themselves.
+    /// Whether the rows that spell its distance for themselves are the only
+    /// readers of one address computation.
     ///
-    /// An access can. A marker call reads nothing at all: no row stands where
-    /// it does. And a second address computation can, wherever that one folds
-    /// too — the chain's distance is one sum and the reader carries it — so a
-    /// GEP reading a GEP is answered against the set still standing rather
-    /// than stopped outright. That set only ever shrinks, so the sweep that
-    /// asks this of every candidate until an answer changes nothing is the
-    /// whole of the question: a candidate dropped can drop the one above it
-    /// and never seat one back.
+    /// An access does. A marker call reads zero values: zero rows stand
+    /// where it does. And a second address computation does, wherever that
+    /// one folds too — the chain's distance is one sum and the reader carries
+    /// it — so a GEP reading a GEP is answered against the set still standing
+    /// rather than stopped outright. That set only ever shrinks, so the sweep
+    /// that asks this of every candidate until every answer holds still is
+    /// the whole of the question: a dropped candidate drops at most the one
+    /// above it and seats zero back.
     ///
     /// Everything else is stopped, because the register the alias hands back
-    /// holds the base and not the address, and anything but a row carrying
+    /// holds the base rather than the address, and anything but a row carrying
     /// the distance would read the base as though it were the address.
     fn readable(
         &self,
@@ -12144,7 +12572,8 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 typed => {
                     // Inkwell wraps non-void instructions by result type.
                     // Newly admitted loads and GEPs fold only constant
-                    // addresses whose arithmetic has no modular boundary.
+                    // addresses whose arithmetic stays clear of every modular
+                    // boundary.
                     if !self.constant_address(instruction) {
                         return false;
                     }
@@ -12152,8 +12581,8 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     else {
                         return false;
                     };
-                    // A moving child must keep the parent's displacement
-                    // in its base before applying a possibly negative index.
+                    // A moving child keeps the parent's displacement in its
+                    // base before applying an index of either sign.
                     if user.get_opcode() == InstructionOpcode::GetElementPtr
                         && !self.constant_address(user)
                     {
@@ -12242,12 +12671,13 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
 
     /// Selects one address computation, scaled the way LLVM means it.
     ///
-    /// A GEP's indices are not byte offsets. The first strides over the
-    /// source element type and every later one descends into whatever the
-    /// previous one selected, so an index into `[n x i32]` moves four bytes
-    /// at a time and an index into a struct moves by that field's offset.
-    /// Reading an index as a byte count is what an `i8` GEP happens to make
-    /// look right and what every other GEP makes silently wrong.
+    /// A GEP's indices are element counts rather than byte offsets. The first
+    /// strides over the source element type and every later one descends
+    /// into whatever the previous one selected, so an index into `[n x
+    /// i32]` moves four bytes at a time and an index into a struct moves by
+    /// that field's offset. Reading an index as a byte count is what an
+    /// `i8` GEP happens to make look right and what every other GEP makes
+    /// silently wrong.
     ///
     /// # Why the base and the index are named as owed
     ///
@@ -12258,14 +12688,11 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// index's widening asks for somewhere to go, and the file hands the
     /// same register straight back: the widening writes the index over the
     /// base, and the add that follows reads the widened index on both sides.
-    /// What comes out is the index scaled and no base under it.
-    ///
-    /// That was not a stop. `dlmalloc`'s `free` formed a small-bin
-    /// address this way and stored a live heap pointer at seventy-two, which
-    /// the stepping lane stopped and a compiled lane would have written.
-    /// Naming both registers as owed for the length of this selection is
-    /// what keeps the file from handing either of them out, and it costs
-    /// nothing wherever the file has anything else to give.
+    /// What comes out is the index scaled with an empty base under it, an
+    /// address that links, runs and stores somewhere else. Naming both
+    /// registers as owed for the length of this selection is what keeps the
+    /// file from handing either of them out, and it costs zero rows
+    /// wherever the file has anything else to give.
     fn element_pointer(
         &mut self,
         instruction: InstructionValue<'ctx>,
@@ -12274,7 +12701,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         let mut temporary = Vec::new();
         let base = self.operand(instruction, 0, &mut temporary)?;
         let Ok(source) = instruction.get_gep_source_element_type() else {
-            bail!(Unsupported, "a GEP names no source element type");
+            bail!(Unsupported, "a GEP names zero source element type");
         };
         let mut walked = source;
         let mut constant = 0_i64;
@@ -12287,7 +12714,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 continue;
             };
             let BasicValueEnum::IntValue(integer) = operand else {
-                bail!(Unsupported, "a GEP index is not an integer");
+                bail!(Unsupported, "a GEP index reads as a non-integer");
             };
             let selected = integer.get_sign_extended_constant();
             if index == 1 {
@@ -12334,14 +12761,17 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                         );
                     };
                     let Ok(field) = u32::try_from(field) else {
-                        bail!(Unsupported, "a GEP names no field {field}");
+                        bail!(Unsupported, "a GEP names zero field {field}");
                     };
                     let Some(offset) = self
                         .environment
                         .layout
                         .offset_of_element(&structure, field)
                     else {
-                        bail!(Unsupported, "a struct carries no field {field}");
+                        bail!(
+                            Unsupported,
+                            "a struct carries zero field {field}"
+                        );
                     };
                     let Ok(offset) = i64::try_from(offset) else {
                         bail!(
@@ -12352,12 +12782,18 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     constant = constant.saturating_add(offset);
                     let Some(next) = structure.get_field_type_at_index(field)
                     else {
-                        bail!(Unsupported, "a struct carries no field {field}");
+                        bail!(
+                            Unsupported,
+                            "a struct carries zero field {field}"
+                        );
                     };
                     walked = next;
                 }
                 other => {
-                    bail!(Unsupported, "no PolyASM GEP descends into {other:?}")
+                    bail!(
+                        Unsupported,
+                        "zero PolyASM GEP descends into {other:?}"
+                    )
                 }
             }
         }
@@ -12400,7 +12836,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                         Unsupported,
                         "a GEP index of {span} bits is wider than the word a \
                          move copies whole, and taking its low half would \
-                         index somewhere it does not name"
+                         index somewhere other than what it names"
                     ),
                 };
                 match widen {
@@ -12458,12 +12894,12 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     ),
                     other => bail!(
                         InvalidData,
-                        "no typed PolyASM emission row was selected for {other:?}"
+                        "zero typed PolyASM emission rows match {other:?}"
                     ),
                 }?;
                 // Scaling follows sign extension, so a left shift preserves
                 // the multiply's wrapping bits even for a negative index.
-                // A power-of-two stride needs no factor register.
+                // A power-of-two stride needs zero factor registers.
                 let shift = u64::try_from(stride)
                     .ok()
                     .filter(|factor| *factor > 1 && factor.is_power_of_two())
@@ -12558,20 +12994,19 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// are asked for after the answer's, which is after
     /// [`Self::define`] has retired the instruction's operands, so a base
     /// whose last reading is this instruction is in the free list while the
-    /// add that reads it does not exist yet. A register handed out there is
+    /// add that reads it is still unwritten. A register handed out there is
     /// the base's own, the scaling writes over it, and the add reads the
     /// scaled index on both sides: the address that comes out is the index
-    /// and nothing under it.
+    /// alone, with an empty base under it.
     ///
     /// This asks that question of the registers themselves rather than
     /// trusting the file to have answered it. It is the same question
-    /// [`Registers::take`] now answers one door earlier, and it is asked
-    /// again here because a base is lost silently: no step is missing, the
-    /// order is right, the record links, the guest runs, and one store lands
-    /// somewhere else. A guest that reached this way stored a live heap
-    /// pointer at seventy-two.
+    /// [`Registers::take`] answers one door earlier, and it is asked again
+    /// here because a base is lost silently: every step is present, the order
+    /// is right, the record links, the guest runs, and one store lands
+    /// somewhere else.
     ///
-    /// What it names is the site and never the record, because a record
+    /// What it names is the site rather than the record, because a record
     /// carries as many address computations as it carries GEPs and the one
     /// that lost its base is the one under construction.
     fn grounded(&self, reads: &[Register], writes: &[Register]) -> Result<()> {
@@ -12584,7 +13019,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 "an address computation takes register {:?} to scale \
                  its index in, and the add that forms the address has still \
                  to read that register as its base: what the address would \
-                 carry is the index and nothing under it",
+                 carry is the index with an empty base under it",
                 register
             )
         }
@@ -12799,7 +13234,10 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             (InstructionOpcode::URem, false) => Opcode::XRem32U,
             (InstructionOpcode::URem, true) => Opcode::XRem64U,
             (other, _) => {
-                bail!(Unsupported, "LLVM {other:?} is not arithmetic here")
+                bail!(
+                    Unsupported,
+                    "LLVM {other:?} lies outside arithmetic here"
+                )
             }
         };
         let destination = self.define(instruction, order)?;
@@ -13248,7 +13686,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             ),
             other => bail!(
                 InvalidData,
-                "no typed PolyASM emission row was selected for {other:?}"
+                "zero typed PolyASM emission rows match {other:?}"
             ),
         }?;
         self.discard(temporary);
@@ -13259,8 +13697,9 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// Selects one arithmetic instruction with its constant operand folded in.
     ///
     /// PolyASM spells an immediate inside the instruction that reads it, so a
-    /// constant costs nothing, and never a register and an instruction of its
-    /// own. Answering `false` leaves the caller to select the register form.
+    /// constant costs zero rows, rather than a register and an instruction of
+    /// its own. Answering `false` leaves the caller to select the register
+    /// form.
     fn folded(
         &mut self,
         instruction: InstructionValue<'ctx>,
@@ -13401,7 +13840,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
 
     /// Emits one instruction carrying its constant operand inside itself.
     ///
-    /// Each spelling names its own operand shape and nothing here chooses
+    /// Each spelling names its own operand shape and the caller alone chooses
     /// between them, so a second caller that has worked out a constant of its
     /// own reaches this rather than restating the four.
     fn immediate_step(
@@ -13470,7 +13909,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 ),
                 other => bail!(
                     InvalidData,
-                    "no typed PolyASM emission row was selected for {other:?}"
+                    "zero typed PolyASM emission rows match {other:?}"
                 ),
             },
             Immediate::Signed { row, value } => match row {
@@ -13588,7 +14027,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 ),
                 other => bail!(
                     InvalidData,
-                    "no typed PolyASM emission row was selected for {other:?}"
+                    "zero typed PolyASM emission rows match {other:?}"
                 ),
             },
             Immediate::Word { row, value } => match row {
@@ -13762,7 +14201,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 ),
                 other => bail!(
                     InvalidData,
-                    "no typed PolyASM emission row was selected for {other:?}"
+                    "zero typed PolyASM emission rows match {other:?}"
                 ),
             },
             Immediate::Shift { row, amount } => match row {
@@ -13852,7 +14291,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 ),
                 other => bail!(
                     InvalidData,
-                    "no typed PolyASM emission row was selected for {other:?}"
+                    "zero typed PolyASM emission rows match {other:?}"
                 ),
             },
         }
@@ -13872,7 +14311,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 bail!(
                     Unsupported,
                     "a float narrower than any PolyASM register is arithmetic \
-                     no step here rounds and no record of this tree names"
+                     zero steps here round and zero records of this tree name"
                 );
             };
             if symbol == crate::consts::HALF_QUOTIENT {
@@ -13884,8 +14323,8 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             let Some(symbol) = quad_float_record(instruction) else {
                 bail!(
                     Unsupported,
-                    "a float wider than any PolyASM register is arithmetic no \
-                     step here rounds and no record of this tree names"
+                    "a float wider than any PolyASM register is arithmetic zero \
+                     steps here round and zero records of this tree name"
                 );
             };
             return self.enter_record(instruction, order, symbol);
@@ -13904,7 +14343,10 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             (InstructionOpcode::FDiv, false) => Opcode::Fdiv32,
             (InstructionOpcode::FDiv, true) => Opcode::Fdiv64,
             (other, _) => {
-                bail!(Unsupported, "LLVM {other:?} is not floating arithmetic")
+                bail!(
+                    Unsupported,
+                    "LLVM {other:?} lies outside floating arithmetic"
+                )
             }
         };
         let destination =
@@ -14048,7 +14490,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             ),
             other => bail!(
                 InvalidData,
-                "no typed PolyASM emission row was selected for {other:?}"
+                "zero typed PolyASM emission rows match {other:?}"
             ),
         }?;
         self.discard(temporary);
@@ -14056,14 +14498,15 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         Ok(())
     }
 
-    /// Selects a half's quotient, which no record of this image answers.
+    /// Selects a half's quotient, which every record of this image leaves
+    /// unanswered.
     ///
-    /// `__divhf3` is the one name of the half's five that no image in this
-    /// tree carries — read off the image's own symbols, which spell
+    /// `__divhf3` is the one name of the half's five that every image in this
+    /// tree leaves out — read off the image's own symbols, which spell
     /// `__addhf3`, `__subhf3` and `__mulhf3` and stop there. So a half's
-    /// quotient is not one entering but three around one step: both halves
-    /// widen to a double by `__extendhfdf2`, the double divides, and
-    /// `__truncdfhf2` narrows the quotient back.
+    /// quotient is three steps around one division rather than one entering:
+    /// both halves widen to a double by `__extendhfdf2`, the double
+    /// divides, and `__truncdfhf2` narrows the quotient back.
     ///
     /// Two roundings stand where the format names one and they are the same
     /// answer. Every pair of halves there is, four thousand two hundred and
@@ -14080,23 +14523,24 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// Three entries with one step between them means two values of this
     /// selection's own standing where a callee runs: the second operand's
     /// bits while the first widens, and the first widened double while the
-    /// second widens. Neither is an LLVM value, so neither is seated by the
-    /// plan, and a scratch register is exactly what a callee is free to write
-    /// over. Both therefore take a bank seat through
+    /// second widens. Both stand outside the LLVM values, so both stay unseated
+    /// by the plan, and a scratch register is exactly what a callee is free
+    /// to write over. Both therefore take a bank seat through
     /// [`Lowering::take_saved`], which stops by its own sentence where the
-    /// bank holds none rather than answering a seat the callee destroys.
+    /// bank holds zero free registers rather than answering a seat the callee
+    /// destroys.
     ///
     /// The second operand is copied into its seat before the first entry
     /// rather than read again after it, because reading it again is reading
     /// whatever the callee left in the register it sat in.
     ///
-    /// Judged at 33 arguments over the three bodies of
-    /// `tests/fixtures/half-quotient.ll`, which divide the same pair of halves
+    /// Judged at 33 arguments over three half-quotient bodies, which divide
+    /// the same pair of halves
     /// both ways round and read one operand again after the answer, so a seat
     /// a callee reached would show as the other operand or as a quotient of
     /// something a callee left behind. All 33 answer what LLVM's own
     /// evaluator answers. On the standing guest `fmodf16`, the one body this
-    /// stop stubbed, is stubbed no longer: the bank stopped a seat on one
+    /// stop stubbed, now carries its body: the bank stopped a seat on one
     /// attempt of it and the narrowing ladder seated it on a later one.
     fn half_quotient(
         &mut self,
@@ -14171,28 +14615,28 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         self.answer_record(instruction, order, crate::consts::HALF_QUOTIENT)
     }
 
-    /// Takes one register a record entry cannot destroy.
+    /// Takes one register every record entry leaves intact.
     ///
     /// [`Lowering::take`] answers a scratch seat, and a scratch seat is
     /// exactly what the convention makes a callee free to write over. A
     /// selection that enters two records with a value of its own standing
-    /// between them cannot use one: what it needs is a seat in the bank,
-    /// which the convention makes the callee's business to preserve.
+    /// between them needs a seat in the bank, which the convention makes the
+    /// callee's business to preserve.
     ///
     /// The bank is asked twice, the second time through
     /// [`Lowering::evict_banked`], which is the ladder
     /// [`Lowering::seat_across`] climbs for a value an LLVM instruction
-    /// defines. Where both answer nothing this stops instead of falling
-    /// back to a scratch seat, because here a scratch seat is not a worse
-    /// answer but a wrong one, and the sentence names the reason so a body
-    /// stopped for a seat can be told from one stopped for a spelling.
+    /// defines. Where both answer an absent register this stops instead of
+    /// falling back to a scratch seat, because here a scratch seat is a
+    /// wrong answer, and the sentence names the reason so a body stopped
+    /// for a seat is told apart from one stopped for a spelling.
     ///
-    /// A frame slot is not the answer here that it is for a value
+    /// A frame slot answers differently here than for a value
     /// [`Lowering::define`] seats. That one is written back by
     /// [`Lowering::flush`] once the whole selection is finished and read from
     /// its slot everywhere after; this one is written and read *inside* one
     /// selection, between two entries the same selection makes, and the
-    /// frontend has one pending write and not two.
+    /// frontend has one pending write at a time.
     fn take_saved(&mut self) -> Result<Register> {
         if let Some(register) = self.registers.take_banked(&self.guarded) {
             return Ok(register);
@@ -14203,15 +14647,15 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         bail!(
             OutOfMemory,
             "this stands a value of its own across a record entry and the \
-             bank holds no seat a callee preserves"
+             bank holds zero seats a callee preserves"
         )
     }
 
     /// Selects one floating negation.
     ///
     /// A quadruple is negated where it stands rather than by entering a
-    /// record. Negation is the one floating operator that reads no bit but
-    /// the sign and rounds nothing, so it is the same answer at every value
+    /// record. Negation is the one floating operator that reads the sign bit
+    /// alone and rounds zero values, so it is the same answer at every value
     /// including the NaNs, and the record `compiler_builtins` would be
     /// entered for spells exactly this. The sign of a quadruple carried as
     /// two halves is the high half's own top bit, which is the bit
@@ -14279,7 +14723,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             ),
             other => bail!(
                 InvalidData,
-                "no typed PolyASM emission row was selected for {other:?}"
+                "zero typed PolyASM emission rows match {other:?}"
             ),
         }?;
         self.discard(temporary);
@@ -14291,7 +14735,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     ///
     /// The low half is the operand's own and the high half is that operand's
     /// with its sign bit turned over. Both halves are written, because an
-    /// answer is a pair whether or not either half changed and a reader that
+    /// answer is a pair whichever half changed, and a reader that
     /// found only one of them would read whatever the other register held.
     fn wide_unary_float(
         &mut self,
@@ -14302,7 +14746,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             .basic_operand(0)
             .and_then(|operand| operand.value())
         else {
-            bail!(Unsupported, "a negation names no operand");
+            bail!(Unsupported, "a negation names zero operand");
         };
         let mut temporary = Vec::new();
         let spread = self.spread_value(held, &mut temporary)?;
@@ -14376,8 +14820,8 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// and the opcode says which one is meant, so a step spelled `Fadd32` over
     /// a value living in the integer file reads the floating register that
     /// happens to be numbered the same and answers whatever sits there. That
-    /// is the one wrong answer no shape assertion can see, because the shape
-    /// is right and the file is not.
+    /// is the one wrong answer every shape assertion misses, because the shape
+    /// is right and the file is wrong.
     #[inline]
     fn is_narrow(&self, ty: Option<BasicTypeEnum<'ctx>>) -> bool {
         matches!(
@@ -14390,8 +14834,8 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// The sign bit's place in a narrow float's own bits.
     ///
     /// The highest bit the value occupies, which is its width less one. The
-    /// width is the one [`crate::consts::NARROW_FLOAT_BITS`] states and never
-    /// a second statement of it.
+    /// width is the one [`crate::consts::NARROW_FLOAT_BITS`] states, stated
+    /// once.
     fn narrow_sign_shift() -> Result<u8> {
         match u8::try_from(crate::consts::NARROW_FLOAT_BITS.saturating_sub(1)) {
             Ok(shift) => Ok(shift),
@@ -14414,9 +14858,9 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// takes every bit flipped, which both lifts it below every positive and
     /// reverses the order of the magnitudes among themselves. The two masks
     /// are the sign alone and the whole width, and the sign itself picks
-    /// between them, so nothing here branches.
+    /// between them, so this branches zero times.
     ///
-    /// The two zeroes are not settled by this: they carry different bits and
+    /// The two zeroes stay outside this: they carry different bits and
     /// the format says they are one number, so the caller hands this a value
     /// whose negative zero is the positive one.
     fn narrow_key(&mut self, keying: Keying) -> Result<()> {
@@ -14485,12 +14929,12 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
 
     /// Selects one comparison between two floats the integer bank carries.
     ///
-    /// PolyASM names no comparison at this width, and it needs none: an
+    /// PolyASM names zero comparisons at this width, and it needs zero: an
     /// ordering between two floats is an ordering between two integers once
     /// the bits are read the way [`Lowering::narrow_key`] reads them, and
     /// every predicate LLVM spells is a disjunction of three questions with
     /// an optional negation over it. The three are whether either value is
-    /// not a number, whether the two are equal, and whether the one named
+    /// a NaN, whether the two are equal, and whether the one named
     /// first stands below or above the other. Which of the two orderings is
     /// asked is decided by the predicate and answered by naming the keys the
     /// other way round, so only one is ever computed.
@@ -14506,8 +14950,8 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// below the positive.
     ///
     /// Only the format this tree has a type for is spelled. A brain float is
-    /// the same width and a different arrangement of it, and nothing here
-    /// states where its exponent ends.
+    /// the same width and a different arrangement of it, and this tree leaves
+    /// unstated where its exponent ends.
     fn compare_narrow_float(
         &mut self,
         instruction: InstructionValue<'ctx>,
@@ -14519,7 +14963,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         use ::inkwell::FloatPredicate;
 
         let Some(predicate) = instruction.get_fcmp_predicate() else {
-            bail!(Unsupported, "a comparison names no predicate");
+            bail!(Unsupported, "a comparison names zero predicate");
         };
         let (unordered, equal, ordering, negated) = match predicate {
             FloatPredicate::OEQ => (false, true, Ordering::Neither, false),
@@ -14537,7 +14981,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             FloatPredicate::ULE => (true, true, Ordering::Below, false),
             FloatPredicate::UNE => (false, true, Ordering::Neither, true),
             other => {
-                bail!(Unsupported, "no PolyASM answers {other:?}")
+                bail!(Unsupported, "zero PolyASM answers {other:?}")
             }
         };
 
@@ -14945,7 +15389,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             written = true;
         }
         if !written {
-            bail!(Unsupported, "no PolyASM answers {predicate:?}");
+            bail!(Unsupported, "zero PolyASM answers {predicate:?}");
         }
         if negated {
             Emitter::emit(
@@ -14975,7 +15419,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     ///
     /// PolyASM offers equality, inequality and the two ordered relations, and
     /// the rest are those with their operands the other way round. An
-    /// unordered predicate is not one of them, because a comparison that
+    /// unordered predicate stands outside them, because a comparison that
     /// answers true for a NaN is a different question.
     fn compare_float(
         &mut self,
@@ -15002,8 +15446,8 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             if !crate::is_half_float(&float) {
                 bail!(
                     Unsupported,
-                    "a float this tree states no format for is one no \
-                     ordering here reads the bits of"
+                    "a float this tree states zero formats for is one every \
+                     ordering here leaves unread"
                 );
             }
             return self.compare_narrow_float(
@@ -15016,7 +15460,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         }
         let wide = self.width(compared)? > 32;
         let Some(predicate) = instruction.get_fcmp_predicate() else {
-            bail!(Unsupported, "a comparison names no predicate");
+            bail!(Unsupported, "a comparison names zero predicate");
         };
         let equal = if wide { Opcode::Feq64 } else { Opcode::Feq32 };
         let unequal = if wide { Opcode::Fneq64 } else { Opcode::Fneq32 };
@@ -15052,7 +15496,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             FloatPredicate::UNO => plan_of(None, true, false),
             FloatPredicate::ORD => plan_of(None, true, true),
             other => {
-                bail!(Unsupported, "no PolyASM answers {other:?}")
+                bail!(Unsupported, "zero PolyASM answers {other:?}")
             }
         };
         let unordered = if plan.unordered {
@@ -15197,7 +15641,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 ),
                 other => bail!(
                     InvalidData,
-                    "no typed PolyASM emission row was selected for {other:?}"
+                    "zero typed PolyASM emission rows match {other:?}"
                 ),
             }?;
             match unequal {
@@ -15339,7 +15783,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 ),
                 other => bail!(
                     InvalidData,
-                    "no typed PolyASM emission row was selected for {other:?}"
+                    "zero typed PolyASM emission rows match {other:?}"
                 ),
             }?;
             Emitter::emit(
@@ -15508,7 +15952,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     ),
                     other => bail!(
                         InvalidData,
-                        "no typed PolyASM emission row was selected for {other:?}"
+                        "zero typed PolyASM emission rows match {other:?}"
                     ),
                 }?;
             }
@@ -15654,7 +16098,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     ),
                     other => bail!(
                         InvalidData,
-                        "no typed PolyASM emission row was selected for {other:?}"
+                        "zero typed PolyASM emission rows match {other:?}"
                     ),
                 }?;
                 Emitter::emit(
@@ -15691,7 +16135,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 )?;
             }
             (None, None) => {
-                bail!(Unsupported, "no PolyASM answers {predicate:?}")
+                bail!(Unsupported, "zero PolyASM answers {predicate:?}")
             }
         }
         if let Some(held) = unordered {
@@ -15740,12 +16184,14 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             if let Some(signed) = integer_from_half(instruction) {
                 return self.integer_from_half(instruction, order, signed);
             }
-            let spelled = from
-                .map_or_else(|| String::from("nothing"), |ty| spelled_type(ty));
+            let spelled = from.map_or_else(
+                || String::from("an absent type"),
+                |ty| spelled_type(ty),
+            );
             bail!(
                 Unsupported,
                 "LLVM {:?} from {spelled} answers a float narrower than any \
-                 PolyASM register, which is no step here and no record this \
+                 PolyASM register, which is zero step here and zero record this \
                  tree names",
                 instruction.get_opcode()
             );
@@ -15755,15 +16201,18 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         {
             let Some(symbol) = converting_record(instruction) else {
                 let spelled = from.map_or_else(
-                    || String::from("nothing"),
+                    || String::from("an absent type"),
                     |ty| spelled_type(ty),
                 );
                 let answered = BasicTypeEnum::try_from(instruction.get_type())
-                    .map_or_else(|_| String::from("nothing"), spelled_type);
+                    .map_or_else(
+                        |_| String::from("an absent type"),
+                        spelled_type,
+                    );
                 bail!(
                     Unsupported,
-                    "LLVM {:?} from {spelled} to {answered} names an end no \
-                     single PolyASM register holds, and no record of this \
+                    "LLVM {:?} from {spelled} to {answered} names an end zero \
+                     single PolyASM register holds, and zero record of this \
                      tree converts between those two",
                     instruction.get_opcode()
                 );
@@ -15823,7 +16272,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 }
             }
             (other, _, _) => {
-                bail!(Unsupported, "LLVM {other:?} is no PolyASM conversion")
+                bail!(Unsupported, "LLVM {other:?} is zero PolyASM conversion")
             }
         };
         let destination = self.define(instruction, order)?;
@@ -16064,7 +16513,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             ),
             other => bail!(
                 InvalidData,
-                "no typed PolyASM emission row was selected for {other:?}"
+                "zero typed PolyASM emission rows match {other:?}"
             ),
         }?;
         self.discard(temporary);
@@ -16075,14 +16524,13 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// Selects one conversion of an integer into a half, through a double.
     ///
     /// The image carries a record for every conversion between a half and a
-    /// wider float and none at all between a half and an integer: the twelve
+    /// wider float and zero records between a half and an integer: the twelve
     /// names `__float…` and `__fix…` are spelled for single, double and
-    /// quadruple precision and for no narrower float, which was read off the
-    /// image's own symbols and not guessed. So this conversion is not one
-    /// record but a step and a record: the integer becomes a double by the
-    /// same row [`Lowering::retype`] names for every other integer widened
-    /// into the floating file, and `__truncdfhf2` narrows that double to the
-    /// half.
+    /// quadruple precision and for zero narrower floats, as the image's own
+    /// symbols spell them. So this conversion is a step and a record: the
+    /// integer becomes a double by the same row [`Lowering::retype`] names
+    /// for every other integer widened into the floating file, and
+    /// `__truncdfhf2` narrows that double to the half.
     ///
     /// Two roundings stand where the format names one, and they answer the
     /// same bits. A double keeps fifty-three significant bits and a half
@@ -16091,29 +16539,14 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// rounding of the original would have: fifty-three stands well above the
     /// twenty-four that asks for.
     ///
-    /// That argument was counted rather than trusted. Five hundred and
-    /// sixty-two million integers were walked with the half taken both ways
-    /// and held as bits, and none answered otherwise: the whole range that
-    /// can answer a finite half walked entire, every integer of at most
-    /// twenty-two significant bits at every place those bits sit in a word,
-    /// and both ends of both signednesses entire
-    /// (`benchmarks/progressing/agent-llvm-half-from-integer-rounding.sh`).
     /// A half's largest finite value is sixty-five thousand five hundred and
-    /// four, so everything the walk leaves out is an infinity by either route
-    /// and the walk covers every argument that is not.
+    /// four, so every integer beyond the range a finite half answers is an
+    /// infinity by either route, and every integer inside it rounds once.
     ///
     /// The double is placed as a floating argument and the half comes back as
     /// an integer one, because this frontend carries a half as the sixteen
     /// bits it is and a double in the file its own type names. That is the
-    /// one thing the two ends of this do not share.
-    ///
-    /// The other end, [`Lowering::integer_from_half`], is judged at 38
-    /// arguments against LLVM's own evaluator and agrees at every one. This
-    /// end is not, and cannot be yet: the judgement steps its own side, and
-    /// that interpreter walks no float-from-integer row at any width, so a run
-    /// of it reaches a stop that is not this lane's. What stands for it
-    /// instead is the walk above and the standing guest, where `f16`'s parser,
-    /// the one body this stop stubbed, is stubbed no longer.
+    /// one thing the two ends of this keep apart.
     fn half_from_integer(
         &mut self,
         instruction: InstructionValue<'ctx>,
@@ -16190,7 +16623,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             ),
             other => bail!(
                 InvalidData,
-                "no typed PolyASM emission row was selected for {other:?}"
+                "zero typed PolyASM emission rows match {other:?}"
             ),
         }?;
         self.place_registers(record, named.as_str(), &[widened], &[true])?;
@@ -16203,7 +16636,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// Selects one conversion of a half into an integer, through a double.
     ///
     /// The other end of [`Lowering::half_from_integer`], and the same reason
-    /// stands behind it. Here the two roundings question does not arise at
+    /// stands behind it. Here the two roundings question stays out of it
     /// all: `__extendhfdf2` is exact, because every half is a double, so the
     /// only rounding in this is the truncation towards zero the integer row
     /// makes, and it reads exactly the value the half named.
@@ -16289,7 +16722,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             ),
             other => bail!(
                 InvalidData,
-                "no typed PolyASM emission row was selected for {other:?}"
+                "zero typed PolyASM emission rows match {other:?}"
             ),
         }?;
         self.registers.release(widened);
@@ -16312,13 +16745,13 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
 
     /// Whether one type is held as four sixty-four bit halves.
     ///
-    /// The wider question [`Self::is_wide`] cannot answer. A broad integer
+    /// The wider question beyond [`Self::is_wide`]. A broad integer
     /// answers both, because it is wider than one register and so every pair
     /// path would take it; asking this first is what keeps a value of four
     /// halves out of a selection that would read two of them and call that the
     /// value.
     ///
-    /// Broad and never quad: a quad in this frontend is the hundred and
+    /// Broad rather than quad: a quad in this frontend is the hundred and
     /// twenty-eight bit float, which is a pair.
     #[inline]
     fn is_broad(&self, ty: Option<BasicTypeEnum<'ctx>>) -> bool {
@@ -16356,19 +16789,18 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     ///
     /// Addition and subtraction are one instruction because the ISA
     /// carries the carry between halves. The bitwise operations are two, one
-    /// per half. Everything else would have to be synthesised, and none of it
-    /// is built until a guest is measured needing it.
+    /// per half. Everything else stops here.
     ///
     /// A wide product is the school multiplication of the halves with
     /// everything above the hundred and twenty-eighth bit dropped: the low
     /// halves give the low answer and the carry out of it, and the two cross
     /// products give the rest. The fourth partial product lands entirely above
-    /// the width and is not computed at all.
+    /// the width and stays uncomputed.
     ///
     /// Every partial lands in a register of its own and the answer is moved in
-    /// at the end, because the answer's halves are not known to be distinct
-    /// from the operands' and a sequence that writes them early reads what
-    /// it replaces.
+    /// at the end, because the answer's halves share registers with the
+    /// operands' in some bodies, and a sequence that writes them early reads
+    /// what it replaces.
     fn wide_arithmetic(
         &mut self,
         instruction: InstructionValue<'ctx>,
@@ -16378,7 +16810,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         let Some(first) =
             instruction.basic_operand(0).and_then(|held| held.value())
         else {
-            bail!(Unsupported, "a wide operation names no operand");
+            bail!(Unsupported, "a wide operation names zero operand");
         };
         let Some(second) =
             instruction.basic_operand(1).and_then(|held| held.value())
@@ -16468,7 +16900,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     ),
                     other => bail!(
                         InvalidData,
-                        "no typed PolyASM emission row was selected for {other:?}"
+                        "zero typed PolyASM emission rows match {other:?}"
                     ),
                 }?;
             }
@@ -16568,7 +17000,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     InstructionOpcode::Xor => Opcode::XBxor64,
                     other => bail!(
                         Unsupported,
-                        "LLVM {other:?} is no bitwise step over halves"
+                        "LLVM {other:?} is zero bitwise step over halves"
                     ),
                 };
                 let (into, moves) = self.unspoiled(
@@ -16578,7 +17010,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 let (Some(into_low), Some(into_high)) =
                     (into.first().copied(), into.get(1).copied())
                 else {
-                    bail!(Unsupported, "a wide value is not two halves");
+                    bail!(Unsupported, "a wide value lacks its two halves");
                 };
                 match half {
                     Opcode::XBand64 => Emitter::emit(
@@ -16634,7 +17066,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     ),
                     other => bail!(
                         InvalidData,
-                        "no typed PolyASM emission row was selected for {other:?}"
+                        "zero typed PolyASM emission rows match {other:?}"
                     ),
                 }?;
                 match half {
@@ -16691,13 +17123,13 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     ),
                     other => bail!(
                         InvalidData,
-                        "no typed PolyASM emission row was selected for {other:?}"
+                        "zero typed PolyASM emission rows match {other:?}"
                     ),
                 }?;
                 self.unspoil(moves)?;
             }
             other => {
-                bail!(Unsupported, "no PolyASM pair answers {other:?}")
+                bail!(Unsupported, "zero PolyASM pair answers {other:?}")
             }
         }
         self.unhold(guarded);
@@ -16712,24 +17144,25 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// half and exchanging the two, because the byte that stood lowest has to
     /// end highest and the half it sits in changes with it.
     ///
-    /// The image does carry `__bswapti2`, and this does not enter it. That
-    /// record's own body is this same reversal, so a lowering that entered it
-    /// would leave the record answerable only by itself: the record stopped,
-    /// and every guest reversal entering a stop. Spelled here it is two
-    /// steps at each use and `__bswapti2` lowers with everything else.
+    /// The image does carry `__bswapti2`, and this spells the reversal itself.
+    /// That record's own body is this same reversal, so a lowering that
+    /// entered it would leave the record answerable only by itself: the
+    /// record stopped, and every guest reversal entering a stop. Spelled
+    /// here it is two steps at each use and `__bswapti2` lowers with
+    /// everything else.
     ///
     /// Both reversals land in working registers before either answer half is
-    /// written, because the answer's halves are not known to be distinct from
-    /// the operand's and writing one early would reverse a half already
-    /// replaced.
+    /// written, because the answer's halves share registers with
+    /// the operand's in some bodies, and writing one early would reverse a half
+    /// already replaced.
     ///
     /// The operand and the answer are both held against eviction for the
     /// length of this. Two working registers are taken after the answer has
     /// been entered in the aggregate map, and a take is where an eviction
     /// happens: the answer would be written to the frame out of registers
-    /// nothing has reversed yet, and the reading afterwards would load that
-    /// slot. It is the shape [`Self::guard`] is for, met here rather than
-    /// waited for.
+    /// every step has left unreversed so far, and the reading afterwards would
+    /// load that slot. It is the shape [`Self::guard`] is for, met here
+    /// rather than waited for.
     fn wide_bswap(
         &mut self,
         instruction: InstructionValue<'ctx>,
@@ -16738,7 +17171,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         let Some(operand) =
             instruction.basic_operand(0).and_then(|held| held.value())
         else {
-            bail!(Unsupported, "a byte reversal names no operand");
+            bail!(Unsupported, "a byte reversal names zero operand");
         };
         let mut temporary = Vec::new();
         let source = self.spread_value(operand, &mut temporary)?;
@@ -16818,7 +17251,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// sum, the borrow out of a wide difference and both unsigned saturations
     /// are all this same question asked of different pairs.
     ///
-    /// The answering register is never one of the four read, because it is
+    /// The answering register stays apart from the four read, because it is
     /// taken after all four are held and the first step writes it.
     fn wide_below(
         &mut self,
@@ -16931,8 +17364,8 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     ///
     /// A signed overflow is decided by three sign bits and a pair keeps its
     /// sign in the high half alone, so the signed forms are the narrow
-    /// conjunction read of the high halves and nothing else: the low halves
-    /// say nothing about it and are not consulted.
+    /// conjunction read of the high halves alone: the low halves
+    /// stay silent about it and stay unconsulted.
     ///
     /// A wide product asks for the whole two hundred and fifty-six bit
     /// product, because its overflow is whether anything stands above the low
@@ -16940,8 +17373,8 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// pairings of the halves and a carry walked up through them, which is
     /// [`Self::wide_product`], and it is straight-line code rather than a
     /// record: `__muloti4` is the nearest the image carries and it answers its
-    /// flag through a frame slot a caller places, which is not the convention
-    /// a pair-answering record is entered under here.
+    /// flag through a frame slot a caller places, outside the convention a
+    /// pair-answering record is entered under here.
     ///
     /// The signed product is the unsigned one corrected in its high pair
     /// alone. A pair read as signed is the same bits less two to the hundred
@@ -16954,16 +17387,16 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     ///
     /// The flag is then one question at either signedness: whether the high
     /// pair is the low pair's sign carried up. Signed, that sign is the low
-    /// pair's top bit spread over a word; unsigned, it is nothing, and the
+    /// pair's top bit spread over a word; unsigned, it is zero, and the
     /// question becomes whether the high pair is empty. One spelling answers
     /// both because the only difference between them is what stands in that
     /// register.
     ///
-    /// Judged at 78 arguments over the six bodies of
-    /// `tests/fixtures/pair-product-overflow.ll`, every one of which answers
+    /// Judged at 78 arguments over six pair-product-overflow bodies, every one
+    /// of which answers
     /// what LLVM's own evaluator answers, and on the standing guest, where the
     /// three bodies this stop used to stub — a rounding by a duration and
-    /// the two `NonZero` parsers of a pair — are stubbed no longer.
+    /// the two `NonZero` parsers of a pair — now carry their bodies.
     fn wide_overflowing(
         &mut self,
         instruction: InstructionValue<'ctx>,
@@ -16973,7 +17406,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         let Some(first) =
             instruction.basic_operand(0).and_then(|held| held.value())
         else {
-            bail!(Unsupported, "a wide {stem} names no operand");
+            bail!(Unsupported, "a wide {stem} names zero operand");
         };
         let Some(second) =
             instruction.basic_operand(1).and_then(|held| held.value())
@@ -17057,7 +17490,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     ),
                     other => bail!(
                         InvalidData,
-                        "no typed PolyASM emission row was selected for {other:?}"
+                        "zero typed PolyASM emission rows match {other:?}"
                     ),
                 }?;
                 let (below, above) = if adding {
@@ -17131,7 +17564,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     ),
                     other => bail!(
                         InvalidData,
-                        "no typed PolyASM emission row was selected for {other:?}"
+                        "zero typed PolyASM emission rows match {other:?}"
                     ),
                 }?;
                 let (first_sign, second_sign) = if adding {
@@ -17342,8 +17775,8 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 self.discard(temporary);
                 bail!(
                     Unsupported,
-                    "a wide {stem} names an overflow this selection does not \
-                     read"
+                    "a wide {stem} names an overflow outside what this \
+                     selection reads"
                 )
             }
         }
@@ -17358,7 +17791,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     ///
     /// [`Lowering::wide_arithmetic`] multiplies two pairs and keeps the low
     /// pair, and it drops the fourth partial product because that one lands
-    /// entirely above the width it answers. Here nothing is dropped: the
+    /// entirely above the width it answers. Here every product stays: the
     /// question the flag asks is exactly what stands in the halves that one
     /// dropped, so all four pairings of the halves are taken and the carry is
     /// walked all the way up.
@@ -17370,15 +17803,15 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     ///
     /// Every carry is read the same way, as the sum standing below the term
     /// last added to it, which is the one thing an unsigned addition of a word
-    /// can say about having left the width. Nothing here can carry past the
+    /// says about having left the width. Every carry here stops at the
     /// fourth half: the largest product of two pairs is short of two to the
     /// two hundred and fifty-sixth, so the last accumulation is exact and
-    /// needs no carry read of its own.
+    /// needs zero carry reads of its own.
     ///
     /// The first write of the third half is a sum rather than an accumulation
-    /// because nothing has reached it yet, and it cannot leave the width: the
-    /// high half of a product of two words stands at most two below every bit
-    /// set, so one carry added to it still fits.
+    /// because every earlier step has left it unreached, and it stays inside
+    /// the width: the high half of a product of two words stands at most
+    /// two below every bit set, so one carry added to it still fits.
     fn wide_product(
         &mut self,
         answer: [Register; 4],
@@ -17754,8 +18187,8 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// product is the same bits whichever way the operands are read.
     ///
     /// Each subtrahend is the other operand masked by a sign spread over a
-    /// word, so no branch decides whether a correction happens: the mask is
-    /// every bit or none, and subtracting nothing is the same step as
+    /// word, so zero branches decide whether a correction happens: the mask is
+    /// every bit or zero bits, and subtracting zero is the same step as
     /// subtracting something.
     fn wide_signed_product(
         &mut self,
@@ -17855,14 +18288,14 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// What the format means by saturating is which value stands in for the
     /// one outside the range, and for the unsigned pair those are the two
     /// ends the type itself names: a sum that carried out answers every bit
-    /// set, and a difference that borrowed answers nothing set. Neither end
-    /// is written here as a number; both are asked of `u64`, and both halves
-    /// take the same one because every bit of the answer is the same bit at
-    /// either end.
+    /// set, and a difference that borrowed answers zero bits set. Each end
+    /// is asked rather than written here as a number; both are asked of `u64`,
+    /// and both halves take the same one because every bit of the answer is
+    /// the same bit at either end.
     ///
-    /// The test is [`Self::wide_below`] both times, asked of the sum against
-    /// the operand it was made from when adding and of the minuend against
-    /// the subtrahend when subtracting.
+    /// The comparison is [`Self::wide_below`] both times, asked of the sum
+    /// against the operand it was made from when adding and of the minuend
+    /// against the subtrahend when subtracting.
     fn wide_unsigned_saturating(
         &mut self,
         instruction: InstructionValue<'ctx>,
@@ -17872,7 +18305,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         let Some(first) =
             instruction.basic_operand(0).and_then(|held| held.value())
         else {
-            bail!(Unsupported, "a wide saturating {stem} names no operand");
+            bail!(Unsupported, "a wide saturating {stem} names zero operand");
         };
         let Some(second) =
             instruction.basic_operand(1).and_then(|held| held.value())
@@ -17954,7 +18387,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             ),
             other => bail!(
                 InvalidData,
-                "no typed PolyASM emission row was selected for {other:?}"
+                "zero typed PolyASM emission rows match {other:?}"
             ),
         }?;
         let (below, above) = if subtracting {
@@ -17989,22 +18422,20 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
 
     /// Selects `llvm.sadd.sat` and `llvm.ssub.sat` over a pair of halves.
     ///
-    /// The signed half of what [`Lowering::wide_unsigned_saturating`] answers,
-    /// and it stood nowhere: the arm answering the two signed forms read its
-    /// operand's width before asking whether the operand was a pair, which is
-    /// the same reading the four choice intrinsics made one arm over, so a
-    /// pair fell past the open-coding and was left as a call to a record no
-    /// sysroot carries. `tests/fixtures/signs-and-limits.ll` stood stopped at
-    /// all twenty-four of its arguments over four bodies saying so.
+    /// The signed half of what [`Lowering::wide_unsigned_saturating`]
+    /// answers. The arm answering the two signed forms asks whether the
+    /// operand is a pair before it reads the operand's width, so a pair
+    /// reaches the open-coding here rather than a call to a record every
+    /// sysroot leaves out.
     ///
     /// A signed sum overflows when the two operands share a sign the answer
-    /// does not, and a signed difference overflows when the operands differ in
+    /// lacks, and a signed difference overflows when the operands differ in
     /// sign and the answer takes the subtrahend's. Both are one conjunction
-    /// whose sign bit is the whole test, which is
+    /// whose sign bit is the whole question, which is
     /// [`Lowering::signed_saturating`]'s reading, and at this width every
     /// register it names is a high half: a pair's sign is its high half's
-    /// own and a low half carries none. So the pair's own addition writes
-    /// the answer and the test above it is three steps over two registers
+    /// own and a low half carries zero sign. So the pair's own addition writes
+    /// the answer and the question above it is three steps over two registers
     /// rather than over four.
     ///
     /// What it saturates to is the pair either end of the signed range, and
@@ -18012,7 +18443,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// constants. The high half is the largest signed word turned over by the
     /// left operand's sign, exactly as at a word; the low half is that same
     /// sign complemented, which is every bit where the answer is the largest
-    /// pair and nothing where it is the smallest. Naming a second constant
+    /// pair and zero bits where it is the smallest. Naming a second constant
     /// there would be a second place for the two ends to disagree about which
     /// end they are.
     fn wide_signed_saturating(
@@ -18024,7 +18455,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         let Some(first) =
             instruction.basic_operand(0).and_then(|held| held.value())
         else {
-            bail!(Unsupported, "a wide saturating {stem} names no operand");
+            bail!(Unsupported, "a wide saturating {stem} names zero operand");
         };
         let Some(second) =
             instruction.basic_operand(1).and_then(|held| held.value())
@@ -18108,7 +18539,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             ),
             other => bail!(
                 InvalidData,
-                "no typed PolyASM emission row was selected for {other:?}"
+                "zero typed PolyASM emission rows match {other:?}"
             ),
         }?;
         Emitter::emit(
@@ -18259,33 +18690,35 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// Selects one division of a pair by entering the body that divides.
     ///
     /// PolyASM's divide names one register on each side and a pair is two, so
-    /// nothing here spells this. The long division it needs is already in
-    /// every image: the sysroot's `compiler_builtins` is compiled for the
-    /// guest and defines the four records every other target divides a pair
-    /// through, so this places the two pairs where the convention says an
-    /// argument goes, enters the record, and reads the answer's halves back
-    /// out of the first two. Spelling the division here instead would put a
-    /// hundred and twenty-eight iterations of it at every place a guest
-    /// divides, to answer what one record already answers.
+    /// this lowering spells it in zero steps. The long division it needs is
+    /// already in every image: the sysroot's `compiler_builtins` is
+    /// compiled for the guest and defines the four records every other
+    /// target divides a pair through, so this places the two pairs where
+    /// the convention says an argument goes, enters the record, and reads
+    /// the answer's halves back out of the first two. Spelling the division
+    /// here instead would put a hundred and twenty-eight iterations of it
+    /// at every place a guest divides, to answer what one record already
+    /// answers.
     ///
-    /// The record is stopped by name when the image carries none, which is a
-    /// guest built without those builtins and not a division this cannot
-    /// express. What zero divides into is whatever that body answers: LLVM
-    /// calls the quotient poison there, and every value refines poison.
+    /// The record is stopped by name when the image carries zero such records,
+    /// which is a guest built apart from those builtins rather than a
+    /// division beyond this spelling. What zero divides into is whatever
+    /// that body answers: LLVM calls the quotient poison there, and every
+    /// value refines poison.
     fn wide_divide(
         &mut self,
         instruction: InstructionValue<'ctx>,
         order: usize,
     ) -> Result<()> {
         let Some(symbol) = dividing_record(instruction.get_opcode()) else {
-            bail!(Unsupported, "no record divides a pair this way");
+            bail!(Unsupported, "zero record divides a pair this way");
         };
         self.enter_record(instruction, order, symbol)
     }
 
     /// Selects one operator by entering the record that answers it.
     ///
-    /// An operator LLVM spells inline and PolyASM has no step for is a call,
+    /// An operator LLVM spells inline and PolyASM has zero steps for is a call,
     /// and the calls this makes are the ones every other soft-float and
     /// soft-integer target makes: a body already compiled into the image
     /// under the name the whole toolchain reaches it by. So the operands are
@@ -18294,26 +18727,24 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// places. One reading of the convention serves every such operator,
     /// which is why a pair's division, a half's arithmetic and a half's two
     /// conversions all arrive here rather than each writing the placement out
-    /// again and being able to disagree about it.
+    /// again and disagreeing about it.
     ///
-    /// The record is stopped by its own name when the image carries none.
-    /// That is a guest built without those builtins, and not an operator this
-    /// cannot express, and the two read differently only if the stop says
-    /// which name was looked for.
+    /// The record is stopped by its own name when the image carries zero such
+    /// records. That is a guest built apart from those builtins rather than
+    /// an operator beyond this spelling, and the two read differently only
+    /// where the stop says which name was looked for.
     ///
     /// An answer of one register is defined the way every other single-
     /// register answer is, and only an answer of several is registered as a
     /// spread. A spread of one is found by everything that reads a value as
-    /// fields and by nothing that reads it as a register, so a half's product
-    /// published that way reached its next reader as a value with no register
-    /// at all.
+    /// fields and missed by everything that reads it as a register, so a half's
+    /// product published that way reached its next reader as a value with
+    /// zero registers.
     ///
-    /// Each argument goes to the file its own type names, and not to the
-    /// integer file because the first record reached this way took two halves
-    /// and a half is carried there. A record narrowing a double takes a
-    /// double, and PolyASM addresses the two files with the same field, so a
-    /// double placed as an integer names the integer register of that number
-    /// and hands the record whatever sits in it.
+    /// Each argument goes to the file its own type names. A record narrowing
+    /// a double takes a double, and PolyASM addresses the two files with the
+    /// same field, so a double placed as an integer names the integer
+    /// register of that number and hands the record whatever sits in it.
     fn enter_record(
         &mut self,
         instruction: InstructionValue<'ctx>,
@@ -18329,7 +18760,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
 
     /// Defines what a record answered out of the places the convention names.
     ///
-    /// The half of [`Lowering::enter_record`] that says nothing about what
+    /// The half of [`Lowering::enter_record`] that stays silent about what
     /// went in. It is its own step because a record entered with a widened
     /// operand reads its answer exactly as one entered with the instruction's
     /// own operands does, and two readings of one convention are two
@@ -18347,7 +18778,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         if answering.is_empty() {
             bail!(
                 Unsupported,
-                "no PolyASM register holds what {symbol} answers"
+                "zero PolyASM register holds what {symbol} answers"
             );
         }
         let held = match answering.len() {
@@ -18364,16 +18795,16 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     ///
     /// [`Lowering::place_record`] places an instruction's own operands, which
     /// is every entering but this one. A register holding an integer narrower
-    /// than a word says nothing at all about the bits above the integer's own,
+    /// than a word stays silent about the bits above the integer's own,
     /// and the record reads a whole word, so what a record entered with such
     /// an operand reads as the operand's high half is whatever last wrote the
-    /// register. The widening is therefore not an improvement on the entering,
-    /// it is the entering: without it there is no argument to place.
+    /// register. The widening is therefore the entering itself: it alone
+    /// gives the argument to place.
     ///
     /// The spelling is the shift pair [`Lowering::convert`] writes for the
     /// same question, at the operand's own declared width, so every width
-    /// below a word reaches the record by one spelling and none needs a case
-    /// of its own.
+    /// below a word reaches the record by one spelling and each needs zero
+    /// cases of its own.
     fn enter_record_widened(
         &mut self,
         instruction: InstructionValue<'ctx>,
@@ -18388,7 +18819,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         else {
             bail!(
                 Unsupported,
-                "an integer of {bits} bits is widened by a shift no register \
+                "an integer of {bits} bits is widened by a shift zero register \
                  answers"
             );
         };
@@ -18446,7 +18877,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             ),
             other => bail!(
                 InvalidData,
-                "no typed PolyASM emission row was selected for {other:?}"
+                "zero typed PolyASM emission rows match {other:?}"
             ),
         }?;
         self.place_registers(record, named.as_str(), &[widened], &[false])?;
@@ -18459,8 +18890,8 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// Reads what a record left in the places the convention names.
     ///
     /// One reading, so a comparison of quadruples and every other entering
-    /// cannot come to different opinions about where a record leaves its
-    /// answer or which file it leaves it in.
+    /// share one opinion about where a record leaves its answer and which
+    /// file it leaves it in.
     fn read_answer(&mut self, held: &[Register], banks: &[bool]) -> Result<()> {
         let classes: Vec<bool> = (0..held.len())
             .map(|index| banks.get(index).copied().unwrap_or(false))
@@ -18474,12 +18905,12 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
 
     /// Selects one comparison of two quadruple floats.
     ///
-    /// A quadruple occupies no floating register, so no floating comparison
-    /// reads one: how the two stand is a record's answer, and that answer is
-    /// a whole number whose sign and whose being zero carry the ordering.
-    /// So this is one entering and one integer comparison of what came back
-    /// against nothing, and which record and which comparison is
-    /// [`quad_ordering`]'s single reading.
+    /// A quadruple occupies zero floating registers, so every floating
+    /// comparison leaves it unread reads one: how the two stand is a
+    /// record's answer, and that answer is a whole number whose sign and
+    /// whose being zero carry the ordering. So this is one entering and one
+    /// integer comparison of what came back against zero, and which record
+    /// and which comparison is [`quad_ordering`]'s single reading.
     ///
     /// The record's answer is read out of the place the convention names
     /// before anything else is taken, because everything a selection borrows
@@ -18490,13 +18921,13 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         order: usize,
     ) -> Result<()> {
         let Some(predicate) = instruction.get_fcmp_predicate() else {
-            bail!(Unsupported, "a comparison names no predicate");
+            bail!(Unsupported, "a comparison names zero predicate");
         };
         let Some(ordering) = quad_ordering(predicate) else {
             bail!(
                 Unsupported,
                 "{predicate:?} over quadruples is true both for two numbers \
-                 and for a pair that is not ordered, and no one record of \
+                 and for an unordered pair, and zero one record of \
                  this convention separates those two"
             );
         };
@@ -18594,7 +19025,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             ),
             other => bail!(
                 InvalidData,
-                "no typed PolyASM emission row was selected for {other:?}"
+                "zero typed PolyASM emission rows match {other:?}"
             ),
         }?;
         self.registers.release(empty);
@@ -18605,9 +19036,9 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// Places one instruction's operands where the convention names and
     /// enters the record.
     ///
-    /// The half of [`Lowering::enter_record`] that says nothing about what
+    /// The half of [`Lowering::enter_record`] that stays silent about what
     /// comes back. It is its own step because a comparison of two quadruples
-    /// enters a record whose answer is not the comparison's answer: the
+    /// enters a record whose answer differs from the comparison's answer: the
     /// record says how the two values stand and the comparison is what that
     /// number is then held against, so the reading of the answer is the one
     /// part of entering that such a comparison writes for itself.
@@ -18625,7 +19056,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 .basic_operand(index)
                 .and_then(|held| held.value())
             else {
-                bail!(Unsupported, "{symbol} is given no operand {index}");
+                bail!(Unsupported, "{symbol} is given zero operand {index}");
             };
             placed.extend(self.spread_value(operand, temporary)?);
             match self.spread_fields(operand.get_type()) {
@@ -18639,13 +19070,13 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     }
 
     /// Answers which record of this image one name reaches, stopping where it
-    /// reaches none it may.
+    /// reaches zero records it is allowed to.
     ///
     /// The lookup and its three stops stand apart from the placement
     /// because two callers place different registers into the same
     /// convention — one an instruction's own operands and one a register it
-    /// widened first — and which names this image carries is not a question
-    /// either of them may answer for itself.
+    /// widened first — and which names this image carries is a question this
+    /// answers for both of them.
     fn record_named(&self, symbol: &str) -> Result<(u32, String)> {
         let Some((callee, named)) = self
             .environment
@@ -18656,7 +19087,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             bail!(
                 Unsupported,
                 "this is answered by entering {symbol} and this image \
-                 carries no such record"
+                 carries zero such records"
             );
         };
         let Callee::Record(record) = callee else {
@@ -18671,7 +19102,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 Unsupported,
                 "{symbol} is the body this is selecting, so entering it for \
                  an operator this body spells is a record that calls itself \
-                 and never an answer"
+                 rather than an answer"
             );
         }
         Ok((record, named))
@@ -18682,8 +19113,8 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// The one reading of where an argument goes. Whether the registers are
     /// the ones an instruction's operands already sit in or ones a widening
     /// wrote, the window's ceiling is the same ceiling and the file each
-    /// argument goes to is named the same way, so a caller that placed them
-    /// itself could disagree with this about a convention neither side owns.
+    /// argument goes to is named the same way, so this holds the one reading
+    /// of a convention both sides share.
     fn place_registers(
         &mut self,
         record: u32,
@@ -18716,8 +19147,8 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// each value in its ABI slot — including values in the floating file —
     /// so each named integer source is that same slot and the move is an
     /// identity. Naming it still matters: the argument count then survives
-    /// in the bytecode, and a later pass cannot mistake an entry that carries
-    /// arguments for an empty thunk and reach past it.
+    /// in the bytecode, and a later pass tells an entry that carries
+    /// arguments from an empty thunk.
     ///
     /// Four is the format's bounded spelling for four or more occupied
     /// window slots. Slots above it are already in place and the call leaves
@@ -18777,13 +19208,13 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     ///
     /// A shift of less than sixty-four moves the low half up and carries the
     /// bits it loses into the high one; a shift of sixty-four or more moves
-    /// the low half into the high one and leaves nothing behind. Both are
+    /// the low half into the high one and leaves zero behind. Both are
     /// computed and the answer chosen, because a branch here would be a
     /// branch inside an expression and the select is the cheaper shape.
     /// The carry is chosen too, since a shift of zero would otherwise ask
     /// for a shift of sixty-four to produce it.
     ///
-    /// The amount is finished with, so what named it names the test for a
+    /// The amount is finished with, so what named it names the comparison for a
     /// shift past one half, and the carry register is free to be the empty
     /// half such a shift leaves behind.
     fn wide_shift(
@@ -19007,11 +19438,11 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// moves the high half down and carries the bits it loses into the low one;
     /// a shift of sixty-four or more moves the high half into the low one and
     /// leaves the high one filled. What fills it is the whole difference
-    /// between the two right shifts (nothing for a logical one, the sign for an
+    /// between the two right shifts (zero for a logical one, the sign for an
     /// arithmetic one), so both are the same sequence with one operand chosen
     /// differently.
     ///
-    /// The amount is finished with, so what named it names the test for a
+    /// The amount is finished with, so what named it names the comparison for a
     /// shift past one half, and the carry register is free to hold what fills
     /// the high half.
     fn wide_shift_right(
@@ -19167,7 +19598,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             ),
             other => bail!(
                 InvalidData,
-                "no typed PolyASM emission row was selected for {other:?}"
+                "zero typed PolyASM emission rows match {other:?}"
             ),
         }?;
         Emitter::emit(
@@ -19289,53 +19720,35 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// An ordering over a pair is one question about the high halves and, where
     /// those are equal, the same question about the low ones. Eight of the ten
     /// predicates ask it: the four unsigned and the four signed, which differ
-    /// only in how the high halves compare, a low half carries no sign whatever
-    /// the whole value's is. The other four fall out of that one by taking the
-    /// operands the other way round, by negating the answer, or by both, so
-    /// only "less than" is spelled.
+    /// only in how the high halves compare, a low half carries zero sign
+    /// whatever the whole value's is. The other four fall out of that one
+    /// by taking the operands the other way round, by negating the answer,
+    /// or by both, so only "less than" is spelled.
     ///
     /// # Why the answer is defined after the last half is read
     ///
     /// [`Lowering::define`]'s first statement is [`Lowering::expire`], so an
     /// operand whose last reading is this comparison is back in the free list
     /// before any of this body's steps exist, and the register the answer is
-    /// then taken out of can be that operand's own. Both arms here read the
-    /// halves in steps that stand after the first write of the answer, so an
-    /// answer seated on a half destroyed the half a later step still owed a
-    /// reading: `icmp eq i128 %x, 2` came out as `(low == 2) & ((low == 2) ==
-    /// 0)`, which is nothing at every argument.
-    ///
-    /// It is not a stop and no step count sees it. The body links, it runs,
-    /// and it answers a different number, so what found it was two evaluators
-    /// and never this tree reading itself: `tests/fixtures/wide-comparison.ll`
-    /// stood red at thirty arguments over ten bodies, at exactly the two
-    /// places the destroyed half decides — two pairs that are equal, and two
-    /// whose high halves agree and whose low halves do not.
-    ///
-    /// `tests/fixtures/operands-that-die.ll` is what says it was the retiring
-    /// and not the ordering. Every body there asks one of the same
-    /// comparisons over the same two pairs with one difference: a second
-    /// comparison or a sum stands after it and names the pairs again, so
-    /// nothing retires where the answer is taken. The comparison standing
-    /// first agreed at every argument and the one standing last was wrong at
-    /// the same places `wide-comparison.ll` is, which is the ordering
-    /// answering rightly wherever its operands survived it.
+    /// then taken out of is sometimes that operand's own. An answer seated on
+    /// a half that a later step still reads destroys that half, a silent
+    /// wrong number.
     ///
     /// So both arms take a working register for every comparison they make
     /// and ask for the answer's only after the last half is read. The one
-    /// step that writes the answer reads nothing but those working registers,
-    /// and they were taken before the answer was, so the answer cannot be any
-    /// of them. [`Lowering::wide_convert`]'s pair-to-pair arm holds its
-    /// operand across the same door; this one moves the door instead, because
-    /// a comparison answers one register and has nowhere to move a half back
-    /// from.
+    /// step that writes the answer reads those working registers alone,
+    /// and they were taken before the answer was, so the answer stands apart
+    /// from all of them. [`Lowering::wide_convert`]'s pair-to-pair arm holds
+    /// its operand across the same door; this one moves the door instead,
+    /// because a comparison answers one register and has zero places to move a
+    /// half back from.
     fn wide_compare(
         &mut self,
         instruction: InstructionValue<'ctx>,
         order: usize,
     ) -> Result<()> {
         let Some(predicate) = instruction.get_icmp_predicate() else {
-            bail!(Unsupported, "a comparison names no predicate");
+            bail!(Unsupported, "a comparison names zero predicate");
         };
         let ordered = !matches!(predicate, IntPredicate::EQ | IntPredicate::NE);
         let signed = matches!(
@@ -19372,10 +19785,10 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         let (Some(&[left_low, left_high]), Some(&[right_low, right_high])) =
             (left.first_chunk::<2>(), right.first_chunk::<2>())
         else {
-            bail!(Unsupported, "a wide value is not two halves");
+            bail!(Unsupported, "a wide value lacks its two halves");
         };
         if left.len() != 2 || right.len() != 2 {
-            bail!(Unsupported, "a wide value is not two halves");
+            bail!(Unsupported, "a wide value lacks its two halves");
         }
         if ordered {
             let (low, high, other_low, other_high) = if swapped {
@@ -19495,7 +19908,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 ),
                 other => bail!(
                     InvalidData,
-                    "no typed PolyASM emission row was selected for {other:?}"
+                    "zero typed PolyASM emission rows match {other:?}"
                 ),
             }?;
             Emitter::emit(
@@ -19703,7 +20116,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             ),
             other => bail!(
                 InvalidData,
-                "no typed PolyASM emission row was selected for {other:?}"
+                "zero typed PolyASM emission rows match {other:?}"
             ),
         }?;
         match opcode {
@@ -19811,7 +20224,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             ),
             other => bail!(
                 InvalidData,
-                "no typed PolyASM emission row was selected for {other:?}"
+                "zero typed PolyASM emission rows match {other:?}"
             ),
         }?;
         let destination = self.define(instruction, order)?;
@@ -19920,7 +20333,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             ),
             other => bail!(
                 InvalidData,
-                "no typed PolyASM emission row was selected for {other:?}"
+                "zero typed PolyASM emission rows match {other:?}"
             ),
         }?;
         self.registers.release(other);
@@ -19932,41 +20345,11 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
 
     /// Selects one conversion into or out of a pair of halves.
     ///
-    /// Both sides are pairs, so the conversion changes what the bits are called
-    /// and not what they are, a quadruple float read as a wide integer is the
-    /// one case that reaches here. Each half moves to the answer's matching
-    /// half and nothing is widened.
-    ///
-    /// # A truncation both of whose ends are wider than a word
-    ///
-    /// The only stop in this whole frontend that the standing guest still
-    /// reaches for a reason that is not a seat: the stub census reads 10 of
-    /// 5712 and nine of the ten give up for a register. This is the tenth. What
-    /// it is
-    /// is a value of four halves and not of two.
-    /// [`Lowering::placed_fields`] spreads an integer over two registers and
-    /// over exactly two, so a value of more than a hundred and twenty-eight
-    /// bits has no shape here at all, and a truncation of one down to a pair
-    /// is stopped because the source it would read the low pair out of is not
-    /// a thing this frontend carries.
-    ///
-    /// Where it comes from is not a guest that wrote it. `core`'s whole use of
-    /// such a width is nine instructions in one body,
-    /// `<u128 as Display>::__fmt_inner`, and every one of them belongs to one
-    /// shape: `zext i128 to i256`, a multiplication by a constant of a hundred
-    /// and twenty-six bits, a shift right by a hundred and seventy-nine, and a
-    /// truncation back to a pair. That is LLVM's own expansion of a division of
-    /// a pair by a constant into a multiplication by its reciprocal, so the
-    /// width is the mid-end's and the source says `x / 10000000000000000`.
-    ///
-    /// What the shape asks for, if it is opened, is a value of four halves:
-    /// the widening writes two and zeroes two, the shift by a constant is a
-    /// fixed choice of halves and two shifts, the truncations read the low one
-    /// or the low two, and the multiplication is the widening product of two
-    /// pairs — which [`Lowering::wide_product`] already writes — plus the two
-    /// cross products of the pairs added a pair up. None of that is a new
-    /// step; all of it is a second spread width, and every dispatch that asks
-    /// [`Lowering::is_wide`] would have to be asked the wider question first.
+    /// Both sides are pairs, so the conversion changes what the bits are
+    /// called while they stay the same bits; a quadruple float read as a wide
+    /// integer is the one case that reaches here. Each half moves to the
+    /// answer's matching half and every half keeps its width. A value of four
+    /// halves goes to [`Lowering::broad`] before this is asked.
     ///
     /// # What the guard over the pair-to-pair arm holds
     ///
@@ -19975,12 +20358,11 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// detour register after the answer is already in the aggregate map.
     /// Both are doors an eviction comes through: the operand's register is
     /// handed to the answer and read as though it still held the operand, or
-    /// the answer is written to the frame out of registers nothing has
-    /// written yet and loaded back from that slot at its first reading.
-    /// Neither stops and neither is a step a census can see — the body
-    /// links, runs, and answers a different number — so the operand is held
-    /// from before the answer is defined and the answer from the moment it
-    /// exists, and both are given back at the end.
+    /// the answer is written to the frame out of registers every step has left
+    /// unwritten so far and loaded back from that slot at its first reading.
+    /// Both run on and both escape every census, so the operand is
+    /// held from before the answer is defined and the answer from the moment
+    /// it exists, and both are given back at the end.
     fn wide_convert(
         &mut self,
         instruction: InstructionValue<'ctx>,
@@ -19990,14 +20372,14 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         let Some(source) =
             instruction.basic_operand(0).and_then(|held| held.value())
         else {
-            bail!(Unsupported, "a conversion names no operand");
+            bail!(Unsupported, "a conversion names zero operand");
         };
         let into = instruction.get_type().try_into().ok();
         let mut temporary = Vec::new();
         if self.is_wide(Some(source.get_type())) && !self.is_wide(into) {
             let held = self.spread_value(source, &mut temporary)?;
             let Some(low) = held.first().copied() else {
-                bail!(Unsupported, "a wide value is not two halves");
+                bail!(Unsupported, "a wide value lacks its two halves");
             };
             let destination = self.define(instruction, order)?;
             Emitter::emit(
@@ -20027,18 +20409,18 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         ) {
             let spelled = spelled_type(source.get_type());
             let answered = BasicTypeEnum::try_from(instruction.get_type())
-                .map_or_else(|_| String::from("nothing"), spelled_type);
+                .map_or_else(|_| String::from("an absent type"), spelled_type);
             bail!(
                 Unsupported,
                 "LLVM {opcode:?} from {spelled} to {answered} names a value \
                  of more halves than the two this spreads an integer over, so \
-                 there is no source to read a pair out of"
+                 it holds zero sources to read a pair out of"
             )
         }
         if self.is_wide(Some(source.get_type())) {
             let source = self.spread_value(source, &mut temporary)?;
             let Some(&[low, high]) = source.first_chunk::<2>() else {
-                bail!(Unsupported, "a wide value is not two halves");
+                bail!(Unsupported, "a wide value lacks its two halves");
             };
             let guarded = self.holding(&source);
             let held = self.define_spread(instruction, 2)?;
@@ -20046,7 +20428,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             let (Some(answer_low), Some(answer_high)) =
                 (held.first().copied(), held.get(1).copied())
             else {
-                bail!(Unsupported, "a wide value is not two halves");
+                bail!(Unsupported, "a wide value lacks its two halves");
             };
             let (into, moves) =
                 self.unspoiled(&[answer_low, answer_high], &[&[low], &[high]])?;
@@ -20054,7 +20436,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             let (Some(into_low), Some(into_high)) =
                 (into.first().copied(), into.get(1).copied())
             else {
-                bail!(Unsupported, "a wide value is not two halves");
+                bail!(Unsupported, "a wide value lacks its two halves");
             };
             Emitter::emit(
                 &mut self.body,
@@ -20093,7 +20475,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         let (Some(answer_low), Some(answer_high)) =
             (held.first().copied(), held.get(1).copied())
         else {
-            bail!(Unsupported, "a wide value is not two halves");
+            bail!(Unsupported, "a wide value lacks its two halves");
         };
         Emitter::emit(
             &mut self.body,
@@ -20147,27 +20529,28 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// too and a pair selection reading one would read two of its four halves
     /// and answer them as the whole value.
     ///
-    /// Broad and never quad. A quad in this frontend is the hundred and
+    /// Broad rather than quad. A quad in this frontend is the hundred and
     /// twenty-eight bit float, which is a pair and is answered by records; the
     /// width here is twice that and is answered by steps, and one word naming
     /// both would make a census of either read as a census of the other.
     ///
-    /// What reaches here is one shape and not an integer's whole arithmetic.
-    /// `core`'s entire use of such a width is nine instructions in one body,
-    /// `<u128 as Display>::__fmt_inner`, and they are LLVM's own expansion of
-    /// a pair divided by a constant into a multiplication by that constant's
-    /// reciprocal: a widening into four halves, a multiplication by a constant
-    /// of a hundred and twenty-six bits, a shift right by a hundred and
-    /// seventy-nine places, and a truncation back to a pair. Those four are
-    /// spelled here, and the bitwise three and a sum and a difference beside
-    /// them because those are their halves' own with a carry walked up and
-    /// cost nothing to write once the halves are named.
+    /// What reaches here is one shape rather than an integer's whole
+    /// arithmetic. `core`'s entire use of such a width is nine instructions
+    /// in one body, `<u128 as Display>::__fmt_inner`, and they are LLVM's
+    /// own expansion of a pair divided by a constant into a multiplication
+    /// by that constant's reciprocal: a widening into four halves, a
+    /// multiplication by a constant of a hundred and twenty-six bits, a
+    /// shift right by a hundred and seventy-nine places, and a truncation
+    /// back to a pair. Those four are spelled here, and the bitwise three
+    /// and a sum and a difference beside them because those are their
+    /// halves' own with a carry walked up and cost zero extra rows to write
+    /// once the halves are named.
     ///
-    /// Everything else is stopped by name. A broad integer has no signature
-    /// ([`crate::flatten`] says so), so it never crosses a call or a return,
-    /// and a comparison, a selection or a join over one is a shape no guest in
-    /// this tree has written. A stop here is a body stubbed and read in the
-    /// census; a wrong spelling is a body that links, runs, and answers
+    /// Everything else is stopped by name. A broad integer has zero signatures
+    /// ([`crate::flatten`] says so), so it stays inside its body, and a
+    /// comparison, a selection or a join over one is a shape every guest in
+    /// this tree has left unwritten. A stop here is a body stubbed and read in
+    /// the census; a wrong spelling is a body that links, runs, and answers
     /// something else.
     fn broad(
         &mut self,
@@ -20195,7 +20578,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             other => bail!(
                 Unsupported,
                 "LLVM {other:?} names a value of four halves and this spells \
-                 the shapes LLVM's own reciprocal expansion writes and no \
+                 the shapes LLVM's own reciprocal expansion writes and zero \
                  others"
             ),
         }
@@ -20207,17 +20590,17 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// way: a narrowing takes the low halves of what it read and drops the
     /// rest, a widening moves every half it read and fills what stands above
     /// them. What fills them is the sign of the highest half read for a signed
-    /// extension and nothing for an unsigned one, which is the same reading
+    /// extension and zero for an unsigned one, which is the same reading
     /// [`Lowering::wide_convert`] makes one half further down.
     ///
     /// The filling register is written before the answer's own registers are
-    /// taken apart, because the half it is read off may be a half the answer
-    /// stands in.
+    /// taken apart, because the half it is read off is sometimes a half the
+    /// answer stands in.
     ///
-    /// An answer of one register is not a spread and is defined as the scalar
-    /// it is: writing it through [`Lowering::define_spread`] would enter it in
-    /// the aggregate map, and every later reading of a scalar asks the
-    /// register map instead.
+    /// An answer of one register is a scalar rather than a spread and is
+    /// defined as the scalar it is: writing it through
+    /// [`Lowering::define_spread`] would enter it in the aggregate map, and
+    /// every later reading of a scalar asks the register map instead.
     fn broad_convert(
         &mut self,
         instruction: InstructionValue<'ctx>,
@@ -20227,21 +20610,21 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         let Some(operand) =
             instruction.basic_operand(0).and_then(|held| held.value())
         else {
-            bail!(Unsupported, "a broad conversion names no operand");
+            bail!(Unsupported, "a broad conversion names zero operand");
         };
         let Ok(answered) = BasicTypeEnum::try_from(instruction.get_type())
         else {
-            bail!(Unsupported, "a broad conversion answers no value");
+            bail!(Unsupported, "a broad conversion answers zero value");
         };
         let count = self.spread(answered)?.len();
         let mut temporary = Vec::new();
         let held = self.spread_value(operand, &mut temporary)?;
         let Some(top) = held.last().copied() else {
-            bail!(Unsupported, "a broad conversion reads no half at all");
+            bail!(Unsupported, "a broad conversion reads zero half at all");
         };
         if count == 1 {
             let Some(low) = held.first().copied() else {
-                bail!(Unsupported, "a broad conversion reads no low half");
+                bail!(Unsupported, "a broad conversion reads zero low half");
             };
             let destination = self.define(instruction, order)?;
             Emitter::emit(
@@ -20298,7 +20681,10 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         let mut sources = Vec::new();
         for index in 0..count {
             let Some(source) = held.get(index).copied().or(sign) else {
-                bail!(Unsupported, "a broad conversion reads no half {index}");
+                bail!(
+                    Unsupported,
+                    "a broad conversion reads zero half {index}"
+                );
             };
             sources.push(source);
         }
@@ -20336,7 +20722,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// The bitwise three are the halves' own, one step each. A sum and a
     /// difference are the pair's step taken twice with the carry between the
     /// two pairs walked by hand: the ISA carries a carry across a pair and
-    /// nothing carries it across two, so what stands between them is the same
+    /// zero rows carry it across two, so what stands between them is the same
     /// question [`Lowering::wide_below`] answers of the low pair.
     ///
     /// A product is [`Lowering::wide_product`] and two pair products added a
@@ -20344,9 +20730,9 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// fifty-six bits and every bit of it stands inside the answer; each cross
     /// product of a low pair with a high one is shifted a pair up, so only its
     /// own low pair survives the width, and the fourth pairing lands entirely
-    /// above it and is not taken at all.
+    /// above it and stays untaken.
     ///
-    /// The answer is written where nothing this reads stands, which
+    /// The answer is written apart from everything this reads, which
     /// [`Lowering::undisturbed`] settles: a broad product writes its highest
     /// half before it has taken either cross product, so an answer register
     /// naming any operand is spoiled wherever in the answer it stands, and the
@@ -20369,7 +20755,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         };
         let Ok(answered) = BasicTypeEnum::try_from(instruction.get_type())
         else {
-            bail!(Unsupported, "a broad operation answers no value");
+            bail!(Unsupported, "a broad operation answers zero value");
         };
         let count = self.spread(answered)?.len();
         let mut temporary = Vec::new();
@@ -20380,7 +20766,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         let (Some(&left), Some(&right)) =
             (left.first_chunk::<4>(), right.first_chunk::<4>())
         else {
-            bail!(Unsupported, "a broad operand is not four halves");
+            bail!(Unsupported, "a broad operand lacks its four halves");
         };
         let mut read = Vec::from(left);
         read.extend_from_slice(&right);
@@ -20389,7 +20775,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         let (into, moves) = self.undisturbed(&answer, &read)?;
         self.guard(&into);
         let Some(&placed) = into.first_chunk::<4>() else {
-            bail!(Unsupported, "a broad answer is not four halves");
+            bail!(Unsupported, "a broad answer lacks its four halves");
         };
         let [first_half, second_half, third_half, fourth_half] = placed;
         let [low, high, above_low, above_high] = left;
@@ -20404,7 +20790,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     InstructionOpcode::Xor => Opcode::XBxor64,
                     other => bail!(
                         Unsupported,
-                        "LLVM {other:?} is no bitwise step over halves"
+                        "LLVM {other:?} is zero bitwise step over halves"
                     ),
                 };
                 for ((destination, one), other) in
@@ -20464,7 +20850,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                         ),
                         other => bail!(
                             InvalidData,
-                            "no typed PolyASM emission row was selected for {other:?}"
+                            "zero typed PolyASM emission rows match {other:?}"
                         ),
                     }?;
                 }
@@ -20740,7 +21126,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 self.registers.release(held);
             }
             other => {
-                bail!(Unsupported, "no PolyASM four halves answer {other:?}")
+                bail!(Unsupported, "zero PolyASM four halves answer {other:?}")
             }
         }
         self.unspoil(moves)?;
@@ -20756,7 +21142,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// The carry out of the low half is read the way every carry here is read,
     /// as the sum standing below the term last added to it, and the carry out
     /// of the high half is what leaves the two hundred and fifty-sixth bit and
-    /// is not carried anywhere.
+    /// leaves the answer.
     fn broad_carried(
         &mut self,
         into: [Register; 2],
@@ -20841,12 +21227,12 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// The school multiplication of the halves with everything above the
     /// hundred and twenty-eighth bit dropped: the low halves give the low
     /// answer and the carry out of it, and the two cross products give the
-    /// rest. The fourth partial product lands entirely above the width and is
-    /// not computed at all.
+    /// rest. The fourth partial product lands entirely above the width and
+    /// stays uncomputed.
     ///
     /// The answer's registers are written before every operand has been read,
-    /// so they have to be registers no operand names; every caller takes them
-    /// fresh and moves the answer home afterwards.
+    /// so they have to be registers every operand leaves unnamed; every caller
+    /// takes them fresh and moves the answer home afterwards.
     fn pair_product(
         &mut self,
         answer: [Register; 2],
@@ -20965,16 +21351,16 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// Selects one shift of four halves by a constant count of places.
     ///
     /// A constant count makes which half each answering half is cut from a
-    /// choice this makes and never a choice the guest makes, so what is
-    /// emitted is two shifts and a join per half and no test at all. The count
-    /// LLVM's reciprocal expansion writes is such a constant, which is why
-    /// this is the shift that stands: a variable count over four halves is a
-    /// barrel that picks a half by comparing an amount, and nothing in this
-    /// tree has asked for one.
+    /// choice this makes rather than a choice the guest makes, so what is
+    /// emitted is two shifts and a join per half and zero comparisons. The
+    /// count LLVM's reciprocal expansion writes is such a constant, which
+    /// is why this is the shift that stands: a variable count over four
+    /// halves is a barrel that picks a half by comparing an amount, and
+    /// every guest in this tree has left it unasked.
     ///
     /// What stands beyond the value is one register, and it is the whole
-    /// difference between the three shifts: nothing for either shift that
-    /// fills with nothing, and the top half's sign spread over a word for an
+    /// difference between the three shifts: zero for either shift that
+    /// fills with zeros, and the top half's sign spread over a word for an
     /// arithmetic one. Reading the answer's top half through it is what makes
     /// the arithmetic shift the same sequence as the logical one — the bits
     /// the top half's own logical shift drops are exactly the bits that
@@ -20992,7 +21378,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             bail!(Unsupported, "a broad shift names fewer than two operands");
         };
         let BasicValueEnum::IntValue(amount) = amount else {
-            bail!(Unsupported, "four halves are turned by no integer");
+            bail!(Unsupported, "four halves are turned by zero integer");
         };
         let places = crate::consts::BROAD_HALVES
             .checked_mul(crate::consts::WIDE_HALF_BITS)
@@ -21008,7 +21394,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 "four halves are turned here by a constant count of places \
                  inside their own width and these are turned by {}, so what \
                  would answer it is the barrel a variable count asks for and \
-                 that is written nowhere",
+                 that is written in zero places",
                 printed(amount.as_value_ref())
             )
         };
@@ -21022,18 +21408,18 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         ) else {
             bail!(
                 Unsupported,
-                "four halves are turned through no count of bits"
+                "four halves are turned through zero count of bits"
             );
         };
         let Ok(answered) = BasicTypeEnum::try_from(instruction.get_type())
         else {
-            bail!(Unsupported, "a broad shift answers no value");
+            bail!(Unsupported, "a broad shift answers zero value");
         };
         let count = self.spread(answered)?.len();
         let mut temporary = Vec::new();
         let held = self.spread_value(operand, &mut temporary)?;
         let Some(top) = held.last().copied() else {
-            bail!(Unsupported, "a broad shift reads no half at all");
+            bail!(Unsupported, "a broad shift reads zero half at all");
         };
         let guarded = self.holding(&held);
         let fill = self.take()?;
@@ -21079,7 +21465,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         };
         for index in 0..count {
             let Some(destination) = into.get(index).copied() else {
-                bail!(Unsupported, "a broad answer names no half {index}");
+                bail!(Unsupported, "a broad answer names zero half {index}");
             };
             let (taken, carried) = if upward {
                 (
@@ -21155,7 +21541,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 ),
                 other => bail!(
                     InvalidData,
-                    "no typed PolyASM emission row was selected for {other:?}"
+                    "zero typed PolyASM emission rows match {other:?}"
                 ),
             }?;
             match carrying {
@@ -21189,7 +21575,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 ),
                 other => bail!(
                     InvalidData,
-                    "no typed PolyASM emission row was selected for {other:?}"
+                    "zero typed PolyASM emission rows match {other:?}"
                 ),
             }?;
             Emitter::emit(
@@ -21227,11 +21613,11 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// # Why a narrow pair is settled before it is compared
     ///
     /// A register is thirty-two bits and an `i8` is eight, so a narrow value
-    /// reaches a comparison with twenty-four bits nothing in the program
-    /// named. Where those bits differ between the two sides, every predicate
-    /// answers about them rather than about the value: a byte that a load left
-    /// as `0x000000ff` and a byte an addition left as `0x000001ff` are the
-    /// same `i8` and compare unequal.
+    /// reaches a comparison with twenty-four bits every value in the program
+    /// left named. Where those bits differ between the two sides, every
+    /// predicate answers about them rather than about the value: a byte
+    /// that a load left as `0x000000ff` and a byte an addition left as
+    /// `0x000001ff` are the same `i8` and compare unequal.
     ///
     /// So both sides are settled into one image of the width the program
     /// named, and which image that is, is what the predicate says. A signed
@@ -21242,7 +21628,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// carrying an answer.
     ///
     /// A word or wider names the whole register and is already settled, so
-    /// nothing is emitted there.
+    /// zero rows are emitted there.
     fn compare(
         &mut self,
         instruction: InstructionValue<'ctx>,
@@ -21257,7 +21643,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             .map(|operand| operand.get_type());
         let wide = self.width(compared)? > 32;
         let Some(predicate) = instruction.get_icmp_predicate() else {
-            bail!(Unsupported, "a comparison names no predicate");
+            bail!(Unsupported, "a comparison names zero predicate");
         };
         let ordered = matches!(
             predicate,
@@ -21390,7 +21776,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     }
                     other => bail!(
                         InvalidData,
-                        "no typed PolyASM emission row was selected for \
+                        "zero typed PolyASM emission rows match \
                          {other:?}"
                     ),
                 }
@@ -21628,7 +22014,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             ),
             other => bail!(
                 InvalidData,
-                "no typed PolyASM emission row was selected for {other:?}"
+                "zero typed PolyASM emission rows match {other:?}"
             ),
         }?;
         self.discard(temporary);
@@ -21645,11 +22031,11 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// `FSelect32` an integer slot between three floating ones, and it is
     /// what every machine in this tree reads.
     ///
-    /// It is written once, here, because it is not the order LLVM names the
-    /// three in. A lowering that passed them the way `select i1 %c, %a, %b`
-    /// reads still lowers, still links and still runs; it tests the taken
+    /// It is written once, here, because it differs from the order LLVM names
+    /// the three in. A lowering that passed them the way `select i1 %c, %a, %b`
+    /// reads still lowers, still links and still runs; it asks the taken
     /// value and answers the condition wherever the two differ, which is a
-    /// wrong answer and never a stop.
+    /// silent wrong answer.
     fn choose(
         &mut self,
         opcode: Opcode,
@@ -21745,7 +22131,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             ),
             other => bail!(
                 InvalidData,
-                "no typed PolyASM emission row was selected for {other:?}"
+                "zero typed PolyASM emission rows match {other:?}"
             ),
         }
     }
@@ -21754,7 +22140,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     ///
     /// A pair is chosen a half at a time, the same way an aggregate is. The
     /// condition is one register and both halves read it, so the two choices
-    /// cannot disagree about which value is taken.
+    /// always agree about which value is taken.
     fn select(
         &mut self,
         instruction: InstructionValue<'ctx>,
@@ -21766,12 +22152,12 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             let Some(first) =
                 instruction.basic_operand(1).and_then(|held| held.value())
             else {
-                bail!(Unsupported, "a selection names no taken value");
+                bail!(Unsupported, "a selection names zero taken value");
             };
             let Some(second) =
                 instruction.basic_operand(2).and_then(|held| held.value())
             else {
-                bail!(Unsupported, "a selection names no untaken value");
+                bail!(Unsupported, "a selection names zero untaken value");
             };
             let taken = self.spread_value(first, &mut temporary)?;
             let other = self.spread_value(second, &mut temporary)?;
@@ -21780,13 +22166,13 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 Some(&[other_low, other_high]),
             ) = (taken.first_chunk::<2>(), other.first_chunk::<2>())
             else {
-                bail!(Unsupported, "a wide value is not two halves");
+                bail!(Unsupported, "a wide value lacks its two halves");
             };
             let held = self.define_spread(instruction, 2)?;
             let (Some(answer_low), Some(answer_high)) =
                 (held.first().copied(), held.get(1).copied())
             else {
-                bail!(Unsupported, "a wide value is not two halves");
+                bail!(Unsupported, "a wide value lacks its two halves");
             };
             let (into, moves) = self.unspoiled(
                 &[answer_low, answer_high],
@@ -21798,7 +22184,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             let (Some(into_low), Some(into_high)) =
                 (into.first().copied(), into.get(1).copied())
             else {
-                bail!(Unsupported, "a wide value is not two halves");
+                bail!(Unsupported, "a wide value lacks its two halves");
             };
             self.choose(
                 Opcode::XSelect64,
@@ -21825,12 +22211,12 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             let Some(first) =
                 instruction.basic_operand(1).and_then(|held| held.value())
             else {
-                bail!(Unsupported, "a selection names no taken value");
+                bail!(Unsupported, "a selection names zero taken value");
             };
             let Some(second) =
                 instruction.basic_operand(2).and_then(|held| held.value())
             else {
-                bail!(Unsupported, "a selection names no untaken value");
+                bail!(Unsupported, "a selection names zero untaken value");
             };
             let taken = self.spread_value(first, &mut temporary)?;
             let other = self.spread_value(second, &mut temporary)?;
@@ -21842,7 +22228,10 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 let (Some(one), Some(two)) =
                     (taken.get(slot).copied(), other.get(slot).copied())
                 else {
-                    bail!(Unsupported, "an aggregate carries no field {index}");
+                    bail!(
+                        Unsupported,
+                        "an aggregate carries zero field {index}"
+                    );
                 };
                 reads.push(vec![condition, one, two]);
             }
@@ -21862,7 +22251,10 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     other.get(slot).copied(),
                     into.get(slot).copied(),
                 ) else {
-                    bail!(Unsupported, "an aggregate carries no field {index}");
+                    bail!(
+                        Unsupported,
+                        "an aggregate carries zero field {index}"
+                    );
                 };
                 self.choose(opcode, destination, condition, one, two)?;
             }
@@ -21895,12 +22287,12 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         index: u32,
     ) -> Result<(BasicTypeEnum<'ctx>, i32)> {
         let Some(field) = structure.get_field_type_at_index(index) else {
-            bail!(Unsupported, "a struct carries no field {index}");
+            bail!(Unsupported, "a struct carries zero field {index}");
         };
         let Some(offset) =
             self.environment.layout.offset_of_element(&structure, index)
         else {
-            bail!(Unsupported, "a struct carries no field {index}");
+            bail!(Unsupported, "a struct carries zero field {index}");
         };
         let Ok(offset) = i32::try_from(offset) else {
             bail!(OutOfMemory, "a field sits past the end of an image");
@@ -21949,7 +22341,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             ),
             other => bail!(
                 InvalidData,
-                "no typed PolyASM emission row was selected for {other:?}"
+                "zero typed PolyASM emission rows match {other:?}"
             ),
         }
     }
@@ -21960,24 +22352,24 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// Eviction asks which value's next reading is furthest away and takes
     /// that one's register, and it asks it of every value the file holds.
     /// That includes a value this selection has already been handed a
-    /// register for and has not finished writing: a pair whose answer
+    /// register for and is still writing: a pair whose answer
     /// registers are taken before the working ones it needs, and every wide
     /// step is that shape, because a pair's answer is two registers and its
     /// spelling borrows five more.
     ///
-    /// Evicted there, the value is stored out of a register nothing has
-    /// written yet and read back off the frame at its first use, so the
-    /// selection writes its answer into registers the file has already
-    /// stopped calling the answer, and what the next step reads is whatever
-    /// stood in that frame slot. It links, it runs, and it answers a
-    /// different number, which is the one kind of fault a census cannot see.
+    /// Evicted there, the value is stored out of a register every step has left
+    /// unwritten written yet and read back off the frame at its first use,
+    /// so the selection writes its answer into registers the file has
+    /// already stopped calling the answer, and what the next step reads is
+    /// whatever stood in that frame slot. It links, it runs, and it answers
+    /// a different number, which is the one kind of fault a census misses.
     ///
     /// The file already names a set for exactly this: the registers an edge's
     /// moves have still to read. A selection's operands and its answer are
     /// the same claim over the length of one instruction rather than one
     /// edge, so they are named in the same place. What stood guarded before
     /// is answered back rather than cleared, because a selection is emitted
-    /// inside an edge's span and never instead of one.
+    /// inside an edge's span rather than instead of one.
     fn holding(&mut self, registers: &[Register]) -> Vec<Register> {
         let held = self.guarded.clone();
         self.guard(registers);
@@ -21994,11 +22386,12 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// What this is for is a value defined here and read here. A spread answer
     /// is entered in the aggregate map the moment
     /// [`Self::define_spread`] hands its registers back, which makes it a
-    /// value [`Self::evict`] may choose; a selection that then asks for a
-    /// working register can have its own answer written to the frame under it,
-    /// out of registers nothing has written yet. The reading afterwards loads
-    /// that frame slot and answers whatever stood in those registers before
-    /// the answer took them, which links, runs, and is a wrong number.
+    /// value [`Self::evict`] chooses; a selection that then asks for a
+    /// working register sometimes gets its own answer written to the frame
+    /// under it, out of registers every step has left unwritten so far. The
+    /// reading afterwards loads that frame slot and answers whatever stood
+    /// in those registers before the answer took them, which links, runs,
+    /// and is a wrong number.
     fn guard(&mut self, registers: &[Register]) {
         self.guarded.extend(registers.iter().copied());
     }
@@ -22008,27 +22401,27 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         self.guarded = held;
     }
 
-    /// Answers where each field of a spread answer may be written, and what
+    /// Answers where each field of a spread answer is written, and what
     /// has to be moved home once every step has read what it reads.
     ///
-    /// An answer's registers are not known to be distinct from the registers
+    /// An answer's registers sometimes share a register with the registers
     /// it is computed from. A value whose last reading is this instruction
     /// hands its register straight on, and a spread answer is written one
-    /// field at a time, so a step that writes the low half can destroy a high
-    /// half a later step has not read yet. What comes out then is a low half
-    /// that is right beside a high half computed from what the low write left
-    /// behind, which is a wrong number and never a stop: it links, it runs,
-    /// and it answers something else.
+    /// field at a time, so a step that writes the low half destroys a high
+    /// half a later step still reads. What comes out then is a low half that
+    /// is right beside a high half computed from what the low write left
+    /// behind, which is a silent wrong number: it links, it runs, and it
+    /// answers something else.
     ///
-    /// Whether that happens is asked of the registers and never assumed. A
-    /// destination no later step reads is written where it stands and costs
-    /// nothing, which is nearly always. One a later step still owes a reading
-    /// is written into a working register and moved home afterwards.
+    /// Whether that happens is asked of the registers every time. A
+    /// destination every later step leaves unread is written where it stands
+    /// and costs zero rows, which is nearly always. One a later step still
+    /// owes a reading is written into a working register and moved home
+    /// afterwards.
     ///
     /// Moved rather than reordered. Reordering answers the arrangement where
-    /// one half's destination is the other half's operand and not the one
-    /// where both are, and a rule that is right most of the time is what this
-    /// is here to stop being.
+    /// one half's destination is the other half's operand and misses the one
+    /// where both are, and this is here to be right every time.
     ///
     /// The moves are handed back rather than made, because they belong after
     /// the steps and this is asked before them.
@@ -22058,13 +22451,13 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         Ok((into, moves))
     }
 
-    /// Answers where a spread answer may be written when every step writing it
-    /// may still read every operand.
+    /// Answers where a spread answer is written when every step writing it
+    /// still reads every operand.
     ///
     /// [`Self::unspoiled`] asks the question field by field, which is the
     /// right question where each field is written by steps reading that
     /// field's own operands and the fields are written in order. A broad
-    /// product is not that shape: its highest half is written before either
+    /// product has another shape: its highest half is written before either
     /// cross product has been taken, so an answer register naming any operand
     /// is spoiled wherever in the answer it stands, and a question that lets
     /// the last field through would let exactly that one through.
@@ -22121,33 +22514,15 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         Ok(())
     }
 
-    /// Answers the registers one aggregate result is built in.
-    ///
-    /// # Where the plan gave the value frame slots instead
-    ///
-    /// [`Lowering::define`] reads [`Lowering::spilled`] before it takes a
-    /// register, so a scalar the plan framed is built in a working register
-    /// and written to its slot by [`Lowering::flush`]. This read nothing and
-    /// always kept the registers, so a value spread over more than one of
-    /// them was built in registers it never gave back *and* given slots
-    /// nothing ever wrote — a body then held every wide value it defined from
-    /// the definition to the return, which is the whole file in a body of
-    /// pairs, and the frame slots stood beside it unread because
-    /// [`Lowering::spread_value`] answers the registers first.
-    ///
-    /// So the two are made one shape: the registers are working registers,
-    /// [`Lowering::flush`] writes each into its slot and releases it, and the
-    /// value is never entered into [`Lowering::aggregates`] at all, which is
-    /// what sends every later reading to the slot.
     /// Gives every field of one aggregate a call reaches a frame slot at its
     /// definition.
     ///
     /// The aggregate's registers hold its fields only until the selection
     /// that defines it is finished: [`Lowering::flush`] writes each field to
     /// its slot and every reading after that loads it. A field of the
-    /// floating file has no seat a callee gives back, and an integer field
-    /// finds none once the bank is spent, so the whole value goes to the
-    /// frame where no callee reaches.
+    /// floating file has zero seats a callee gives back, and an integer field
+    /// finds zero once the bank is spent, so the whole value goes to the
+    /// frame where every callee leaves it untouched.
     fn strew_at_definition(
         &mut self,
         key: usize,
@@ -22163,13 +22538,13 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             let Some(bytes) = Self::slot_bytes(width, bank) else {
                 bail!(
                     OutOfMemory,
-                    "no frame slot holds a {width}-bit field of the {bank:?} file"
+                    "zero frame slot holds a {width}-bit field of the {bank:?} file"
                 );
             };
             let Some(offset) = self.slot(bytes)? else {
                 bail!(
                     OutOfMemory,
-                    "an aggregate read past a call found no seat a callee \
+                    "an aggregate read past a call found zero seat a callee \
                      preserves and the frame holds {} of {} eviction bytes",
                     self.arena_used,
                     self.named_arena()
@@ -22181,6 +22556,17 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         Ok(())
     }
 
+    /// Answers the registers one aggregate result is built in.
+    ///
+    /// # Where the plan gave the value frame slots instead
+    ///
+    /// [`Lowering::define`] reads [`Lowering::spilled`] before it takes a
+    /// register, so a scalar the plan framed is built in a working register
+    /// and written to its slot by [`Lowering::flush`]. A spread value takes
+    /// the same shape: the registers are working registers,
+    /// [`Lowering::flush`] writes each into its slot and releases it, and the
+    /// value stays out of [`Lowering::aggregates`], which is what sends every
+    /// later reading to the slot.
     fn define_spread(
         &mut self,
         instruction: InstructionValue<'ctx>,
@@ -22251,16 +22637,17 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         Ok(held)
     }
 
-    /// Answers the flattened widths, stopping a type that has none.
+    /// Answers the flattened widths, stopping a type that has zero widths.
     #[inline]
     fn spread(&self, ty: BasicTypeEnum<'ctx>) -> Result<Vec<u32>> {
         match self.spread_widths(ty) {
             Some(held) => Ok(held),
-            None => bail!(Unsupported, "no PolyASM registers hold {ty:?}"),
+            None => bail!(Unsupported, "zero PolyASM registers hold {ty:?}"),
         }
     }
 
-    /// Answers the flattened widths, or nothing when the type has none.
+    /// Answers the flattened widths, or an absent list when the type has zero
+    /// widths.
     fn spread_widths(&self, ty: BasicTypeEnum<'ctx>) -> Option<Vec<u32>> {
         Some(
             self.spread_fields(ty)?
@@ -22290,15 +22677,15 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     ///
     /// A wide integer is two sixty-four bit halves at zero and eight, little
     /// end first, which is the shape `Xadd128` takes its operands in.
-    /// Keeping it in the integer bank rather than the vector one means no
-    /// value ever crosses banks and the allocator stays one file.
+    /// Keeping it in the integer bank rather than the vector one means every
+    /// value stays in its bank and the allocator stays one file.
     ///
     /// A broad integer is the same shape carried twice as far, four halves at
     /// zero, eight, sixteen and twenty-four. It is the second spread width and
     /// the last one: [`crate::consts::BROAD_HALVES`] says where it comes from,
-    /// and a width between the two or above the broad one is answered by
-    /// nothing here, so it is stopped wherever it is asked for rather than
-    /// seated in a count no arithmetic below reads.
+    /// and a width between the two or above the broad one is answered with
+    /// an absent list here, so it is stopped wherever it is asked for rather
+    /// than seated in a count every arithmetic below leaves unread.
     fn placed_fields(
         &self,
         ty: BasicTypeEnum<'ctx>,
@@ -22378,7 +22765,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                         Some(held) => held.load(),
                         None => bail!(
                             Unsupported,
-                            "no vector register carries {width} bits"
+                            "zero vector register carries {width} bits"
                         ),
                     },
                 };
@@ -22567,7 +22954,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     },
                     other => bail!(
                         InvalidData,
-                        "no typed PolyASM emission row was selected for {other:?}"
+                        "zero typed PolyASM emission rows match {other:?}"
                     ),
                 }?;
                 self.witness(offset, Touch::Read);
@@ -22600,7 +22987,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             let Some(halves) = halves else {
                 bail!(
                     Unsupported,
-                    "no PolyASM spread holds the wide constant {}",
+                    "zero PolyASM spread holds the wide constant {}",
                     printed(value.as_value_ref())
                 );
             };
@@ -22646,12 +23033,12 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             return Ok(held);
         }
         if !structure.is_const() {
-            bail!(Unsupported, "an aggregate is held in no PolyASM register");
+            bail!(Unsupported, "an aggregate is held in zero PolyASM register");
         }
         let mut held = Vec::new();
         for index in 0..structure.count_fields() {
             let Some(field) = structure.get_field_at_index(index) else {
-                bail!(Unsupported, "a struct carries no field {index}");
+                bail!(Unsupported, "a struct carries zero field {index}");
             };
             held.extend(self.spread_value(field, temporary)?);
         }
@@ -22661,20 +23048,21 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// Answers where one `extractvalue` index path lands in a flattened value.
     ///
     /// [`Self::placed_fields`] flattens a nested aggregate into one list of
-    /// registers, so an index path is not a register number: an index names a
-    /// field of a field, and the register it reaches is wherever every earlier
-    /// field's own flattening left it. Reading the first index as a register
-    /// number is what a struct of scalars happens to make look right and what
-    /// every struct holding a struct makes silently wrong, which is why this
-    /// walks the path instead.
+    /// registers, so an index path differs from a register number: an index
+    /// names a field of a field, and the register it reaches is wherever
+    /// every earlier field's own flattening left it. Reading the first
+    /// index as a register number is what a struct of scalars happens to
+    /// make look right and what every struct holding a struct makes
+    /// silently wrong, which is why this walks the path instead.
     ///
     /// The answer is the first register the selected element occupies and how
-    /// many it occupies, because a path may stop at an aggregate and that is
-    /// several registers rather than one.
+    /// many it occupies, because a path stops at an aggregate in some cases and
+    /// that is several registers rather than one.
     ///
-    /// Nothing is answered for a type [`Self::placed_fields`] does not place,
-    /// and for an array, which PolyASM holds in no register at all. Both are
-    /// stopped by the caller, which is where the site the stop names is.
+    /// An absent answer stands for a type [`Self::placed_fields`] leaves
+    /// unplaced, and for an array, which PolyASM holds in zero registers.
+    /// Both are stopped by the caller, which is where the site the stop
+    /// names is.
     fn field_path(
         &self,
         ty: BasicTypeEnum<'ctx>,
@@ -22699,11 +23087,11 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// Selects one aggregate built by replacing a field of another.
     ///
     /// The index path is walked by [`Self::field_path`], so an insertion
-    /// reaches a nested field and an inserted value may itself be an aggregate
-    /// occupying several registers. The stop that is left names a value
-    /// whose register count is not the count its place holds, which is a
-    /// disagreement between two readings of the same type and so a guard: a
-    /// module LLVM's verifier passed cannot carry one.
+    /// reaches a nested field and an inserted value is itself an aggregate
+    /// occupying several registers in some cases. The stop that is left names
+    /// a value whose register count differs from the count its place holds,
+    /// which is a disagreement between two readings of the same type and so
+    /// a guard: a module LLVM accepts carries zero such disagreements.
     fn insert(
         &mut self,
         instruction: InstructionValue<'ctx>,
@@ -22714,17 +23102,17 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             .basic_operand(0)
             .and_then(|operand| operand.value())
         else {
-            bail!(Unsupported, "a field insertion names no aggregate");
+            bail!(Unsupported, "a field insertion names zero aggregate");
         };
         let Some(inserted) = instruction
             .basic_operand(1)
             .and_then(|operand| operand.value())
         else {
-            bail!(Unsupported, "a field insertion names no value");
+            bail!(Unsupported, "a field insertion names zero value");
         };
         let Some((start, count)) = self.field_path(source.get_type(), &indices)
         else {
-            bail!(Unsupported, "no PolyASM register holds this field path");
+            bail!(Unsupported, "zero PolyASM register holds this field path");
         };
         let mut temporary = Vec::new();
         let base = self.spread_value(source, &mut temporary)?;
@@ -22741,7 +23129,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         let built = self.define_spread(instruction, base.len())?;
         for (index, register) in base.iter().enumerate() {
             let Some(destination) = built.get(index).copied() else {
-                bail!(Unsupported, "an aggregate carries no field {index}");
+                bail!(Unsupported, "an aggregate carries zero field {index}");
             };
             let source = match index.checked_sub(start) {
                 Some(inner) if inner < count => {
@@ -22749,7 +23137,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                         Some(register) => register,
                         None => bail!(
                             Unsupported,
-                            "an inserted field carries no register {inner}"
+                            "an inserted field carries zero register {inner}"
                         ),
                     }
                 }
@@ -22768,14 +23156,14 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// The index path is walked by [`Self::field_path`] rather than read as a
     /// register number, so a path of any depth is spelled and a struct holding
     /// a struct selects the register it actually names. A path that stops at
-    /// an aggregate answers several registers, which is a spread and not a
-    /// move.
+    /// an aggregate answers several registers, which is a spread rather than
+    /// a move.
     ///
     /// What still stops is a path through an array, because
-    /// [`Self::placed_fields`] places no array in registers at all: that is
-    /// the placement's hole and not this selection's, and closing it is
-    /// deciding how many registers an array of `n` is, which is a plan and not
-    /// a table row.
+    /// [`Self::placed_fields`] places every array outside the registers: that
+    /// is the placement's hole rather than this selection's, and closing it
+    /// is deciding how many registers an array of `n` is, which is a plan
+    /// rather than a table row.
     fn extract(
         &mut self,
         instruction: InstructionValue<'ctx>,
@@ -22786,11 +23174,11 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             .basic_operand(0)
             .and_then(|operand| operand.value())
         else {
-            bail!(Unsupported, "a field selection names no aggregate");
+            bail!(Unsupported, "a field selection names zero aggregate");
         };
         let Some((start, count)) = self.field_path(source.get_type(), &indices)
         else {
-            bail!(Unsupported, "no PolyASM register holds this field path");
+            bail!(Unsupported, "zero PolyASM register holds this field path");
         };
         let Some(end) = start.checked_add(count) else {
             bail!(Unsupported, "a field selection reaches past its aggregate");
@@ -22799,11 +23187,11 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         let fields = self.spread_value(source, &mut temporary)?;
         let Some(taken) = fields.get(start..end).map(<[Register]>::to_vec)
         else {
-            bail!(Unsupported, "an aggregate carries no field at {start}");
+            bail!(Unsupported, "an aggregate carries zero field at {start}");
         };
         let banks = self.spread_fields(source.get_type()).unwrap_or_default();
         match taken[..] {
-            [] => bail!(Unsupported, "a field selection names no register"),
+            [] => bail!(Unsupported, "a field selection names zero register"),
             [only] => {
                 let float = banks.get(start).is_some_and(|(_, held)| *held);
                 let destination = self.define(instruction, order)?;
@@ -22815,7 +23203,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     let Some(destination) = built.get(index).copied() else {
                         bail!(
                             Unsupported,
-                            "an aggregate carries no field {index}"
+                            "an aggregate carries zero field {index}"
                         );
                     };
                     let float = start
@@ -22831,14 +23219,15 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         Ok(())
     }
 
-    /// Emits the one row that counts a register's bits, and answers nothing
-    /// where no row states the count this stem and this width ask for.
+    /// Emits the one row that counts a register's bits, and answers `false`
+    /// where every row leaves unstated the count this stem and this width ask
+    /// for.
     ///
     /// PolyASM names six of them — `Xclz32`, `Xclz64`, `Xctz32`, `Xctz64`,
     /// `Xpopcnt32` and `Xpopcnt64` — and the host machine spells the first
     /// four as one `LZCNT` or `TZCNT` and the last two as one `POPCNT`. So
-    /// the counting loop beside this is what a body pays where no row stands,
-    /// and never what it pays where one does: `dlmalloc`'s tree index reads
+    /// the counting loop beside this is what a body pays where every row falls
+    /// short, and only there: `dlmalloc`'s tree index reads
     /// `u32::leading_zeros` once per free, and the loop spells that as a pass
     /// per bit of the register.
     ///
@@ -22847,18 +23236,18 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// each row answers its whole width where the register is empty, which is
     /// what `llvm.ctlz` and `llvm.cttz` answer where their operand is and
     /// what the loop below counts up to; and each reads only the width it
-    /// names, so the bits above a 32-bit count are not looked at.
+    /// names, so the bits above a 32-bit count stay unread.
     ///
     /// A width narrower than 32 bits reaches the 32-bit row through one step
     /// that settles the register bits above the value first, because those
     /// bits hold whatever the value's producer left there. A trailing count
     /// sets bit `span`, so the row stops at `span` where the value is empty
-    /// and reads nothing above it. A leading count and a population keep only
+    /// and reads zero bits above it. A leading count and a population keep only
     /// the value's own bits, and a leading count then takes away the
     /// `32 - span` zeros the register holds above the value. `memchr` reads
     /// its sixteen-lane byte mask through `u16::trailing_zeros` once per
     /// match, so this is one `TZCNT` there. `bitreverse` is answered by the
-    /// loop because no row states it.
+    /// loop because every row leaves it unstated.
     fn counted_row(
         &mut self,
         stem: &str,
@@ -22990,12 +23379,12 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             ),
             (other, _) => bail!(
                 InvalidData,
-                "no typed PolyASM emission row counts {span} bits for {other}"
+                "zero typed PolyASM emission row counts {span} bits for {other}"
             ),
         }?;
         if narrow && stem == "ctlz" {
             let Ok(above) = u8::try_from(32 - span) else {
-                bail!(Unsupported, "no PolyASM counts {span} bits");
+                bail!(Unsupported, "zero PolyASM counts {span} bits");
             };
             Emitter::emit(
                 &mut self.body,
@@ -23047,7 +23436,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             )
         };
         let Ok(span32) = i32::try_from(span) else {
-            bail!(Unsupported, "no PolyASM counts {span} bits");
+            bail!(Unsupported, "zero PolyASM counts {span} bits");
         };
         let held = self.take()?;
         let count = self.take()?;
@@ -23283,7 +23672,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     ),
                     other => bail!(
                         InvalidData,
-                        "no typed PolyASM emission row was selected for {other:?}"
+                        "zero typed PolyASM emission rows match {other:?}"
                     ),
                 }?;
                 Emitter::emit(
@@ -23364,7 +23753,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     ),
                     other => bail!(
                         InvalidData,
-                        "no typed PolyASM emission row was selected for {other:?}"
+                        "zero typed PolyASM emission rows match {other:?}"
                     ),
                 }?;
                 match and {
@@ -23540,7 +23929,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     ),
                     other => bail!(
                         InvalidData,
-                        "no typed PolyASM emission row was selected for {other:?}"
+                        "zero typed PolyASM emission rows match {other:?}"
                     ),
                 }?;
                 match if wide {
@@ -23606,7 +23995,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     ),
                     other => bail!(
                         InvalidData,
-                        "no typed PolyASM emission row was selected for {other:?}"
+                        "zero typed PolyASM emission rows match {other:?}"
                     ),
                 }?;
             }
@@ -23784,7 +24173,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     ),
                     other => bail!(
                         InvalidData,
-                        "no typed PolyASM emission row was selected for {other:?}"
+                        "zero typed PolyASM emission rows match {other:?}"
                     ),
                 }?;
                 Emitter::emit(
@@ -23865,7 +24254,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     ),
                     other => bail!(
                         InvalidData,
-                        "no typed PolyASM emission row was selected for {other:?}"
+                        "zero typed PolyASM emission rows match {other:?}"
                     ),
                 }?;
                 match shift_down {
@@ -24041,7 +24430,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     ),
                     other => bail!(
                         InvalidData,
-                        "no typed PolyASM emission row was selected for {other:?}"
+                        "zero typed PolyASM emission rows match {other:?}"
                     ),
                 }?;
                 match unequal {
@@ -24217,7 +24606,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     ),
                     other => bail!(
                         InvalidData,
-                        "no typed PolyASM emission row was selected for {other:?}"
+                        "zero typed PolyASM emission rows match {other:?}"
                     ),
                 }?;
                 Emitter::emit(
@@ -24298,7 +24687,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     ),
                     other => bail!(
                         InvalidData,
-                        "no typed PolyASM emission row was selected for {other:?}"
+                        "zero typed PolyASM emission rows match {other:?}"
                     ),
                 }?;
                 match if wide {
@@ -24364,7 +24753,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     ),
                     other => bail!(
                         InvalidData,
-                        "no typed PolyASM emission row was selected for {other:?}"
+                        "zero typed PolyASM emission rows match {other:?}"
                     ),
                 }?;
             }
@@ -24542,7 +24931,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     ),
                     other => bail!(
                         InvalidData,
-                        "no typed PolyASM emission row was selected for {other:?}"
+                        "zero typed PolyASM emission rows match {other:?}"
                     ),
                 }?;
                 Emitter::emit(
@@ -24595,7 +24984,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     ),
                     other => bail!(
                         InvalidData,
-                        "no typed PolyASM emission row was selected for {other:?}"
+                        "zero typed PolyASM emission rows match {other:?}"
                     ),
                 }?;
                 match unequal {
@@ -24771,7 +25160,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     ),
                     other => bail!(
                         InvalidData,
-                        "no typed PolyASM emission row was selected for {other:?}"
+                        "zero typed PolyASM emission rows match {other:?}"
                     ),
                 }?;
                 Emitter::emit(
@@ -24852,7 +25241,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     ),
                     other => bail!(
                         InvalidData,
-                        "no typed PolyASM emission row was selected for {other:?}"
+                        "zero typed PolyASM emission rows match {other:?}"
                     ),
                 }?;
                 match if wide {
@@ -24918,7 +25307,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     ),
                     other => bail!(
                         InvalidData,
-                        "no typed PolyASM emission row was selected for {other:?}"
+                        "zero typed PolyASM emission rows match {other:?}"
                     ),
                 }?;
             }
@@ -25096,7 +25485,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     ),
                     other => bail!(
                         InvalidData,
-                        "no typed PolyASM emission row was selected for {other:?}"
+                        "zero typed PolyASM emission rows match {other:?}"
                     ),
                 }?;
                 Emitter::emit(
@@ -25177,7 +25566,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     ),
                     other => bail!(
                         InvalidData,
-                        "no typed PolyASM emission row was selected for {other:?}"
+                        "zero typed PolyASM emission rows match {other:?}"
                     ),
                 }?;
                 match if wide {
@@ -25215,7 +25604,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     ),
                     other => bail!(
                         InvalidData,
-                        "no typed PolyASM emission row was selected for {other:?}"
+                        "zero typed PolyASM emission rows match {other:?}"
                     ),
                 }?;
                 match or {
@@ -25391,7 +25780,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     ),
                     other => bail!(
                         InvalidData,
-                        "no typed PolyASM emission row was selected for {other:?}"
+                        "zero typed PolyASM emission rows match {other:?}"
                     ),
                 }?;
                 match if wide {
@@ -25457,7 +25846,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     ),
                     other => bail!(
                         InvalidData,
-                        "no typed PolyASM emission row was selected for {other:?}"
+                        "zero typed PolyASM emission rows match {other:?}"
                     ),
                 }?;
                 match if wide {
@@ -25523,7 +25912,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     ),
                     other => bail!(
                         InvalidData,
-                        "no typed PolyASM emission row was selected for {other:?}"
+                        "zero typed PolyASM emission rows match {other:?}"
                     ),
                 }?;
             }
@@ -25612,8 +26001,8 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// A leading count reads the high half first and a trailing one the low,
     /// because each asks whether the half it starts from is empty before it is
     /// willing to look at the other. The half it starts from is therefore the
-    /// one whose emptiness is tested, and that test has to be taken before the
-    /// loop consumes the register it reads.
+    /// one whose emptiness is asked, and that question has to be taken before
+    /// the loop consumes the register it reads.
     fn counted_pair(
         &mut self,
         instruction: InstructionValue<'ctx>,
@@ -25624,16 +26013,16 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             .basic_operand(0)
             .and_then(|operand| operand.value())
         else {
-            bail!(Unsupported, "an intrinsic names no operand");
+            bail!(Unsupported, "an intrinsic names zero operand");
         };
         let mut temporary = Vec::new();
         let spread = self.spread_value(held, &mut temporary)?;
         let Some(&[low, high]) = spread.first_chunk::<2>() else {
-            bail!(Unsupported, "a wide value is not two halves");
+            bail!(Unsupported, "a wide value lacks its two halves");
         };
         let bits = crate::consts::WIDE_HALF_BITS;
         let Some(half) = bits.try_to_u8() else {
-            bail!(Unsupported, "no PolyASM counts {bits} bits at once");
+            bail!(Unsupported, "zero PolyASM counts {bits} bits at once");
         };
 
         let leading = stem == "ctlz";
@@ -25687,7 +26076,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         let (Some(answer_low), Some(answer_high)) =
             (answer.first().copied(), answer.get(1).copied())
         else {
-            bail!(Unsupported, "a wide value is not two halves");
+            bail!(Unsupported, "a wide value lacks its two halves");
         };
         match stem {
             "ctpop" => {
@@ -25749,7 +26138,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             }
             _ => {
                 let Some(flag) = empty else {
-                    bail!(Unsupported, "a count named no emptiness");
+                    bail!(Unsupported, "a count named zero emptiness");
                 };
                 let reached = self.take()?;
                 Emitter::emit(
@@ -25805,17 +26194,19 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// it is told apart from the width is the only difference between shifting
     /// left and shifting right.
     ///
-    /// A turn of nothing is answered separately. The other shift would then be
-    /// asked for a whole width, which is a place count no shift of a pair can
-    /// name: the amount is read modulo the width, so a whole width reads as
-    /// nothing and would hand back what should be shifted away.
+    /// A turn of zero places is answered separately. The other shift would then
+    /// be asked for a whole width, which is a place count every shift of a
+    /// pair leaves unnamed: names: name: the amount is read modulo the
+    /// width, so a whole width reads as zero and would hand back what
+    /// should be shifted away.
     ///
     /// The answer's halves are claimed before anything else is held, and the
     /// second amount is made only for the shift that reads it, because this
     /// runs inside bodies whose own values fill most of the file.
     ///
-    /// A turn of nothing answers whichever end the shift is reading towards,
-    /// which is the leading value going left and the trailing one going right.
+    /// A turn of zero places answers whichever end the shift is reading
+    /// towards, which is the leading value going left and the trailing one
+    /// going right.
     fn wide_funnel(
         &mut self,
         instruction: InstructionValue<'ctx>,
@@ -25836,17 +26227,17 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         let (Some(&[lead_low, lead_high]), Some(&[trail_low, trail_high])) =
             (leading.first_chunk::<2>(), trailing.first_chunk::<2>())
         else {
-            bail!(Unsupported, "a wide value is not two halves");
+            bail!(Unsupported, "a wide value lacks its two halves");
         };
         let Some(&turn) = places.first() else {
-            bail!(Unsupported, "a wide value is not two halves");
+            bail!(Unsupported, "a wide value lacks its two halves");
         };
 
         let answer = self.define_spread(instruction, 2)?;
         let (Some(answer_low), Some(answer_high)) =
             (answer.first().copied(), answer.get(1).copied())
         else {
-            bail!(Unsupported, "a wide value is not two halves");
+            bail!(Unsupported, "a wide value lacks its two halves");
         };
         let taken = self.take()?;
         Emitter::emit(
@@ -26042,21 +26433,21 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
 
     /// Selects one signed addition or subtraction that stops at its range.
     ///
-    /// The overflow test is the one [`Self::overflowing`] makes, because it
-    /// is the same question: a signed sum leaves the range when the operands
-    /// share a sign the answer does not, and a signed difference leaves it
-    /// when the operands differ in sign and the answer takes the right
+    /// The overflow question is the one [`Self::overflowing`] asks, because
+    /// it is the same question: a signed sum leaves the range when the
+    /// operands share a sign the answer lacks, and a signed difference leaves
+    /// it when the operands differ in sign and the answer takes the right
     /// operand's. What is added here is which end it stopped at, and that is
     /// the sign of the left operand in both cases: an addition that overflows
     /// had two operands of that sign, and a subtraction that overflows
     /// answers past the end the left operand is nearest. Spreading that sign
     /// across every bit and taking the exclusive or with
     /// [`crate::consts::NARROW_SIGNED_LIMIT`] answers the high end where the
-    /// sign is clear and the low end where it is set, so no branch and no
-    /// second constant is named.
+    /// sign is clear and the low end where it is set, so zero branches and zero
+    /// second constants are named.
     ///
-    /// A saturating multiplication is not answered here. It stops at an end
-    /// too, but which end is the sign of a product this has not formed, and
+    /// A saturating multiplication stays outside this. It stops at an end
+    /// too, but which end is the sign of a product this leaves unformed, and
     /// answering it from the same shape would answer the wrong end wherever
     /// the operands differ in sign.
     fn signed_saturating(
@@ -26254,7 +26645,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             ),
             other => bail!(
                 InvalidData,
-                "no typed PolyASM emission row was selected for {other:?}"
+                "zero typed PolyASM emission rows match {other:?}"
             ),
         }?;
         let (first, second) = if adding { (right, raw) } else { (right, left) };
@@ -26397,7 +26788,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             ),
             other => bail!(
                 InvalidData,
-                "no typed PolyASM emission row was selected for {other:?}"
+                "zero typed PolyASM emission rows match {other:?}"
             ),
         }?;
         match exclusive {
@@ -26539,7 +26930,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             ),
             other => bail!(
                 InvalidData,
-                "no typed PolyASM emission row was selected for {other:?}"
+                "zero typed PolyASM emission rows match {other:?}"
             ),
         }?;
         match conjunction {
@@ -26681,7 +27072,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             ),
             other => bail!(
                 InvalidData,
-                "no typed PolyASM emission row was selected for {other:?}"
+                "zero typed PolyASM emission rows match {other:?}"
             ),
         }?;
         match unsigned_shift {
@@ -26743,7 +27134,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             ),
             other => bail!(
                 InvalidData,
-                "no typed PolyASM emission row was selected for {other:?}"
+                "zero typed PolyASM emission rows match {other:?}"
             ),
         }?;
         match signed_shift {
@@ -26805,7 +27196,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             ),
             other => bail!(
                 InvalidData,
-                "no typed PolyASM emission row was selected for {other:?}"
+                "zero typed PolyASM emission rows match {other:?}"
             ),
         }?;
         if wide {
@@ -26970,7 +27361,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             ),
             other => bail!(
                 InvalidData,
-                "no typed PolyASM emission row was selected for {other:?}"
+                "zero typed PolyASM emission rows match {other:?}"
             ),
         }?;
         let destination = self.define(instruction, order)?;
@@ -26987,19 +27378,19 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// Selects one arithmetic intrinsic that answers a value and a flag.
     ///
     /// A signed sum overflows when the two operands share a sign the answer
-    /// does not, and a signed difference overflows when the operands differ in
+    /// lacks, and a signed difference overflows when the operands differ in
     /// sign and the answer takes the subtrahend's. Both come out as one
     /// conjunction whose sign bit is the whole answer, so what separates the
     /// two is only which pair is exclusive-or'd; and moving that bit down to
-    /// the ones place is what makes the flag without naming a zero to compare
-    /// it against.
+    /// the ones place is what makes the flag while naming zero constants to
+    /// compare it against.
     ///
     /// The unsigned form asks whether the wide product has a high half at all.
-    /// The signed one cannot: a negative product's high half is all ones and
-    /// says nothing. What it asks instead is whether the product still sign-
-    /// extends from bit thirty-one (the two arithmetic shifts agree exactly
-    /// when every bit above the narrow sign repeats it), which is the same
-    /// question stated where sign makes it answerable.
+    /// The signed one asks otherwise: a negative product's high half is all
+    /// ones and stays silent. What it asks instead is whether the product
+    /// still sign- extends from bit thirty-one (the two arithmetic shifts
+    /// agree exactly when every bit above the narrow sign repeats it),
+    /// which is the same question stated where sign makes it answerable.
     fn overflowing(
         &mut self,
         instruction: InstructionValue<'ctx>,
@@ -27195,7 +27586,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     ),
                     other => bail!(
                         InvalidData,
-                        "no typed PolyASM emission row was selected for {other:?}"
+                        "zero typed PolyASM emission rows match {other:?}"
                     ),
                 }?;
                 match if wide { Opcode::Xult64 } else { Opcode::Xult32 } {
@@ -27371,7 +27762,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     ),
                     other => bail!(
                         InvalidData,
-                        "no typed PolyASM emission row was selected for {other:?}"
+                        "zero typed PolyASM emission rows match {other:?}"
                     ),
                 }?;
             }
@@ -27549,7 +27940,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     ),
                     other => bail!(
                         InvalidData,
-                        "no typed PolyASM emission row was selected for {other:?}"
+                        "zero typed PolyASM emission rows match {other:?}"
                     ),
                 }?;
                 match if wide { Opcode::Xult64 } else { Opcode::Xult32 } {
@@ -27725,7 +28116,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     ),
                     other => bail!(
                         InvalidData,
-                        "no typed PolyASM emission row was selected for {other:?}"
+                        "zero typed PolyASM emission rows match {other:?}"
                     ),
                 }?;
             }
@@ -28006,7 +28397,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     ),
                     other => bail!(
                         InvalidData,
-                        "no typed PolyASM emission row was selected for {other:?}"
+                        "zero typed PolyASM emission rows match {other:?}"
                     ),
                 }?;
                 let (first, second) = if adding {
@@ -28187,7 +28578,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     ),
                     other => bail!(
                         InvalidData,
-                        "no typed PolyASM emission row was selected for {other:?}"
+                        "zero typed PolyASM emission rows match {other:?}"
                     ),
                 }?;
                 match exclusive {
@@ -28363,7 +28754,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     ),
                     other => bail!(
                         InvalidData,
-                        "no typed PolyASM emission row was selected for {other:?}"
+                        "zero typed PolyASM emission rows match {other:?}"
                     ),
                 }?;
                 match if wide {
@@ -28543,7 +28934,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     ),
                     other => bail!(
                         InvalidData,
-                        "no typed PolyASM emission row was selected for {other:?}"
+                        "zero typed PolyASM emission rows match {other:?}"
                     ),
                 }?;
                 match if wide {
@@ -28589,7 +28980,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     ),
                     other => bail!(
                         InvalidData,
-                        "no typed PolyASM emission row was selected for {other:?}"
+                        "zero typed PolyASM emission rows match {other:?}"
                     ),
                 }?;
                 self.registers.release(other);
@@ -28742,7 +29133,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     ),
                     other => bail!(
                         InvalidData,
-                        "no typed PolyASM emission row was selected for {other:?}"
+                        "zero typed PolyASM emission rows match {other:?}"
                     ),
                 }?;
                 if signed {
@@ -28812,55 +29203,49 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// widening out of any other width is a plain move: the source register
     /// already carries every bit the answer has, because the only widths left
     /// are a whole register and the boolean the comparison rows write as one
-    /// or nothing. A truncation and the two pointer casts are moves for the
+    /// or zero. A truncation and the two pointer casts are moves for the
     /// same reason, from the other side.
     ///
-    /// Everything else is named rather than moved. An integer move was the
-    /// default here and a default is a claim about opcodes nobody listed, so
-    /// a conversion this does not know answers a stop that says which one
-    /// it was instead of a register that happens to hold the right bits.
+    /// Everything else is named rather than moved: a conversion outside this
+    /// list answers a stop that says which one it is instead of a register
+    /// that happens to hold the right bits.
     ///
-    /// The three extension rows read the register a width occupies and not
+    /// The three extension rows read the register a width occupies rather than
     /// the width a type states, and those two are the same number only at
     /// eight, sixteen and thirty two. Every other integer states fewer bits
-    /// than its register holds, and nothing reads them at the use, so a
-    /// register carrying such a width carries the stated bits and nothing
+    /// than its register holds, and every use leaves them unread, so a
+    /// register carrying such a width carries the stated bits and zero bits
     /// above them. A truncation *into* one of those widths is what has to
     /// say so, and it says it with a pair of shifts that raise the stated top
     /// bit to the top of the register and bring it back down unsigned.
     ///
     /// Holding it at the truncation rather than at each reading is what keeps
-    /// a bit cheap: a comparison already writes one or nothing, so widening
+    /// a bit cheap: a comparison already writes one or zero, so widening
     /// one stays the single row it was, and the bodies that read a bit
-    /// sixteen and thirty one times pay nothing for a bit that was never
-    /// made by a truncation.
+    /// sixteen and thirty one times pay zero rows for a bit a truncation left
+    /// unmade.
     ///
-    /// A sign extension is the exception, because no row reads a sign that
-    /// sits below bit seven. It answers the same pair of shifts, closed
-    /// signed. That is what a one bit sign extension needs: the sign of a
-    /// value whose only bit *is* its sign sits at bit zero, and the row that
-    /// reads bit seven answered the bit itself instead of every bit.
+    /// A sign extension is the exception, because every row leaves unread a
+    /// sign that sits below bit seven. It answers the same pair of shifts,
+    /// closed signed. That is what a one bit sign extension needs: the sign
+    /// of a value whose only bit *is* its sign sits at bit zero, and the
+    /// row that reads bit seven answered the bit itself instead of every
+    /// bit.
     ///
-    /// # Eight and sixteen are not the exception they read as
+    /// # Eight and sixteen are the same rule
     ///
-    /// The sentence above says a truncation into eight or sixteen has
-    /// nothing to say, because the register a byte occupies is a byte's
-    /// width. It is not: there is no eight bit register, the width is a
-    /// class, and every row that reads a byte's value against another reads
-    /// thirty two bits of it. A load says so already — `XLoad8U32O32` is the
-    /// unsigned row and leaves nothing above the byte — and a truncation
-    /// answering a bare move left whatever the source carried up there.
-    ///
-    /// So a byte compared with a byte compared the bits above both, and two
-    /// values equal as bytes answered unequal. That is the same fault the
-    /// constant beside it had, met from the other side, and
-    /// `a_byte_equals_the_constant_llvm_spells_signed` in `running.rs` holds
-    /// both: a byte truncated out of `0x1ff` is `0xff` and equals `0xff`.
+    /// The file holds zero eight bit registers: the width is a class, and every
+    /// row that reads a byte's value against another reads thirty two bits
+    /// of it. A load says so already — `XLoad8U32O32` is the unsigned row
+    /// and leaves zero bits above the byte — and a truncation answering a
+    /// bare move would leave whatever the source carried up there, so a
+    /// byte compared with a byte would compare the bits above both: a byte
+    /// truncated out of `0x1ff` is `0xff` and equals `0xff`.
     ///
     /// The registry already spells it in one row. `Zext8` and `Zext16` write
-    /// the low eight or sixteen bits of a register and nothing above them,
+    /// the low eight or sixteen bits of a register and zero bits above them,
     /// which is what a truncation into those widths *is*, so this costs the
-    /// move it replaces and not one step more.
+    /// move it replaces and that alone.
     ///
     /// # Thirty-two out of sixty-four
     ///
@@ -28915,11 +29300,11 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 bail!(
                     Unsupported,
                     "a bitcast between two vector registers of unlike width \
-                     is no step the registry names"
+                     is a step the registry leaves unnamed"
                 );
             }
             let Some(bits) = held.bits() else {
-                bail!(Unsupported, "a vector register states no width");
+                bail!(Unsupported, "a vector register states zero width");
             };
             let destination = self.define(instruction, order)?;
             self.moved(Moving {
@@ -28952,7 +29337,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             else {
                 bail!(
                     Unsupported,
-                    "a width change at {stated} bits names a shift no \
+                    "a width change at {stated} bits names a shift zero \
                      register answers"
                 );
             };
@@ -29002,7 +29387,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 ),
                 other => bail!(
                     InvalidData,
-                    "no typed PolyASM emission row was selected for {other:?}"
+                    "zero typed PolyASM emission rows match {other:?}"
                 ),
             }?;
             self.discard(temporary);
@@ -29026,7 +29411,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 let Some(row) = truncated else {
                     bail!(
                         InvalidData,
-                        "a truncation this width seats narrow answered no \
+                        "a truncation this width seats narrow answered zero \
                          extension row"
                     );
                 };
@@ -29048,7 +29433,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             ) => Opcode::Xmov,
             (other, _) => bail!(
                 Unsupported,
-                "LLVM {other:?} is no conversion the integer file answers \
+                "LLVM {other:?} is zero conversion the integer file answers \
                  with a move"
             ),
         };
@@ -29208,7 +29593,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             ),
             other => bail!(
                 InvalidData,
-                "no typed PolyASM emission row was selected for {other:?}"
+                "zero typed PolyASM emission rows match {other:?}"
             ),
         }?;
         self.discard(temporary);
@@ -29222,23 +29607,16 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// block's address travels in the last register of the window.
     ///
     /// The answer is taken out of as many registers as the flattening names,
-    /// and never out of as many as the answer's *kind* suggests. A struct was
-    /// the only answer read as more than one, so a record answering a pair
-    /// left its high half in the register the callee placed it in and the
-    /// caller went looking for the value as a constant it could fold. What
-    /// [`Lowering::ret`] writes and what this reads are now the same count,
-    /// answered by the same flattening on both sides of the call.
+    /// whatever the answer's *kind* suggests, so [`Lowering::ret`] writes and
+    /// this reads the same count, answered by the same flattening on both
+    /// sides of the call.
     ///
     /// # Why an argument is placed the moment it is made
     ///
-    /// Every argument was computed into a working register first and moved
-    /// into its place afterwards, so a call of fifteen flattened arguments
-    /// held fifteen working registers at once and the file above the window
-    /// is what is left over from the window. Six records of `core::fmt` were
-    /// stopped there and the stop says so in its own counts: the maps name
-    /// no value at all, nothing is ranked by the plan, and the file has none
-    /// free — an exhaustion with nothing assigned in it is an exhaustion of
-    /// working registers and of nothing else.
+    /// Computing every argument into a working register first and moving it
+    /// into its place afterwards would hold fifteen working registers at once
+    /// for a call of fifteen flattened arguments, and the file above the
+    /// window is what is left over from the window.
     ///
     /// So each argument is moved into its place — a window register, or a
     /// slot of the block the caller's frame holds — as soon as it exists, and
@@ -29247,7 +29625,8 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// than the whole list's. How many places the window carries and how many
     /// the block carries is [`split`] asked of the flattening, which is the
     /// same count [`Lowering::window`] reserved the window against, so
-    /// neither a window width nor a file width is written down here.
+    /// both the window width and the file width are read rather than written
+    /// down here.
     fn call(
         &mut self,
         instruction: InstructionValue<'ctx>,
@@ -29258,7 +29637,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             .basic_operand(arity)
             .and_then(|operand| operand.value())
         else {
-            bail!(Unsupported, "a call names no callee");
+            bail!(Unsupported, "a call names zero callee");
         };
         let BasicValueEnum::PointerValue(pointer) = callee else {
             bail!(Unsupported, "a call names an indirect callee");
@@ -29267,7 +29646,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             if !assembly.template.is_empty() {
                 bail!(
                     Unsupported,
-                    "no PolyASM spells the assembly {}",
+                    "zero PolyASM spells the assembly {}",
                     assembly.template
                 );
             }
@@ -29284,7 +29663,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 let Ok(answered) =
                     BasicTypeEnum::try_from(instruction.get_type())
                 else {
-                    bail!(Unsupported, "an opaque identity answers no value");
+                    bail!(Unsupported, "an opaque identity answers zero value");
                 };
                 if !matches!(
                     answered,
@@ -29326,7 +29705,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 else {
                     bail!(
                         Unsupported,
-                        "the {row:?} instruction names no portable body"
+                        "the {row:?} instruction names zero portable body"
                     );
                 };
                 (arity - 1, record.get_name().to_string_lossy().into_owned())
@@ -29384,13 +29763,13 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     Unsupported,
                     "{name} is answered by the record {under}, which is the \
                      name the library gives that body, and this image \
-                     carries no such record"
+                     carries zero such records"
                 ),
                 None => bail!(
                     Unsupported,
-                    "{name} is an intrinsic this lane spells no step for, \
-                     and LLVM gives an intrinsic no body, so the image holds \
-                     no record to enter and no address to enter one through"
+                    "{name} is an intrinsic this lane spells zero steps for, \
+                     and LLVM gives an intrinsic zero bodies, so the image holds \
+                     zero records to enter and zero addresses to enter one through"
                 ),
             }
         }
@@ -29423,7 +29802,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 .basic_operand(index)
                 .and_then(|held| held.value())
             else {
-                bail!(Unsupported, "a call names no operand {index}");
+                bail!(Unsupported, "a call names zero operand {index}");
             };
             match self.spread_fields(operand.get_type()) {
                 None => classes.push(false),
@@ -29462,7 +29841,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 .basic_operand(index)
                 .and_then(|held| held.value())
             else {
-                bail!(Unsupported, "a call names no operand {index}");
+                bail!(Unsupported, "a call names zero operand {index}");
             };
             let mut borrowed = Vec::new();
             let produced = self.spread_value(operand, &mut borrowed)?;
@@ -29483,7 +29862,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 let Some(block) = block else {
                     bail!(
                         InvalidData,
-                        "an argument stands past the window with no block of \
+                        "an argument stands past the window with zero block of \
                          the caller's frame under it"
                     );
                 };
@@ -29540,7 +29919,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     }
                     other => bail!(
                         InvalidData,
-                        "no typed PolyASM emission row was selected for {other:?}"
+                        "zero typed PolyASM emission rows match {other:?}"
                     ),
                 }?;
                 place += 1;
@@ -29621,7 +30000,10 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 }),
             )?,
             (None, None) => {
-                bail!(Unsupported, "{name} reaches no record and no address")
+                bail!(
+                    Unsupported,
+                    "{name} reaches zero record and zero address"
+                )
             }
         }
         self.discard(temporary);
@@ -29663,7 +30045,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         let Some(metadata) = instruction.get_metadata(kind) else {
             return Ok(None);
         };
-        let values = metadata.get_node_values();
+        let values = metadata.get_node_values().unwrap_or_default();
         let [
             BasicMetadataValueEnum::MetadataValue(property),
             BasicMetadataValueEnum::MetadataValue(architecture),
@@ -29673,14 +30055,14 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         };
         let property = property
             .get_string_value()
-            .and_then(|value| value.to_str().ok())
+            .and_then(|value| str::from_utf8(value).ok())
             .and_then(Attributes::from_property_diagnostic_item)
             .ok_or_else(|| {
                 error!(InvalidData, "polyasm.request names an unknown property")
             })?;
         let architecture = architecture
             .get_string_value()
-            .and_then(|value| value.to_str().ok())
+            .and_then(|value| str::from_utf8(value).ok())
             .and_then(Architecture::from_diagnostic_item)
             .ok_or_else(|| {
                 error!(
@@ -29729,19 +30111,19 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             .basic_operand(0)
             .and_then(|operand| operand.value())
         else {
-            bail!(InvalidData, "an ePipe host run names no return slot");
+            bail!(InvalidData, "an ePipe host run names zero return slot");
         };
         let Some(command_pointer_value) = instruction
             .basic_operand(1)
             .and_then(|operand| operand.value())
         else {
-            bail!(InvalidData, "an ePipe host run names no command pointer");
+            bail!(InvalidData, "an ePipe host run names zero command pointer");
         };
         let Some(command_length_value) = instruction
             .basic_operand(2)
             .and_then(|operand| operand.value())
         else {
-            bail!(InvalidData, "an ePipe host run names no command length");
+            bail!(InvalidData, "an ePipe host run names zero command length");
         };
         if !matches!(
             self.spread_fields(return_slot_value.get_type()).as_deref(),
@@ -29820,7 +30202,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             bail!(
                 InvalidData,
                 "reading the current runtime work names {arity} operands \
-                 rather than none"
+                 rather than zero"
             );
         }
         let Ok(answered) = BasicTypeEnum::try_from(instruction.get_type())
@@ -29871,14 +30253,14 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             );
         }
         if !instruction.get_type().is_void_type() {
-            bail!(InvalidData, "aborting runtime work must answer no value");
+            bail!(InvalidData, "aborting runtime work must answer zero value");
         }
         let mut temporary = Vec::new();
         let Some(target_value) = instruction
             .basic_operand(0)
             .and_then(|operand| operand.value())
         else {
-            bail!(InvalidData, "an aborted runtime work names no target");
+            bail!(InvalidData, "an aborted runtime work names zero target");
         };
         if !matches!(
             self.spread_fields(target_value.get_type()).as_deref(),
@@ -29920,14 +30302,14 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             );
         }
         if !instruction.get_type().is_void_type() {
-            bail!(InvalidData, "waking runtime work must answer no value");
+            bail!(InvalidData, "waking runtime work must answer zero value");
         }
         let mut temporary = Vec::new();
         let Some(target_value) = instruction
             .basic_operand(0)
             .and_then(|operand| operand.value())
         else {
-            bail!(InvalidData, "a woken runtime work names no target");
+            bail!(InvalidData, "a woken runtime work names zero target");
         };
         if !matches!(
             self.spread_fields(target_value.get_type()).as_deref(),
@@ -29965,13 +30347,13 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             bail!(
                 InvalidData,
                 "waking the current runtime work names {arity} operands \
-                 rather than none"
+                 rather than zero"
             );
         }
         if !instruction.get_type().is_void_type() {
             bail!(
                 InvalidData,
-                "waking the current runtime work must answer no value"
+                "waking the current runtime work must answer zero value"
             );
         }
         Emitter::emit(
@@ -29984,19 +30366,19 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         Ok(())
     }
 
-    /// Selects [`Opcode::MemoryCopy`] where the call promises no overlap.
+    /// Selects [`Opcode::MemoryCopy`] where the call promises disjoint runs.
     ///
     /// The row names its operands in the order the call declares them — the
     /// destination, the source, and the count — so the three registers the
     /// row reads are the three the call already computed, read where they
-    /// stand. Nothing is moved into an argument place, because nothing is
-    /// entered: a row is a step and not a call, and moving a value into
-    /// register zero to name it there would be three copies made for a
+    /// stand. Zero values are moved into an argument place, because zero bodies
+    /// are entered: a row is a step rather than a call, and moving a value
+    /// into register zero to name it there would be three copies made for a
     /// spelling that reads register numbers directly.
     ///
-    /// A volatile flag stands past the count on the intrinsic spelling and is
-    /// not read. It states that the operation may not be elided, and this
-    /// elides nothing.
+    /// A volatile flag stands past the count on the intrinsic spelling and
+    /// stays unread. It states that the operation stays in place, and this
+    /// elides zero steps.
     #[inline]
     fn memory_copy(
         &mut self,
@@ -30078,8 +30460,8 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         Ok(())
     }
 
-    /// Selects [`Opcode::MemoryMove`], the row that promises nothing about
-    /// overlap and is the one a `memmove` spelling names.
+    /// Selects [`Opcode::MemoryMove`], the row that admits overlapping runs and
+    /// is the one a `memmove` spelling names.
     ///
     /// Operands and the unread volatile flag stand exactly as
     /// [`Self::memory_copy`] describes them.
@@ -30179,7 +30561,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
 
     /// Selects [`Opcode::MemoryCompare`] with all inputs held through
     /// operand materialization and answer allocation. Each later operand
-    /// may require a register and spill another live value.
+    /// asks for a register in some bodies and spills another live value.
     #[inline]
     fn memory_compare(
         &mut self,
@@ -30222,15 +30604,15 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
 
     /// Selects `llvm.abs` over a pair of halves.
     ///
-    /// A pair's sign is the sign of its high half alone, so the test is one
-    /// signed comparison of that half against nothing, and the negation is
+    /// A pair's sign is the sign of its high half alone, so the question is one
+    /// signed comparison of that half against zero, and the negation is
     /// the pair subtraction the ISA already carries a borrow through. Both
     /// the negation and the original are computed and the answer chosen a
     /// half at a time, because a branch here would be a branch inside an
     /// expression and both halves have to agree about which pair was taken.
     ///
     /// The second operand states whether the most negative value is poison.
-    /// Nothing is read from it: the negation of that value is itself either
+    /// Every reading skips it: the negation of that value is itself either
     /// way, so the answer this writes is a value the poison case permits.
     fn wide_abs(
         &mut self,
@@ -30241,12 +30623,12 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             .basic_operand(0)
             .and_then(|operand| operand.value())
         else {
-            bail!(Unsupported, "an intrinsic names no operand");
+            bail!(Unsupported, "an intrinsic names zero operand");
         };
         let mut temporary = Vec::new();
         let spread = self.spread_value(held, &mut temporary)?;
         let Some(&[low, high]) = spread.first_chunk::<2>() else {
-            bail!(Unsupported, "a wide value is not two halves");
+            bail!(Unsupported, "a wide value lacks its two halves");
         };
         let empty = self.take()?;
         let flag = self.take()?;
@@ -30312,7 +30694,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         let (Some(answer_low), Some(answer_high)) =
             (answer.first().copied(), answer.get(1).copied())
         else {
-            bail!(Unsupported, "a wide value is not two halves");
+            bail!(Unsupported, "a wide value lacks its two halves");
         };
         self.choose(Opcode::XSelect64, answer_low, flag, negated_low, low)?;
         self.choose(Opcode::XSelect64, answer_high, flag, negated_high, high)?;
@@ -30327,22 +30709,18 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
 
     /// Selects `llvm.umin` and its three neighbours where the value is a pair.
     ///
-    /// The arm that answers these four read its operand's width and asked
-    /// only whether it was wider than a word, with no test for a pair over
-    /// it, so a pair fell past the open-coding entirely and was left as a call
-    /// to a record no sysroot carries. Every neighbouring arm -- the
-    /// magnitude, the unsigned saturating pair, the funnel, the byte
-    /// reversal -- tests for a pair first and turns aside to a body of its
-    /// own, and `tests/fixtures/wide-choices.ll` stood stopped at all ninety
-    /// of its arguments over six bodies saying so.
+    /// The arm that answers these four asks whether the operand is a pair
+    /// before it reads the operand's width, as every neighbouring arm does --
+    /// the magnitude, the unsigned saturating pair, the funnel, the byte
+    /// reversal -- and turns aside to this body.
     ///
     /// What the body is, is [`Lowering::wide_compare`]'s ordering and
     /// [`Lowering::select`]'s pair choice, one after the other: which pair is
     /// the smaller is one question about the high halves and, where those are
     /// equal, the unsigned question about the low ones, and the answer is the
     /// two halves of whichever pair that flag names. The low halves are always
-    /// compared unsigned because a low half carries no sign whatever the whole
-    /// value's is, which is the same reading the ordering makes.
+    /// compared unsigned because a low half carries zero sign whatever the
+    /// whole value's is, which is the same reading the ordering makes.
     ///
     /// The flag is built before the answer's registers are asked for, for the
     /// reason [`Lowering::wide_compare`] gives: an operand whose last reading
@@ -30350,7 +30728,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// reading it after the answer had been seated on it would read the
     /// answer. The two choices then stand under [`Lowering::unspoiled`],
     /// because a pair's answer is written a half at a time and the half
-    /// written first can be the half the second choice still reads.
+    /// written first is sometimes the half the second choice still reads.
     fn wide_choice(
         &mut self,
         instruction: InstructionValue<'ctx>,
@@ -30369,7 +30747,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         let (Some(&[left_low, left_high]), Some(&[right_low, right_high])) =
             (left.first_chunk::<2>(), right.first_chunk::<2>())
         else {
-            bail!(Unsupported, "a wide value is not two halves");
+            bail!(Unsupported, "a wide value lacks its two halves");
         };
         let signed = matches!(stem, "smin" | "smax");
         let flag = self.take()?;
@@ -30416,7 +30794,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             ),
             other => bail!(
                 InvalidData,
-                "no typed PolyASM emission row was selected for {other:?}"
+                "zero typed PolyASM emission rows match {other:?}"
             ),
         }?;
         Emitter::emit(
@@ -30502,7 +30880,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         let (Some(answer_low), Some(answer_high)) =
             (answer.first().copied(), answer.get(1).copied())
         else {
-            bail!(Unsupported, "a wide value is not two halves");
+            bail!(Unsupported, "a wide value lacks its two halves");
         };
         let (into, moves) = self.unspoiled(
             &[answer_low, answer_high],
@@ -30515,7 +30893,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         let (Some(into_low), Some(into_high)) =
             (into.first().copied(), into.get(1).copied())
         else {
-            bail!(Unsupported, "a wide value is not two halves");
+            bail!(Unsupported, "a wide value lacks its two halves");
         };
         self.choose(Opcode::XSelect64, into_low, flag, taken_low, other_low)?;
         self.choose(
@@ -30539,8 +30917,8 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// A half is carried in the integer bank as its own bits, so the sign is
     /// moved with the two masks the width names rather than with the float
     /// instruction: the magnitude operand keeps every bit but its sign and
-    /// the sign operand contributes that one bit and nothing else. Both masks
-    /// name the same width, so the register this writes carries no bit above
+    /// the sign operand contributes that one bit alone. Both masks
+    /// name the same width, so the register this writes carries zero bits above
     /// the float's own, which is what the softfloat bodies reading it expect.
     fn narrow_copysign(
         &mut self,
@@ -30637,10 +31015,10 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     ///
     /// A quadruple float keeps its sign in the high half, so the low half is
     /// the magnitude operand's own and the high half is that operand's bits
-    /// without their sign beside the sign operand's sign bit. The sign bit is
+    /// minus their sign beside the sign operand's sign bit. The sign bit is
     /// taken as the complement of the magnitude mask rather than named again,
-    /// because a wide half fills its register and the two masks cannot then
-    /// disagree about which bit the sign is.
+    /// because a wide half fills its register and the two masks then always
+    /// agree about which bit the sign is.
     fn wide_copysign(
         &mut self,
         instruction: InstructionValue<'ctx>,
@@ -30658,7 +31036,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         let (Some(&[low, high]), Some(signed)) =
             (magnitude.first_chunk::<2>(), sign.get(1).copied())
         else {
-            bail!(Unsupported, "a wide value is not two halves");
+            bail!(Unsupported, "a wide value lacks its two halves");
         };
         let mask = self.take()?;
         let kept = self.take()?;
@@ -30724,7 +31102,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         let (Some(answer_low), Some(answer_high)) =
             (answer.first().copied(), answer.get(1).copied())
         else {
-            bail!(Unsupported, "a wide value is not two halves");
+            bail!(Unsupported, "a wide value lacks its two halves");
         };
         Emitter::emit(
             &mut self.body,
@@ -30766,24 +31144,24 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
 
     /// Selects `llvm.is.fpclass` where the float is a pair of registers.
     ///
-    /// A quadruple occupies no floating register, so the registry's bitcast
-    /// names no width that reaches it and there is nothing here for a bitcast
+    /// A quadruple occupies zero floating registers, so the registry's bitcast
+    /// names zero widths that reach it and a bitcast here has zero work
     /// to do: the value already lies in the integer bank as two halves. Every
     /// bound a classification reads is then a comparison of two pairs, which
     /// is an integer question this frontend already answers, and the whole of
     /// what was missing was a reading of it at this width.
     ///
     /// The ladder is [`Self::floating_class`]'s, step for step: the magnitude
-    /// is the value without its sign, how far up the row of four classes it
+    /// is the value minus its sign, how far up the row of four classes it
     /// stands is the count of bounds it clears, a NaN is the one magnitude
     /// above infinity, and the answer is the named mask read at the place the
     /// class stands in. What differs is only that each comparison is
     /// [`Self::wide_below`] over a pair rather than one instruction over a
-    /// register, and that a bound clears where the value does *not* stand
-    /// below it, since PolyASM's pair comparison is spelled one way round.
+    /// register, and that a bound clears where the value stands at or above
+    /// it, since PolyASM's pair comparison is spelled one way round.
     ///
     /// The sign is read off the high half alone. A pair keeps its sign there
-    /// and the low half says nothing about it, which is the same reading
+    /// and the low half stays silent about it, which is the same reading
     /// [`Self::wide_copysign`] makes.
     fn wide_floating_class(
         &mut self,
@@ -30798,7 +31176,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         else {
             bail!(
                 Unsupported,
-                "a floating class test names no constant class mask"
+                "a floating class query names zero constant class mask"
             );
         };
         let Ok(mask) = i32::try_from(chosen) else {
@@ -30819,13 +31197,13 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             halves_of_bits(crate::consts::QUAD_FLOAT_QUIET),
         )
         else {
-            bail!(Unsupported, "a quadruple bound is not two halves");
+            bail!(Unsupported, "a quadruple bound lacks its two halves");
         };
 
         let mut temporary = Vec::new();
         let spread = self.spread_value(value, &mut temporary)?;
         let Some(&[low, high]) = spread.first_chunk::<2>() else {
-            bail!(Unsupported, "a wide value is not two halves");
+            bail!(Unsupported, "a wide value lacks its two halves");
         };
         let magnitude_low = self.take()?;
         let magnitude_high = self.take()?;
@@ -31255,14 +31633,14 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// Selects `llvm.is.fpclass`, which asks which of ten classes a float is
     /// in and answers whether that class is one of the ones named.
     ///
-    /// PolyASM names no instruction that classifies a float, and it needs
-    /// none: every class is a range of the value's magnitude, and the bits of
+    /// PolyASM names zero instructions that classify a float, and it needs
+    /// zero: every class is a range of the value's magnitude, and the bits of
     /// a float are an integer the machine compares like any other. So the
     /// float is moved into the integer file once, by the registry's own
     /// bitcast, and everything after that is integer arithmetic.
     ///
-    /// The classes are tested together rather than one at a time. The four a
-    /// number can be in stand in a row that the mask reads upwards for a
+    /// The classes are asked together rather than one at a time. The four a
+    /// number stands in sit in a row that the mask reads upwards for a
     /// positive value and downwards for a negative one, so how far up that row
     /// the magnitude stands is counted once, by adding the three bounds it
     /// clears: above zero, at or above the smallest normal, at or above
@@ -31273,7 +31651,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// place the class stands in and read at its lowest bit, which is what a
     /// mask means.
     ///
-    /// Testing the classes one at a time would name each of the ten and
+    /// Asking the classes one at a time would name each of the ten and
     /// combine what they answered, which is the same answer at four times the
     /// steps and with the mask's own order restated ten times.
     fn floating_class(
@@ -31285,12 +31663,12 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             .basic_operand(0)
             .and_then(|operand| operand.value())
         else {
-            bail!(Unsupported, "a floating class test names no value");
+            bail!(Unsupported, "a floating class query names zero value");
         };
         let BasicValueEnum::FloatValue(float) = held else {
             bail!(
                 Unsupported,
-                "a floating class test reads what is no single float"
+                "a floating class query reads something other than a single float"
             );
         };
         let ty = float.get_type();
@@ -31301,8 +31679,8 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         if narrow && !crate::is_half_float(&ty) {
             bail!(
                 Unsupported,
-                "a float this tree states no format for is one this \
-                 classifies no bits of"
+                "a float this tree states zero formats for is one this \
+                 classifies zero bits of"
             );
         }
         let Some(chosen) = instruction
@@ -31312,7 +31690,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         else {
             bail!(
                 Unsupported,
-                "a floating class test names no constant class mask"
+                "a floating class query names zero constant class mask"
             );
         };
         let Ok(mask) = i32::try_from(chosen) else {
@@ -31423,7 +31801,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 ),
                 other => bail!(
                     InvalidData,
-                    "no typed PolyASM emission row was selected for {other:?}"
+                    "zero typed PolyASM emission rows match {other:?}"
                 ),
             }?;
         }
@@ -31679,7 +32057,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             ),
             other => bail!(
                 InvalidData,
-                "no typed PolyASM emission row was selected for {other:?}"
+                "zero typed PolyASM emission rows match {other:?}"
             ),
         }?;
         match below {
@@ -31923,7 +32301,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             ),
             other => bail!(
                 InvalidData,
-                "no typed PolyASM emission row was selected for {other:?}"
+                "zero typed PolyASM emission rows match {other:?}"
             ),
         }?;
         self.class_constant(
@@ -32177,7 +32555,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             ),
             other => bail!(
                 InvalidData,
-                "no typed PolyASM emission row was selected for {other:?}"
+                "zero typed PolyASM emission rows match {other:?}"
             ),
         }?;
         match add {
@@ -32421,7 +32799,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             ),
             other => bail!(
                 InvalidData,
-                "no typed PolyASM emission row was selected for {other:?}"
+                "zero typed PolyASM emission rows match {other:?}"
             ),
         }?;
         self.class_constant(
@@ -32675,7 +33053,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             ),
             other => bail!(
                 InvalidData,
-                "no typed PolyASM emission row was selected for {other:?}"
+                "zero typed PolyASM emission rows match {other:?}"
             ),
         }?;
         match add {
@@ -32919,7 +33297,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             ),
             other => bail!(
                 InvalidData,
-                "no typed PolyASM emission row was selected for {other:?}"
+                "zero typed PolyASM emission rows match {other:?}"
             ),
         }?;
         match below {
@@ -33163,7 +33541,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             ),
             other => bail!(
                 InvalidData,
-                "no typed PolyASM emission row was selected for {other:?}"
+                "zero typed PolyASM emission rows match {other:?}"
             ),
         }?;
         self.class_constant(
@@ -33417,7 +33795,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             ),
             other => bail!(
                 InvalidData,
-                "no typed PolyASM emission row was selected for {other:?}"
+                "zero typed PolyASM emission rows match {other:?}"
             ),
         }?;
         match below {
@@ -33661,7 +34039,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             ),
             other => bail!(
                 InvalidData,
-                "no typed PolyASM emission row was selected for {other:?}"
+                "zero typed PolyASM emission rows match {other:?}"
             ),
         }?;
         if narrow {
@@ -33921,7 +34299,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 ),
                 other => bail!(
                     InvalidData,
-                    "no typed PolyASM emission row was selected for {other:?}"
+                    "zero typed PolyASM emission rows match {other:?}"
                 ),
             }?;
         }
@@ -33956,7 +34334,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             ),
             other => bail!(
                 InvalidData,
-                "no typed PolyASM emission row was selected for {other:?}"
+                "zero typed PolyASM emission rows match {other:?}"
             ),
         }?;
         self.class_constant(
@@ -34206,7 +34584,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             ),
             other => bail!(
                 InvalidData,
-                "no typed PolyASM emission row was selected for {other:?}"
+                "zero typed PolyASM emission rows match {other:?}"
             ),
         }?;
         self.choose(select, rank, magnitude, bits, bound)?;
@@ -34453,7 +34831,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             ),
             other => bail!(
                 InvalidData,
-                "no typed PolyASM emission row was selected for {other:?}"
+                "zero typed PolyASM emission rows match {other:?}"
             ),
         }?;
         let destination = self.define(instruction, order)?;
@@ -34488,7 +34866,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             ),
             other => bail!(
                 InvalidData,
-                "no typed PolyASM emission row was selected for {other:?}"
+                "zero typed PolyASM emission rows match {other:?}"
             ),
         }?;
 
@@ -34506,9 +34884,9 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// Loads one register with a constant at the width the value is read at.
     ///
     /// A classification reads a float's bits at the float's own width, so
-    /// every bound it compares against is stated at that width and never at
-    /// a wider one: a thirty-two bit bound written into a register as sixty-
-    /// four bits is a bound whose high half nothing promised anything about.
+    /// every bound it compares against is stated at that width alone: a
+    /// thirty-two bit bound written into a register as sixty-four bits is a
+    /// bound whose high half every promise leaves out.
     fn class_constant(
         &mut self,
         register: Register,
@@ -34540,43 +34918,6 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         )
     }
 
-    /// Selects one LLVM intrinsic that PolyASM spells without a call.
-    ///
-    /// Only the overflow-checked form is spelled here. A signed saturating
-    /// intrinsic carries the same stem and is not open-coded, so answering it
-    /// from this arm would lower it as something it is not.
-    ///
-    /// Magnitude is the value without its sign. A float with a register of its
-    /// own has an instruction that says so; one carried as bits has the same
-    /// thing said as a mask, because clearing the sign bit is what the
-    /// instruction does anyway.
-    ///
-    /// A quadruple float is two halves and its sign lives in the high one, so
-    /// magnitude clears that bit and leaves the low half as it is.
-    ///
-    /// # Which operand each funnel shifts, and which way
-    ///
-    /// A funnel joins two registers into one value twice as wide and answers
-    /// a window of it. Both spellings name the high operand first, so both
-    /// build the window the same way: the high operand carried up into the
-    /// places the shift vacates, and the low operand moved down beside it.
-    /// What separates the two is the amount alone -- a left funnel raises the
-    /// high operand by the amount given and lowers the low one by what is
-    /// left of the width, and a right funnel does each by the other's amount.
-    ///
-    /// It stood here that the two operands swapped as well, which is a left
-    /// funnel's arrangement wearing the right funnel's name. That is right
-    /// wherever the amount is a multiple of the width, because the amount is
-    /// nothing there and the choice below answers the settled operand without
-    /// reading either shift; and it is wrong everywhere else, in the one way
-    /// nothing stops. `tests/fixtures/wide-choices.ll` stood red at eight of
-    /// the right funnel's ten arguments and green at all ten of the left's,
-    /// and at every bit set over nothing the answer owed was the high operand
-    /// carried up and what came back was the high operand moved down.
-    ///
-    /// [`Lowering::wide_funnel`] beside this spells the same intrinsic over a
-    /// pair and agreed at all forty of its arguments, so the two arrangements
-    /// were never one reading: one body had it and its neighbour did not.
     /// Loads a signed table displacement and adds the table's base address.
     fn load_relative(
         &mut self,
@@ -34724,6 +35065,31 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         Ok(())
     }
 
+    /// Selects one LLVM intrinsic that PolyASM spells with zero calls.
+    ///
+    /// Only the overflow-checked form is spelled here. A signed saturating
+    /// intrinsic carries the same stem and has its own open-coding, so this
+    /// arm leaves it to that one.
+    ///
+    /// Magnitude is the value minus its sign. A float with a register of its
+    /// own has an instruction that says so; one carried as bits has the same
+    /// thing said as a mask, because clearing the sign bit is what the
+    /// instruction does anyway.
+    ///
+    /// A quadruple float is two halves and its sign lives in the high one, so
+    /// magnitude clears that bit and leaves the low half as it is.
+    ///
+    /// # Which operand each funnel shifts, and which way
+    ///
+    /// A funnel joins two registers into one value twice as wide and answers
+    /// a window of it. Both spellings name the high operand first, so both
+    /// build the window the same way: the high operand carried up into the
+    /// places the shift vacates, and the low operand moved down beside it.
+    /// What separates the two is the amount alone -- a left funnel raises the
+    /// high operand by the amount given and lowers the low one by what is
+    /// left of the width, and a right funnel does each by the other's amount.
+    /// [`Lowering::wide_funnel`] spells the same intrinsic over a pair with
+    /// the same arrangement.
     fn intrinsic(
         &mut self,
         instruction: InstructionValue<'ctx>,
@@ -34737,6 +35103,8 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 self.load_relative(instruction, order)?;
                 Ok(true)
             }
+            "maximum" | "minimum" | "maxnum" | "minnum" | "maximumnum"
+            | "minimumnum" => self.float_extremum(instruction, order, stem),
             "trap" | "debugtrap" => {
                 Emitter::emit(
                     &mut self.body,
@@ -35091,7 +35459,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     ),
                     other => bail!(
                         InvalidData,
-                        "no typed PolyASM emission row was selected for {other:?}"
+                        "zero typed PolyASM emission rows match {other:?}"
                     ),
                 }?;
                 let smaller = matches!(stem, "umin" | "smin");
@@ -35491,10 +35859,10 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     ),
                     other => bail!(
                         InvalidData,
-                        "no typed PolyASM emission row was selected for {other:?}"
+                        "zero typed PolyASM emission rows match {other:?}"
                     ),
                 }?;
-                let (tested, other) = if subtracting {
+                let (examined, other) = if subtracting {
                     (left, right)
                 } else {
                     (raw, left)
@@ -35508,7 +35876,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                                 file: FloatFile,
                             },
                             lhs: Banked {
-                                register: tested,
+                                register: examined,
                                 file: FloatFile,
                             },
                             rhs: Banked {
@@ -35525,7 +35893,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                                 file: FloatFile,
                             },
                             lhs: Banked {
-                                register: tested,
+                                register: examined,
                                 file: FloatFile,
                             },
                             rhs: Banked {
@@ -35542,7 +35910,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                                 file: IntegerFile,
                             },
                             lhs: Banked {
-                                register: tested,
+                                register: examined,
                                 file: IntegerFile,
                             },
                             rhs: Banked {
@@ -35559,7 +35927,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                                 file: IntegerFile,
                             },
                             lhs: Banked {
-                                register: tested,
+                                register: examined,
                                 file: IntegerFile,
                             },
                             rhs: Banked {
@@ -35576,7 +35944,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                                 file: IntegerFile,
                             },
                             lhs: Banked {
-                                register: tested,
+                                register: examined,
                                 file: IntegerFile,
                             },
                             rhs: Banked {
@@ -35593,7 +35961,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                                 file: IntegerFile,
                             },
                             lhs: Banked {
-                                register: tested,
+                                register: examined,
                                 file: IntegerFile,
                             },
                             rhs: Banked {
@@ -35610,7 +35978,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                                 file: IntegerFile,
                             },
                             lhs: Banked {
-                                register: tested,
+                                register: examined,
                                 file: IntegerFile,
                             },
                             rhs: Banked {
@@ -35627,7 +35995,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                                 file: IntegerFile,
                             },
                             lhs: Banked {
-                                register: tested,
+                                register: examined,
                                 file: IntegerFile,
                             },
                             rhs: Banked {
@@ -35644,7 +36012,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                                 file: IntegerFile,
                             },
                             lhs: Banked {
-                                register: tested,
+                                register: examined,
                                 file: IntegerFile,
                             },
                             rhs: Banked {
@@ -35661,7 +36029,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                                 file: IntegerFile,
                             },
                             lhs: Banked {
-                                register: tested,
+                                register: examined,
                                 file: IntegerFile,
                             },
                             rhs: Banked {
@@ -35678,7 +36046,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                                 file: IntegerFile,
                             },
                             lhs: Banked {
-                                register: tested,
+                                register: examined,
                                 file: IntegerFile,
                             },
                             rhs: Banked {
@@ -35695,7 +36063,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                                 file: IntegerFile,
                             },
                             lhs: Banked {
-                                register: tested,
+                                register: examined,
                                 file: IntegerFile,
                             },
                             rhs: Banked {
@@ -35712,7 +36080,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                                 file: IntegerFile,
                             },
                             lhs: Banked {
-                                register: tested,
+                                register: examined,
                                 file: IntegerFile,
                             },
                             rhs: Banked {
@@ -35729,7 +36097,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                                 file: IntegerFile,
                             },
                             lhs: Banked {
-                                register: tested,
+                                register: examined,
                                 file: IntegerFile,
                             },
                             rhs: Banked {
@@ -35746,7 +36114,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                                 file: IntegerFile,
                             },
                             lhs: Banked {
-                                register: tested,
+                                register: examined,
                                 file: IntegerFile,
                             },
                             rhs: Banked {
@@ -35763,7 +36131,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                                 file: IntegerFile,
                             },
                             lhs: Banked {
-                                register: tested,
+                                register: examined,
                                 file: IntegerFile,
                             },
                             rhs: Banked {
@@ -35780,7 +36148,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                                 file: IntegerFile,
                             },
                             lhs: Banked {
-                                register: tested,
+                                register: examined,
                                 file: IntegerFile,
                             },
                             rhs: Banked {
@@ -35797,7 +36165,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                                 file: IntegerFile,
                             },
                             lhs: Banked {
-                                register: tested,
+                                register: examined,
                                 file: IntegerFile,
                             },
                             rhs: Banked {
@@ -35808,7 +36176,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     ),
                     other => bail!(
                         InvalidData,
-                        "no typed PolyASM emission row was selected for {other:?}"
+                        "zero typed PolyASM emission rows match {other:?}"
                     ),
                 }?;
                 let limit = if subtracting { 0 } else { -1 };
@@ -36026,7 +36394,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     ),
                     other => bail!(
                         InvalidData,
-                        "no typed PolyASM emission row was selected for {other:?}"
+                        "zero typed PolyASM emission rows match {other:?}"
                     ),
                 }?;
                 self.discard(temporary);
@@ -36364,7 +36732,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     ),
                     other => bail!(
                         InvalidData,
-                        "no typed PolyASM emission row was selected for {other:?}"
+                        "zero typed PolyASM emission rows match {other:?}"
                     ),
                 }?;
                 self.discard(temporary);
@@ -36384,11 +36752,11 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                         .basic_operand(0)
                         .and_then(|operand| operand.value())
                     else {
-                        bail!(Unsupported, "an intrinsic names no operand");
+                        bail!(Unsupported, "an intrinsic names zero operand");
                     };
                     let spread = self.spread_value(held, &mut temporary)?;
                     let Some(&[low, high]) = spread.first_chunk::<2>() else {
-                        bail!(Unsupported, "a wide value is not two halves");
+                        bail!(Unsupported, "a wide value lacks its two halves");
                     };
                     let mask = self.take()?;
                     Emitter::emit(
@@ -36405,7 +36773,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     let (Some(answer_low), Some(answer_high)) =
                         (answer.first().copied(), answer.get(1).copied())
                     else {
-                        bail!(Unsupported, "a wide value is not two halves");
+                        bail!(Unsupported, "a wide value lacks its two halves");
                     };
                     Emitter::emit(
                         &mut self.body,
@@ -36636,7 +37004,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                         ),
                         other => bail!(
                             InvalidData,
-                            "no typed PolyASM emission row was selected for {other:?}"
+                            "zero typed PolyASM emission rows match {other:?}"
                         ),
                     }?;
                 }
@@ -36979,7 +37347,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     ),
                     other => bail!(
                         InvalidData,
-                        "no typed PolyASM emission row was selected for {other:?}"
+                        "zero typed PolyASM emission rows match {other:?}"
                     ),
                 }?;
                 match subtract {
@@ -37291,7 +37659,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     ),
                     other => bail!(
                         InvalidData,
-                        "no typed PolyASM emission row was selected for {other:?}"
+                        "zero typed PolyASM emission rows match {other:?}"
                     ),
                 }?;
                 let destination = self.define(instruction, order)?;
@@ -37308,6 +37676,10 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     .basic_operand(0)
                     .and_then(|operand| operand.value())
                     .map(|operand| operand.get_type());
+                if self.is_wide(compared) {
+                    self.wide_three_way(instruction, order, stem == "scmp")?;
+                    return Ok(true);
+                }
                 let wide = self.width(compared)? > 32;
                 let below = match (stem, wide) {
                     ("ucmp", false) => Opcode::Xult32,
@@ -37636,7 +38008,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     ),
                     other => bail!(
                         InvalidData,
-                        "no typed PolyASM emission row was selected for {other:?}"
+                        "zero typed PolyASM emission rows match {other:?}"
                     ),
                 }?;
                 match below {
@@ -37948,7 +38320,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     ),
                     other => bail!(
                         InvalidData,
-                        "no typed PolyASM emission row was selected for {other:?}"
+                        "zero typed PolyASM emission rows match {other:?}"
                     ),
                 }?;
                 let destination = self.define(instruction, order)?;
@@ -38261,7 +38633,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     ),
                     other => bail!(
                         InvalidData,
-                        "no typed PolyASM emission row was selected for {other:?}"
+                        "zero typed PolyASM emission rows match {other:?}"
                     ),
                 }?;
                 self.registers.release(under);
@@ -38342,11 +38714,11 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     ),
                     other => bail!(
                         InvalidData,
-                        "no typed PolyASM emission row was selected for {other:?}"
+                        "zero typed PolyASM emission rows match {other:?}"
                     ),
                 }?;
                 let Ok(measure) = i32::try_from(span) else {
-                    bail!(Unsupported, "no PolyASM immediate is {span} wide");
+                    bail!(Unsupported, "zero PolyASM immediate is {span} wide");
                 };
                 Emitter::emit(
                     &mut self.body,
@@ -38667,7 +39039,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     ),
                     other => bail!(
                         InvalidData,
-                        "no typed PolyASM emission row was selected for {other:?}"
+                        "zero typed PolyASM emission rows match {other:?}"
                     ),
                 }?;
                 let (up_by, down_by) = if stem == "fshl" {
@@ -38984,7 +39356,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     ),
                     other => bail!(
                         InvalidData,
-                        "no typed PolyASM emission row was selected for {other:?}"
+                        "zero typed PolyASM emission rows match {other:?}"
                     ),
                 }?;
                 match right_shift {
@@ -39296,7 +39668,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     ),
                     other => bail!(
                         InvalidData,
-                        "no typed PolyASM emission row was selected for {other:?}"
+                        "zero typed PolyASM emission rows match {other:?}"
                     ),
                 }?;
                 match or {
@@ -39608,7 +39980,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     ),
                     other => bail!(
                         InvalidData,
-                        "no typed PolyASM emission row was selected for {other:?}"
+                        "zero typed PolyASM emission rows match {other:?}"
                     ),
                 }?;
                 Emitter::emit(
@@ -39930,7 +40302,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     ),
                     other => bail!(
                         InvalidData,
-                        "no typed PolyASM emission row was selected for {other:?}"
+                        "zero typed PolyASM emission rows match {other:?}"
                     ),
                 }?;
                 let settled = if stem == "fshl" { high } else { low };
@@ -39997,7 +40369,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     ),
                     other => bail!(
                         Unsupported,
-                        "byte reversal has no instruction for {other} bits"
+                        "byte reversal has zero instruction for {other} bits"
                     ),
                 }?;
                 self.discard(temporary);
@@ -40014,8 +40386,9 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// in which case it answers some one fixed value. This selection
     /// refines poison to zero wherever it reads one, so by the time a value
     /// reaches here it is an ordinary value and freezing it is copying it.
-    /// The copy is real, and never an aliasing of the operand's registers,
-    /// because the frozen value can outlive the operand that produced it.
+    /// The copy is real rather than an aliasing of the operand's registers,
+    /// because the frozen value outlives the operand that produced it in
+    /// some bodies.
     fn freeze(
         &mut self,
         instruction: InstructionValue<'ctx>,
@@ -40024,7 +40397,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         let Some(source) =
             instruction.basic_operand(0).and_then(|held| held.value())
         else {
-            bail!(Unsupported, "a freeze names no operand");
+            bail!(Unsupported, "a freeze names zero operand");
         };
         let mut temporary = Vec::new();
         let held = self.spread_value(source, &mut temporary)?;
@@ -40048,7 +40421,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
 
     /// Selects one opaque identity, the spelling `black_box` gives a scalar.
     ///
-    /// A value barrier is the same identity without the memory clobber: an
+    /// A value barrier is the same identity minus the memory clobber: an
     /// empty template whose one output is tied to its one input, as ring's
     /// constant-time code writes it in Rust and in C (`"=r,0"`). It is
     /// selected here too, since the clobber adds an ordering against memory
@@ -40066,7 +40439,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         let Some(source) =
             instruction.basic_operand(0).and_then(|held| held.value())
         else {
-            bail!(Unsupported, "an opaque identity names no operand");
+            bail!(Unsupported, "an opaque identity names zero operand");
         };
         let mut temporary = Vec::new();
         let held = self.spread_value(source, &mut temporary)?;
@@ -40092,14 +40465,14 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         Ok(())
     }
 
-    /// Selects one empty assembly block that answers nothing.
+    /// Selects one empty assembly block that answers the unit value.
     ///
     /// `black_box` spells an aggregate or a float this way, with the address
     /// of the place that holds it as the one input, and a zero-sized value
-    /// with no input at all. Each integer or address input is copied into a
+    /// with zero inputs. Each integer or address input is copied into a
     /// working register and a [barrier](Self::barrier) names the copy, so
     /// whatever the input points at escapes into the barrier while the input
-    /// itself stays transparent. A block with no such input names a working
+    /// itself stays transparent. A block with zero such inputs names a working
     /// register that holds zero, so the barrier fences memory alone.
     fn assembly_barrier(
         &mut self,
@@ -40202,7 +40575,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             Some(AtomicRMWBinOp::UMax) => AtomicOperation::UnsignedMax,
             Some(AtomicRMWBinOp::UMin) => AtomicOperation::UnsignedMin,
             other => {
-                bail!(Unsupported, "no PolyASM atomic answers {other:?}")
+                bail!(Unsupported, "zero PolyASM atomic answers {other:?}")
             }
         };
         let mut temporary = Vec::new();
@@ -41036,7 +41409,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             ),
             other => bail!(
                 InvalidData,
-                "no typed PolyASM atomic row was selected for {other:?}"
+                "zero typed PolyASM atomic rows match {other:?}"
             ),
         }?;
         self.discard(temporary);
@@ -41073,7 +41446,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         let (Some(previous), Some(matched)) =
             (held.first().copied(), held.get(1).copied())
         else {
-            bail!(Unsupported, "a swap answers no pair");
+            bail!(Unsupported, "a swap answers zero pair");
         };
         Emitter::emit(
             &mut self.body,
@@ -41171,7 +41544,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             ),
             other => bail!(
                 InvalidData,
-                "no typed PolyASM atomic row was selected for {other:?}"
+                "zero typed PolyASM atomic rows match {other:?}"
             ),
         }?;
         let equal = if width > 32 {
@@ -41216,7 +41589,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             ),
             other => bail!(
                 InvalidData,
-                "no typed PolyASM emission row was selected for {other:?}"
+                "zero typed PolyASM emission rows match {other:?}"
             ),
         }?;
         self.discard(temporary);
@@ -41237,7 +41610,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 .basic_operand(0)
                 .and_then(|operand| operand.block())
             else {
-                bail!(Unsupported, "a branch names no block");
+                bail!(Unsupported, "a branch names zero block");
             };
             return self.transfer(Crossed {
                 from: block,
@@ -41248,7 +41621,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             .basic_operand(0)
             .and_then(|operand| operand.value())
         else {
-            bail!(Unsupported, "a branch names no condition");
+            bail!(Unsupported, "a branch names zero condition");
         };
         let condition_value = self.resolved(condition);
         if let BasicValueEnum::IntValue(integer) = condition_value
@@ -41257,12 +41630,16 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             && !integer.is_poison()
             && let Some(value) = integer.get_zero_extended_constant()
         {
-            let target_index = if value == 0 { 1 } else { 2 };
+            let target_index = if value == 0 {
+                crate::consts::BRANCH_UNTAKEN
+            } else {
+                crate::consts::BRANCH_TAKEN
+            };
             let Some(target) = instruction
                 .basic_operand(target_index)
                 .and_then(|operand| operand.block())
             else {
-                bail!(Unsupported, "a branch names no selected block");
+                bail!(Unsupported, "a branch names zero selected block");
             };
             self.expire(instruction, order);
             return self.transfer(Crossed {
@@ -41272,16 +41649,16 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         }
         let mut temporary = Vec::new();
         let Some(taken) = instruction
-            .basic_operand(2)
+            .basic_operand(crate::consts::BRANCH_TAKEN)
             .and_then(|operand| operand.block())
         else {
-            bail!(Unsupported, "a branch names no taken block");
+            bail!(Unsupported, "a branch names zero taken block");
         };
         let Some(other) = instruction
-            .basic_operand(1)
+            .basic_operand(crate::consts::BRANCH_UNTAKEN)
             .and_then(|operand| operand.block())
         else {
-            bail!(Unsupported, "a branch names no untaken block");
+            bail!(Unsupported, "a branch names zero untaken block");
         };
         if let Some(comparison) = condition_value.as_instruction_value()
             && self.branch_comparisons.contains(&key_value(comparison))
@@ -41290,7 +41667,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 comparison.basic_operand(0).and_then(|held| held.value()),
                 comparison.basic_operand(1).and_then(|held| held.value()),
             ) else {
-                bail!(Unsupported, "a fused comparison names no operands");
+                bail!(Unsupported, "a fused comparison names zero operands");
             };
             let left = self.resolved(left);
             let right = self.resolved(right);
@@ -41306,7 +41683,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     (varying, constant)
                 }
                 _ => {
-                    bail!(Unsupported, "a fused comparison names no constant")
+                    bail!(Unsupported, "a fused comparison names zero constant")
                 }
             };
             let Some(immediate) = seated(immediate) else {
@@ -41408,7 +41785,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 }
                 Some(other) => bail!(
                     InvalidData,
-                    "no typed PolyASM seating row was selected for {other:?}"
+                    "zero typed PolyASM seating rows match {other:?}"
                 ),
                 None => compared,
             };
@@ -41449,7 +41826,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 }
                 _ => bail!(
                     Unsupported,
-                    "a fused comparison has no immediate branch spelling"
+                    "a fused comparison has zero immediate branch spelling"
                 ),
             };
             match opcode {
@@ -41615,7 +41992,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 ),
                 other => bail!(
                     InvalidData,
-                    "no typed PolyASM branch row was selected for {other:?}"
+                    "zero typed PolyASM branch rows match {other:?}"
                 ),
             }?;
             self.discard(temporary);
@@ -41670,25 +42047,28 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         })
     }
 
-    /// Selects one switch as a chain of equality tests.
+    /// Selects one switch as a chain of equality comparisons.
     ///
-    /// PolyASM carries a jump table, but a table cannot hold the moves an edge
-    /// into a block with phis needs. A chain can, because each arm is a place
-    /// of its own.
+    /// PolyASM carries a jump table, and a table holds zero moves for an edge
+    /// into a block with phis. A chain holds them, because each arm is a
+    /// place of its own.
     fn switch(
         &mut self,
         block: BasicBlock<'ctx>,
         instruction: InstructionValue<'ctx>,
         order: usize,
     ) -> Result<()> {
-        let mut temporary = Vec::new();
-        let condition = self.operand(instruction, 0, &mut temporary)?;
-        let tested = instruction
+        let examined = instruction
             .basic_operand(0)
             .and_then(|operand| operand.value())
             .map(|operand| operand.get_type());
-        let wide = self.width(tested)? > 32;
-        let condition = match declared_bits(tested) {
+        if self.is_wide(examined) {
+            return self.wide_switch(block, instruction, order);
+        }
+        let mut temporary = Vec::new();
+        let condition = self.operand(instruction, 0, &mut temporary)?;
+        let wide = self.width(examined)? > 32;
+        let condition = match declared_bits(examined) {
             Some(bits) if bits < 32 => {
                 let owed = self.holding(&[condition]);
                 let narrowed = self.take()?;
@@ -41716,22 +42096,35 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             .basic_operand(1)
             .and_then(|operand| operand.block())
         else {
-            bail!(Unsupported, "a switch names no default block");
+            bail!(Unsupported, "a switch names zero default block");
         };
         let mut arms = Vec::new();
-        let mut index = 2;
-        while index + 1 < instruction.get_num_operands() {
-            let Some(value) = instruction
-                .basic_operand(index)
-                .and_then(|operand| operand.value())
-            else {
-                bail!(Unsupported, "a switch arm names no value");
+        // LLVM 23 keeps a switch's operands to its condition, its default and
+        // one block per arm, and holds each arm's value beside them, read by
+        // the arm's successor index: the default is successor 0, so the arm at
+        // operand `index` is successor `index - 1`.
+        let mut index = crate::consts::SWITCH_FIRST_ARM;
+        while index < instruction.get_num_operands() {
+            // SAFETY: `instruction` is a switch of this module, and `index - 1`
+            // names one of its arm successors, which every successor past the
+            // default is.
+            let held = unsafe {
+                ::llvm_sys::core::LLVMGetSwitchCaseValue(
+                    instruction.as_value_ref(),
+                    index - 1,
+                )
             };
+            if held.is_null() {
+                bail!(Unsupported, "a switch arm names zero value");
+            }
+            // SAFETY: a switch arm value is an integer constant of this
+            // module.
+            let value = unsafe { BasicValueEnum::new(held) };
             let Some(target) = instruction
-                .basic_operand(index + 1)
+                .basic_operand(index)
                 .and_then(|operand| operand.block())
             else {
-                bail!(Unsupported, "a switch arm names no block");
+                bail!(Unsupported, "a switch arm names zero block");
             };
             let landing = self.arrive(target)?;
             let branch_target = u32::try_from(landing.label).map_err(|_| {
@@ -41882,7 +42275,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 },
                 landing,
             });
-            index += 2;
+            index += 1;
         }
         self.discard(temporary);
         self.expire(instruction, order);
@@ -41907,8 +42300,8 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// breaks a cycle among them with one register rather than losing a half
     /// to it.
     ///
-    /// That the answer can stand there at all is what
-    /// [`Lowering::windowed`] opened: a body that calls nothing seats values
+    /// That the answer stands there at all is what
+    /// [`Lowering::windowed`] opened: a body that makes zero calls seats values
     /// in its argument places, so the answer places are ordinary registers
     /// here and a permutation among them is an ordinary thing to meet.
     fn ret(
@@ -41921,7 +42314,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             let Some(operand) =
                 instruction.basic_operand(0).and_then(|held| held.value())
             else {
-                bail!(Unsupported, "a return names no operand");
+                bail!(Unsupported, "a return names zero operand");
             };
             let held = self.spread_value(operand, &mut temporary)?;
             let classes = match self.spread_fields(operand.get_type()) {
@@ -41980,6 +42373,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             )?;
         } else {
             if self.shape.frame_bytes != 0 {
+                self.frame_rows.push(FrameRow::Extent(self.body.position()));
                 Emitter::emit(
                     &mut self.body,
                     &OpCode::StackFree32(operands::StackFree32 {
@@ -42005,6 +42399,8 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 )?;
             }
             if self.shape.calls || self.shape.frame_bytes != 0 {
+                self.frame_rows
+                    .push(FrameRow::Opening(self.body.position()));
                 Emitter::emit(
                     &mut self.body,
                     &OpCode::PopFrame(operands::PopFrame {}),
@@ -42070,8 +42466,9 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     ///
     /// A phi the plan seated is a register and the edge moves into it; one
     /// the plan framed is a slot and the edge stores into it. The moves a
-    /// block's phis owe are simultaneous, so nothing an edge writes can be
-    /// read after it is written, and that is the whole of the ordering here.
+    /// block's phis owe are simultaneous, so every value an edge writes stays
+    /// unread after it is written, and that is the whole of the ordering
+    /// here.
     ///
     /// Only a phi of the block being entered owns anything this edge writes,
     /// so only a source that is one of those phis has to be read before any
@@ -42081,15 +42478,14 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// than twenty. That distinction is what lets a body whose phis alone
     /// outnumber the register file still be selected.
     ///
-    /// # Why one phi owes this edge one move and never two
+    /// # Why one phi owes this edge one move
     ///
     /// A phi names one value per edge into its block, and two edges out of
     /// one block into one block are two entries naming the same predecessor.
     /// A switch whose arms share a target writes exactly that, and so does a
     /// conditional branch both of whose sides go the same way. LLVM requires
     /// the two entries to name the same value, so the second is the first
-    /// said again — and taking both wrote the same move twice, one of them a
-    /// store nothing between it and the next writing ever read.
+    /// said again, and taking both would write the same move twice.
     fn edge(&mut self, crossed: Crossed<'ctx>) -> Result<()> {
         let Crossed { from, to } = crossed;
         let mut landing = HashSet::new();
@@ -42104,7 +42500,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 continue;
             }
             let Ok(phi) = PhiValue::try_from(instruction) else {
-                bail!(Unsupported, "a phi does not read as one");
+                bail!(Unsupported, "a phi reads as some other instruction");
             };
             let key = key_value(instruction);
             let seated = match self.pinned.get(&key).copied() {
@@ -42120,7 +42516,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 None => self.strewn.get(&key).cloned(),
             };
             if seated.is_none() && framed.is_none() {
-                bail!(Unsupported, "a phi is never given a register");
+                bail!(Unsupported, "a phi stands with zero registers");
             }
             for incoming in 0..phi.count_incoming() {
                 let Some((value, predecessor)) = phi.get_incoming(incoming)
@@ -42239,13 +42635,13 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         Ok(())
     }
 
-    /// Emits a set of moves that may name each other's destinations.
+    /// Emits a set of moves that name each other's destinations in some cases.
     ///
     /// A cycle among them is broken with one scratch register, which is why the
     /// moves are collected before any is emitted. The register a cycle is
     /// broken through is written and read in the same file the value lives in,
-    /// so a cycle among floating phis does not travel through the integer
-    /// register carrying the same number.
+    /// so a cycle among floating phis stays out of the integer register
+    /// carrying the same number.
     fn parallel(&mut self, mut moves: Vec<Moving>) -> Result<()> {
         while !moves.is_empty() {
             let ready = moves.iter().position(|moving| {
@@ -42296,9 +42692,9 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// A value in one register answers the class the plan recorded for it. One
     /// spread across several answers the field widths its shape names, which
     /// is where a struct of a float and an integer says which of its two
-    /// registers is which. A phi the plan seated but recorded nothing about
+    /// registers is which. A phi the plan seated but left unrecorded
     /// answers the widest integer register, which is what every other path
-    /// here falls back to and is the one class a move cannot be wrong about:
+    /// here falls back to and is the one class a move is always right about:
     /// the integer file is where a value of unknown shape lives.
     fn classes_of(
         &self,
@@ -42325,7 +42721,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
 
     /// Answers the step one bitcast is, which is a move or a crossing.
     ///
-    /// A bitcast changes nothing about the bits and can still change which
+    /// A bitcast keeps every bit and still changes which
     /// register file holds them: `f64::to_bits` and `f64::from_bits` are one
     /// LLVM instruction each and PolyASM keeps floats in a file of their own.
     /// A move spelled for one file over a value living in the other copies the
@@ -42334,12 +42730,12 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     ///
     /// A float narrower than any floating register is carried in the integer
     /// bank as its own bits, so a bitcast between one and an integer of the
-    /// same width crosses nothing and is a move. That is why the question is
-    /// asked of the bank each side lands in and never of whether the type is
-    /// spelled as a float.
+    /// same width stays in its bank and is a move. That is why the question is
+    /// asked of the bank each side lands in rather than of whether the type
+    /// is spelled as a float.
     ///
     /// A bitcast that would cross into or out of the vector file is stopped:
-    /// the registry names no step that moves a whole vector register into a
+    /// the registry names zero steps that move a whole vector register into a
     /// scalar one, and answering a move would answer the scalar register
     /// numbered the same.
     fn crossing(&self, crossing: Crossing<'ctx>) -> Result<Opcode> {
@@ -42350,9 +42746,9 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         else {
             bail!(
                 Unsupported,
-                "a bitcast between {from:?} and {into:?} names a side no \
+                "a bitcast between {from:?} and {into:?} names a side zero \
                  register class answers for, and the integer file's move is \
-                 a guess and not an answer"
+                 a guess rather than an answer"
             );
         };
         if source == answer {
@@ -42360,7 +42756,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 Bank::Float => Opcode::Fmov,
                 Bank::Vector => bail!(
                     Unsupported,
-                    "a bitcast between two vectors is no step this spells"
+                    "a bitcast between two vectors is zero step this spells"
                 ),
                 Bank::Integer => Opcode::Xmov,
             });
@@ -42372,7 +42768,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             (Bank::Float, Bank::Integer, _) => Opcode::BitcastIntFromFloat64,
             _ => bail!(
                 Unsupported,
-                "a bitcast between the vector file and a scalar one is no \
+                "a bitcast between the vector file and a scalar one is zero \
                  step the registry names"
             ),
         })
@@ -42381,23 +42777,21 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// Selects one bitcast that reads a scalar register and answers lanes.
     ///
     /// The registry carries a lane row for each of the three narrow widths a
-    /// scalar register can fill (`VInsertX8`, `VInsertX16`, `VInsertX32`), and
+    /// scalar register fills (`VInsertX8`, `VInsertX16`, `VInsertX32`,
+    /// `VInsertX64`), and
     /// each writes its width into one lane of the answer counted in lanes of
     /// that same width. A bitcast is the lowest such lane: the value is as
     /// wide as the whole vector it answers, so its bytes are the answer's
-    /// lowest bytes and nothing else is named.
+    /// lowest bytes and those alone are named.
     ///
-    /// The lanes above the value are lanes LLVM's own type never spelled, and
-    /// they are written all the same, before the insertion reads the register
-    /// it writes into. A register that is read where no writing of it reaches
-    /// is a thing the machines stop, and a lane no LLVM value names still
-    /// has to be a lane the machine can read.
+    /// The lanes above the value are lanes LLVM's own type leaves unspelled,
+    /// and they are written all the same, before the insertion reads the
+    /// register it writes into. A register that is read where every writing of
+    /// it falls short is a thing the machines stop, and a lane every LLVM value
+    /// leaves unnamed still has to be a lane the machine reads.
     ///
-    /// They are written by the broadcast of a zero byte and not by the
-    /// constant row, which spells the whole register in one step and would be
-    /// the shorter answer. `Vconst128` is declared and unwalked: the switch
-    /// loop names no arm for it, so a body carrying one lowers and does not
-    /// run, and a step that cannot run is not a step this frontend may write.
+    /// They are written by the broadcast of a zero byte, which every machine
+    /// here walks.
     fn lanes_from_integer(
         &mut self,
         instruction: InstructionValue<'ctx>,
@@ -42405,13 +42799,16 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         bits: u32,
     ) -> Result<()> {
         let Ok(lane) = u8::try_from(lowest_lane()) else {
-            bail!(Unsupported, "the lowest lane is no lane a row can name");
+            bail!(
+                Unsupported,
+                "the lowest lane is outside every lane a row names"
+            );
         };
         let Some(width) = BasicTypeEnum::try_from(instruction.get_type())
             .ok()
             .and_then(vectored)
         else {
-            bail!(Unsupported, "no vector register holds this bitcast");
+            bail!(Unsupported, "zero vector register holds this bitcast");
         };
         let mut temporary = Vec::new();
         let source = self.operand(instruction, 0, &mut temporary)?;
@@ -42470,7 +42867,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             ),
             other => bail!(
                 InvalidData,
-                "no typed PolyASM emission row was selected for {other:?}"
+                "zero typed PolyASM emission rows match {other:?}"
             ),
         }?;
         match bits {
@@ -42528,9 +42925,27 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     lane,
                 }),
             ),
+            64 => Emitter::emit(
+                &mut self.body,
+                &OpCode::VInsertX64(operands::VInsertX64 {
+                    into: Banked {
+                        register: destination,
+                        file: VectorFile,
+                    },
+                    from: Banked {
+                        register: destination,
+                        file: VectorFile,
+                    },
+                    lane_source: Banked {
+                        register: source,
+                        file: IntegerFile,
+                    },
+                    lane,
+                }),
+            ),
             other => bail!(
                 Unsupported,
-                "no lane row carries a {other} bit scalar register into the \
+                "zero lane row carries a {other} bit scalar register into the \
                  vector file"
             ),
         }?;
@@ -42545,12 +42960,12 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// reading: the answer is as wide as the whole vector it reads, so it is
     /// that vector's lowest lane counted in lanes of the answer's own width,
     /// and the three extraction rows name the three widths a scalar register
-    /// can be filled from.
+    /// is filled from.
     ///
-    /// Nothing is written above the answer. The three rows are the unsigned
-    /// ones, so a register taking fewer bits than it holds takes them zeroed,
-    /// which is what every reading in this lowering of a width narrower than
-    /// a register already expects.
+    /// Every bit above the answer is written zero. The three rows are the
+    /// unsigned ones, so a register taking fewer bits than it holds takes
+    /// them zeroed, which is what every reading in this lowering of a width
+    /// narrower than a register already expects.
     fn integer_from_lanes(
         &mut self,
         instruction: InstructionValue<'ctx>,
@@ -42558,7 +42973,10 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         bits: u32,
     ) -> Result<()> {
         let Ok(lane) = u8::try_from(lowest_lane()) else {
-            bail!(Unsupported, "the lowest lane is no lane a row can name");
+            bail!(
+                Unsupported,
+                "the lowest lane is outside every lane a row names"
+            );
         };
         let mut temporary = Vec::new();
         let source = self.operand(instruction, 0, &mut temporary)?;
@@ -42606,9 +43024,23 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     immediate: lane,
                 }),
             ),
+            64 => Emitter::emit(
+                &mut self.body,
+                &OpCode::XExtractV64x2(operands::XExtractV64x2 {
+                    into: Banked {
+                        register: destination,
+                        file: IntegerFile,
+                    },
+                    from: Banked {
+                        register: source,
+                        file: VectorFile,
+                    },
+                    immediate: lane,
+                }),
+            ),
             other => bail!(
                 Unsupported,
-                "no lane row carries the vector file into a {other} bit \
+                "zero lane row carries the vector file into a {other} bit \
                  scalar register"
             ),
         }?;
@@ -42620,42 +43052,25 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// Emits one register-to-register move in the file the value lives in.
     ///
     /// PolyASM numbers its three register files with the same field and the
-    /// opcode decides which file a number means, so there is no move that is
+    /// opcode decides which file a number means, so zero moves are
     /// right for all three: one spelled for the integer file copies the
     /// integer register whatever file the value it names lives in.
     ///
-    /// The integer file spells two of them and this reaches only one. `Xmov`
-    /// states no width and copies the whole register; `Zext32` states
+    /// The integer file spells two of them and this reaches one. `Xmov`
+    /// states zero widths and copies the whole register; `Zext32` states
     /// thirty-two and clears the half above it, and the two are the same
-    /// value for a value that is thirty-two bits wide.
-    ///
-    /// Spelling the second wherever the mover's own width says thirty-two was
-    /// built and baked, and it is one row for one row: 29,907 of the standing
-    /// guest's moves are classed at that width, the image is the same
-    /// 1,342,078 steps before and after, and nothing is stubbed either way.
-    /// What it is not is free — the shared object grows 16,384 bytes and both
-    /// hot bodies move — and what it was reached for it does not buy: the
-    /// cells a body writes at mixed widths stay mixed, because all but
-    /// fourteen of those wide writings are genuine sixty-four-bit definitions
-    /// and no respelling of a move touches them. A step count that did not
-    /// move against an image that grew is not a trade this takes, so every
-    /// integer move here is the whole register until some reading asks for
-    /// the other row by name.
+    /// value for a value that is thirty-two bits wide. Every integer move
+    /// here is the whole register until some reading asks for the other row
+    /// by name, because spelling `Zext32` at thirty-two grows the image and
+    /// leaves the step count where it stands.
     ///
     /// The vector file's move is its own disjunction with both sources the
     /// same register. Every bit of a value with itself is that value, so the
     /// step is a copy of the whole register at the width the phi occupies,
     /// and it is a step every machine in this tree that carries the vector
-    /// file emits anyway.
-    ///
-    /// The registry names a move of its own (`Vmov`) and this does not reach
-    /// it. That was once because nothing in this tree walked one; it is now
-    /// walked, and what keeps the disjunction is that the two spell the same
-    /// copy while one of them is settled on every machine here and the other
-    /// on the two that have been taught it. Reaching for `Vmov` is a step
-    /// this can take once a judgement says the machines that would perform it
-    /// answer it alike, and it is worth nothing until one does: a move and a
-    /// disjunction of a register with itself are one step either way.
+    /// file emits anyway. The registry's own move (`Vmov`) spells the same
+    /// copy, and the disjunction is the one of the two every machine here
+    /// settles.
     fn moved(&mut self, moving: Moving) -> Result<()> {
         let Moving {
             width,
@@ -42694,7 +43109,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 None => {
                     bail!(
                         Unsupported,
-                        "no vector register carries {width} bits"
+                        "zero vector register carries {width} bits"
                     )
                 }
                 Some(held) => match held.disjunction() {
@@ -42751,7 +43166,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     ),
                     other => bail!(
                         InvalidData,
-                        "no typed PolyASM emission row was selected for {other:?}"
+                        "zero typed PolyASM emission rows match {other:?}"
                     ),
                 },
             },
@@ -42833,18 +43248,18 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// The register answered here holds the value only until the selection
     /// that defines it is finished: [`Lowering::flush`] writes it to the slot
     /// and hands the register back, and every reading after that is a load
-    /// from the slot. So this is not an eviction of a value that already
-    /// stands somewhere, it is a seat chosen at the definition.
+    /// from the slot. So this is a seat chosen at the definition rather than
+    /// an eviction of a value that already stands somewhere.
     ///
     /// That is what makes it always right where [`Lowering::evict`] has to
     /// ask. An eviction's store stands at one point and has to be shown to
     /// stand above every reading of the value; a definition's store stands at
     /// the definition, which every reading is below by what a definition is.
-    /// So no dominance question arises and none is asked.
+    /// So zero dominance questions arise and zero are asked.
     ///
-    /// The arena is the one thing that can stop. Its own sentence says so
+    /// The arena is the one thing that stops. Its own sentence says so
     /// rather than the eviction's, because a body that ran out of frame here
-    /// wanted the frame for a reason the plan can act on — a value read past a
+    /// wanted the frame for a reason the plan acts on — a value read past a
     /// call with the bank full — and one that ran out in [`Lowering::evict`]
     /// wanted it for any reason at all.
     fn frame_seat(
@@ -42860,13 +43275,13 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         let Some(bytes) = Self::slot_bytes(width, bank) else {
             bail!(
                 OutOfMemory,
-                "no frame slot holds a {width}-bit value of the {bank:?} file"
+                "zero frame slot holds a {width}-bit value of the {bank:?} file"
             );
         };
         let Some(offset) = self.slot(bytes)? else {
             bail!(
                 OutOfMemory,
-                "a value read past a call found no seat a callee preserves \
+                "a value read past a call found zero seat a callee preserves \
                  and the frame holds {} of {} eviction bytes for {} values in \
                  {} registers",
                 self.arena_used,
@@ -42887,7 +43302,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
 
     /// Releases whatever this instruction is the last reader of.
     ///
-    /// Except what a recorded comparison has not read yet. A byte-lane
+    /// Except what a recorded comparison has still to read. A byte-lane
     /// comparison is emitted where its answer is consumed rather than where
     /// it stands, so a side of it whose own last use is an instruction
     /// between the two is a register the step still to come is owed. Such a
@@ -42938,33 +43353,27 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// Whether any reading of one value is owed.
     ///
     /// The survey records the position of each value's last reading, so a
-    /// value it records none for is a value nothing reads anywhere: no
-    /// instruction names it, no turn of a loop reads it again, and nothing
-    /// after the loop reads it either. The seat such a value holds is owed to
-    /// nobody, whatever the selection has reached.
+    /// value it records zero readings for is a value every step leaves unread:
+    /// every instruction leaves it unnamed, every turn of a loop leaves it
+    /// unread, and every step after the loop leaves it unread too. The seat
+    /// such a value holds is owed to zero readers, whatever the selection
+    /// has reached.
     ///
-    /// # Why the position it records is not asked about on its own
+    /// # Why the position it records is asked beside a second fact
     ///
-    /// "The last reading already stands below where the selection is" reads
-    /// like the same statement and is not one. It was tried, over the same
-    /// saved module, and it took the stub census from 20 to 364: a value's
-    /// last reading is recorded where the instruction that names it stands,
-    /// and this frontend emits several readings somewhere else — a fused
-    /// eight-byte copy reads at the load and is recorded at the store, an
-    /// edge move reads at a terminator no operand walk arrives at, a
-    /// byte-lane comparison is emitted where its answer is consumed. Guarding
-    /// the sets that name those — [`Lowering::replayed`],
-    /// [`Lowering::held_through`], [`Lowering::deferring`],
-    /// [`Lowering::escaping`] and the comparison count — was tried in the
-    /// same place and answered 364 again.
+    /// A value's last reading is recorded where the instruction that names
+    /// it stands, and this frontend emits several readings somewhere else —
+    /// a fused eight-byte copy reads at the load and is recorded at the
+    /// store, an edge move reads at a terminator every operand walk passes by,
+    /// a byte-lane comparison is emitted where its answer is consumed.
     ///
-    /// So the position is asked beside a second fact and never alone:
-    /// [`Lowering::owing`] counts the readings the survey wrote down and
-    /// [`Lowering::read_once`] takes one off wherever a reading is emitted,
-    /// so a value standing at nought there is one whose readings were all
-    /// *made* and not merely all *passed*. A seat is handed back only where
-    /// both answer — the recorded position stands below the selection and
-    /// nothing is left to emit — which is what the 364 lacked.
+    /// So the position is asked beside a second fact: [`Lowering::owing`]
+    /// counts the readings the survey wrote down and [`Lowering::read_once`]
+    /// takes one off wherever a reading is emitted, so a value standing at
+    /// nought there is one whose readings were all *made* rather than merely
+    /// all *passed*. A seat is handed back only where both answer — the
+    /// recorded position stands below the selection and zero steps are left to
+    /// emit.
     #[inline]
     fn owed(&self, key: usize) -> bool {
         if !self.last_use.contains_key(&key) {
@@ -42993,9 +43402,9 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     ///
     /// Called at the two doors a value is read out of a register through, so
     /// the count falls where the reading is *made* rather than where the
-    /// survey wrote it down. Nothing is taken off a value the survey counted
-    /// no reading of, because a count that was never opened is not one this
-    /// can close.
+    /// survey wrote it down. Zero counts are taken off a value the survey
+    /// counted zero readings of, because this closes only a count the
+    /// survey opened.
     #[inline]
     fn read_once(&mut self, key: usize) {
         if let Some(left) = self.owing.get_mut(&key) {
@@ -43003,43 +43412,34 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         }
     }
 
-    /// Hands back every register held by a value no reading is still owed.
+    /// Hands back every register held by a value owed zero further readings.
     ///
     /// [`Lowering::expire`] releases a value at the instruction that reads it
     /// last, which it finds by walking that instruction's operands. A value
-    /// no instruction ever names is therefore a value it never walks past: a
-    /// register goes out at the definition and nothing asks for it back, and
+    /// every instruction leaves unnamed is therefore a value it walks past: a
+    /// register goes out at the definition and every step leaves it held, and
     /// the body carries that seat to its return.
     ///
     /// The same holds of a value whose last reader was an instruction the
-    /// selection never called [`Lowering::expire`] for. A call this frontend
+    /// selection skipped [`Lowering::expire`] for. A call this frontend
     /// sees through is one such: it names operands, the survey records those
     /// readings, and the selection returns from `expire` before it walks
     /// them. An edge move is another: it reads a phi's source at the
     /// terminator of the block it stands in, and the survey records that
-    /// reading at that terminator's position, which no instruction's operand
-    /// walk ever arrives at.
+    /// reading at that terminator's position, which every instruction's operand
+    /// walk passes by.
     ///
-    /// That is what spent the file of the loop bodies of one guest lowering.
-    /// Every register-file exhaustion among its stubs read the same:
-    /// twenty-one values held, nought of them ranked by the plan, nought
-    /// carried through a turn, nought framed, nought a phi, and a free list
-    /// of nought. Naming values the survey records no reading of at all took
-    /// the stub census of one saved module from 23 to 20, and the stops
-    /// left behind said what the rest were: nought that nothing reads and
-    /// twenty-one whose last reading already stood.
+    /// # What the seat is owed to, and what it is free of
     ///
-    /// # What the seat is owed to, and what it is not
-    ///
-    /// The seats are handed back in register order and never in the order a
-    /// hash map happens to walk them, because what a release does is push a
+    /// The seats are handed back in register order rather than in the order
+    /// a map happens to walk them, because what a release does is push a
     /// register onto the free list and what the free list's order decides is
-    /// which register the next value is handed. A body that lowers one way on
-    /// one run and another way on the next is a body nobody can measure.
+    /// which register the next value is handed. A body lowers one way on
+    /// every run.
     ///
     /// A seat the plan handed out is left alone however unread the value is.
     /// [`Lowering::pinned`] is a register the prologue wrote and the epilogue
-    /// may be owed, [`Lowering::spilled`] holds a register only until the
+    /// is sometimes owed, [`Lowering::spilled`] holds a register only until the
     /// flush that writes it to its slot, and a guarded register is one an
     /// edge move has still to read out of.
     fn release_spent(&mut self) {
@@ -43092,15 +43492,15 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         self.release_slots();
     }
 
-    /// Hands back the eviction slot of every value no reading is owed.
+    /// Hands back the eviction slot of every value owed zero readings.
     ///
     /// A slot is a seat in the frame the way a register is a seat in the
     /// file, and [`Lowering::owed`] is the one answer to whether a seat's
     /// value is still wanted: it keeps what a turn of a loop reads again,
     /// what an edge move still reads and what a comparison still consumes.
     /// So a slot goes back on the same answer a register does, and the next
-    /// eviction of the same width takes it instead of a fresh one. Without
-    /// this the arena grows by one slot per eviction and a long body's frame
+    /// eviction of the same width takes it instead of a fresh one. Absent
+    /// this, the arena grows by one slot per eviction and a long body's frame
     /// spreads its working set over many more cache lines than it holds at
     /// once.
     ///
@@ -43139,7 +43539,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             .basic_operand(index)
             .and_then(|operand| operand.value())
         else {
-            bail!(Unsupported, "an instruction names no operand {index}");
+            bail!(Unsupported, "an instruction names zero operand {index}");
         };
         self.value(value, temporary)
     }
@@ -43147,16 +43547,16 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// Clears whatever a signed immediate carried past a guest pointer.
     ///
     /// A symbol's address arrives in a register through an immediate the
-    /// registry states as signed, and a guest address is not: a linker that
-    /// places an object in the upper half of the guest's address space writes
-    /// a number whose top bit is set, and the register then holds that number
-    /// with every bit above the pointer's width set too. Every engine agrees
-    /// about the low half and they do not all agree about the rest, so this
-    /// says which bits the address is and leaves nothing for them to differ
-    /// about.
+    /// registry states as signed, and a guest address is unsigned: a linker
+    /// that places an object in the upper half of the guest's address space
+    /// writes a number whose top bit is set, and the register then holds
+    /// that number with every bit above the pointer's width set too. Every
+    /// engine agrees about the low half and they disagree about the rest,
+    /// so this says which bits the address is and leaves zero bits for them
+    /// to differ about.
     ///
-    /// A guest whose pointer fills the register has nothing above it to
-    /// clear, and this emits nothing for one.
+    /// A guest whose pointer fills the register has zero bits above it to
+    /// clear, and this emits zero rows for one.
     fn unsigned_pointer(&mut self, register: Register) -> Result<()> {
         let bits = self.environment.layout.get_pointer_byte_size(None) * 8;
         if bits >= u64::BITS {
@@ -43202,9 +43602,9 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// Answers a register holding one folded symbol and displacement.
     ///
     /// A symbol is left to the linker through a relocation rather than
-    /// computed, because a record's and a data object's addresses are not
-    /// known until placement; a fold that reached no symbol is a literal and
-    /// is loaded as one.
+    /// computed, because a record's and a data object's addresses are
+    /// known only after placement; a fold that reached zero symbols is a
+    /// literal and is loaded as one.
     fn folded_register(
         &mut self,
         symbol: Option<String>,
@@ -43249,7 +43649,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             return Ok(register);
         }
         let Some(placed) = self.environment.globals.get(&symbol) else {
-            bail!(Unsupported, "{symbol} names no data object");
+            bail!(Unsupported, "{symbol} names zero data object");
         };
         let index = placed.index;
         let carried = !crate::is_heap_boundary(symbol.as_str());
@@ -43322,7 +43722,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             ),
             other => bail!(
                 InvalidData,
-                "no typed PolyASM emission row was selected for {other:?}"
+                "zero typed PolyASM emission rows match {other:?}"
             ),
         }?;
         Ok(register)
@@ -43330,12 +43730,12 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
 
     /// Emits one constant expression as the work it stands for.
     ///
-    /// LLVM leaves a few expressions in constant position that no literal
-    /// spells: an address read as an integer, and the distance between two
-    /// addresses, which is how a heap's extent arrives. Each is the same
-    /// arithmetic an instruction would be, so it is emitted as one rather than
-    /// stopped, the alternative is a trapping record for every body that asks
-    /// how large the heap is.
+    /// LLVM leaves a few expressions in constant position that every literal
+    /// leaves unspelled: spells: an address read as an integer, and the
+    /// distance between two addresses, which is how a heap's extent
+    /// arrives. Each is the same arithmetic an instruction would be, so it
+    /// is emitted as one rather than stopped, the alternative is a trapping
+    /// record for every body that asks how large the heap is.
     fn constant_expression(
         &mut self,
         held: ::llvm_sys::prelude::LLVMValueRef,
@@ -43423,7 +43823,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         if arity != 2 {
             bail!(
                 Unsupported,
-                "a constant {opcode:?} names {arity} operands, not two"
+                "a constant {opcode:?} names {arity} operands where two belong"
             );
         }
         // SAFETY: the index is inside the count just read.
@@ -43743,7 +44143,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             ),
             other => bail!(
                 InvalidData,
-                "no typed PolyASM emission row was selected for {other:?}"
+                "zero typed PolyASM emission rows match {other:?}"
             ),
         }?;
         Ok(register)
@@ -43757,16 +44157,16 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// stopping them would stop every unrolled loop.
     ///
     /// A single-precision constant is narrowed with `as` because Rust spells
-    /// a double-to-single conversion no other way: it is a rounding, not a
-    /// cast between integer widths, so none of the three conversion spellings
-    /// this tree otherwise converts through applies. LLVM holds the
-    /// value at single precision; this only asks for it back.
+    /// a double-to-single conversion this way alone: it is a rounding rather
+    /// than a cast between integer widths, so each of the three conversion
+    /// spellings this tree otherwise converts through falls short. LLVM holds
+    /// the value at single precision; this only asks for it back.
     ///
-    /// A float with no register of its own is carried as the bits it is, so
-    /// its constant is read as the integer of the same width, and never asked
-    /// for as a `double`. LLVM answers a constant float only in double
-    /// precision and reads the value as though it are one, which for any
-    /// other precision is not a wrong number but a walk off the end of it.
+    /// A float with zero registers of its own is carried as the bits it is, so
+    /// its constant is read as the integer of the same width rather than
+    /// asked for as a `double`. LLVM answers a constant float only in double
+    /// precision and reads the value as though it were one, which for any
+    /// other precision is a walk off the end of it rather than a wrong number.
     fn value(
         &mut self,
         value: BasicValueEnum<'ctx>,
@@ -43793,7 +44193,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     Some(held) => held.load(),
                     None => bail!(
                         Unsupported,
-                        "no vector register carries {width} bits"
+                        "zero vector register carries {width} bits"
                     ),
                 },
                 Bank::Integer => load_opcode(width)?,
@@ -43984,7 +44384,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 },
                 other => bail!(
                     InvalidData,
-                    "no typed PolyASM emission row was selected for {other:?}"
+                    "zero typed PolyASM emission rows match {other:?}"
                 ),
             }?;
             self.witness(offset, Touch::Read);
@@ -44032,7 +44432,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     if width > 64 {
                         bail!(
                             Unsupported,
-                            "no PolyASM immediate is {width} bits wide"
+                            "zero PolyASM immediate is {width} bits wide"
                         );
                     }
                     return self.constant_expression(
@@ -44109,7 +44509,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     let Some(bits) = narrow_float_constant(float) else {
                         bail!(
                             Unsupported,
-                            "no PolyASM register holds this narrow float"
+                            "zero PolyASM register holds this narrow float"
                         );
                     };
                     let register = self.take()?;
@@ -44129,14 +44529,17 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 if crate::is_wide_float(&float.get_type()) {
                     bail!(
                         Unsupported,
-                        "a wide float is a pair and holds no single register"
+                        "a wide float is a pair and holds zero single register"
                     );
                 }
                 let register = self.take()?;
                 temporary.push(register);
                 let width = self.width(Some(float.get_type().into()))?;
                 let Some(bits) = scalar_float_constant(float, width) else {
-                    bail!(Unsupported, "a floating constant is not constant");
+                    bail!(
+                        Unsupported,
+                        "a floating constant reads as non-constant"
+                    );
                 };
                 match (width, u32::try_from(bits)) {
                     (32, Ok(value)) => Emitter::emit(
@@ -44189,7 +44592,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     return Ok(register);
                 }
                 let Some(placed) = self.environment.globals.get(&name) else {
-                    bail!(Unsupported, "{name} names no data object");
+                    bail!(Unsupported, "{name} names zero data object");
                 };
                 let index = placed.index;
                 let register = self.take()?;
@@ -44210,22 +44613,24 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             BasicValueEnum::VectorValue(vector)
                 if vector.is_const() || vector.is_undef() =>
             {
-                let Some(width) =
-                    vectored(BasicTypeEnum::VectorType(vector.get_type()))
-                else {
+                // A vector every lane of which is zero or unnamed holds the
+                // zero bits whatever its lanes are called, so a register of
+                // any lane width that a whole-register row moves takes it.
+                let ty = BasicTypeEnum::VectorType(vector.get_type());
+                let blank = vector.is_undef() || vector.is_null();
+                let bytes = vectored(ty);
+                let Some(width) = bytes.or_else(|| whole_register(ty)) else {
                     bail!(
                         Unsupported,
-                        "no vector register holds the constant {}",
+                        "zero vector register holds the constant {}",
                         printed(vector.as_value_ref())
                     );
                 };
+                if bytes.is_none() && !blank {
+                    return self.arranged_register(vector, width, temporary);
+                }
                 let Some(lane) = splatted_lane(vector) else {
-                    bail!(
-                        Unsupported,
-                        "the splat writes one byte into every lane, and {} \
-                         is no such register",
-                        printed(vector.as_value_ref())
-                    );
+                    return self.arranged_register(vector, width, temporary);
                 };
                 let byte = self.take()?;
                 temporary.push(byte);
@@ -44283,7 +44688,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     ),
                     other => bail!(
                         InvalidData,
-                        "no typed PolyASM emission row was selected for {other:?}"
+                        "zero typed PolyASM emission rows match {other:?}"
                     ),
                 }?;
                 Ok(register)
@@ -44295,7 +44700,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             {
                 bail!(
                     Unsupported,
-                    "an integer this wide is a pair and no one register \
+                    "an integer this wide is a pair and zero one register \
                      holds {}; what asked for one asked outside the pair \
                      paths",
                     printed(integer.as_value_ref())
@@ -44306,16 +44711,16 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             {
                 bail!(
                     Unsupported,
-                    "PolyASM's floating file names no register wider than \
+                    "PolyASM's floating file names zero register wider than \
                      the double its opcodes are spelled for, and this lane \
-                     spells no software quad, so {} is answered by nothing \
+                     spells zero software quads, so {} is answered by zero steps \
                      here",
                     printed(float.as_value_ref())
                 );
             }
             other => {
                 ::wasm_direct_core::tracing::warn!(
-                    "no map of this selection holds {}, and no arm of this \
+                    "zero map of this selection holds {}, and zero arm of this \
                      match spells it, so the record it stands in is stopped \
                      here; the body is {}, the reading stands in block {:?} \
                      of {}, the definition stands in block {:?}, and the \
@@ -44357,7 +44762,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                         self.owing.get(&key).copied(),
                     );
                 }
-                bail!(Unsupported, "no PolyASM register holds {other:?}")
+                bail!(Unsupported, "zero PolyASM register holds {other:?}")
             }
         }
     }
@@ -44366,10 +44771,10 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     ///
     /// The walk that numbers a body and the walk that selects it are one
     /// order, so a position is a step of the layout counted from its first.
-    /// It is read where a stop is written and nowhere else: a stop
-    /// naming only the value it could not answer says which value is missing
-    /// and never which reading asked for it, and those are two different
-    /// facts about one fault.
+    /// It is read where a stop is written and there alone: a stop
+    /// naming only the value it left unanswered says which value is missing
+    /// while leaving out which reading asked for it, and those are two
+    /// different facts about one fault.
     fn standing(&self) -> Option<InstructionValue<'ctx>> {
         let mut at = 0_usize;
         for block in &self.layout {
@@ -44401,10 +44806,11 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         }
     }
 
-    /// Answers one scalar's width, or nothing when it is not a scalar.
+    /// Answers one scalar's width, or an absent width for anything other than a
+    /// scalar.
     ///
-    /// This asks rather than stops, so a caller with a fallback does not
-    /// leave a stop in the log for something it went on to handle.
+    /// This asks rather than stops, so a caller with a fallback leaves zero
+    /// stop in the log for something it went on to handle.
     fn measure(&self, ty: BasicTypeEnum<'ctx>) -> Option<u32> {
         match ty {
             BasicTypeEnum::IntType(integer) => {
@@ -44438,8 +44844,8 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// The one place a type is turned into a register class. A scalar answers
     /// the width [`Lowering::measure`] gives it in the file its type names,
     /// and a byte-laned vector of a width the registry settles answers the
-    /// vector file. Anything else answers nothing, which is what every
-    /// selection path that has no vector spelling goes on to stop by name.
+    /// vector file. Anything else answers an absent class, which is what every
+    /// selection path that has zero vector spellings goes on to stop by name.
     #[inline]
     fn classed(&self, ty: BasicTypeEnum<'ctx>) -> Option<(u32, Bank)> {
         if let Some(held) = laned(ty)
@@ -44452,11 +44858,11 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         self.measure(ty).map(|width| (width, banked(is_float(ty))))
     }
 
-    /// Answers one scalar's width, stopping anything that is not one.
+    /// Answers one scalar's width, stopping anything other than a scalar.
     ///
     /// The stop carries its own call site, because the same message from
-    /// twelve callers says which type is wrong and not which question is.
-    /// That is what found a load of a wide integer reaching the scalar path.
+    /// twelve callers says which type is wrong while leaving out which
+    /// question is.
     #[track_caller]
     fn width(&self, ty: Option<BasicTypeEnum<'ctx>>) -> Result<u32> {
         match ty {
@@ -44467,7 +44873,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     let at = ::core::panic::Location::caller();
                     bail!(
                         Unsupported,
-                        "no PolyASM width for {} at {}:{}",
+                        "zero PolyASM width for {} at {}:{}",
                         spelled_type(held),
                         at.file(),
                         at.line()
@@ -44510,24 +44916,19 @@ fn phis(block: BasicBlock<'_>) -> usize {
         .count()
 }
 
-/// Counts what reads one instruction's answer.
-///
-/// The use list, walked. A debug record is no use of a value in LLVM's own
-/// reading, so what this counts is instructions and nothing else, which is
-/// what a value with a register is owed a reading by.
 /// Whether every reader of one insertion is a broadcast of what it wrote.
 ///
 /// An insertion into the lowest lane of an empty register is the first half
 /// of a splat, and the splat is one step that reads the byte out of an
-/// integer register: the insertion itself has no spelling and nothing is
+/// integer register: the insertion itself has zero spellings and zero rows are
 /// emitted where it stands. That holds only where a broadcast is what reads
 /// it. The same insertion at the head of a chain of further insertions is a
 /// register being built lane by lane, and swallowing it there leaves the
-/// second insertion asking for a register nothing ever wrote.
+/// second insertion asking for a register every step left unwritten.
 ///
-/// An insertion nothing reads at all is not a broadcast's first half either,
-/// which is why the count is asked as well as the shape: every reader of none
-/// agrees with every claim made about it.
+/// An insertion every step leaves unread is outside a broadcast's first half
+/// too, which is why the count is asked as well as the shape: every reader of
+/// an empty set agrees with every claim made about it.
 fn spread_by_a_broadcast(instruction: InstructionValue<'_>) -> bool {
     let mut counted = 0_usize;
     let mut held = instruction.get_first_use();
@@ -44561,14 +44962,15 @@ struct Gather<'ctx> {
     swallowed: Vec<usize>,
 }
 
-/// The one instruction that reads a value, and nothing where another does.
+/// The one instruction that reads a value, and an absent answer where another
+/// does.
 ///
 /// A lane of a gather that some second instruction also reads is a lane the
-/// spelling is not free to swallow: swallowing it leaves that second reader
-/// asking for a register nothing ever wrote. So the count is asked as well
-/// as the identity, and a value nothing reads answers nothing here too —
-/// such a value is no part of a chain reaching the insertion this starts
-/// from.
+/// spelling keeps: swallowing it leaves that second reader
+/// asking for a register every step left unwritten. So the count is asked as
+/// well as the identity, and a value every step leaves unread answers an absent
+/// reader here too — such a value stands outside every chain reaching the
+/// insertion this starts from.
 fn only_reader(value: BasicValueEnum<'_>) -> Option<InstructionValue<'_>> {
     use ::inkwell::values::BasicValue as _;
 
@@ -44586,8 +44988,8 @@ fn only_reader(value: BasicValueEnum<'_>) -> Option<InstructionValue<'_>> {
 /// AND, OR and XOR compute every bit independently. Their byte or halfword
 /// result therefore needs only the zero extension at its sole reader, even
 /// when an input register still holds its original high bits. Both links
-/// must have exactly one use, and the complete chain stays in one block:
-/// another reader could observe a representation this substitution changes.
+/// have exactly one use, and the complete chain stays in one block:
+/// another reader would observe a representation this substitution changes.
 /// The alias is installed before the liveness survey so the original input
 /// remains available until the bitwise operation actually reads it.
 fn narrow_bitwise_source(
@@ -44655,8 +45057,8 @@ fn zero_extended_index(at: BasicValueEnum<'_>, bits: u32) -> bool {
     matches!(source, 8 | 16 | 32) && source < bits && bits <= 64
 }
 
-/// LLVM may give a pointer a narrower arithmetic index than its address.
-/// The C target-data API exposes only the address size, so consult the
+/// LLVM gives a pointer a narrower arithmetic index than its address in some
+/// layouts. The C target-data API exposes only the address size, so consult the
 /// optional fifth field of its canonical pointer layout. Unlisted spaces
 /// inherit address space zero, and an omitted index size equals pointer size.
 fn pointer_index_bits(
@@ -44704,10 +45106,10 @@ fn pointer_index_bits(
 ///
 /// A lane index arrives as a byte and addresses a lane as a word, so the
 /// module writes an extension between the two. The extension is a step
-/// PolyASM's byte shuffle does not need — the shuffle reads the index byte
+/// PolyASM's byte shuffle leaves out — the shuffle reads the index byte
 /// itself — so it is peeled here and swallowed with the rest.
 ///
-/// Only a widening and a narrowing are peeled. A mask is not: `table[index &
+/// Only a widening and a narrowing are peeled. A mask stays: `table[index &
 /// fifteen]` answers a byte for an index of two hundred where the shuffle
 /// answers zero, so a chain carrying one is left spelled as it stands rather
 /// than folded into a step that means something else.
@@ -44742,15 +45144,15 @@ fn index_source<'ctx>(
 /// every lane of the register, and says in its own comment that a machine
 /// owning a byte-shuffle unit folds that spelling back into it. This is the
 /// fold, read backwards from the insertion answering the highest lane down to
-/// the one writing into a register nothing wrote.
+/// the one writing into a register every step left unwritten.
 ///
 /// Every lane has to name the same two registers and has to take its index
 /// from its own position, because a shuffle taking lane `i` from
 /// `table[indices[i]]` is what the one step means and any other pairing is a
 /// different operation. Every value the chain passes through has to be read
-/// exactly once and by the chain, so that swallowing it strands nobody.
+/// exactly once and by the chain, so that swallowing it strands zero readers.
 ///
-/// # Why an index past the register's own lanes needs no guard
+/// # Why an index past the register's own lanes needs zero guards
 ///
 /// LLVM answers poison for an extraction naming a lane past the vector, and
 /// the step answers either zero or a lane of the table for the same index.
@@ -44849,10 +45251,10 @@ fn gathering(last: InstructionValue<'_>) -> Option<Gather<'_>> {
 /// Answers the value one addition steps and the distance it steps it by.
 ///
 /// One side a constant that a signed word spells and the other side anything
-/// else. Nothing where both sides are constants, because that addition is a
-/// number the mid-end left standing and not a counter, and nothing where
-/// neither is: a counter stepped by a register is a row this file does not
-/// name.
+/// else. An absent answer where both sides are constants, because that addition
+/// is a number the mid-end left standing rather than a counter, and an absent
+/// answer where both sides are registers: a counter stepped by a register is a
+/// row outside this file's names.
 fn stepping(step: InstructionValue<'_>) -> Option<(BasicValueEnum<'_>, i32)> {
     let (left, right) = (
         step.basic_operand(0).and_then(|held| held.value())?,
@@ -44882,14 +45284,14 @@ fn stepping(step: InstructionValue<'_>) -> Option<(BasicValueEnum<'_>, i32)> {
 ///
 /// The fused row steps the counter and branches in one step, so what it
 /// leaves behind is the stepped counter in the register the counter already
-/// stood in and nothing else. A reader that is neither the comparison nor a
+/// stood in and that alone. A reader other than the comparison and the
 /// phi would be reading that register between the step and the branch, where
-/// the step no longer stands on its own, and such an addition is left to be
+/// the step has stopped standing on its own, and such an addition is left to be
 /// emitted where it is written.
 ///
 /// A phi is a reader the edge answers rather than the block: an edge out of
 /// this block writes what it read into the phi's own register after the
-/// branch has been taken, which is the stepped value and not the one before
+/// branch has been taken, which is the stepped value rather than the one before
 /// it. That is what the row leaves, so a phi reading it is a reading the row
 /// already answered.
 fn counted_by_this_branch(
@@ -44914,6 +45316,11 @@ fn counted_by_this_branch(
     true
 }
 
+/// Counts what reads one instruction's answer.
+///
+/// The use list, walked. A debug record stands outside the uses of a value in
+/// LLVM's own reading, so what this counts is instructions alone, which is
+/// what a value with a register is owed a reading by.
 fn readers_of(instruction: InstructionValue<'_>) -> usize {
     let mut counted = 0;
     let mut held = instruction.get_first_use();
@@ -44939,23 +45346,18 @@ fn transparent(instruction: InstructionValue<'_>) -> bool {
 /// Whether one call is answered by rows this machine spells for itself.
 ///
 /// A counted run over memory is spelled as a call in LLVM and as one
-/// instruction here, and an instruction enters no body: it writes over no
-/// argument place, it saves nothing and it needs no frame. So a body whose
-/// only calls are these is a leaf, and everything that reads
+/// instruction here, and an instruction enters zero bodies: it writes over zero
+/// argument places, it saves zero registers and it needs zero frames. So a body
+/// whose only calls are these is a leaf, and everything that reads
 /// [`Shape::calls`] has to read it as one.
 ///
-/// It did not. `tests/fixtures/memory-runs.ll` stood at seven steps for a
-/// copy, of which one was the copy: three were the parameters carried out of
-/// the window into seats no call was going to write over, and two were the
-/// frame rows that carry a promise a leaf owes nobody. That is the entry
-/// convention charged for a call that never happens, and it is charged to
-/// every body in this position and not only to a copy.
-///
-/// The counted memory runs and packet operations are selected before callee
-/// resolution. Scalar i32/i64 min/max intrinsics also always emit comparison
-/// and selection rows; their exact signatures are checked by a shared
-/// predicate. Other intrinsic arms may fall through to a record, so they
-/// retain the call convention until their full supported subset is known.
+/// So the counted memory runs and packet operations are selected before
+/// callee resolution, and a body whose only calls are these keeps its
+/// parameters out of the call convention. Scalar i32/i64 min/max intrinsics
+/// also always emit comparison and selection rows; their exact signatures
+/// are checked by a shared predicate. Other intrinsic arms fall through to
+/// a record in some cases, so they retain the call convention until their
+/// full supported subset is known.
 fn answered_by_rows(
     instruction: InstructionValue<'_>,
     environment: &Environment<'_>,
@@ -44977,8 +45379,8 @@ fn answered_by_rows(
 /// Answers the record one division of a pair of halves is answered by.
 ///
 /// Absent for everything else, so a caller asking this question is asking
-/// whether an opcode divides at all and never having to say which four of
-/// LLVM's opcodes do.
+/// whether an opcode divides at all, leaving which four of LLVM's opcodes do
+/// to this.
 const fn dividing_record(opcode: InstructionOpcode) -> Option<&'static str> {
     match opcode {
         InstructionOpcode::UDiv => Some(crate::consts::DIVIDE_PAIR_UNSIGNED),
@@ -44993,7 +45395,7 @@ const fn dividing_record(opcode: InstructionOpcode) -> Option<&'static str> {
 ///
 /// Inkwell renders a type as the address of the handle carrying it, so a
 /// stop that named the type named a number that differs between two runs
-/// of the same lowering and said nothing about what was stopped: forty-two
+/// of the same lowering and stayed silent about what was stopped: forty-two
 /// stops about widths read as forty-two addresses. LLVM prints its own
 /// types, and that spelling is the one the module was written in, so it is
 /// what a stop says.
@@ -45007,7 +45409,7 @@ fn spelled_type(ty: BasicTypeEnum<'_>) -> String {
 /// spelled as an operator and emitted as a call, so every reading of the
 /// layout that a call changes has to count it. The argument window, the
 /// overflow area and the set of values still owed a reading afterwards all
-/// ask here, so none of them can hold a different opinion of what a call is.
+/// ask here, so all of them hold one opinion of what a call is.
 fn enters_another_body(
     instruction: InstructionValue<'_>,
     environment: &Environment<'_>,
@@ -45049,8 +45451,8 @@ fn enters_another_body(
 
 /// Answers the record one intrinsic is answered by under another name.
 ///
-/// LLVM gives an intrinsic no body, so an image holds no record under the
-/// intrinsic's own name however many places call it. What it does hold, for
+/// LLVM gives an intrinsic zero bodies, so an image holds zero records under
+/// the intrinsic's own name however many places call it. What it does hold, for
 /// some of them, is the library body the intrinsic stands for, compiled into
 /// the guest by `compiler_builtins` under the name the library gives it. So
 /// the lookup that failed is retried under that name and the ordinary call
@@ -45073,37 +45475,35 @@ fn intrinsic_record(name: &str) -> Option<&'static str> {
 /// Whether one instruction LLVM spells as an operator is emitted as a call.
 ///
 /// A division of a pair is one and every operation on a half is another: the
-/// module writes them inline, no PolyASM step answers them, and the selection
-/// enters a record. Everything a call changes about the layout has to count
-/// them, and everything that reads how many operands a call names has to stop
-/// naming a callee among them, because these name none.
+/// module writes them inline, every PolyASM step leaves them unanswered, and
+/// the selection enters a record. Everything a call changes about the layout
+/// has to count them, and everything that reads how many operands a call names
+/// has to stop naming a callee among them, because these name zero callees.
 ///
 /// This is the one place that set is decided, so the argument window, the
 /// overflow area, the set of values still owed a reading and the guard over a
-/// wide answer cannot come to four different opinions about it. They did:
-/// counting a half's sum as a call while still counting its operands the way
-/// a call's are counted took one argument off the window, and two halves
-/// reached a body that had room for one.
+/// wide answer share one opinion about it.
 fn entered_as_operator(instruction: InstructionValue<'_>) -> bool {
     divides_a_pair(instruction) || soft_float_record(instruction).is_some()
 }
 
 /// Answers the record one operation on a half is answered by.
 ///
-/// A half has no PolyASM register, so nothing here adds, subtracts,
-/// multiplies, divides, widens or narrows one; every such operator is a body
-/// `compiler_builtins` compiles for the guest under the name the whole
-/// toolchain reaches it by. This is the one table saying which name, so
-/// [`enters_another_body`] and the two selections that enter these records
-/// cannot come to different opinions about which operators leave the body.
+/// A half has zero PolyASM registers, so every step here leaves its addition,
+/// subtraction, multiplication, division, widening and narrowing to a record;
+/// every such operator is a body `compiler_builtins` compiles for the guest
+/// under the name the whole toolchain reaches it by. This is the one table
+/// saying which name, so [`enters_another_body`] and the two selections that
+/// enter these records share one opinion about which operators leave the body.
 ///
 /// Absent for everything else, which is what makes a caller asking this
-/// question able to ask whether an instruction is one of them without
-/// listing them.
+/// question able to ask whether an instruction is one of them while
+/// listing zero of them.
 ///
-/// A brain float answers nothing here. It shares a half's width and no other
-/// part of its format, and no image in this tree carries a record for it, so
-/// naming one would be inventing a body rather than reaching one.
+/// A brain float answers an absent record here. It shares a half's width and
+/// that part of its format alone, and every image in this tree leaves out a
+/// record for it, so naming one would be inventing a body rather than reaching
+/// one.
 fn narrow_float_record(
     instruction: InstructionValue<'_>,
 ) -> Option<&'static str> {
@@ -45186,12 +45586,12 @@ fn narrow_float_record(
 /// Answers the record one conversion between a half and an integer reaches.
 ///
 /// Such a conversion is a step and a record rather than one record, because
-/// this image carries no name between those two ends at all. What this
+/// this image carries zero names between those two ends. What this
 /// answers is the record half of it, and it answers it so that everything the
 /// layout counts about a call counts this one: the argument window, the
 /// overflow area, the set of values still owed a reading and the guard over a
 /// wide answer all read [`entered_as_operator`], and a conversion whose
-/// record they had not counted would stand a live value in a seat the callee
+/// record they left uncounted would stand a live value in a seat the callee
 /// writes over. Which record is named matters only for the count of
 /// arguments, and both of these take exactly one.
 fn half_integer_record(
@@ -45206,11 +45606,11 @@ fn half_integer_record(
 
 /// Whether one instruction turns an integer into a half, and how it reads it.
 ///
-/// Answers nothing for every other instruction, so a caller can ask the
-/// question without naming the two opcodes itself, and nothing for a brain
-/// float, which shares a half's width and no other part of its format: the
-/// record this route ends at narrows a double to a half and there is no
-/// double a brain float is the narrowing of.
+/// Answers an absent record for every other instruction, so a caller asks the
+/// question while naming zero opcodes itself, and an absent record for a brain
+/// float, which shares a half's width and that part of its format alone: the
+/// record this route ends at narrows a double to a half and every double
+/// narrows to something other than a brain float.
 fn half_from_integer(instruction: InstructionValue<'_>) -> Option<bool> {
     let BasicTypeEnum::FloatType(float) =
         BasicTypeEnum::try_from(instruction.get_type()).ok()?
@@ -45252,22 +45652,21 @@ fn integer_from_half(instruction: InstructionValue<'_>) -> Option<bool> {
 /// Answers the record one arithmetic operation on a quadruple float is
 /// answered by.
 ///
-/// The other end of [`narrow_float_record`]. A quadruple has no PolyASM
+/// The other end of [`narrow_float_record`]. A quadruple has zero PolyASM
 /// register either, and the reason is the same one: the floating file
-/// publishes single and double precision and nothing outside that pair. So
-/// nothing here adds, subtracts, multiplies or divides one, and each of the
-/// four is a body `compiler_builtins` compiles for the guest under the name
-/// the whole toolchain reaches it by.
+/// publishes single and double precision and that pair alone. So
+/// every step here leaves it unadded, unsubtracted, unmultiplied and undivided,
+/// and each of the four is a body `compiler_builtins` compiles for the guest
+/// under the name the whole toolchain reaches it by.
 ///
-/// What a quadruple has that a half does not is a width the integer file
+/// What a quadruple has that a half lacks is a width the integer file
 /// already carries as two halves, which is why its operands reach the record
-/// through the same spread every pair reaches one through and why nothing had
-/// to be added to the placement to send them.
+/// through the same spread every pair reaches one through.
 ///
 /// Only the four arithmetic operators are named here. A conversion is decided
 /// by both of its ends rather than by its answer alone, and half of the
-/// conversions that reach a record have no quadruple at either end, so they
-/// are [`converting_record`]'s and not this table's.
+/// conversions that reach a record have a quadruple at zero ends, so they
+/// are [`converting_record`]'s rather than this table's.
 fn quad_float_record(
     instruction: InstructionValue<'_>,
 ) -> Option<&'static str> {
@@ -45288,42 +45687,27 @@ fn quad_float_record(
     }
 }
 
-/// Answers the record one conversion between the two files is answered by.
-///
-/// A conversion reaches a record when either of its ends occupies no single
-/// register: a quadruple float at the floating end, a pair at the integer
-/// one, or both. Which record it reaches is decided by three questions and
-/// never by two — which end is the float, how wide the integer is, and
-/// whether the integer carries a sign — because each of the three separates
-/// values that the other two answer alike.
-///
-/// A conversion with a half at either end is not here. That one is
-/// [`narrow_float_record`]'s, it is asked first, and a half widened to a
-/// quadruple is a record both tables could name and only one of them does.
 /// Answers the width a conversion's integer operand has to be widened from
-/// before the record may read it, and whether that widening reads a sign;
-/// nothing where the operand is already as wide as the convention's narrowest
-/// argument.
+/// before the record reads it, and whether that widening reads a sign;
+/// an absent answer where the operand is already as wide as the convention's
+/// narrowest argument.
 ///
 /// A record converting an integer into a float takes an argument of one of the
 /// widths the convention names, and the narrowest of those is a word. An
-/// operand narrower than a word occupies a whole register with nothing stated
-/// about the bits above its own, so the record reads whatever last wrote that
-/// register as the operand's high half. The widening is the whole difference
-/// between entering the record and entering it with somebody else's bits, and
-/// which way it reads is the operator's own signedness: a signed conversion of
-/// the byte `0xff` names minus one and an unsigned one names two hundred and
-/// fifty-five.
+/// operand narrower than a word occupies a whole register with zero facts
+/// stated about the bits above its own, so the record reads whatever last wrote
+/// that register as the operand's high half. The widening is the whole
+/// difference between entering the record and entering it with somebody else's
+/// bits, and which way it reads is the operator's own signedness: a signed
+/// conversion of the byte `0xff` names minus one and an unsigned one names two
+/// hundred and fifty-five.
 ///
-/// The sign decides the widening and never which record is entered. Both go to
-/// the record a signed word reaches, because a byte widened without its sign
-/// is a word that has no sign to read — every value it can hold is positive at
-/// a word — and the convention names no record for a narrow unsigned integer
-/// to reach. `lli` settles it: `uitofp i8 0xff to fp128` enters `__floatsitf`
-/// there with two hundred and fifty-five in the word, and a lowering that sent
-/// it to `__floatunsitf` instead answered sixteen of the thirty-two arguments
-/// of `quad_from_unsigned_byte_low` and `quad_from_unsigned_halfword_low`
-/// differently from every one of them.
+/// The sign decides the widening rather than which record is entered. Both go
+/// to the record a signed word reaches, because a byte widened apart from its
+/// sign is a word that has zero sign to read — every value it holds is positive
+/// at a word — and the convention names zero records for a narrow unsigned
+/// integer to reach. `lli` settles it: `uitofp i8 0xff to fp128` enters
+/// `__floatsitf` there with two hundred and fifty-five in the word.
 fn converting_widening(
     instruction: InstructionValue<'_>,
 ) -> Option<(u32, bool)> {
@@ -45343,6 +45727,18 @@ fn converting_widening(
     (bits < u32::BITS).then_some((bits, signed))
 }
 
+/// Answers the record one conversion between the two files is answered by.
+///
+/// A conversion reaches a record when either of its ends occupies more than one
+/// register: a quadruple float at the floating end, a pair at the integer
+/// one, or both. Which record it reaches is decided by three questions —
+/// which end is the float, how wide the integer is, and whether the integer
+/// carries a sign — because each of the three separates values that the
+/// other two answer alike.
+///
+/// A conversion with a half at either end belongs to
+/// [`narrow_float_record`], which is asked first, so a half widened to a
+/// quadruple is a record one table names.
 fn converting_record(
     instruction: InstructionValue<'_>,
 ) -> Option<&'static str> {
@@ -45422,12 +45818,12 @@ fn narrowed_from_quad(
 
 /// Answers the record reading one integer as one float.
 ///
-/// Present only where an end of the conversion occupies no single register.
-/// A width no word, no register and no pair states is absent rather than
-/// rounded up to a neighbouring one: each record reads every bit of what it
-/// is handed, so a narrower integer placed in one of them is read together
-/// with whatever the register carried above it, and that is a number and not
-/// a stop.
+/// Present only where an end of the conversion occupies more than one register.
+/// A width every word, every register and every pair leaves unstated is absent
+/// rather than rounded up to a neighbouring one: each record reads every bit of
+/// what it is handed, so a narrower integer placed in one of them is read
+/// together with whatever the register carried above it, and that is a wrong
+/// number rather than a stop.
 fn integer_into_float(
     bits: u32,
     signed: bool,
@@ -45518,7 +45914,7 @@ fn float_into_integer(
 /// How one comparison of two quadruples is answered.
 ///
 /// The record that is entered, the integer comparison its answer is then held
-/// against, and whether nothing stands on the left of that comparison rather
+/// against, and whether zero stands on the left of that comparison rather
 /// than on its right.
 struct QuadOrdering {
     /// The record whose answer says how the two quadruples stand.
@@ -45528,7 +45924,7 @@ struct QuadOrdering {
     /// Whether the answer is the right hand of that comparison.
     ///
     /// PolyASM names its two orderings one way round, so an answer that has
-    /// to stand above nothing is compared with nothing standing below it.
+    /// to stand above zero is compared with zero standing below it.
     below: bool,
 }
 
@@ -45537,20 +45933,20 @@ struct QuadOrdering {
 /// Every ordered predicate is one record and one reading of the whole number
 /// it answers, and every unordered one is the *negation* of the opposite
 /// ordered predicate's record read the other way. Reading it that way rather
-/// than as an ordered comparison joined to an unordered test is what makes it
+/// than as an ordered comparison joined to an unordered query is what makes it
 /// one record: the convention already answers a value for an unordered pair
 /// that falls on the far side of the comparison the negation asks, so the two
-/// questions are answered together and never joined.
+/// questions are answered together rather than joined.
 ///
-/// Two predicates are absent, and they are the two that are neither. An
+/// Two predicates are absent, and they are the two that are both at once. An
 /// unordered equality is true for a pair of numbers that are equal and for a
-/// pair that is not ordered at all, and an ordered inequality is the
+/// pair that is unordered, and an ordered inequality is the
 /// complement of that; the seven records answer six of the eight arrangements
-/// of the two and no single reading of any of them separates those two. So
+/// of the two and every single reading of them merges those two. So
 /// they would be two records entered one after the other, which needs the
 /// first answer to survive the second entering, and what survives a call is
-/// the bank a caller is promised and never a register a selection takes for
-/// scratch. They are stopped by name.
+/// the bank a caller is promised rather than a register a selection takes
+/// for scratch. They are stopped by name.
 fn quad_ordering(predicate: ::inkwell::FloatPredicate) -> Option<QuadOrdering> {
     use ::inkwell::FloatPredicate;
 
@@ -45625,12 +46021,12 @@ fn comparing_record(instruction: InstructionValue<'_>) -> Option<&'static str> {
 ///
 /// A remainder is written inline by LLVM and answered by a body everywhere,
 /// so it belongs beside the other operators that leave this body rather than
-/// among the intrinsics: `frem` is an operator and `llvm.fmod` is not a name
-/// LLVM has.
+/// among the intrinsics: `frem` is an operator and `llvm.fmod` is a name LLVM
+/// lacks.
 ///
-/// A half's and a quadruple's remainders answer nothing here. Both have a
-/// name in `libm`, and both of those bodies are ones this image carries as a
-/// stub today, so entering them would answer a trap where a stop says
+/// A half's and a quadruple's remainders answer an absent record here. Both
+/// have a name in `libm`, and both of those bodies are ones this image carries
+/// as a stub, so entering them would answer a trap where a stop says
 /// which body is missing.
 fn remainder_record(instruction: InstructionValue<'_>) -> Option<&'static str> {
     use ::llvm_sys::LLVMTypeKind;
@@ -45654,13 +46050,13 @@ fn remainder_record(instruction: InstructionValue<'_>) -> Option<&'static str> {
     }
 }
 
-/// Answers the record one operator no PolyASM step spells is answered by.
+/// Answers the record one operator every PolyASM step leaves unspelled is
+/// answered by.
 ///
 /// The three tables above are one question asked of every instruction, and it
 /// is asked here so that the layout's reading of what leaves a body and the
-/// selection's reading of where to send it cannot come to different answers.
-/// They did once already, at a narrower width, and what it cost was an
-/// argument window one place too small.
+/// selection's reading of where to send it share one answer, so the
+/// argument window is always as wide as the calls it serves.
 ///
 /// The order is the order the tables overlap in: a half widened to a
 /// quadruple has a name in two of them and only the first is asked.
@@ -45721,13 +46117,13 @@ fn divides_a_pair(instruction: InstructionValue<'_>) -> bool {
 
 /// Reads a spread value as the two halves a wide value is carried in.
 ///
-/// Every wide selection asks this question and none of them can proceed
-/// without an answer, so the stop is written once rather than at each
+/// Every wide selection asks this question and each proceeds
+/// only with an answer, so the stop is written once rather than at each
 /// place a pair is taken apart.
 fn halves(held: &[Register]) -> Result<[Register; 2]> {
     match <[Register; 2]>::try_from(held) {
         Ok(pair) => Ok(pair),
-        Err(_) => bail!(Unsupported, "a wide value is not two halves"),
+        Err(_) => bail!(Unsupported, "a wide value lacks its two halves"),
     }
 }
 
@@ -45743,10 +46139,10 @@ struct FloatPlan {
     /// the other way round. Absent where the predicate asks only about
     /// whether the pair is ordered at all.
     ordered: Option<(Opcode, bool)>,
-    /// Whether a pair that is not ordered also answers true.
+    /// Whether an unordered pair also answers true.
     ///
-    /// A value is not a number exactly when it differs from itself, which is
-    /// what the unordered inequality answers, so this needs no predicate of
+    /// A value is a NaN exactly when it differs from itself, which is
+    /// what the unordered inequality answers, so this needs zero predicates of
     /// its own.
     unordered: bool,
     /// Whether the whole answer is flipped.
@@ -45789,8 +46185,8 @@ fn key_block(block: BasicBlock<'_>) -> usize {
 /// Every variant names its row and the constant that row carries under field
 /// names rather than by position. A tuple variant here would be a tag and a
 /// number standing side by side, which is the one shape that lets a value
-/// name one row while carrying another's constant, and nothing at run time
-/// would notice.
+/// name one row while carrying another's constant, and every run would pass it
+/// in silence.
 enum Immediate {
     Byte { row: Opcode, value: u8 },
     Shift { row: Opcode, amount: u8 },
@@ -45804,30 +46200,24 @@ enum Immediate {
 /// names its width and its extension, and every one of those rows is the
 /// unsigned one: [`load_opcode`] answers `XLoad8U32O32` for a byte and
 /// `XLoad16LeU32O32` for a short. So the register a byte stands in holds that
-/// byte's bits and nothing above them, and the whole file agrees on that.
+/// byte's bits and zero bits above them, and the whole file agrees on that.
 ///
 /// A constant of the same narrow type has to stand the same way or the two
-/// are not comparable. LLVM writes a byte's constant signed — `i8 255` is
-/// spelled `-1` — and answering that sentence's own number would put
-/// `0xffffffff` in the register beside a loaded `0x000000ff`. Every equality
-/// between them then answers false, whatever the program meant, and the arm
-/// the program never wrote is the arm that runs.
-///
-/// That is what put a null in `regex`'s builder: a niche tag loaded as a byte
-/// read `0xff`, the `i8 -1` it is compared against stood as `0xffffffff`, the
-/// two arms that answer "nothing here" were both passed over, and the arm
-/// below them cloned a reference count through a pointer the frame never
-/// held. Both stages fell on the same atomic add at guest address nought.
+/// compare unlike. LLVM writes a byte's constant signed — `i8 255` is spelled
+/// `-1` — and answering that sentence's own number would put `0xffffffff` in
+/// the register beside a loaded `0x000000ff`. Every equality between them
+/// then answers false, whatever the program meant, and the arm the program
+/// skips is the arm that runs.
 ///
 /// So the constant is answered masked to its own width, which is the same
 /// register image the load leaves.
 ///
 /// Only below a word. A value of a word or wider reaches a register through
-/// no extension at all — the row that carries it names the whole register —
+/// zero extensions — the row that carries it names the whole register —
 /// and every step reading it names its own width, so the bits above are
 /// already unread. Masking there would spell `i32 -1` as `0xffffffff`, which
-/// no longer fits the narrow immediate and would turn one of the commonest
-/// constants in a guest into the wide spelling for nothing.
+/// overflows the narrow immediate and would turn one of the commonest
+/// constants in a guest into the wide spelling for zero gain.
 fn seated(integer: ::inkwell::values::IntValue<'_>) -> Option<i64> {
     let constant = integer.get_sign_extended_constant()?;
     let width = integer.get_type().get_bit_width();
@@ -45928,10 +46318,10 @@ fn immediate(
 /// Answers the immediate a sixty-four-bit addition holds its constant in.
 ///
 /// The byte form is asked before the word form, because a constant both hold
-/// is one the byte form spells in fewer bytes. A constant neither holds is
+/// is one the byte form spells in fewer bytes. A constant both forms miss is
 /// answered by the subtraction of its negation, which reaches the same value
-/// from the other side of zero and is in range exactly where this side is
-/// not.
+/// from the other side of zero and is in range exactly where this side is out
+/// of range.
 #[inline]
 fn add_wide_immediate(
     constant: i64,
@@ -46158,23 +46548,18 @@ fn ashr_narrow_immediate(constant: i64) -> Option<Immediate> {
 }
 
 /// Answers the extension row that seats a narrow value the way a load of the
-/// same width and the same fill seats its own, and nothing where the width is
-/// the register's own or wider.
+/// same width and the same fill seats its own, and an absent row where the
+/// width is the register's own or wider.
 ///
-/// The one statement of a narrow seating this lowering makes. Two rows of this
-/// frontend used to answer it apart — a comparison chose its image from the
-/// predicate's sign and a truncation chose its image from the answer's width —
-/// and the two disagreed at eight bits, so a byte a load left as `0x0000_00ff`
-/// and a byte a constant left as `0xffff_ffff` were one `i8` and compared
-/// unequal. Nothing could hold the two answers against each other because
-/// neither was a value.
+/// The one statement of a narrow seating this lowering makes, so a byte a
+/// load leaves and a byte a constant leaves are one `i8` and compare equal.
 ///
 /// So the fill is asked of the row that already states it. The registry's
 /// narrow loads are the rows whose seating is fixed by the format rather than
 /// by this crate, and [`::polyasm_format::width::seating_row`] answers the
-/// extension that leaves a register in the same image. A width the loads do not
-/// narrow answers nothing, which is every whole register and every width above
-/// one.
+/// extension that leaves a register in the same image. A width outside the
+/// loads' narrowing answers an absent row, which is every whole register and
+/// every width above one.
 fn narrow_seating(bits: u32, signed: bool) -> Option<Opcode> {
     let read = match (bits, signed) {
         (8, false) => Opcode::XLoad8U32O32,
@@ -46193,7 +46578,7 @@ fn load_opcode(width: u32) -> Result<Opcode> {
         16 => Ok(Opcode::XLoad16LeU32O32),
         32 => Ok(Opcode::XLoad32LeO32),
         64 => Ok(Opcode::XLoad64LeO32),
-        other => bail!(Unsupported, "no {other}-bit PolyASM load"),
+        other => bail!(Unsupported, "zero {other}-bit PolyASM load"),
     }
 }
 
@@ -46204,7 +46589,7 @@ fn store_opcode(width: u32) -> Result<Opcode> {
         16 => Ok(Opcode::XStore16LeO32),
         32 => Ok(Opcode::XStore32LeO32),
         64 => Ok(Opcode::XStore64LeO32),
-        other => bail!(Unsupported, "no {other}-bit PolyASM store"),
+        other => bail!(Unsupported, "zero {other}-bit PolyASM store"),
     }
 }
 
@@ -46234,7 +46619,7 @@ struct Folded {
 /// other shape LLVM deliberately leaves behind: each narrow element is its
 /// target minus the table carrying it. PolyASM has the same distinction in
 /// its absolute and place-relative relocations, so it is kept here instead of
-/// flattening two names into one that cannot represent them.
+/// flattening two names into one that represents each only in part.
 pub(crate) enum FoldedData {
     /// A number, or one symbol plus the number.
     Absolute(Option<String>, i64),
@@ -46294,9 +46679,9 @@ impl Folded {
 /// Answers the symbol and byte displacement one constant expression names.
 ///
 /// LLVM leaves address arithmetic that folds to a constant as an expression
-/// and never as an instruction, so it never reaches the selection as work to
+/// rather than as an instruction, so it reaches the selection as zero work to
 /// do. One relocation carries one name, so the sum the expression is has to
-/// come out naming one name once, or none at all. A sum naming more is
+/// come out naming one name once, or zero names. A sum naming more is
 /// stopped here, by name.
 pub(crate) fn folded_constant(
     value: ::llvm_sys::prelude::LLVMValueRef,
@@ -46320,8 +46705,8 @@ pub(crate) fn folded_constant(
 ///
 /// A general constant expression still has to name one symbol at most. The
 /// extra accepted form is exactly `target - carrier`: the executable format
-/// owns a `PcRelative32` relocation for it, and accepting any other pair would
-/// pretend that relocation can name two arbitrary placements when it cannot.
+/// owns a `PcRelative32` relocation for it, and that relocation names one
+/// placement against its carrier and that pair alone.
 pub(crate) fn folded_data(
     value: ::llvm_sys::prelude::LLVMValueRef,
     carrier: &str,
@@ -46365,7 +46750,7 @@ pub(crate) fn folded_data(
 /// Walks one constant expression into the sum of names and bytes it is.
 ///
 /// `depth` is what bounds the walk: a constant expression is a tree and this
-/// reads it as one, so an expression deeper than a link can carry is stopped
+/// reads it as one, so an expression deeper than a link carries is stopped
 /// rather than followed until the stack runs out.
 fn folded_terms(
     value: ::llvm_sys::prelude::LLVMValueRef,
@@ -46394,7 +46779,7 @@ fn folded_terms(
         // SAFETY: LLVM answered a pointer to `len` bytes it owns.
         let bytes = unsafe { ::core::slice::from_raw_parts(name.cast(), len) };
         let Ok(symbol) = ::core::str::from_utf8(bytes) else {
-            bail!(Unsupported, "a symbol is not text");
+            bail!(Unsupported, "a symbol reads as non-text");
         };
         return Ok(Folded::named(symbol.to_owned()));
     }
@@ -46407,7 +46792,7 @@ fn folded_terms(
     // SAFETY: the cast answers null rather than misreading a value of the
     // wrong kind.
     if unsafe { LLVMIsAConstantExpr(value) }.is_null() {
-        bail!(Unsupported, "no PolyASM address folds {}", printed(value));
+        bail!(Unsupported, "zero PolyASM address folds {}", printed(value));
     }
     // SAFETY: the cast above proved this is a constant expression.
     let opcode = unsafe { LLVMGetConstOpcode(value) };
@@ -46432,7 +46817,7 @@ fn folded_terms(
             if arity != 2 {
                 bail!(
                     Unsupported,
-                    "a folded address adds {arity} terms, not two"
+                    "a folded address adds {arity} terms where two belong"
                 );
             }
             let sign = if opcode == LLVMOpcode::LLVMSub { -1 } else { 1 };
@@ -46452,11 +46837,12 @@ fn folded_terms(
             // SAFETY: every one of these names exactly one operand.
             folded_terms(unsafe { LLVMGetOperand(value, 0) }, depth)
         }
-        other => bail!(Unsupported, "no PolyASM folds a constant {other:?}"),
+        other => bail!(Unsupported, "zero PolyASM folds a constant {other:?}"),
     }
 }
 
-/// Answers how wide one value's integer type is, or nothing when it has none.
+/// Answers how wide one value's integer type is, or an absent width when it has
+/// zero integer types.
 ///
 /// A constant expression's width decides which of the two spellings of an
 /// operation it becomes, so it is read off the value.
@@ -46479,8 +46865,8 @@ fn constant_bit_width(value: ::llvm_sys::prelude::LLVMValueRef) -> Option<u32> {
 /// Answers what LLVM prints one value as, for a stop to name.
 ///
 /// The printed form is the only description of a constant expression that
-/// says which one it is, and a stop that cannot be traced to a shape in
-/// the module is a stop nobody can act on.
+/// says which one it is, and a stop traced to a shape in the module is a
+/// stop somebody acts on.
 fn printed(value: ::llvm_sys::prelude::LLVMValueRef) -> String {
     use ::llvm_sys::core::{LLVMDisposeMessage, LLVMPrintValueToString};
 
@@ -46493,8 +46879,8 @@ fn printed(value: ::llvm_sys::prelude::LLVMValueRef) -> String {
     let shown = unsafe { ::core::ffi::CStr::from_ptr(text) }
         .to_string_lossy()
         .into_owned();
-    // SAFETY: the string came from LLVM's own allocator, and nothing reads
-    // `text` after this.
+    // SAFETY: the string came from LLVM's own allocator, and every step after
+    // this leaves `text` unread.
     unsafe { LLVMDisposeMessage(text) };
     shown
 }
@@ -46502,9 +46888,9 @@ fn printed(value: ::llvm_sys::prelude::LLVMValueRef) -> String {
 /// Answers the stack pointer's register number.
 ///
 /// The number is the portable ABI's, so it is imported from there,
-/// and it is asked for rather than narrowed, because a register number an
-/// operand byte cannot carry is a machine this selection cannot address and
-/// not a value to truncate.
+/// and it is asked for rather than narrowed, because a register number
+/// beyond what an operand byte carries is a machine beyond this selection's
+/// address rather than a value to truncate.
 #[inline]
 fn stack_pointer() -> Result<Register> {
     Register::named(STACK_POINTER.number()).ok_or_else(|| {
@@ -46535,9 +46921,10 @@ fn floating(value: BasicValueEnum<'_>) -> bool {
 ///
 /// What tells a register that *arrived* whole from one this body built. A
 /// broadcast reading the lowest lane of an insertion that wrote some other
-/// lane is reading a lane nothing wrote, and the register it reads has no
-/// answer in it; a broadcast reading a register that was loaded, joined or
-/// answered by a row is reading bytes that exist, whoever placed them.
+/// lane is reading a lane every step left unwritten, and the register it reads
+/// has zero answer in it; a broadcast reading a register that was loaded,
+/// joined or answered by a row is reading bytes that exist, whoever placed
+/// them.
 ///
 /// The two shapes reach the same instruction and part company only here, so
 /// the stop stays exactly where it was and the reach is added beside it.
@@ -46559,8 +46946,8 @@ fn wrote_a_lane(value: BasicValueEnum<'_>) -> bool {
 /// extended from bit seven answers the bit itself where LLVM answers every
 /// bit.
 ///
-/// Anything that is not an integer answers nothing, which leaves the rows
-/// that name a width to answer for it.
+/// Anything other than an integer answers an absent width, which leaves the
+/// rows that name a width to answer for it.
 fn declared_bits(ty: Option<BasicTypeEnum<'_>>) -> Option<u32> {
     match ty {
         Some(BasicTypeEnum::IntType(integer)) => Some(integer.get_bit_width()),
@@ -46571,9 +46958,9 @@ fn declared_bits(ty: Option<BasicTypeEnum<'_>>) -> Option<u32> {
 /// Answers which of the two scalar files a flattened field's flag names.
 ///
 /// The flag is what [`Lowering::spread_fields`] answers, and a flattened
-/// field is a scalar: an aggregate holding a vector has no flattening at all,
+/// field is a scalar: an aggregate holding a vector has zero flattenings,
 /// because [`Lowering::placed_fields`] stops a type
-/// [`Lowering::measure`] has no width for. So the two files here are the
+/// [`Lowering::measure`] has zero widths for. So the two files here are the
 /// whole set, and this is the one place the flag becomes a bank.
 #[inline]
 const fn banked(float: bool) -> Bank {
@@ -46583,10 +46970,10 @@ const fn banked(float: bool) -> Bank {
 /// The lane a broadcast reads its byte out of.
 ///
 /// PolyASM's splat fills every lane with the low byte of an integer register,
-/// so the only insertion it can stand for is one that wrote the lowest lane.
+/// so the one insertion it stands for is one that wrote the lowest lane.
 /// This is that lane's own index, which LLVM states as a number, and it is
-/// never a sentinel: an insertion into any other lane is stopped where this
-/// is compared against.
+/// always a real lane: an insertion into any other lane is stopped where
+/// this is compared against.
 #[inline]
 const fn lowest_lane() -> i64 {
     0
@@ -46596,17 +46983,17 @@ const fn lowest_lane() -> i64 {
 ///
 /// LLVM stops carrying a shuffle's lane order as an operand once the
 /// instruction is built, so the order is asked of the instruction itself
-/// rather than read off a third operand that is not there. An order element
+/// rather than read off a third operand that is absent. An order element
 /// LLVM left undefined reads as the lowest lane, the same reading
 /// [`lane_order`] makes of one: an undefined element says the answer's lane
 /// is poison, poison is refined by every value, and the lowest lane is the
 /// one value that makes the shuffle a broadcast — one step, against an order
 /// sixteen bytes wide.
 ///
-/// An order naming no lane at all is no broadcast either, and it is told
+/// An order naming zero lanes stands outside the broadcasts too, and it is told
 /// apart by the count's own type rather than by a comparison: every lane of
-/// nothing agrees with every claim made about it, so a walk that asked the
-/// lanes without asking whether there are any would answer yes.
+/// an empty set agrees with every claim made about it, so a walk that asked the
+/// lanes and skipped asking whether there are any would answer yes.
 fn broadcasts(instruction: InstructionValue<'_>) -> bool {
     use ::core::num::NonZeroU32;
 
@@ -46621,7 +47008,7 @@ fn broadcasts(instruction: InstructionValue<'_>) -> bool {
     let Some(lanes) = NonZeroU32::new(lanes) else {
         return false;
     };
-    // SAFETY: this reads one constant of LLVM's own and names no value.
+    // SAFETY: this reads one constant of LLVM's own and names zero values.
     let undefined = unsafe { LLVMGetUndefMaskElem() };
     (0..lanes.get()).all(|lane| {
         // SAFETY: the index is below the count LLVM just answered.
@@ -46633,7 +47020,7 @@ fn broadcasts(instruction: InstructionValue<'_>) -> bool {
 /// How many lanes one constant lane order names, whatever the register is.
 ///
 /// A shuffle spells its order as sixteen bytes of one lane index each, so
-/// this is what an order can name and never what a register holds. Read off
+/// this is what an order names, independent of what a register holds. Read off
 /// the type the format spells the order in, which is the same reading the
 /// interpreter and the PolyASM machine make of the same field.
 #[inline]
@@ -46644,13 +47031,13 @@ const fn ordered_lanes() -> usize {
 /// Answers the lane order one shuffle names, as the number it is spelled as.
 ///
 /// Every index is checked against the two sources it counts across before it
-/// is written down, so an order LLVM built over a wider pair cannot become an
-/// order over a narrower one by narrowing. A lane LLVM left undefined answers
-/// nothing: LLVM leaves it to whoever reads it, and answering zero here would
-/// be this frontend choosing a lane the source did not name.
+/// is written down, so an order LLVM built over a wider pair stays an order
+/// over that pair. A lane LLVM left undefined answers an absent lane: LLVM
+/// leaves it to whoever reads it, and answering zero here would be this
+/// frontend choosing a lane the source left unnamed.
 ///
 /// The lane count is the caller's, and an order naming a different number of
-/// lanes answers nothing.
+/// lanes answers an absent order.
 ///
 /// # Why the source's lane count and the register's are two numbers
 ///
@@ -46661,24 +47048,23 @@ const fn ordered_lanes() -> usize {
 /// that walks it counts the second source from sixteen. So an index above
 /// the source's count is moved to where the register puts it, and that
 /// arithmetic is the whole difference between the two readings: where the two
-/// counts are the same number it moves nothing at all.
+/// counts are the same number it moves zero lanes.
 ///
-/// The lanes above the source's count are lanes the source never named and
-/// nothing ever reads — a narrow store writes the object's own bytes and
-/// stops — so they are left holding the order's zero rather than stopping the
-/// shuffle. That is not padding an order LLVM wrote short: LLVM wrote it
-/// exactly as long as the object, and what is added is the part of the
-/// register the object is not.
+/// The lanes above the source's count are lanes the source leaves unnamed
+/// and every step leaves unread — a narrow store writes the object's own bytes
+/// and stops — so they are left holding the order's zero rather than stopping
+/// the shuffle. LLVM wrote the order exactly as long as the object, and what is
+/// added is the rest of the register beyond the object.
 ///
-/// # Why a lane LLVM left undefined is answered and not stopped
+/// # Why a lane LLVM left undefined is answered rather than stopped
 ///
 /// A lane the order leaves undefined says the answer's lane is poison, and
 /// poison is refined by every value there is: naming any lane of a source
 /// this shuffle already reads is one of the answers LLVM's own reading
-/// permits, so the lowest is named and the order is settled. Stopping it
-/// asked the order for a promise poison never made. It costs nothing either:
-/// the row reads the lane it names out of a register it already holds, so no
-/// step, no seat and no memory is spent on a lane no reader has.
+/// permits, so the lowest is named and the order is settled. It costs
+/// zero extra too: the row reads the lane it names out of a register it
+/// already holds, so zero steps, zero seats and zero memory are spent on a lane
+/// every reader skips.
 fn lane_order(
     instruction: InstructionValue<'_>,
     named: usize,
@@ -46696,7 +47082,7 @@ fn lane_order(
         return None;
     }
     let sourced = sourced_lanes(instruction)?;
-    // SAFETY: this reads one constant of LLVM's own and names no value.
+    // SAFETY: this reads one constant of LLVM's own and names zero values.
     let undefined = unsafe { LLVMGetUndefMaskElem() };
     let reach = sourced.checked_mul(2)?;
     let mut order = 0_u128;
@@ -46726,8 +47112,8 @@ fn lane_order(
 /// Such a source holds poison in every lane, and poison is refined by every
 /// value there is, so a shuffle naming one is answered by standing the other
 /// source in its place: whatever the order reads out of it is one of the
-/// values the undefined source permitted. That costs no seat, no step and no
-/// memory, where materializing a register of zeroes would cost all three.
+/// values the undefined source permitted. That costs zero seats, zero steps and
+/// zero memory, where materializing a register of zeroes would cost all three.
 fn undefined_lanes(value: BasicValueEnum<'_>) -> bool {
     matches!(value, BasicValueEnum::VectorValue(vector)
         if vector.is_undef() || vector.is_poison())
@@ -46736,8 +47122,8 @@ fn undefined_lanes(value: BasicValueEnum<'_>) -> bool {
 /// Answers how many lanes one shuffle's first source holds.
 ///
 /// This is the count the order's own indices are numbered against, which a
-/// shuffle answering a wider or narrower vector than it reads states nowhere
-/// else. Nothing where the operand names no vector at all.
+/// shuffle answering a wider or narrower vector than it reads states here
+/// alone. An absent count where the operand names zero vectors.
 fn sourced_lanes(instruction: InstructionValue<'_>) -> Option<usize> {
     let source = instruction.basic_operand(0).and_then(|held| held.value())?;
     let BasicTypeEnum::VectorType(vector) = source.get_type() else {
@@ -46758,10 +47144,10 @@ fn shuffled_lanes(instruction: InstructionValue<'_>) -> Option<usize> {
 
 /// Answers the byte every lane of one constant vector carries.
 ///
-/// Nothing where the value is no constant vector, where its lanes disagree,
-/// or where a lane carries no byte at all. A lane LLVM left undefined
-/// disagrees with every other lane by this reading, which is what a caller
-/// asking for one count for the whole register needs it to be.
+/// An absent byte where the value stands outside the constant vectors, where
+/// its lanes disagree, or where a lane carries zero bytes. A lane LLVM left
+/// undefined disagrees with every other lane by this reading, which is what a
+/// caller asking for one count for the whole register needs it to be.
 fn every_lane(value: BasicValueEnum<'_>) -> Option<u8> {
     let BasicValueEnum::VectorValue(held) = value else {
         return None;
@@ -46797,7 +47183,7 @@ fn every_lane(value: BasicValueEnum<'_>) -> Option<u8> {
 /// Whether one value is a vector every lane of which is zero.
 ///
 /// The right-hand side a bitmask's comparison is asked against. LLVM spells
-/// it as the zero of the type, so this asks the value and never the lanes.
+/// it as the zero of the type, so this asks the value rather than the lanes.
 fn is_zeroed(value: BasicValueEnum<'_>) -> bool {
     match value {
         BasicValueEnum::VectorValue(held) => held.is_null(),
@@ -46807,21 +47193,22 @@ fn is_zeroed(value: BasicValueEnum<'_>) -> bool {
 
 /// Whether one operand's reading is emitted away from where it stands.
 ///
-/// Two selections keep a value and emit nothing where they meet it. A
-/// comparison over byte lanes has no register to be held in, so
+/// Two selections keep a value and emit zero rows where they meet it. A
+/// comparison over byte lanes has zero registers to be held in, so
 /// [`Lowering::record_comparison`] keeps both its sides and
 /// [`Lowering::extend_comparison`] reads them again wherever the comparison's
 /// answer is consumed. A lane written into an empty vector and broadcast is
 /// kept the same way and read again at the splat, or at the shift the splat
 /// counts.
 ///
-/// Every such reading stands in a block no walk over this body names, because
-/// the block is the reader's and the reader is chosen by a later pass. So a
-/// value one of them keeps is one no eviction can promise a frame writing
-/// reaches, and [`Lowering::unwritable`] stops it however the dominance over
-/// the readings a survey does name comes out. It is asked of the survey and
-/// not of the maps those two passes fill, because the eviction that has to
-/// stop it can stand before the selection that fills them.
+/// Every such reading stands in a block every walk over this body leaves
+/// unnamed, because the block is the reader's and the reader is chosen by a
+/// later pass. So a value one of them keeps is one for which every eviction
+/// promises zero frame writings that reach, and [`Lowering::unwritable`]
+/// stops it however the dominance over the readings a survey does name comes
+/// out. It is asked of the survey rather than of the maps those two passes
+/// fill, because the eviction that has to stop it sometimes stands before the
+/// selection that fills them.
 fn defers(instruction: InstructionValue<'_>, operand: u32) -> bool {
     match instruction.get_opcode() {
         InstructionOpcode::ICmp => {
@@ -46843,9 +47230,9 @@ fn defers(instruction: InstructionValue<'_>, operand: u32) -> bool {
 /// PolyASM names a shift's count once for the whole register where LLVM names
 /// one per lane, so the LLVM count is a broadcast and the step reads the byte
 /// the broadcast spreads. A broadcast every one of whose readers is such
-/// a count is never materialized at all, which is what this is asked to
-/// decide; one with any other reader is materialized as a splat exactly as a
-/// broadcast that never met a shift.
+/// a count stays unmaterialized, which is what this is asked to decide; one
+/// with any other reader is materialized as a splat exactly as a broadcast
+/// with zero shifts beside it.
 fn counts_a_shift(instruction: InstructionValue<'_>, operand: u32) -> bool {
     if operand != 1 {
         return false;
@@ -46864,26 +47251,19 @@ fn counts_a_shift(instruction: InstructionValue<'_>, operand: u32) -> bool {
         .is_some()
 }
 
-/// Answers the vector register width one type occupies, or nothing.
-///
-/// Only a vector of bytes, and only at a width the registry settles. Every
-/// settled vector operation but the load, the store and the two bitwise ones
-/// is stated over byte lanes, and the three that are not still move whole
-/// registers, so a lane of any other width has no spelling here whatever the
-/// register's total width is. Answering `None` rather than stopping is what
-/// lets the scalar paths go on to stop in their own words.
 /// Answers the register one vector occupies and how wide one lane of it is.
 ///
 /// Wider than [`vectored`], which answers only the byte-laned vectors the
 /// twelve settled vector steps name. A lane is a place in a register's bytes,
 /// and a scalar load or store of one names its own width, so reading and
 /// writing a lane is settled at whatever widths the scalar rows carry rather
-/// than at a byte alone. Which those are is the registry's answer and not
-/// this function's: a lane width no load spells is stopped where the load is
-/// asked for.
+/// than at a byte alone. Which those are is the registry's answer rather
+/// than this function's: a lane width every load leaves unspelled is stopped
+/// where the load is asked for.
 ///
-/// Nothing where the lanes do not fill a register the registry settles, which
-/// is what keeps a vector of three shorts from being read as a register.
+/// An absent register where the lanes leave a register the registry settles
+/// unfilled, which is what keeps a vector of three shorts from being read as a
+/// register.
 fn laned(ty: BasicTypeEnum<'_>) -> Option<(Vector, u32)> {
     let BasicTypeEnum::VectorType(vector) = ty else {
         return None;
@@ -46902,9 +47282,9 @@ fn laned(ty: BasicTypeEnum<'_>) -> Option<(Vector, u32)> {
 /// that *reads* lanes reads byte lanes, and a wider lane reaching one of them
 /// would be this frontend answering a question the source asked differently.
 ///
-/// A load, a store and the two bitwise rows read no lanes at all. They move
+/// A load, a store and the two bitwise rows read zero lanes. They move
 /// or combine every bit of a register at once, and what the source called
-/// those bits is no part of the answer they give, so a vector of eight
+/// those bits stays outside the answer they give, so a vector of eight
 /// sixteen-bit lanes and one of sixteen bytes are the same hundred and
 /// twenty-eight bits to all four. This is the reading those four make, and
 /// the lane-wise rows keep the narrower one.
@@ -46912,6 +47292,14 @@ fn whole_register(ty: BasicTypeEnum<'_>) -> Option<Vector> {
     laned(ty).map(|(held, _)| held)
 }
 
+/// Answers the vector register width one type occupies, or an absent width.
+///
+/// Only a vector of bytes, and only at a width the registry settles. Every
+/// settled vector operation but the load, the store and the two bitwise ones
+/// is stated over byte lanes, and those other three move whole registers, so
+/// a lane of any other width has zero spellings here whatever the register's
+/// total width is. Answering `None` rather than stopping is what lets the
+/// scalar paths go on to stop in their own words.
 fn vectored(ty: BasicTypeEnum<'_>) -> Option<Vector> {
     let BasicTypeEnum::VectorType(vector) = ty else {
         return None;
@@ -46930,25 +47318,25 @@ fn vectored(ty: BasicTypeEnum<'_>) -> Option<Vector> {
 /// and how many bytes of that register it is.
 ///
 /// LLVM writes a three-byte copy as a load and a store of `<3 x i8>`, and
-/// three bytes are no register the registry names: [`Vector::holding`]
-/// answers nothing and every scalar path asked for a width answers nothing
-/// either, which is where four records of the packed searcher were stopped.
-/// The register that holds three bytes is the narrowest one wider than them,
-/// and the bytes above the third are bytes nothing in the source named.
+/// three bytes fill zero registers the registry names: [`Vector::holding`]
+/// answers an absent register and every scalar path asked for a width answers
+/// an absent width either, which is where four records of the packed searcher
+/// were stopped. The register that holds three bytes is the narrowest one wider
+/// than them, and the bytes above the third are bytes the source left unnamed.
 ///
 /// So the register is the seat and the byte count is the object. That
 /// separation is the whole of what this answers, and it is why
-/// [`whole_register`] is not this: a load or a store of a whole register
-/// moves every byte of it, and a register wider than the object would read
-/// past the object's end and write past it. A narrow vector is moved a byte
-/// at a time through the lane window instead, and the register is only where
-/// it stands once it is there.
+/// [`whole_register`] answers a different question: a load or a store of a
+/// whole register moves every byte of it, and a register wider than the object
+/// would read past the object's end and write past it. A narrow vector is moved
+/// a byte at a time through the lane window instead, and the register is only
+/// where it stands once it is there.
 ///
-/// Nothing at a width the registry does name, because that is
+/// An absent register at a width the registry does name, because that is
 /// [`whole_register`]'s answer and two functions answering one type would be
-/// two opinions about which rows move it. Nothing wider than the widest
-/// register either: a vector no register holds at all is stopped by name
-/// where it is asked for.
+/// two opinions about which rows move it. An absent register wider than the
+/// widest register too: a vector every register falls short of is stopped by
+/// name where it is asked for.
 fn narrowly(bits: u32) -> Option<(Vector, u32)> {
     if Vector::holding(bits).is_some() {
         return None;
@@ -46973,18 +47361,18 @@ fn narrow_vectored(ty: BasicTypeEnum<'_>) -> Option<(Vector, u32)> {
     narrowly(vector.get_size().checked_mul(u8::BITS)?)
 }
 
-/// Answers the vector register one lane mask occupies, or nothing.
+/// Answers the vector register one lane mask occupies, or an absent register.
 ///
 /// A lane mask is `<N x i1>`, which is what LLVM answers a byte-lane
 /// comparison with, and PolyASM holds one in the register the comparison
-/// read: a lane that agreed is filled with ones and a lane that did not is
-/// zero. So the register named here is the one `N` bytes occupy and never one
+/// read: a lane that agreed is filled with ones and any other lane is
+/// zero. So the register named here is the one `N` bytes occupy rather than one
 /// of `N` bits, and a mask over `N` lanes and the bytes it compared reach the
 /// same width by the same arithmetic.
 ///
 /// Only [`crate::consts::LANE_PREDICATE_BITS`] wide elements, because a
-/// vector of any other narrow integer is no answer to a comparison and has no
-/// spelling here at all.
+/// vector of any other narrow integer stands outside every comparison answer
+/// and has zero spellings here.
 fn lane_mask(ty: BasicTypeEnum<'_>) -> Option<Vector> {
     let BasicTypeEnum::VectorType(vector) = ty else {
         return None;
@@ -46998,26 +47386,98 @@ fn lane_mask(ty: BasicTypeEnum<'_>) -> Option<Vector> {
     Vector::holding(vector.get_size().checked_mul(u8::BITS)?)
 }
 
-/// Answers the byte every lane of one constant register holds, or nothing.
+/// Answers the bytes one constant vector of integer lanes spells, little
+/// end first, with every unnamed lane read as zero.
+fn arranged_bytes(vector: VectorValue<'_>) -> Option<Vec<u8>> {
+    let BasicTypeEnum::IntType(element) = vector.get_type().get_element_type()
+    else {
+        return None;
+    };
+    let bits = element.get_bit_width();
+    if bits % u8::BITS != 0 || bits > u64::BITS {
+        return None;
+    }
+    let width = usize::try_from(bits / u8::BITS).ok()?;
+    let mut bytes = Vec::new();
+    for lane in 0..vector.get_type().get_size() {
+        // SAFETY: the index is below the lane count the type answered.
+        let element = unsafe {
+            ::llvm_sys::core::LLVMGetAggregateElement(
+                vector.as_value_ref(),
+                lane,
+            )
+        };
+        if element.is_null() {
+            return None;
+        }
+        // SAFETY: LLVM answered a constant element of the vector above.
+        let element = unsafe { ::inkwell::values::IntValue::new(element) };
+        let value = if element.is_undef() || element.is_poison() {
+            0
+        } else if element.is_const() {
+            element.get_zero_extended_constant()?
+        } else {
+            return None;
+        };
+        bytes.extend_from_slice(value.to_le_bytes().get(..width)?);
+    }
+    Some(bytes)
+}
+
+/// Answers the vector register one instruction's constant operand of unlike
+/// lanes stands in, which is the window [`Lowering::arranged_register`]
+/// writes it through.
+fn arranged_constant(instruction: InstructionValue<'_>) -> Option<Vector> {
+    let mut widest: Option<Vector> = None;
+    for index in 0..instruction.get_num_operands() {
+        let Some(BasicValueEnum::VectorValue(vector)) = instruction
+            .basic_operand(index)
+            .and_then(|held| held.value())
+        else {
+            continue;
+        };
+        let ty = BasicTypeEnum::VectorType(vector.get_type());
+        if !vector.is_const()
+            || vector.is_undef()
+            || vector.is_null()
+            || (vectored(ty).is_some() && splatted_lane(vector).is_some())
+        {
+            continue;
+        }
+        let Some(held) = vectored(ty).or_else(|| whole_register(ty)) else {
+            continue;
+        };
+        if widest
+            .and_then(Vector::bits)
+            .is_none_or(|bits| held.bits().is_some_and(|wide| wide > bits))
+        {
+            widest = Some(held);
+        }
+    }
+    widest
+}
+
+/// Answers the byte every lane of one constant register holds, or an absent
+/// byte.
 ///
 /// A whole register of one byte is what [`Vector::splat`] writes, and it is
 /// the only constant register any step here writes at all. So a constant
-/// whose lanes are not all the same byte answers nothing and is stopped by
-/// the caller by name, rather than being written as a run of insertions no
-/// PolyASM step spells.
+/// whose lanes differ answers an absent byte and is stopped by
+/// the caller by name, rather than being written as a run of insertions every
+/// PolyASM step leaves unspelled.
 ///
 /// A zeroed aggregate is that same shape said differently: LLVM writes it as
 /// its own constant, which is a spelling of its own, and every lane of it
 /// holds zero, so it answers zero.
 ///
-/// A lane LLVM left poisoned names no byte and is passed over. Poison stands
+/// A lane LLVM left poisoned names zero bytes and is passed over. Poison stands
 /// for every value at once, so a register filled with the byte the named
 /// lanes agreed on is one of the registers the constant stands for, and
 /// choosing one of them is what a compiler is allowed to do with poison.
-/// That is not a lane count, which is why [`every_lane`] beside this reads
-/// the same lane the other way: a shift asks how far and a poisoned lane
-/// answers no distance, while a register asks what to hold and a poisoned
-/// lane holds whatever the rest do. A constant naming no lane at all, and
+/// That differs from a lane count, which is why [`every_lane`] beside this
+/// reads the same lane the other way: a shift asks how far and a poisoned lane
+/// answers zero distances, while a register asks what to hold and a poisoned
+/// lane holds whatever the rest do. A constant naming zero lanes, and
 /// LLVM's own wholly undefined register, stand for every register of the
 /// width, so they answer zero: the splat of zero is one of the registers
 /// they stand for, and it is the one a reader sees the same way every time.
@@ -47067,36 +47527,30 @@ fn splatted_lane(vector: VectorValue<'_>) -> Option<u8> {
 /// LLVM answers every floating constant as an `f64` whatever its type says,
 /// so a `float` constant reaches this crate widened and has to be
 /// rounded back before it is written down. The rounding is LLVM's own reading
-/// of the constant and not a decision this frontend makes, and it is isolated
-/// in one named function so the two places that write a single-precision
-/// constant read as rounding, with no conversion nobody chose.
+/// of the constant rather than a decision this frontend makes, and it is
+/// isolated in one named function so the two places that write a
+/// single-precision constant read as rounding, with every conversion a chosen
+/// one.
 ///
-/// `Primitive` has no floating member, so there is no named spelling to reach
-/// for; when `wasm-direct-core` grows one this body becomes a call to it and
-/// every caller stays as it is.
+/// `wasm-direct-core`'s `FloatPrimitive::to_f32_rounded` is the named
+/// spelling of that rounding, and the body is a call to it.
 #[inline]
 pub(crate) fn narrowed_to_single(value: f64) -> f32 {
-    #[expect(
-        clippy::cast_possible_truncation,
-        reason = "LLVM widens every floating constant to `f64`, so a `float` \
-                  constant is rounded back to the type it is written at"
-    )]
-    let narrowed = value as f32;
-    narrowed
+    ::wasm_direct_core::primitive::FloatPrimitive::to_f32_rounded(value)
 }
 
 /// Splits one flattened argument list between registers and the frame.
 ///
 /// A call whose flattened arguments fit the window passes all of them in
-/// registers. One that does not passes the first `window - 1` in registers
+/// registers. A longer one passes the first `window - 1` in registers
 /// and, in the last register of the window, the address of a block in the
 /// caller's frame holding the rest in order at
 /// [`crate::consts::OVERFLOW_STRIDE`] each. A flattened value's fields stay
 /// adjacent because the flattening is what produced the order.
 ///
 /// This is the whole convention, and both the call site and the body being
-/// entered read it from here, so neither can hold a different opinion of
-/// where the sixteenth argument lives.
+/// entered read it from here, so both hold one opinion of where the
+/// sixteenth argument lives.
 pub(crate) fn split(count: usize, window: usize) -> Divided {
     if count <= window || window == 0 {
         return Divided {
@@ -47113,7 +47567,7 @@ pub(crate) fn split(count: usize, window: usize) -> Divided {
 
 /// Answers the register each flattened value of a list takes.
 ///
-/// The contract numbers each bank on its own: an integer value takes the
+/// The convention numbers each bank on its own: an integer value takes the
 /// next integer register and a floating value the next floating register,
 /// both counted from zero (`polytime_core::portable::abi::initialize_arguments`
 /// and the pulley convention behind
@@ -47157,30 +47611,30 @@ pub(crate) fn block_slot(classes: &[bool], carried: usize) -> Result<Register> {
 
 /// Answers the floating load one width is carried by.
 ///
-/// Sixteen never arrives, though [`Lowering::measure`] answers it for a half
-/// and a brain float. A narrow float has no floating register, so
+/// Sixteen stays out of the arms, though [`Lowering::measure`] answers it for
+/// a half and a brain float. A narrow float has zero floating registers, so
 /// [`is_float`] answers `false` for one and every caller reaches
 /// [`load_opcode`] with it instead; the sixteen bits are then an integer load
 /// of sixteen bits, which is exactly the bit pattern the softfloat bodies
-/// read. The arm below is therefore a guard on a pairing no well-formed type
-/// makes, not a table row waiting to be written.
+/// read. The arm below is therefore a guard on a pairing every well-formed type
+/// avoids.
 fn float_load_opcode(width: u32) -> Result<Opcode> {
     match width {
         32 => Ok(Opcode::Fload32LeO32),
         64 => Ok(Opcode::Fload64LeO32),
-        other => bail!(Unsupported, "no {other}-bit PolyASM floating load"),
+        other => bail!(Unsupported, "zero {other}-bit PolyASM floating load"),
     }
 }
 
 /// Answers the floating store one width is carried by.
 ///
-/// Sixteen never arrives here either, for the reason
+/// Sixteen stays out here too, for the reason
 /// [`float_load_opcode`] gives.
 fn float_store_opcode(width: u32) -> Result<Opcode> {
     match width {
         32 => Ok(Opcode::Fstore32LeO32),
         64 => Ok(Opcode::Fstore64LeO32),
-        other => bail!(Unsupported, "no {other}-bit PolyASM floating store"),
+        other => bail!(Unsupported, "zero {other}-bit PolyASM floating store"),
     }
 }
 
@@ -47195,17 +47649,17 @@ fn spelling(
         16 => Ok(AtomicSpelling::I16Little),
         32 => Ok(AtomicSpelling::I32Little),
         64 => Ok(AtomicSpelling::I64Little),
-        other => bail!(Unsupported, "no {other}-bit PolyASM atomic"),
+        other => bail!(Unsupported, "zero {other}-bit PolyASM atomic"),
     }
 }
 
 /// Answers the opcode one atomic operation and spelling name.
 ///
 /// Every row in the atomic run is asked what it declares, and the row whose
-/// declaration is this pair is the answer. Nothing is built out of the
+/// declaration is this pair is the answer. Zero answers are built out of the
 /// numbering: the run's first tag plus the pair's place in it is an answer
 /// made of the *order* of the rows, and a row inserted anywhere in the run
-/// moves every answer below it with nothing saying so. A declaration moves
+/// moves every answer below it in silence. A declaration moves
 /// with its row, so asking the row is the only reading that survives the
 /// registry growing.
 #[inline]
@@ -47228,7 +47682,7 @@ fn atomic_opcode(
         Some(opcode) => Ok(opcode),
         None => bail!(
             Unsupported,
-            "no PolyASM atomic names {operation:?} at {spelling:?}"
+            "zero PolyASM atomic names {operation:?} at {spelling:?}"
         ),
     }
 }
@@ -47264,18 +47718,19 @@ fn rmw_operation(
 /// bits, so the words above it are recovered by asking whether the constant is
 /// the one that widening the low word would produce. LLVM gives every equal
 /// constant the same identity, so that question answers exactly, and a
-/// constant that is neither widening is read off its printed form or stopped,
-/// never truncated.
+/// constant outside both widenings is read off its printed form or stopped,
+/// and truncated in zero cases.
 ///
 /// How many halves is passed in rather than read off the type, because it is
-/// the spread the caller is filling and not the width LLVM wrote it at: four
-/// halves and a pair are one number read into a different count of registers,
-/// and what stands above the low word is that word's sign whichever count is
-/// asked for.
+/// the spread the caller is filling rather than the width LLVM wrote it at:
+/// four halves and a pair are one number read into a different count of
+/// registers, and what stands above the low word is that word's sign whichever
+/// count is asked for.
 ///
 /// An undefined or poisoned value is every value at once, so any halves answer
-/// it and the ones that cost nothing to name are the ones taken. It is not a
-/// `ConstantInt`, so the check below would otherwise stop it.
+/// it and the ones that cost zero rows to name are the ones taken. It is
+/// something other than a `ConstantInt`, so the check below would otherwise
+/// stop it.
 fn constant_halves(
     integer: ::inkwell::values::IntValue<'_>,
     halves: usize,
@@ -47301,9 +47756,9 @@ fn constant_halves(
     }
     let held = integer.as_value_ref();
     let ty = integer.get_type().as_type_ref();
-    // SAFETY: the check above proved this is a `ConstantInt` and not merely
+    // SAFETY: the check above showed this is a `ConstantInt` rather than merely
     // a constant, which a constant expression also is; the C getter casts
-    // without asking, so only that stronger check makes this sound.
+    // and asks zero questions, so only that stronger check makes this sound.
     let low = unsafe { LLVMConstIntGetZExtValue(held) };
     // SAFETY: the type and value are this module's own.
     if unsafe { LLVMConstInt(ty, low, 0) } == held {
@@ -47324,8 +47779,8 @@ fn constant_halves(
 
 /// Spreads one low word and the sign standing above it over a whole spread.
 ///
-/// A spread of no halves at all answers an empty list rather than stopping,
-/// because nothing asks for one: every caller states a count a type gave it.
+/// A spread of zero halves answers an empty list rather than stopping,
+/// because every caller asks for a count a type gave it.
 fn above(spreading: Spreading) -> Vec<i64> {
     let Spreading { low, sign, halves } = spreading;
     let mut held = vec![sign; halves];
@@ -47338,7 +47793,7 @@ fn above(spreading: Spreading) -> Vec<i64> {
 /// Answers the halves of a constant too wide for the C API to hand back.
 ///
 /// `LLVMConstIntGetZExtValue` truncates to sixty-four bits and the C API
-/// offers no second word, so the value is read from the one place LLVM does
+/// offers zero second words, so the value is read from the one place LLVM does
 /// state it in full: its own printed form. Rust has a native hundred and
 /// twenty-eight bit integer to parse it into, so every arithmetic here is one
 /// LLVM does.
@@ -47364,12 +47819,13 @@ fn halves_of(text: &str) -> Option<(i64, i64)> {
 
 /// Answers the halves of one printed wide integer.
 ///
-/// LLVM states a constant in full in its printed form and nowhere else the C
-/// API reaches, so this is where every word above the first comes from. Rust
-/// has no integer as wide as a broad value, so the digits are walked instead
-/// of parsed: each one multiplies what stands by ten and is added to it, one
-/// half at a time with the carry between them, which is the same arithmetic
-/// a parser makes and is made at whatever width the caller asked for.
+/// LLVM states a constant in full in its printed form and there alone among the
+/// places the C API reaches, so this is where every word above the first comes
+/// from. Rust has zero integers as wide as a broad value, so the digits are
+/// walked instead of parsed: each one multiplies what stands by ten and is
+/// added to it, one half at a time with the carry between them, which is the
+/// same arithmetic a parser makes and is made at whatever width the caller
+/// asked for.
 ///
 /// The sign is taken off the digits and put back by negating the whole
 /// spread, which is what makes the most negative value of a width readable:
@@ -47377,9 +47833,9 @@ fn halves_of(text: &str) -> Option<(i64, i64)> {
 /// read as unsigned, so a reading that parsed the sign with the digits would
 /// leave the width on exactly the constant such code most often names.
 ///
-/// A number that does not fit the halves asked for reaches nothing here and
-/// is stopped where it was asked for. A number this cannot state whole is not
-/// one it may state a part of.
+/// A number wider than the halves asked for reaches an absent answer here and
+/// is stopped where it was asked for: this states a number whole or states
+/// zero of it.
 fn spread_of(text: &str, halves: usize) -> Option<Vec<i64>> {
     let digits = text.rsplit(' ').next()?;
     let (negative, digits) = match digits.strip_prefix('-') {
@@ -47418,9 +47874,8 @@ fn spread_of(text: &str, halves: usize) -> Option<Vec<i64>> {
 /// Answers the two registers one wide value's bits occupy.
 ///
 /// The half of [`halves_of`] that is about the machine rather than about
-/// LLVM's printing. A bound stated at a format's own width is a number and
-/// not a pair, and where it stands in the file is this reading and never a
-/// second one written beside it.
+/// LLVM's printing. A bound stated at a format's own width is one number
+/// rather than a pair, and where it stands in the file is this reading alone.
 fn halves_of_bits(bits: u128) -> Option<(i64, i64)> {
     let bytes = bits.to_le_bytes();
     let (low, high) = bytes.split_at(::core::mem::size_of::<u64>());
@@ -47432,10 +47887,10 @@ fn halves_of_bits(bits: u128) -> Option<(i64, i64)> {
 /// Whether one float value is a number LLVM wrote down.
 ///
 /// `is_const` answers of every constant, and `undef`, `poison` and a folded
-/// expression are constants that carry no number at all. Asking one of those
-/// for its number asks LLVM to read a `ConstantFP` where there is none, which
-/// a release LLVM answers by walking off the value rather than by stopping.
-/// So whether the value is one is asked here, of the value itself.
+/// expression are constants that carry zero numbers. Asking one of those
+/// for its number asks LLVM to read a `ConstantFP` where something else stands,
+/// which a release LLVM answers by walking off the value rather than by
+/// stopping. So whether the value is one is asked here, of the value itself.
 fn is_float_constant(float: ::inkwell::values::FloatValue<'_>) -> bool {
     use ::inkwell::values::AsValueRef;
 
@@ -47487,12 +47942,12 @@ fn scalar_float_constant(
 
 /// Answers the two halves of a constant quadruple float.
 ///
-/// The C API hands back a `double` and nothing wider, so the bits are reached
+/// The C API hands back a `double` at most, so the bits are reached
 /// the way LLVM itself reaches them: the constant is read as the integer of
 /// the same width, which LLVM folds where it stands, and the wide integer path
-/// knows how to take that apart. Nothing here parses a printed float,
-/// whose hexadecimal form states its two words in an order this would have to
-/// assume rather than check.
+/// knows how to take that apart. Every reading here skips parsing a printed
+/// float, whose hexadecimal form states its two words in an order this would
+/// have to assume rather than check.
 fn wide_float_constant(
     float: ::inkwell::values::FloatValue<'_>,
 ) -> Option<(i64, i64)> {

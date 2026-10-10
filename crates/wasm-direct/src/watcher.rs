@@ -95,6 +95,7 @@ impl NotifyEventHandler for EventHandler {
 
 /// Where the module watcher looks.
 #[derive(Debug, Parser)]
+#[group(skip)]
 pub(crate) struct Builder {
     /// The directory whose modules the gateway serves
     #[arg(long, env = "WATCHER_FS_DIR", default_value = "./target/debug")]

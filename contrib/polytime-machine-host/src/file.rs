@@ -1,14 +1,14 @@
 //! What the guest register file is, laid out so no two parts of it overlap.
 //!
-//! A number naming a region of the file said nothing about where the region
-//! beside it ends, so the host's dispatch pointer was given the slot floating
-//! register zero occupies, and a guest that wrote its first float overwrote
-//! the address its following host call went through. That is not caught by a
-//! test that reads the emitter's own account of what it wrote, because the
-//! account agrees with the emitter. What catches it is that the number
-//! cannot be written down apart from what it names.
+//! A number naming a region of the file says nothing about where the region
+//! beside it ends, so a dispatch pointer given the slot floating register zero
+//! occupies is overwritten by the guest's first float, and the following host
+//! call goes through that float. A check that reads the emitter's own account
+//! of what it wrote agrees with the emitter and misses it. What rules it out
+//! is that the number is written down together with what it names, and only
+//! there.
 //!
-//! Which *host* register is which is not here. A host register is a fact
+//! Which *host* register is which lives elsewhere. A host register is a fact
 //! about the silicon, so it is [`crate::arch::x86_64::Register`], stated
 //! once, under the architecture that has them; a second enum here would be
 //! the same numbering written twice and free to drift.
@@ -19,22 +19,21 @@ use crate::consts::{REGISTER_NAME_WIDTH, VECTOR_BYTES, WORD_BYTES};
 
 /// One region of the guest register file.
 ///
-/// The file is not one array. It is three banks the guest addresses and two
-/// pointers the host installs, and every one of them is a separate
-/// constant that had to agree with the others by hand. They agree by
-/// construction here: each region begins where the one before it ends, so
-/// there is no arrangement of them that overlaps and none that leaves a hole.
+/// The file is three banks the guest addresses and two pointers the host
+/// installs, each a separate constant that has to agree with the others. They
+/// agree by construction here: each region begins where the one before it
+/// ends, so every arrangement of them is free of overlaps and holes.
 ///
-/// The order is not arbitrary either. Every number the format fixes comes
-/// first and every number a caller may move comes after, because a caller that
-/// moves one must not be able to move it into a bank the guest writes.
+/// The order is deliberate too. Every number the format fixes comes first and
+/// every number a caller moves comes after, so a caller that moves one keeps
+/// it clear of every bank the guest writes.
 #[derive(
-    Clone,
     Copy,
+    Clone,
     Debug,
+    PartialEq,
     Eq,
     IntoPrimitive,
-    PartialEq,
     TryFromPrimitive,
     UnsafeFromPrimitive,
 )]

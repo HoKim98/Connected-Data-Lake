@@ -1,24 +1,23 @@
 //! What the emitted PolyASM is.
 //!
-//! A test that wants to know whether an optimization happened has two poor
-//! choices and one good one. It can time the code, which measures the machine
-//! rather than the compiler; it can read the mid-end's own logs, which
-//! measures the mid-end rather than what survived into the image; or it can
-//! read the instructions that are actually emitted. This module is the third
+//! A reader that wants to know whether an optimization happened has two poor
+//! choices and one good one. It times the code, which measures the machine
+//! rather than the compiler; it reads the mid-end's own logs, which
+//! measures the mid-end rather than what survived into the image; or it
+//! reads the instructions that are actually emitted. This module is the third
 //! one. Every count here is taken from the framed bytes of a record that is
-//! already encoded, so nothing it reports can be true of the IR and false of
-//! the image.
+//! already encoded, so everything it reports holds of the image itself.
 
 use ::polyasm_format::executable::{Function, Image, Opcode};
 use ::polytime_core::Result;
 use ::wasm_direct_core::error::bail;
 
-/// The properties one emitted record proves to have.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// The properties one emitted record shows.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub struct Shape {
     /// Branches whose target lies behind them, so one per loop kept a loop.
     pub back_edges: usize,
-    /// Calls that name their record, needing no address in a register.
+    /// Calls that name their record, needing zero addresses in a register.
     pub calls_direct: usize,
     /// Calls that jump through a register, which is what a trampoline is.
     pub calls_indirect: usize,
@@ -83,8 +82,8 @@ impl Shape {
 
     /// Whether this record ever named the stack pointer.
     ///
-    /// A frontend that raised every local into SSA never does, so this is the
-    /// property that says a local is not given a frame cell.
+    /// A frontend that raised every local into SSA leaves it unnamed, so this
+    /// is the property that says a local stays out of every frame cell.
     #[inline]
     pub const fn takes_a_frame(&self) -> bool {
         self.frame_instructions != 0
@@ -213,13 +212,16 @@ pub fn of(function: &Function) -> Result<Shape> {
                 Some(bytes) => bytes,
                 None => bail!(
                     InvalidData,
-                    "a branch carries no target where its schema says one is"
+                    "a branch carries zero targets where its schema says one is"
                 ),
             };
             let displacement = i32::from_le_bytes(match bytes.try_into() {
                 Ok(bytes) => bytes,
                 Err(_) => {
-                    bail!(InvalidData, "a branch target is not four bytes wide")
+                    bail!(
+                        InvalidData,
+                        "a branch target spans other than four bytes"
+                    )
                 }
             });
             if displacement < 0 {
@@ -235,7 +237,7 @@ pub fn of(function: &Function) -> Result<Shape> {
 /// Reads what every record in one image is.
 ///
 /// The answers are written into `shapes` in record order and the count
-/// returned, so a caller with a fixed array never allocates to ask.
+/// returned, so a caller with a fixed array asks with zero allocations.
 #[::wasm_direct_core::tracing::instrument(
     name = "clif_read_shapes",
     level = Level::INFO,

@@ -19,7 +19,7 @@ use crate::p_tick::add_thinker;
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 pub struct FireFlicker {
     pub thinker: Thinker,
     pub sector: SectorId,
@@ -40,7 +40,7 @@ impl Default for FireFlicker {
         }
     }
 }
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 pub struct LightFlash {
     pub thinker: Thinker,
     pub sector: SectorId,
@@ -65,7 +65,7 @@ impl Default for LightFlash {
         }
     }
 }
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 pub struct Strobe {
     pub thinker: Thinker,
     pub sector: SectorId,
@@ -90,7 +90,7 @@ impl Default for Strobe {
         }
     }
 }
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 pub struct Glow {
     pub thinker: Thinker,
     pub sector: SectorId,
@@ -117,22 +117,22 @@ impl Default for Glow {
 // activeXXX-style array like Ceiling/Plat/VlDoor are -- only ever
 // referenced by the id handed back from spawn (resolved through
 // P_ThinkerRaw), exactly like the other converted kinds.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct FireFlickerId {
     index: u32,
     generation: u32,
 }
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct LightFlashId {
     index: u32,
     generation: u32,
 }
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct StrobeId {
     index: u32,
     generation: u32,
 }
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct GlowId {
     index: u32,
     generation: u32,
@@ -159,7 +159,7 @@ struct GlowSlot {
 // all before this; one small struct hosting all 4 arenas is simplest,
 // matching how uniform and small these types are (they were already
 // batched into one phase for the same reason). Each arena keeps its own
-// id/slot/free_list -- not unified into one generic table, matching this
+// id/slot/free_list -- separate in place of one generic table, matching this
 // codebase's existing style of separate per-kind tables (e.g. PSpecState
 // keeps its floor arena separate from its other state).
 #[derive(Default)]

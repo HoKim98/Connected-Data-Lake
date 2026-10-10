@@ -2,7 +2,7 @@ use crate::enum_array::{ArrayIndex, EnumArray};
 use crate::m_fixed::Fixed;
 use crate::m_fixed::INT_MAX;
 use crate::m_fixed::INT_MIN;
-#[derive(Clone, Copy, Eq, PartialEq)]
+#[derive(Copy, Clone, PartialEq, Eq)]
 pub enum BoxIndex {
     Top,
     Bottom,

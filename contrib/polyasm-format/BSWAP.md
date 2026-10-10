@@ -1,8 +1,8 @@
 # Byte reversal
 
 `Bswap16`, `Bswap32` and `Bswap64` are independent integer instructions.
-Each reads `from` before writing `into`, so the two register names may be
-equal. Each instruction reverses the bytes inside its declared width and
+Each reads `from` before writing `into`, so the two register names are free
+to be equal. Each instruction reverses the bytes inside its declared width and
 defines every bit of the destination, with zeroes above a narrow result.
 
 | Instruction | Wire tag        | Read width  | Destination                                   |

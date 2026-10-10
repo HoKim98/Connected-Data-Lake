@@ -1,3 +1,4 @@
+use crate::console::doom_eprintln;
 use crate::d_player::PlayerId;
 use crate::game_state::GameState;
 use crate::i_system::error;
@@ -352,7 +353,7 @@ fn skull_slams_thing(state: &mut GameState, thing: MobjId, tmthing: MobjId) {
 }
 
 /// Whether the missile `tmthing` passes `thing` (true) or stops at it, damaging
-/// it when it can.
+/// it when it is shootable.
 fn missile_hits_thing(
     state: &mut GameState,
     thing: MobjId,
@@ -678,10 +679,7 @@ pub fn thing_height_clip(state: &mut GameState, thing: MobjId) -> bool {
     } else if t.z + t.height > t.ceilingz {
         t.z = t.ceilingz - t.height;
     }
-    if t.ceilingz - t.floorz < t.height {
-        return false;
-    }
-    true
+    t.ceilingz - t.floorz >= t.height
 }
 pub fn hit_slide_line(
     p_map: &mut PMapState,

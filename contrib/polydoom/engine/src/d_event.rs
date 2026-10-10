@@ -1,5 +1,5 @@
 use crate::consts::d_event::MAXEVENTS;
-#[derive(Clone, Copy, Eq, PartialEq)]
+#[derive(Copy, Clone, PartialEq, Eq)]
 pub enum GameAction {
     Nothing,
     LoadLevel,
@@ -12,7 +12,7 @@ pub enum GameAction {
     WorldDone,
     Screenshot,
 }
-#[derive(Clone, Copy, Eq, PartialEq)]
+#[derive(Copy, Clone, PartialEq, Eq)]
 pub enum GameScreenState {
     Level,
     Intermission,
@@ -20,7 +20,7 @@ pub enum GameScreenState {
     Demoscreen,
     Wipped,
 }
-#[derive(Clone, Copy, Eq, PartialEq)]
+#[derive(Copy, Clone, PartialEq, Eq)]
 pub enum EvType {
     Keydown,
     Keyup,
@@ -28,7 +28,7 @@ pub enum EvType {
     Joystick,
     Quit,
 }
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 pub struct Event {
     pub kind: EvType,
     pub data1: i32,

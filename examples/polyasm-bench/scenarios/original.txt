@@ -25,5 +25,3 @@ malloc-4-kib-zeroed
 malloc-4-kib-zeroed-1000-x
 regex-stage-1
 regex-stage-2
-epipe-stage-1
-epipe-stage-2

@@ -14,7 +14,7 @@ pub struct Input<'a> {
     pub registers: &'a [(Register, u64)],
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Copy, Clone, Debug)]
 pub(crate) struct Bound {
     pub(crate) token: u64,
     pub(crate) data_start: u64,
@@ -64,7 +64,7 @@ impl Owned {
             if matches!(register, Register::R0 | Register::R30) {
                 bail!(
                     InvalidInput,
-                    "packet arguments cannot replace context or stack"
+                    "packet arguments leave context and stack in place"
                 )
             }
             if registers[..index]

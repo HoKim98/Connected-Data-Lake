@@ -35,9 +35,7 @@ use polyasm_format::{
     operator::{self, Encoding, Role},
 };
 
-use super::rows::{
-    Address, BlockId, Cell, Dma, Form, Program, Unit as Schedule,
-};
+use super::rows::{Address, BlockId, Cell, Dma, Form, Unit as Schedule, View};
 use crate::compiler::{
     device::sram_page_table,
     isa::{DirectDmaDescriptor, TucCommand},
@@ -46,7 +44,7 @@ use crate::compiler::{
         lane_main, ring_mode, runs_mode, scalar_mode, when_mode,
     },
 };
-pub use crate::consts::compiler::lower::rngd::vector::PROGRAMS;
+pub(crate) use crate::consts::compiler::lower::rngd::vector::PROGRAMS;
 use crate::consts::compiler::lower::rngd::vector::{
     BLOCK_MAX, BRANCH_SFR, CHUNK, EMPTY_SLOT, EXEC_VECTOR, FLIT, FRAGMENT_MAX,
     LOAD_MAIN, LOAD_PAGES, MAX_PES, NONE, OPERAND_FIRST, PIECES_MAX,
@@ -127,39 +125,6 @@ struct Shape {
 }
 
 impl Shape {
-    fn of_words(words: &[u64]) -> Option<Self> {
-        let descriptor = operator::Descriptor::read(words)?;
-        let row = Opcode::from_tag(descriptor.head.tag)?;
-        if operator::layout(row)?
-            != (descriptor.head.operands, descriptor.head.attributes)
-        {
-            return None;
-        }
-        let operands = (0..usize::from(descriptor.head.operands))
-            .map(|slot| {
-                descriptor.operand(slot).map(|operand| Spec {
-                    encoding: operand.encoding,
-                    rank: operand.rank,
-                    extents: operand.extents,
-                    strides: operand.strides,
-                    role: operand.role,
-                    plain: words[1
-                        + slot * operator::OPERAND_WORDS
-                        + operator::field::ENCODING]
-                        >> 8
-                        == 0,
-                })
-            })
-            .collect();
-        Some(Self {
-            row,
-            operands,
-            attributes: descriptor.attributes
-                [..usize::from(descriptor.head.attributes)]
-                .to_vec(),
-        })
-    }
-
     fn of_form(form: &Form) -> Self {
         let operands = form
             .operands
@@ -331,7 +296,7 @@ fn splits(walk: &Walk, pes: usize) -> Vec<Split> {
             break;
         }
         let extent = walk.extents[axis];
-        for part in (1..=extent).filter(|part| extent % part == 0) {
+        for part in (1..=extent).filter(|part| extent.is_multiple_of(*part)) {
             let block = part * inner;
             if block > BLOCK_MAX {
                 break;
@@ -417,10 +382,8 @@ fn transfer(
     split: &Split,
     index: usize,
     pe: usize,
-    run: Run,
+    (run, half, parity): Load,
     staging: Staging,
-    half: Option<u32>,
-    parity: Option<u32>,
 ) -> Option<Transfer> {
     let at = run.at;
     let port = walk.ports[index];
@@ -531,9 +494,9 @@ fn transfer(
     }
     let mut fragment = fragment as u64;
     if fragment > FRAGMENT_MAX {
-        let piece = (1..=FRAGMENT_MAX)
-            .rev()
-            .find(|piece| fragment % piece == 0 && piece % bytes == 0)?;
+        let piece = (1..=FRAGMENT_MAX).rev().find(|piece| {
+            fragment.is_multiple_of(*piece) && piece % bytes == 0
+        })?;
         axes.insert(0, (fragment / piece, piece as i64, piece as i64));
         fragment = piece;
     }
@@ -615,7 +578,7 @@ fn route(
     half: Option<u32>,
 ) -> Option<Route> {
     let direct =
-        transfer(walk, split, index, 0, run, Staging::Direct, half, None)?;
+        transfer(walk, split, index, 0, (run, half, None), Staging::Direct)?;
     let d = &direct.descriptor;
     let End::Port { offset: start, .. } = direct.source else {
         return None;
@@ -650,6 +613,12 @@ fn route(
     })
 }
 
+/// One load of an input run: the run, its 32-bit half and word parity.
+type Load = (Run, Option<u32>, Option<u32>);
+
+/// The loads of one input run.
+type Loads = Vec<Load>;
+
 /// The run of input `index` (32-bit half `half`) and its loads (run, half,
 /// word parity): a word-parity pair merges by an OR pass into the run.
 fn load(
@@ -660,7 +629,7 @@ fn load(
     lane: Lane,
     half: Option<u32>,
     repeat: bool,
-) -> Option<(Run, Vec<(Run, Option<u32>, Option<u32>)>)> {
+) -> Option<(Run, Loads)> {
     let mut run = k.run(lane)?;
     run.repeat = repeat;
     if route(walk, split, index, run, half)? != Route::Parity {
@@ -1801,12 +1770,13 @@ fn blend(k: &mut Kernel, m: Run, a: Value, b: Value, out: Lane) -> Option<Run> {
     }
 }
 
-/// The kernel of one form: its Mains over the slices' runs, the input runs
-/// it reads (by port) and the output run.
+/// The kernel of one form or chain of forms: its Mains over the slices'
+/// runs, the input runs it reads (by port) and each output run with its
+/// port and 32-bit half.
 struct Built {
     kernel: Kernel,
-    inputs: Vec<Vec<(Run, Option<u32>, Option<u32>)>>,
-    outputs: Vec<(Run, Option<u32>)>,
+    inputs: Vec<Loads>,
+    outputs: Vec<(usize, Run, Option<u32>)>,
 }
 
 /// A binary floating map of two runs: `a ∘ b`, `alpha` scaling b.
@@ -3178,38 +3148,81 @@ fn wide_sum(
 }
 
 fn build(shape: &Shape, walk: &Walk, split: &Split) -> Option<Built> {
+    let mut kernel = Kernel::new(split.block);
+    let count = walk.ports.len();
+    let ports = (0..count).collect::<Vec<_>>();
+    let mut inputs = vec![Vec::new(); count - 1];
+    let mut given = vec![None; count];
+    let outputs = compute_row(
+        &mut kernel,
+        shape,
+        walk,
+        split,
+        &ports,
+        &mut inputs,
+        &mut given,
+    )?;
+    Some(Built {
+        kernel,
+        inputs,
+        outputs: outputs
+            .into_iter()
+            .map(|(run, half)| (count - 1, run, half))
+            .collect(),
+    })
+}
+
+/// One row's passes in `kernel`: its operand slots are the walk's ports
+/// `ports` (inputs, then the output), each input the value `given` holds for
+/// its port, else loaded here (its loads into `inputs`, its value into
+/// `given`). Answers the output runs and their 32-bit halves.
+fn compute_row(
+    kernel: &mut Kernel,
+    shape: &Shape,
+    walk: &Walk,
+    split: &Split,
+    ports: &[usize],
+    inputs: &mut [Loads],
+    given: &mut [Option<Value>],
+) -> Option<Vec<(Run, Option<u32>)>> {
     use operator::{Binary, Unary};
     let row = shape.row;
-    let mut k = Kernel::new(split.block);
-    let count = walk.ports.len();
-    let out_lane = match walk.ports[count - 1].encoding {
+    let mut k = std::mem::replace(kernel, Kernel::new(1));
+    let count = ports.len();
+    let output_port = walk.ports[ports[count - 1]];
+    let out_lane = match output_port.encoding {
         Encoding::I64 => Lane::I32,
         encoding => lane(encoding)?,
     };
-    let boolean = walk.ports[count - 1].encoding == Encoding::Bool8;
+    let boolean = output_port.encoding == Encoding::Bool8;
     // Input runs, or scalars for uniform inputs a DMA writes into a scalar
     // word.
-    let mut inputs = vec![Vec::new(); count - 1];
     let mut values = Vec::with_capacity(count - 1);
-    for index in 0..count - 1 {
-        let port = walk.ports[index];
+    for (index, &joint) in ports.iter().enumerate().take(count - 1) {
+        if let Some(value) = given.get(joint).copied().flatten() {
+            values.push(value);
+            continue;
+        }
+        let port = walk.ports[joint];
         // The stream operand stays a run: index 0, but for a binary map
         // whose right operand is a run.
         let streams = index == 0
-            && !(row == Opcode::MapBinary && count == 3 && !walk.uniform(1));
+            && !(row == Opcode::MapBinary
+                && count == 3
+                && !walk.uniform(ports[1]));
         if matches!(port.encoding, Encoding::I64 | Encoding::F64) {
             // Two runs of 32-bit halves, or two scalar words.
-            if walk.uniform(index) && !streams {
-                values.push(Value::WideScalar(
-                    Scalar::Half(index, 0),
-                    Scalar::Half(index, 1),
-                ));
+            let value = if walk.uniform(joint) && !streams {
+                Value::WideScalar(
+                    Scalar::Half(joint, 0),
+                    Scalar::Half(joint, 1),
+                )
             } else {
                 let (low, mut loads) = load(
                     &mut k,
                     walk,
                     split,
-                    index,
+                    joint,
                     Lane::I32,
                     Some(0),
                     false,
@@ -3218,37 +3231,42 @@ fn build(shape: &Shape, walk: &Walk, split: &Split) -> Option<Built> {
                     &mut k,
                     walk,
                     split,
-                    index,
+                    joint,
                     Lane::I32,
                     Some(1),
                     false,
                 )?;
                 loads.extend(more);
-                inputs[index] = loads;
-                values.push(Value::Wide(low, high));
-            }
+                *inputs.get_mut(joint)? = loads;
+                Value::Wide(low, high)
+            };
+            values.push(value);
+            *given.get_mut(joint)? = Some(value);
             continue;
         }
         let lane = lane(port.encoding)?;
-        if walk.uniform(index)
+        let value = if walk.uniform(joint)
             && matches!(port.encoding, Encoding::F32 | Encoding::Bf16)
             && !matches!(row, Opcode::Gated | Opcode::MapTernary)
             && !streams
         {
-            values.push(Value::Scalar(Scalar::Port(index)));
+            Value::Scalar(Scalar::Port(joint))
         } else {
-            let repeat = split.block > 8 && split.constant(walk, index);
+            let repeat = split.block > 8 && split.constant(walk, joint);
             let (run, loads) =
-                load(&mut k, walk, split, index, lane, None, repeat)?;
-            inputs[index] = loads;
-            values.push(Value::Run(run));
-        }
+                load(&mut k, walk, split, joint, lane, None, repeat)?;
+            *inputs.get_mut(joint)? = loads;
+            Value::Run(run)
+        };
+        values.push(value);
+        *given.get_mut(joint)? = Some(value);
     }
-    let wide_out = walk.ports[count - 1].encoding == Encoding::I64;
+    let wide_out = output_port.encoding == Encoding::I64;
+    let first_input = walk.ports[ports[0]].encoding;
     let attribute = |index: usize| shape.attribute(index);
     let real = |index: usize| f64::from_bits(shape.attribute(index));
     let output = match row {
-        Opcode::Convert if walk.ports[0].encoding == Encoding::I64 => {
+        Opcode::Convert if first_input == Encoding::I64 => {
             let Value::Wide(low, high) = values[0] else {
                 return None;
             };
@@ -3257,7 +3275,7 @@ fn build(shape: &Shape, walk: &Walk, split: &Split) -> Option<Built> {
             }
             float64(&mut k, low, high, out_lane)?
         }
-        Opcode::Convert if walk.ports[0].encoding == Encoding::F64 => {
+        Opcode::Convert if first_input == Encoding::F64 => {
             let Value::Wide(low, high) = values[0] else {
                 return None;
             };
@@ -3293,7 +3311,7 @@ fn build(shape: &Shape, walk: &Walk, split: &Split) -> Option<Built> {
             };
             let unary = Unary::from_word(attribute(0))?;
             match (x.lane.integral(), unary) {
-                // Not: 1 where x is zero (0.0/1.0 for floats).
+                // Logical negation: 1 where x is zero (0.0/1.0 for floats).
                 (_, Unary::Not) => {
                     let (one, zero) = if out_lane.integral() {
                         (1, 0)
@@ -3408,12 +3426,8 @@ fn build(shape: &Shape, walk: &Walk, split: &Split) -> Option<Built> {
                 _ => return None,
             };
             let (low, high) = wide_sum(&mut k, (low, high), b, subtract)?;
-            let outputs = vec![(low, Some(0)), (high, Some(1))];
-            return Some(Built {
-                kernel: k,
-                inputs,
-                outputs,
-            });
+            *kernel = k;
+            return Some(vec![(low, Some(0)), (high, Some(1))]);
         }
         Opcode::MapBinary => {
             let binary = Binary::from_word(attribute(0))?;
@@ -3619,11 +3633,8 @@ fn build(shape: &Shape, walk: &Walk, split: &Split) -> Option<Built> {
     if wide_out {
         return None;
     }
-    Some(Built {
-        kernel: k,
-        inputs,
-        outputs: vec![(output, None)],
-    })
+    *kernel = k;
+    Some(vec![(output, None)])
 }
 
 // ---------------------------------------------------------------------------
@@ -3650,35 +3661,17 @@ enum Command {
 
 /// The static schedule of one elementwise form.
 #[derive(Clone, Debug)]
-pub struct Plan {
-    row: Opcode,
+pub(crate) struct Plan {
     transfers: Vec<Transfer>,
     /// Transfers of one DMA_W, by fused PE.
     groups: Vec<Vec<usize>>,
     steps: Vec<Step>,
     commands: Vec<Command>,
-    /// The flits of one slice's pass and the elements a slice holds.
-    flits: u32,
-    block: u64,
-    pes: usize,
     /// HBM scratch bytes of the repeated elements' patterns.
     scratch: u64,
 }
 
-impl Plan {
-    /// The form's text: row, PEs, block, flits, Mains, transfers.
-    pub fn label(&self) -> String {
-        format!(
-            "{:?} pes={} block={} flits={} mains={} transfers={}",
-            self.row,
-            self.pes,
-            self.block,
-            self.flits,
-            self.steps.len(),
-            self.transfers.len()
-        )
-    }
-}
+impl Plan {}
 
 /// The operand slots of an elementwise row: inputs, then the output.
 fn slots(shape: &Shape) -> Option<Vec<usize>> {
@@ -3747,18 +3740,22 @@ fn plan_shape(shape: &Shape, pes: u8) -> Option<Plan> {
     splits(&walk, pes)
         .into_iter()
         .take(SPLIT_TRIES)
-        .find_map(|split| plan_split(shape, &walk, split, last))
+        .find_map(|split| {
+            let built = build(shape, &walk, &split)?;
+            plan_built(&walk, split, built, false)
+        })
 }
 
-/// The plan of one row over the split `split` of its walk.
-fn plan_split(
-    shape: &Shape,
+/// The plan of a kernel over the split `split` of its walk: the input loads
+/// on tags of their own, the Mains, each output run back to its port; the
+/// output transfers of `disjoint` outputs (no two touch one byte) run side
+/// by side, any other in order.
+fn plan_built(
     walk: &Walk,
     split: Split,
-    last: usize,
+    built: Built,
+    disjoint: bool,
 ) -> Option<Plan> {
-    let row = shape.row;
-    let built = build(shape, walk, &split)?;
     let mut transfers = Vec::new();
     let mut groups = Vec::new();
     let mut commands = vec![Command::Setup];
@@ -3770,12 +3767,12 @@ fn plan_split(
     // Inputs: one DMA_W per port over the PEs.
     let mut input_tags = Vec::new();
     let mut scratch = 0;
-    let slices = split.slice_axes(&walk).iter().product::<u64>();
+    let slices = split.slice_axes(walk).iter().product::<u64>();
     for (index, runs) in built.inputs.iter().enumerate() {
         for &(run, half, parity) in runs {
             // Narrow or repeated loads go through scratch.
             let stages = if parity.is_none()
-                && route(&walk, &split, index, run, half)? == Route::Scratch
+                && route(walk, &split, index, run, half)? == Route::Scratch
             {
                 let bytes = if half.is_some() {
                     4
@@ -3798,7 +3795,12 @@ fn plan_split(
                 for pe in 0..split.pes {
                     group.push(transfers.len());
                     transfers.push(transfer(
-                        &walk, &split, index, pe, run, staging, half, parity,
+                        walk,
+                        &split,
+                        index,
+                        pe,
+                        (run, half, parity),
+                        staging,
                     )?);
                 }
                 let t = next_tag();
@@ -3825,8 +3827,7 @@ fn plan_split(
                 tag: t,
             });
             groups.push(vec![transfers.len()]);
-            transfers
-                .push(scalar_transfer(&walk, port, half, position, field)?);
+            transfers.push(scalar_transfer(walk, port, half, position, field)?);
             commands.push(Command::Wait(t));
         }
         commands.push(Command::Load(position));
@@ -3838,19 +3839,18 @@ fn plan_split(
         }
         commands.push(Command::Exec);
     }
-    for &(run, half) in &built.outputs {
+    let mut output_tags = Vec::new();
+    for &(port, run, half) in &built.outputs {
         let mut group = Vec::new();
         for pe in 0..split.pes {
             group.push(transfers.len());
             transfers.push(transfer(
-                &walk,
+                walk,
                 &split,
-                last,
+                port,
                 pe,
-                run,
+                (run, half, None),
                 Staging::Direct,
-                half,
-                None,
             )?);
         }
         let t = next_tag();
@@ -3859,27 +3859,23 @@ fn plan_split(
             tag: t,
         });
         groups.push(group);
-        commands.push(Command::Wait(t));
+        if disjoint {
+            output_tags.push(t);
+        } else {
+            commands.push(Command::Wait(t));
+        }
     }
+    commands.extend(output_tags.into_iter().map(Command::Wait));
     if tag > 31 {
         return None;
     }
     Some(Plan {
-        row,
         transfers,
         groups,
         steps,
         commands,
-        flits: built.kernel.flits,
-        block: split.block,
-        pes: split.pes,
         scratch,
     })
-}
-
-/// The plan of one descriptor over `pes` fused PEs.
-pub fn plan(words: &[u64], pes: u8) -> Option<Plan> {
-    plan_shape(&Shape::of_words(words)?, pes)
 }
 
 /// The Main image of step `step`, 1344 bytes.
@@ -3892,7 +3888,10 @@ fn image(step: &Step) -> Result<Vec<u8>, String> {
 /// Compiles one elementwise row into the stage's unit commands: Main
 /// images and DMA descriptors as blocks, the plan's commands with their
 /// cells. Answers `Ok(false)` for a form outside the vector units' rules.
-pub fn program(form: &Form, unit: &mut Schedule) -> Result<bool, String> {
+pub(crate) fn program(
+    form: &Form,
+    unit: &mut Schedule,
+) -> Result<bool, String> {
     let shape = Shape::of_form(form);
     let (plan, pieces, shifts) = match plan_shape(&shape, unit.pes()) {
         Some(plan) => (plan, 1, vec![0; shape.operands.len()]),
@@ -3901,6 +3900,259 @@ pub fn program(form: &Form, unit: &mut Schedule) -> Result<bool, String> {
             None => return Ok(false),
         },
     };
+    let ports = form
+        .operands
+        .iter()
+        .map(|view| view.map(|view| view.at))
+        .collect::<Vec<_>>();
+    emit(&plan, unit, &ports, pieces, &shifts)?;
+    Ok(true)
+}
+
+/// Compiles a chain of elementwise rows ([`chain_length`]) as one kernel:
+/// every row's passes over one walk of the rows' index space, each input
+/// loaded once, an input a chain row ahead of it writes read from that
+/// row's run in slice SRAM, the output of every row that `live` names back
+/// to its place; the output of any other row stays in slice SRAM alone.
+/// Answers `Ok(false)` for a chain outside the vector units' rules.
+pub(crate) fn chain_program(
+    forms: &[Form],
+    live: &[bool],
+    unit: &mut Schedule,
+) -> Result<bool, String> {
+    let Some((plan, ports)) = plan_chain(forms, live, unit.pes()) else {
+        return Ok(false);
+    };
+    let shifts = vec![0; ports.len()];
+    emit(&plan, unit, &ports, 1, &shifts)?;
+    Ok(true)
+}
+
+/// The rows of `forms` from the first that compile as one chain: rows of
+/// the vector units over one index space without 64-bit operands, every
+/// row past the first naming no run-time index and reading the bytes a
+/// chain row ahead of it writes through that row's own output view alone.
+pub(crate) fn chain_length(forms: &[Form]) -> usize {
+    let (same, overlaps) = (same_view, overlapping_views);
+    let mut outputs = Vec::<View>::new();
+    for (position, form) in forms.iter().enumerate() {
+        let shape = Shape::of_form(form);
+        let Some(slots) = slots(&shape) else {
+            return position;
+        };
+        let views = slots
+            .iter()
+            .filter_map(|&slot| form.operand(slot).copied())
+            .collect::<Vec<_>>();
+        if views.len() != slots.len()
+            || views.iter().any(|view| {
+                matches!(view.encoding, Encoding::I64 | Encoding::F64)
+            })
+        {
+            return position;
+        }
+        let (output, inputs) = views.split_last().unzip();
+        let (Some(&output), Some(inputs)) = (output, inputs) else {
+            return position;
+        };
+        if let Some(first) = outputs.first()
+            && (output.rank != first.rank
+                || output.extents[..output.rank] != first.extents[..first.rank]
+                || views.iter().any(|view| view.at.index.is_some())
+                || inputs.iter().any(|input| {
+                    !outputs.iter().any(|held| same(held, input))
+                        && outputs.iter().any(|held| overlaps(held, input))
+                }))
+        {
+            return position;
+        }
+        outputs.push(output);
+    }
+    forms.len()
+}
+
+/// Whether two views count as sharing a byte: one base, and spans that meet
+/// (a run-time index or an unknown span meets every span of its base).
+fn overlapping_views(a: &View, b: &View) -> bool {
+    if a.at.base != b.at.base {
+        return false;
+    }
+    match (a.span(), b.span()) {
+        (Some((a_low, a_bytes)), Some((b_low, b_bytes)))
+            if a.at.index.is_none() && b.at.index.is_none() =>
+        {
+            let a_low = a.at.addend + a_low;
+            let b_low = b.at.addend + b_low;
+            a_low < b_low + b_bytes as i64 && b_low < a_low + a_bytes as i64
+        }
+        _ => true,
+    }
+}
+
+/// Whether two views name the same elements at the same places.
+fn same_view(a: &View, b: &View) -> bool {
+    a.at == b.at
+        && a.encoding == b.encoding
+        && a.rank == b.rank
+        && a.extents[..a.rank] == b.extents[..b.rank]
+        && a.strides[..a.rank] == b.strides[..b.rank]
+}
+
+/// Where an input of a chain row comes from: an outside view (its place
+/// among the chain's outside views) or the output of a chain row ahead of
+/// it.
+#[derive(Copy, Clone, Debug)]
+enum Source {
+    Outside(usize),
+    Row(usize),
+}
+
+/// The plan of a chain ([`chain_length`]) and each port's address: the
+/// distinct inputs from outside the chain first, then every row's output,
+/// the last row's output last. The output of a row that `live` names
+/// leaves for its place.
+fn plan_chain(
+    forms: &[Form],
+    live: &[bool],
+    pes: u8,
+) -> Option<(Plan, Vec<Option<Address>>)> {
+    let kept = |position: usize| live.get(position).copied().unwrap_or(true);
+    let same = same_view;
+    let shapes = forms.iter().map(Shape::of_form).collect::<Vec<_>>();
+    let mut external = Vec::<View>::new();
+    let mut rows = Vec::<(Vec<Source>, View)>::new();
+    for (form, shape) in forms.iter().zip(&shapes) {
+        let slots = slots(shape)?;
+        let (&out, inputs) = slots.split_last()?;
+        let mut sources = Vec::with_capacity(inputs.len());
+        for &slot in inputs {
+            let view = *form.operand(slot)?;
+            let source = match rows
+                .iter()
+                .rposition(|(_, output)| same(output, &view))
+            {
+                Some(row) => Source::Row(row),
+                None => Source::Outside(
+                    match external.iter().position(|held| same(held, &view)) {
+                        Some(index) => index,
+                        None => {
+                            external.push(view);
+                            external.len() - 1
+                        }
+                    },
+                ),
+            };
+            sources.push(source);
+        }
+        rows.push((sources, *form.operand(out)?));
+    }
+    let outside = external.len();
+    let views = external
+        .iter()
+        .copied()
+        .chain(rows.iter().map(|(_, output)| *output))
+        .collect::<Vec<_>>();
+    let spec = |view: &View| Spec {
+        encoding: view.encoding,
+        rank: view.rank,
+        extents: view.extents,
+        strides: view.strides,
+        role: view.role,
+        plain: true,
+    };
+    let joint = Shape {
+        row: forms.first()?.row,
+        operands: views.iter().map(|view| Some(spec(view))).collect(),
+        attributes: Vec::new(),
+    };
+    let ports = views
+        .iter()
+        .enumerate()
+        .map(|(slot, view)| Port {
+            slot,
+            encoding: view.encoding,
+            output: slot >= outside,
+        })
+        .collect::<Vec<_>>();
+    let walk = walk(&joint, &ports)?;
+    // Every output writes distinct elements along every walked axis.
+    if (outside..views.len()).any(|index| walk.strides[index].contains(&0)) {
+        return None;
+    }
+    // Outputs no two of which touch one byte leave side by side.
+    let written = views[outside..]
+        .iter()
+        .enumerate()
+        .filter(|&(position, _)| kept(position))
+        .map(|(_, view)| *view)
+        .collect::<Vec<_>>();
+    let disjoint = written.iter().enumerate().all(|(index, view)| {
+        written[index + 1..]
+            .iter()
+            .all(|other| !overlapping_views(view, other))
+    });
+    let pes = usize::from(pes).clamp(1, MAX_PES);
+    let plan =
+        splits(&walk, pes)
+            .into_iter()
+            .take(SPLIT_TRIES)
+            .find_map(|split| {
+                let mut kernel = Kernel::new(split.block);
+                let mut inputs = vec![Vec::new(); outside];
+                let mut given = vec![None; views.len()];
+                let mut outputs = Vec::with_capacity(rows.len());
+                for (position, ((sources, _), shape)) in
+                    rows.iter().zip(&shapes).enumerate()
+                {
+                    let mut row_ports = sources
+                        .iter()
+                        .map(|source| match *source {
+                            Source::Outside(index) => index,
+                            Source::Row(row) => outside + row,
+                        })
+                        .collect::<Vec<_>>();
+                    row_ports.push(outside + position);
+                    let produced = compute_row(
+                        &mut kernel,
+                        shape,
+                        &walk,
+                        &split,
+                        &row_ports,
+                        &mut inputs,
+                        &mut given,
+                    )?;
+                    let [(run, None)] = produced.as_slice() else {
+                        return None;
+                    };
+                    given[outside + position] = Some(Value::Run(*run));
+                    if kept(position) {
+                        outputs.push((outside + position, *run, None));
+                    }
+                }
+                plan_built(
+                    &walk,
+                    split,
+                    Built {
+                        kernel,
+                        inputs,
+                        outputs,
+                    },
+                    disjoint,
+                )
+            })?;
+    Some((plan, views.iter().map(|view| Some(view.at)).collect()))
+}
+
+/// Writes `plan` into `unit`: its Main images, page table and descriptors as
+/// blocks and its commands, port `slot` at `ports[slot]` shifted by
+/// `shifts[slot]` bytes a piece.
+fn emit(
+    plan: &Plan,
+    unit: &mut Schedule,
+    ports: &[Option<Address>],
+    pieces: usize,
+    shifts: &[i64],
+) -> Result<(), String> {
     let scratch = (plan.scratch > 0).then(|| unit.scratch(plan.scratch));
     let page = unit.block(&sram_page_table(), 64);
     let mut mains = Vec::with_capacity(plan.steps.len());
@@ -3910,10 +4162,11 @@ pub fn program(form: &Form, unit: &mut Schedule) -> Result<bool, String> {
     for piece in 0..pieces {
         let address = |end: End| -> Result<Address, String> {
             Ok(match end {
-                End::Port { slot, offset } => form
-                    .operand(slot)
+                End::Port { slot, offset } => ports
+                    .get(slot)
+                    .copied()
+                    .flatten()
                     .ok_or("vector plan port")?
-                    .at
                     .offset(offset + shifts[slot] * piece as i64),
                 End::Sram(at) => Address::zero(at),
                 End::Main { step, offset } => {
@@ -3936,9 +4189,15 @@ pub fn program(form: &Form, unit: &mut Schedule) -> Result<bool, String> {
                 d.destination_strides,
             )));
         }
-        commands(&plan, unit, page, &mains, &descriptors)?;
+        commands(plan, unit, page, &mains, &descriptors)?;
     }
-    Ok(true)
+    Ok(())
+}
+
+/// Whether [`program`] compiles `form` over `pes` fused PEs.
+pub(crate) fn admits(form: &Form, pes: u8) -> bool {
+    let shape = Shape::of_form(form);
+    plan_shape(&shape, pes).is_some() || pieces(&shape, pes).is_some()
 }
 
 /// A row whose walk outgrows one pass over the slices: equal pieces of the

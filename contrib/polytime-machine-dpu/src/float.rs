@@ -6,8 +6,8 @@
 //! # One file, two spellings
 //!
 //! AArch64 numbers thirty-two vector registers and names the low thirty-two
-//! bits of one `s` and the low sixty-four `d`. They are *views* and not
-//! separate registers, so a value written as `s3` is the low half of `d3` and
+//! bits of one `s` and the low sixty-four `d`. They are *views* of one
+//! register, so a value written as `s3` is the low half of `d3` and
 //! nothing has to be copied between them. That is the whole difference from
 //! the PTX machine beside this one, where `.f32` and `.f64` are separate
 //! declarations and a width-less [`Opcode::Fmov`] has to be written twice.
@@ -17,19 +17,19 @@
 //! # What execution decided, and reasoning would have got wrong
 //!
 //! Four comparisons write an integer from a float compare, and which
-//! condition each is cannot be read off the mnemonic. `fcmp` leaves NZCV as
+//! condition each is stays hidden behind the mnemonic. `fcmp` leaves NZCV as
 //! `0011` when either operand is a NaN, and:
 //!
 //! * `lt` is `N != V`, which the unordered flags satisfy, so `lt` answers
 //!   **true** for a NaN. [`Opcode::Flt32`] answers false.
 //! * `le` answers true for a NaN for the same reason. [`Opcode::Flteq32`]
 //!   answers false.
-//! * `mi` is `N == 1`, which unordered does not satisfy, so it is the ordered
+//! * `mi` is `N == 1`, which unordered leaves false, so it is the ordered
 //!   less-than the format means.
-//! * `ls` is `C == 0 || Z == 1`, which unordered does not satisfy, so it is the
+//! * `ls` is `C == 0 || Z == 1`, which unordered leaves false, so it is the
 //!   ordered less-or-equal.
 //! * `ne` is `Z == 0`, which unordered *does* satisfy, so it is the unordered
-//!   not-equal [`Opcode::Fneq32`] means.
+//!   inequality [`Opcode::Fneq32`] means.
 //!
 //! Every line of that was run rather than reasoned: the obvious `lt` and `le`
 //! are the wrong instructions, an assembler takes all six alike, and only
@@ -38,12 +38,12 @@
 //! # Why eight rows end with an error
 //!
 //! `fcvtzs` and `fcvtzu` **saturate**: `1e30` becomes `2147483647` and a NaN
-//! becomes zero, which was measured and not assumed. That makes them exactly
-//! the `*Sat` rows of the registry and exactly *not* the eight rows beside
-//! them, which the format defines as ending the record when the value does
-//! not fit (they are `i32.trunc_f32_s` and its family, which trap). AArch64
-//! has no trapping conversion, and the bounds test that would stand in for
-//! one needs two float constants and a register to hold them, which a walk
+//! becomes zero, which was measured rather than assumed. That makes them
+//! exactly the `*Sat` rows of the registry, apart from the eight rows beside
+//! them, which the format defines as ending the record when the
+//! value overflows (they are `i32.trunc_f32_s` and its family, which trap).
+//! AArch64 has no trapping conversion, and the bounds check that would stand in
+//! for one needs two float constants and a register to hold them, which a walk
 //! handing over one step at a time has none of. So the eight saturating rows
 //! are written and the eight trapping rows end with an error that names
 //! them, since the saturating instruction computes a different answer.
@@ -51,7 +51,7 @@
 use ::polyasm_format::{
     access::{Value, access},
     executable::Opcode,
-    width::{Width as Tested, condition, precision},
+    width::{Width as Predicate, condition, precision},
 };
 use ::polytime_core::Result;
 use ::wasm_direct_core::error::bail;
@@ -63,7 +63,7 @@ use crate::{
 
 /// One of the two views AArch64 gives a floating-point register.
 ///
-/// A closed set and not a byte count, because every use picks a spelling
+/// A closed set rather than a byte count, because every use picks a spelling
 /// rather than doing arithmetic: the register letter and the general register
 /// a bit pattern travels through are one answer each per view.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -89,9 +89,9 @@ impl Width {
     #[inline]
     pub fn answering(opcode: Opcode) -> Option<Self> {
         Some(match precision(opcode)? {
-            Tested::Sixteen => return None,
-            Tested::Low => Self::Single,
-            Tested::Whole => Self::Double,
+            Predicate::Sixteen => return None,
+            Predicate::Low => Self::Single,
+            Predicate::Whole => Self::Double,
         })
     }
 
@@ -122,7 +122,7 @@ impl Width {
 /// Spelled as its own set rather than borrowed from
 /// [`crate::emit::Condition`], because the integer conditions and these are
 /// drawn from different halves of the same four-bit field and the ones that
-/// look interchangeable are the ones that are not: an integer less-than is
+/// look interchangeable are the ones that differ: an integer less-than is
 /// `lt` and a floating less-than is `mi`, and writing `lt` here answers true
 /// for a NaN. Sharing the set would have made that substitution a one-word
 /// change nothing objected to.
@@ -134,13 +134,14 @@ pub enum Ordered {
     /// `mi`, true only when both are numbers and the first is less.
     Less,
 
-    /// `ls`, true only when both are numbers and the first is not greater.
+    /// `ls`, true only when both are numbers and the first is at most the
+    /// second.
     LessOrEqual,
 
     /// `ne`, true when they differ *and* when either is a NaN.
     ///
     /// The one condition here that is deliberately unordered, because the
-    /// format's not-equal is.
+    /// format's inequality is.
     NotEqual,
 }
 
@@ -219,7 +220,7 @@ pub enum Shape {
         source_wide: bool,
     },
 
-    /// A whole register copied, at a view the opcode does not name.
+    /// A whole register copied, at a view the opcode leaves unnamed.
     Move,
 
     /// One of two floating registers, chosen by a general one.
@@ -229,10 +230,10 @@ pub enum Shape {
 
         /// How much of the general register the condition is, which
         /// [`::polyasm_format::width::condition`] answers and this machine
-        /// does not decide. A separate field from `width` because it is a
+        /// takes as given. A separate field from `width` because it is a
         /// separate fact: `width` is the precision of the three floating
         /// slots and says nothing about the general one between them.
-        tested: Tested,
+        predicate: Predicate,
     },
 
     /// One floating register into one general register, saturating.
@@ -259,11 +260,10 @@ pub enum Shape {
 
 /// Answers what one opcode becomes, or nothing where it is no float step.
 ///
-/// `None` is not an error: an integer opcode reaches here and answers
-/// nothing, and the caller goes on to its own tables. A float row this
-/// machine has no spelling for ends with an error in [`unsupported`]
-/// instead, so the two
-/// questions never collapse into one answer that means both.
+/// `None` is an answer rather than an error: an integer opcode reaches here
+/// and answers nothing, and the caller goes on to its own tables. A float row
+/// this machine has no spelling for ends with an error in [`unsupported`]
+/// instead, so the two questions keep two separate answers.
 pub fn shape(opcode: Opcode) -> Option<Shape> {
     let binary = |mnemonic, width| Some(Shape::Binary { mnemonic, width });
     let unary = |mnemonic, width| Some(Shape::Unary { mnemonic, width });
@@ -326,7 +326,7 @@ pub fn shape(opcode: Opcode) -> Option<Shape> {
         Opcode::Fmov => Some(Shape::Move),
         Opcode::FSelect32 | Opcode::FSelect64 => Some(Shape::Select {
             width: Width::answering(opcode)?,
-            tested: condition(opcode)?,
+            predicate: condition(opcode)?,
         }),
         Opcode::F32FromF64 => Some(Shape::Convert {
             into: Width::Single,
@@ -411,19 +411,19 @@ pub fn spells(opcode: Opcode) -> bool {
     shape(opcode).is_some() || accessed(opcode).is_some()
 }
 
-/// Stops with an error at a register the floating file has not.
+/// Stops with an error at a register past the floating file.
 ///
-/// AArch64 numbers thirty-two of them and the guest may name more, so the
+/// AArch64 numbers thirty-two of them and the guest names more at times, so the
 /// error names the register rather than leaving an assembler to answer
 /// about text nobody wrote by hand. The general file's own reservations
-/// ([`crate::emit::admits`]) do not apply: nothing in this convention spends
+/// ([`crate::emit::admits`]) stay apart: nothing in this convention spends
 /// a floating register on the window, the scratch pair or the frame pointer.
 ///
 /// `held` is what the file is left with after
 /// [`crate::vector::division`] has taken the packed bank off the top of it,
 /// and is the whole [`FLOAT_REGISTERS`] where a caller asked for no packed
-/// bank. It is a parameter and not a constant because the two banks are views
-/// of one file: a machine asked for sixteen packed registers has sixteen
+/// bank. It is a parameter rather than a constant because the two banks are
+/// views of one file: a machine asked for sixteen packed registers has sixteen
 /// floating ones, and an error that still named thirty-two would let a guest
 /// assemble `d20` onto a register the packed bank owns.
 pub fn admits(register: u8, held: u8) -> Result<()> {
@@ -523,16 +523,16 @@ pub fn lower(
             sink.text(ordered.mnemonic())?;
             sink.newline()
         }
-        Shape::Select { width, tested } => {
+        Shape::Select { width, predicate } => {
             sink.indent(BODY)?;
             sink.text("cmp ")?;
-            match tested {
-                Tested::Sixteen => bail!(
+            match predicate {
+                Predicate::Sixteen => bail!(
                     InvalidInput,
-                    "no floating select tests a sixteen-bit predicate"
+                    "no floating select reads a sixteen-bit predicate"
                 ),
-                Tested::Low => sink.narrow(second)?,
-                Tested::Whole => sink.wide(second)?,
+                Predicate::Low => sink.narrow(second)?,
+                Predicate::Whole => sink.wide(second)?,
             }
             sink.text(", #0")?;
             sink.newline()?;
@@ -621,7 +621,7 @@ pub fn unsupported(opcode: Opcode) -> Result<()> {
     if traps_rather_than_saturating(opcode) {
         bail!(
             Unsupported,
-            "{opcode:?} ends the record when the value does not fit, and \
+            "{opcode:?} ends the record when the value overflows, and \
              AArch64 has only `fcvtzs`, which saturates: it answers \
              2147483647 for 1e30 and zero for a NaN, which was measured on \
              this machine. The saturating row beside this one is written; \

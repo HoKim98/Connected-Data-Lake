@@ -31,8 +31,6 @@ std = [
     "wasm-direct-core/foreign-lang-items",
     "wasm-direct-core/std",
 ]
-tracing = ["wasm-direct-core/tracing"]
-tracing-debug = ["tracing", "wasm-direct-core/tracing-debug"]
 
 [dependencies]
 clap = { workspace = true, optional = true, features = [

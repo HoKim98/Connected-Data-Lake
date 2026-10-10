@@ -21,8 +21,8 @@
 //!
 //! The walk removes the settled in-place `Zext32` rows, and it removes the row
 //! while keeping the counters the row occupied. A landing Cranelift computed
-//! is a displacement from where the instruction sat in *this buffer*, and no
-//! relocation states it: `MachBuffer` resolved every branch of the body before
+//! is a displacement from where the instruction sat in *this buffer*, and zero
+//! relocations state it: `MachBuffer` resolved every branch of the body before
 //! it handed the bytes over, and a jump table's arms are each measured from
 //! the byte the arm itself occupies. So the counter space is the buffer's and
 //! stays fixed. A shortened body re-encodes and satisfies every check the
@@ -42,6 +42,12 @@
 //! translates every branch landing, jump-table arm and symbolic fixup across
 //! those expansions before the settled-row pass runs. The final encoded size
 //! equals the translated source size.
+//!
+//! On `polyasm64` a 128-bit vector access becomes its two eight-byte halves,
+//! four rows in place of one: every PolyASM vector access names a 32-bit
+//! base, and the guest's stack and upper heap sit past four gibibytes. The
+//! four frames cover their operands exactly, and the counters they add past
+//! the source frame are expansions of the same map.
 //!
 //! [`PacketRow`]: ::polytime_machine_polyasm::PacketRow
 
@@ -77,6 +83,9 @@ use ::polyasm::object::{
     },
 };
 
+use crate::consts::interchange::halves::{
+    HALF_BYTES, HIGH_LANE, LANE_REGISTER, LOW_LANE,
+};
 use crate::consts::interchange::pulley::{
     VBAND128, VBITMASK8X16, VBOR128, VEQ8X16, VLOAD128_O32, VLOAD128_Z, VMOV,
     VSHLI8X16, VSHRI8X16_S, VSHRI8X16_U, VSHUFFLE, VSPLATX8, VSTORE128_LE_O32,
@@ -167,8 +176,8 @@ impl FramedCode {
     }
 
     /// Answers whether the call that owned one relocation became the register
-    /// row of the instruction it named, so the relocation names no callee any
-    /// more.
+    /// row of the instruction it named, so the relocation names zero callees
+    /// from then on.
     pub(crate) fn answers_library_call(&self, offset: u32) -> bool {
         self.library_calls.contains(&offset)
     }
@@ -236,10 +245,19 @@ pub(crate) fn frame(framing: Framing<'_>) -> Result<FramedCode> {
                 runtime::operation(aliases.get(name)?)
             });
             if let Some(opcode) = runtime {
-                records.push(runtime::frame(
-                    opcode,
-                    u16::try_from(source_advance).map_err(|_| invalid())?,
-                ));
+                let source_advance_counters =
+                    u16::try_from(source_advance).map_err(|_| invalid())?;
+                let record = runtime::frame(opcode, source_advance_counters);
+                let bytes = runtime::grown(&record, source_advance_counters);
+                if bytes != 0 {
+                    expansions.push(counter::Expansion {
+                        record: records.len(),
+                        source_end: u32::try_from(cursor + source_advance)
+                            .map_err(|_| invalid())?,
+                        bytes,
+                    });
+                }
+                records.push(record);
                 cursor += source_advance;
                 continue;
             }
@@ -330,8 +348,8 @@ pub(crate) fn frame(framing: Framing<'_>) -> Result<FramedCode> {
                 // A call of an operator instruction is its row over the
                 // descriptor register, and the call's own relocation stays as
                 // the row's record: the link closes it on the instruction's
-                // portable body, which a machine with no engines for the
-                // operator enters. A call that names no argument holds the
+                // portable body, which a machine with zero engines for the
+                // operator enters. A call that names zero arguments holds the
                 // descriptor in `x0` already, which the row names.
                 if let RelocationTarget::Function(name) = &relocation.target
                     && let Some((row, Some(_))) =
@@ -546,6 +564,34 @@ pub(crate) fn frame(framing: Framing<'_>) -> Result<FramedCode> {
             // restated in PolyASM's own order.
             let advance =
                 u16::try_from(prefix + consumed).map_err(|_| invalid())?;
+            if pointer_width == PointerWidth::Bits64
+                && let Some(split) = halves(translated, &operands)?
+            {
+                // The halves keep the source counters at their head and
+                // grow by what the source frame leaves short, so a landing
+                // past the access moves by exactly that growth.
+                let source_end = u32::try_from(cursor + prefix + consumed)
+                    .map_err(|_| invalid())?;
+                let mut remaining = advance;
+                for record in split {
+                    let source = record.advance.min(remaining);
+                    remaining -= source;
+                    let bytes = record.advance - source;
+                    if bytes != 0 {
+                        expansions.push(counter::Expansion {
+                            record: records.len(),
+                            source_end,
+                            bytes,
+                        });
+                    }
+                    records.push(record);
+                }
+                if remaining != 0 {
+                    return Err(invalid());
+                }
+                cursor += prefix + consumed;
+                continue;
+            }
             let offset = u16::try_from(operands.len())
                 .ok()
                 .and_then(|len| advance.checked_sub(len))
@@ -669,7 +715,10 @@ pub(crate) fn frame(framing: Framing<'_>) -> Result<FramedCode> {
 /// PolyASM, `O32` and `O64` instead name the width of that base address.  The
 /// target triple is therefore the missing fact at this interchange boundary.
 /// The little-endian integer and float forms with an O64 twin use that
-/// twin on `polyasm64`; `polyasm32` keeps the original O32 row.  Guarded
+/// twin on `polyasm64`; `polyasm32` keeps the original O32 row.  The
+/// null-checked `Z` forms carry the same operands over the same 32-bit base,
+/// and a Rust body reaches them through a trapping memory flag on a plain host
+/// pointer, so on `polyasm64` they take the same O64 twin.  Guarded
 /// WebAssembly offsets remain G32 and are deliberately outside this
 /// translation.
 fn pointer_address(opcode: Opcode, pointer_width: PointerWidth) -> Opcode {
@@ -692,6 +741,24 @@ fn pointer_address(opcode: Opcode, pointer_width: PointerWidth) -> Opcode {
         (PointerWidth::Bits64, Opcode::Fload64LeO32) => Opcode::Fload64LeO64,
         (PointerWidth::Bits64, Opcode::Fstore32LeO32) => Opcode::Fstore32LeO64,
         (PointerWidth::Bits64, Opcode::Fstore64LeO32) => Opcode::Fstore64LeO64,
+        (PointerWidth::Bits64, Opcode::XLoad8U32Z) => Opcode::XLoad8U32O64,
+        (PointerWidth::Bits64, Opcode::XLoad8S32Z) => Opcode::XLoad8S32O64,
+        (PointerWidth::Bits64, Opcode::XLoad16LeU32Z) => {
+            Opcode::XLoad16LeU32O64
+        }
+        (PointerWidth::Bits64, Opcode::XLoad16LeS32Z) => {
+            Opcode::XLoad16LeS32O64
+        }
+        (PointerWidth::Bits64, Opcode::XLoad32LeZ) => Opcode::XLoad32LeO64,
+        (PointerWidth::Bits64, Opcode::XLoad64LeZ) => Opcode::XLoad64LeO64,
+        (PointerWidth::Bits64, Opcode::XStore8Z) => Opcode::XStore8O64,
+        (PointerWidth::Bits64, Opcode::XStore16LeZ) => Opcode::XStore16LeO64,
+        (PointerWidth::Bits64, Opcode::XStore32LeZ) => Opcode::XStore32LeO64,
+        (PointerWidth::Bits64, Opcode::XStore64LeZ) => Opcode::XStore64LeO64,
+        (PointerWidth::Bits64, Opcode::Fload32LeZ) => Opcode::Fload32LeO64,
+        (PointerWidth::Bits64, Opcode::Fload64LeZ) => Opcode::Fload64LeO64,
+        (PointerWidth::Bits64, Opcode::Fstore32LeZ) => Opcode::Fstore32LeO64,
+        (PointerWidth::Bits64, Opcode::Fstore64LeZ) => Opcode::Fstore64LeO64,
         (_, opcode) => opcode,
     }
 }
@@ -880,8 +947,8 @@ struct Displaced<'a> {
     origin: i64,
 }
 
-/// Answers the counter one four-byte displacement names, and nothing where the
-/// sum leaves this body's counter space.
+/// Answers the counter one four-byte displacement names, and an empty answer
+/// where the sum leaves this body's counter space.
 fn landing(displaced: Displaced<'_>) -> Option<u32> {
     let held = <[u8; 4]>::try_from(displaced.held?).ok()?;
     let landing = displaced
@@ -890,8 +957,8 @@ fn landing(displaced: Displaced<'_>) -> Option<u32> {
     u32::try_from(landing).ok()
 }
 
-/// Answers the register one row writes its answer into, and nothing for a
-/// row whose schema opens with another slot.
+/// Answers the register one row writes its answer into, and an empty answer for
+/// a row whose schema opens with another slot.
 fn destination(record: &InstructionRecord) -> Option<Register> {
     if !matches!(written::written(record.opcode), Written::One(_)) {
         return None;
@@ -915,10 +982,10 @@ fn destination(record: &InstructionRecord) -> Option<Register> {
 /// it is.
 ///
 /// Three facts hold together. The row widens a register into itself, so it
-/// moves nothing; the row in front of it writes that same register and
-/// [`width::zero_filled`] says that write already left zeroes above bit
-/// thirty-one, so there is nothing to widen; and nothing lands on the row, so
-/// the one way to reach it is through the write in front. The last is why
+/// leaves every bit in place; the row in front of it writes that same register
+/// and [`width::zero_filled`] says that write already left zeroes above bit
+/// thirty-one, so the value is already wide; and every branch lands elsewhere,
+/// so the one way to reach it is through the write in front. The last is why
 /// this asks [`landings`] beside the two opcodes: a row reached from a branch
 /// carries whatever the branch's own road left in the register.
 ///
@@ -975,8 +1042,8 @@ fn settled(asked: Settled<'_>) -> bool {
 /// many source operand bytes the instruction spent. The two ISAs already agree
 /// on the operand order of a splat, a bitmask and a vector access, so those
 /// bytes are the translation. A three-register operation arrives packed into
-/// one dense sixteen-bit field and is restated as three bytes. PolyASM owns no
-/// vector move at all, so a move is the disjunction of a register with itself,
+/// one dense sixteen-bit field and is restated as three bytes. PolyASM owns
+/// zero vector moves, so a move is the disjunction of a register with itself,
 /// which is the same value in one instruction rather than a second opcode the
 /// public ISA would then have to keep forever.
 fn vector(payload: u16, operands: &[u8]) -> Option<(Opcode, Vec<u8>, usize)> {
@@ -1027,6 +1094,69 @@ fn vector(payload: u16, operands: &[u8]) -> Option<(Opcode, Vec<u8>, usize)> {
         }
         _ => None,
     }
+}
+
+/// Restates one 128-bit vector access as its two eight-byte halves.
+///
+/// A PolyASM vector access names a 32-bit base, and a `polyasm64` guest
+/// holds its stack and its upper heap past four gibibytes, so each half
+/// crosses memory through the integer row with an O64 base and lands in or
+/// leaves its lane through the lane rows, carried by
+/// [`LANE_REGISTER`]. A load reads the lower half into the low lane and the
+/// upper half into the high lane; a store writes them back in the same order.
+/// Every record's frame is exactly its operands, and the caller spreads the
+/// source frame over them. Any other row answers `None`.
+fn halves(
+    opcode: Opcode,
+    operands: &[u8],
+) -> Result<Option<Vec<InstructionRecord>>> {
+    let (vector, base, displacement) = match (opcode, operands) {
+        (Opcode::VectorLoadX128, [vector, base, displacement @ ..])
+        | (Opcode::VectorStoreX128, [base, displacement @ .., vector]) => (
+            *vector,
+            *base,
+            i32::from_le_bytes(
+                <[u8; 4]>::try_from(displacement).map_err(|_| invalid())?,
+            ),
+        ),
+        _ => return Ok(None),
+    };
+    let mut split = Vec::with_capacity(4);
+    for (lane, offset) in [(LOW_LANE, 0), (HIGH_LANE, HALF_BYTES)] {
+        let at = displacement
+            .checked_add(offset)
+            .ok_or_else(invalid)?
+            .to_le_bytes();
+        if opcode == Opcode::VectorLoadX128 {
+            let mut loaded = vec![LANE_REGISTER, base];
+            loaded.extend_from_slice(&at);
+            split.push(framed(Opcode::XLoad64LeO64, loaded)?);
+            split.push(framed(
+                Opcode::VInsertX64,
+                vec![vector, vector, LANE_REGISTER, lane],
+            )?);
+        } else {
+            split.push(framed(
+                Opcode::XExtractV64x2,
+                vec![LANE_REGISTER, vector, lane],
+            )?);
+            let mut stored = vec![base];
+            stored.extend_from_slice(&at);
+            stored.push(LANE_REGISTER);
+            split.push(framed(Opcode::XStore64LeO64, stored)?);
+        }
+    }
+    Ok(Some(split))
+}
+
+/// Answers the record whose frame is exactly its operands.
+fn framed(opcode: Opcode, operands: Vec<u8>) -> Result<InstructionRecord> {
+    Ok(InstructionRecord {
+        advance: u16::try_from(operands.len()).map_err(|_| invalid())?,
+        opcode,
+        operand_offset: 0,
+        operands,
+    })
 }
 
 fn invalid() -> polyasm_format::Error {

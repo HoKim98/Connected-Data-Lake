@@ -1,9 +1,9 @@
 //! Every choice this machine lets a caller make.
 //!
-//! Every field here is a number the kernel verifier would have fixed and a
-//! userspace run does not have to. That is the whole of the difference
+//! Every field here is a number the kernel checker would have fixed and a
+//! userspace run leaves to its caller. That is the whole of the difference
 //! between the two machines that share this instruction set, and it is
-//! deliberately gathered in one struct so a caller can see what it is buying
+//! deliberately gathered in one struct so a caller sees what it is buying
 //! by running in its own process rather than in the kernel.
 
 use ::clap::Parser;
@@ -35,10 +35,10 @@ pub struct UbpfMachineOptions {
 
     /// How many bytes of frame one record reserves.
     ///
-    /// The kernel's frame is five hundred and twelve bytes because the
-    /// verifier says so, not because the instruction set does. A run in this
-    /// process reserves what a caller asks for, which lets a body larger than
-    /// the kernel's frame run here.
+    /// The kernel's frame is five hundred and twelve bytes because the kernel
+    /// checker says so, while the instruction set leaves it open. A run in
+    /// this process reserves what a caller asks for, which lets a body
+    /// larger than the kernel's frame run here.
     #[arg(
         long = "machine-ubpf-frame-bytes",
         env = "POLYTIME_MACHINE_UBPF_FRAME_BYTES",
@@ -55,7 +55,7 @@ pub struct UbpfMachineOptions {
     ///
     /// Turning it off spells the same load as three words rather than one and
     /// answers the same number, so it is the one option here whose effect a
-    /// run cannot observe except by counting.
+    /// run observes by counting alone.
     #[arg(
         long = "machine-ubpf-sign-extending-loads",
         env = "POLYTIME_MACHINE_UBPF_SIGN_EXTENDING_LOADS",
@@ -64,7 +64,7 @@ pub struct UbpfMachineOptions {
     )]
     pub sign_extending_loads: bool,
 
-    /// Whether a signed divide or remainder can be spelled.
+    /// Whether a signed divide or remainder is spelled.
     ///
     /// It is on here and off for the kernel machine, because the choice is
     /// about which instruction set revision the runtime implements and this
@@ -80,32 +80,28 @@ pub struct UbpfMachineOptions {
 }
 
 impl Default for UbpfMachineOptions {
-    /// Answers what the environment says, which is what the command line
-    /// would have answered had it been given nothing.
+    /// Answers the defaults the command line answers when given nothing; a
+    /// runner flattens this struct into its own clap struct to read the
+    /// environment.
     #[inline]
     fn default() -> Self {
-        Self::from_env()
+        Self {
+            byte_swap: crate::consts::BYTE_SWAP,
+            frame_bytes: crate::consts::FRAME_BYTES,
+            sign_extending_loads: crate::consts::SIGN_EXTENDING_LOADS,
+            signed_division: crate::consts::SIGNED_DIVISION,
+        }
     }
 }
 
 impl UbpfMachineOptions {
-    /// Reads every option from the environment alone.
-    #[inline]
-    #[::wasm_direct_core::tracing::instrument(
-        name = "ubpf_machine_from_env",
-        level = Level::INFO,
-    )]
-    pub fn from_env() -> Self {
-        Self::parse_from([env!("CARGO_PKG_NAME")])
-    }
-
     /// The policy that holds a userspace run to what the kernel would allow.
     ///
     /// Every number is the kernel's, so a body that this answers `Ok` for is
     /// a body kernel eBPF would also take. It exists so that the difference
-    /// between the two machines can be measured:
+    /// between the two machines is measurable:
     /// emit a record under this and under [`Self::default`] and what changed
-    /// is exactly what the verifier costs.
+    /// is exactly what the kernel checker costs.
     #[inline]
     pub const fn as_the_kernel_would() -> Self {
         Self {

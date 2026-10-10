@@ -1,8 +1,10 @@
+import sys
+
 import furiosa_smi_py
 from furiosa_smi_py import CoreStatus
 
 furiosa_smi_py.init()
-devices = furiosa_smi_py.list_devices()
+devices = furiosa_smi_py.list_devices(*sys.argv[1:2])
 
 available = []
 for device in devices:

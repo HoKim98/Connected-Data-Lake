@@ -18,7 +18,7 @@ logits는 step의 마지막 token 행 하나만 읽힌다. Stage model이 여러
 
 ## Stage profile
 
-`POLYTIME_STAGE_PROFILE=stages|true`가 gateway의 stage layout에 `profile` key를 둔다(`compile.rs::prepare_stage_offloads`); 모듈 인자 `pe_profile`이 slot별 count·CNTVCT tick(25 MHz)을 출력하고 비운다. profile 측정은 FXB cache 경로를 따로 둔다.
+gateway의 stage layout은 `profile` key `"stages"`를 둔다(`compile.rs::prepare_stage_offloads`): stage마다 telemetry counter 쌍 하나다. 모듈 인자 `pe_profile`이 slot별 count·CNTVCT tick(25 MHz)을 출력하고 비운다.
 
 | stage µs (`benchmarks/rngd-qwen-gateway-profile-*`) | 48 token     | 85 token           |
 | --------------------------------------------------- | ------------ | ------------------ |

@@ -1,0 +1,637 @@
+\chapter{Introduction}\label{ch:introduction}
+This section describes PolyASM and the scope of this specification.
+It also defines the conventions of this specification and each term that this specification uses.
+Section~\ref{sec:overview} describes the PolyASM interface and the PolyASM family of specifications.
+The scope of this specification follows in Section~\ref{sec:scope}.
+Section~\ref{sec:outside-scope} names the subjects that the other specifications of the family define.
+The keywords, the numeric descriptions, and the units of data follow in Section~\ref{sec:conventions}.
+Section~\ref{sec:definitions} defines each term of this specification in alphabetical order.
+The terms of the instruction sets follow in Section~\ref{sec:instruction-set-definitions}.
+Section~\ref{sec:target-definitions} defines the terms of the targets.
+The documents that this specification names follow in Section~\ref{sec:references}.
+
+PolyASM lets a guest written in plain Rust run on every Machine through a single bytecode.
+The guest names zero devices, zero device programs, and zero placements.
+The Placement of Polytime chooses the Machine for each record of the guest.
+The Frontend of Polytime carries the PolyASM IR of the guest to that Machine.
+The Backend of Polytime defines the form of that target.
+This specification defines the language and the bytecode that every such guest shares.
+
+\section{Overview}\label{sec:overview}
+The PolyASM interface lets guest software written in plain Rust run on every Machine.
+This interface serves every Machine through a single bytecode in a single image format.
+The interface reaches each Machine through three targets that differ in the width of a pointer.
+The Polytime Base Specification maps the instructions of this document to each specific Machine.
+
+PolyASM forms a complex instruction set computer for single-thread programs.
+Such a program spans heterogeneous devices over a set of nodes.
+A common operation that a device runs on a dedicated engine becomes a single PolyASM instruction.
+Polytime reaches each such operation with zero pattern search.
+Each such instruction carries a portable body written in Rust.
+A Machine with an engine for the operation emits the instruction for that engine.
+Every other Machine runs the portable body of the instruction.
+The bytecode carries zero hardware detail beyond the compiler hints at calls.
+A single image reaches every Machine that the availability of a node presents.
+
+A guest reaches each instruction through the intrinsic function of that instruction.
+The compiler lowers each call of an intrinsic function to the instruction of that function.
+A guest compiled for the PolyASM target ports to the 32-bit target and to the 64-bit target.
+Every guest instantiates on all three targets within the limits of memory.
+
+\subsection{PolyASM Specification Family}\label{sec:family}
+Figure~\ref{fig:family} shows the relationship of the PolyASM specifications within the PolyASM family.
+
+\def\introdrawfamily{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0, 0) rectangle (468, 199.24);
+  \draw[specframe] (1.61, 0.36) rectangle (478.77, 198.88);
+  \filldraw[specfamily, fill=specfamilygold] (114.79, 19.52) rectangle (371.81, 65.69);
+  \filldraw[specfamily, fill=specfamilyblue] (114.79, 79.54) rectangle (371.81, 125.71);
+  \filldraw[specfamily, fill=specfamilygray] (114.79, 139.56) rectangle (371.81, 185.73);
+  \filldraw[specfamily, fill=specfamilygreen] (14.42, 19.52) rectangle (95.85, 185.73);
+  \filldraw[specfamily, fill=specfamilygreen] (388.06, 19.52) rectangle (469.49, 185.73);
+  \begin{scope}[nodes={anchor=base, inner sep=0pt}]
+    \node[font=\fontsize{14.55bp}{17.5bp}\selectfont] at (243.30, 39.96) {Polytime Base Specification};
+    \node[font=\fontsize{9.95bp}{12bp}\selectfont] at (243.30, 54.48) {(e.g., Frontend, Backend, Machine)};
+    \node[font=\fontsize{18.36bp}{22bp}\selectfont] at (243.30, 97.13) {PolyASM Base};
+    \node[font=\fontsize{18.36bp}{22bp}\selectfont] at (243.30, 119.37) {Specification};
+    \node[font=\fontsize{14.52bp}{17.4bp}\selectfont] at (243.30, 160.46) {Target Specifications};
+    \node[font=\fontsize{9.95bp}{12bp}\selectfont] at (243.30, 174.97) {(e.g., polyasm, polyasm32, polyasm64)};
+    \begin{scope}[nodes={rotate=90, font=\speccalibrifont\fontsize{14.5bp}{17.4bp}\selectfont}]
+      \node at (51.25, 101.10) {Polylogy Base};
+      \node at (68.16, 101.10) {Specification};
+      \node at (425.45, 102.80) {PolyASM Python};
+      \node at (442.37, 102.80) {Specification};
+    \end{scope}
+  \end{scope}
+\end{tikzpicture}%
+}
+\begin{specdrawing}{PolyASM Family of Specifications\label{fig:family}}
+\introdrawfamily%
+\end{specdrawing}
+
+The family structure in Figure~\ref{fig:family} shows how the PolyASM specifications apply to each other.
+Each specification of the family stands beside the others as a peer.
+
+The PolyASM Base Specification defines the PolyASM language and the PolyASM bytecode.
+This document forms that specification.
+Guest software runs on a Machine through them, over the 32-bit targets and the 64-bit targets.
+
+The Polylogy Base Specification defines the topology, the availability, and the control of devices.
+
+The Polytime Base Specification defines the Frontend, the Backend, and the Machine.
+The same specification defines the Plugin, the Placement, and the Runtime.
+The Runtime binds the roles as types and runs on the Machines.
+These roles extend the PolyASM Base Specification to every Machine.
+
+Each Target specification defines the binding of the PolyASM bytecode to a specific pointer width.
+
+The PolyASM Python Specification defines constructs and guidelines for running Python programs on PolyASM\@.
+
+\subsection{PolyASM Instruction Sets}\label{sec:instruction-sets}
+PolyASM defines six instruction sets, and each instruction belongs to a single set.
+The base instruction set computes on integer values, on floating-point values, and on memory.
+The base instruction set also transfers control through the call, the branch, the jump, and the return.
+The service instruction set reaches the files, the sockets, the pipes, and the clocks through eDMA rings.
+The vector instruction set computes on the packed values of the vector register file.
+The packet instruction set reads packet storage, an address space beside linear memory.
+The elementary instruction set computes the elementary functions of the C library.
+The elementary instruction set also converts values to and from the narrow floating-point formats.
+The operator instruction set performs common operations such as matrix products and attention.
+Each operator instruction reads a descriptor in linear memory.
+The descriptor names the operands and the attributes of the operation.
+
+Every instruction of every set takes the same encoding in the bytecode.
+A tag names the row of the instruction, and the operands of the row follow the tag.
+The operand schema of the row fixes the order and the width of each operand.
+The opcode registry holds every row of every instruction set.
+A Machine reads the opcode registry to learn the register file of each operand.
+The same registry gives the Machine the access of each instruction to linear memory.
+Section~\ref{sec:instruction-set-definitions} defines the terms of each instruction set.
+The sections of this specification that follow the data structures define each set in full.
+
+\section{Scope}\label{sec:scope}
+This specification defines the language, the bytecode, and the instruction sets of PolyASM\@.
+Together, the three form the interface for running a guest on a Machine.
+This specification defines the image format that carries the bytecode for a specific target.
+This specification also defines the intrinsic functions.
+Two attributes of this specification publish the functions of a guest.
+The offload attribute extends the export attribute.
+The scope of this specification also covers the compiler hints and the compiler lanes.
+
+PolyASM defines three targets:
+\begin{enumerate}
+\item The PolyASM target.
+\item The 32-bit target.
+\item The 64-bit target.
+\end{enumerate}
+
+Section~\ref{sec:target-definitions} defines each target.
+This document uses the generic term target where the context determines the specific target.
+
+\section{Outside Scope}\label{sec:outside-scope}
+PolyASM defines the interface to a Machine for every usage model of a guest.
+Thus, each guest chooses the usage model of that guest.
+A guest serves as a model server, a packet filter, a game, or a Python interpreter.
+The AI Inference Serving Specification and the PolyASM Python Specification define such usage models.
+
+This specification defines requirements and behaviors that hold for every implementation.
+The Polytime Base Specification defines the implementation of these requirements and behaviors.
+For example, a Machine following this specification runs on a central processor.
+Another Machine following this specification runs on a graphics processor or on a neural processor.
+A Machine for packets runs on the packet path of a kernel.
+
+This interface stands over the command submission and the memory mapping of each device.
+The Machine of each device abstracts every management task of that device, command streams included.
+
+The Polytime Base Specification defines how the Runtime binds a Frontend, a Plugin, a Backend, and a Placement.
+
+Each published specification that this document names governs the use of that specification.
+For example, the Rust Reference governs the Rust language.
+The same rule covers the device specifications that each Target specification names.
+
+\section{Conventions}\label{sec:conventions}
+This section defines the conventions that every section of this specification follows.
+A capitalized term keeps the capitals of that term in every sentence.
+The terms Machine and Frontend show that form.
+A generic noun, such as record or image, keeps lowercase letters.
+Every table and every drawing of this specification forms a figure.
+Each figure carries a caption at the top, with a number counted through the whole book.
+The text names a figure by the figure number after the word Figure.
+The text names a section by the section number after the word Section.
+A figure prints the name of a field in bold with a colon after the name.
+The description of the field follows the colon.
+Each bit range runs from the high bit to the low bit, as in 31:16.
+
+Every statement of this specification in the present tense binds each implementation.
+The keywords of Section~\ref{sec:keywords} mark the level of each statement.
+Section~\ref{sec:numeric} defines the numeric descriptions of this specification.
+The units of data, from the byte to the double word, follow in Section~\ref{sec:byte-word}.
+
+\subsection{Keywords}\label{sec:keywords}
+This specification uses four keywords to differentiate the levels of requirements.
+Each keyword applies to the statement that carries the keyword or to the figure that names it.
+A statement in the present tense with zero keywords carries the level of the required keyword.
+A field of a figure carries the level of the keyword that the figure names for that field.
+A reserved field carries the level of the reserved keyword.
+A figure with too little space for a keyword writes the abbreviation of that keyword.
+
+\subsubsection{Optional}
+A keyword for features that each implementation provides by choice.
+An implementation that provides an optional feature follows the definition of that feature in full.
+
+\subsubsection{R for Reserved}
+A figure writes the letter R as an abbreviation for the word reserved.
+A figure uses that abbreviation where the full word exceeds the space of a cell.
+
+\subsubsection{Required}
+A keyword that marks items that every implementation provides as this specification defines them.
+Every statement of this specification in the present tense carries the level of this keyword.
+Designers provide every required item, so that every implementation works with every other.
+
+\subsubsection{Reserved}
+A keyword for the bits, the bytes, the words, the fields, and the opcode values held for extension.
+Extensions to this specification or to other specifications define the use of reserved values.
+Every implementation clears each reserved field to zero.
+The recipient of an instruction reads the defined fields of that instruction alone.
+A recipient reports a reserved coded value in a defined field as an error.
+Writing a reserved coded value into a register field produces results specific to the Machine.
+
+The opcode registry assigns each tag of a defined row.
+Every other tag forms a reserved opcode value.
+A decoder that reads a reserved opcode value reports the value as an error.
+The section table of an image names each section by a section kind.
+The section kinds start at the number 2, and the kinds 0 and 1 stay reserved.
+A reader that meets a reserved section kind reports the section as an error.
+A port section opens with the width of the port in bits.
+The widths 32 and 64 form the defined values of that byte.
+Every other width forms a reserved value of that byte.
+
+\subsection{Numeric Descriptions}\label{sec:numeric}
+A zero-based value uses a numbering scheme in which the number 0 represents a count of 1 item.
+In that scheme, the number 1 represents 2 items, and the number 2 represents 3 items.
+This numbering scheme represents every count from 1 item upward.
+Values in this specification count from 1, and the number 1 represents 1 item.
+A field that holds a zero-based value states that scheme in the description of the field.
+
+Size values use binary units or decimal units.
+Figure~\ref{fig:units} shows the symbols that represent these values.
+
+\def\introdrawunits{%
+\begin{tikzpicture}[spec, nodes={anchor=base, inner sep=0pt, font=\fontsize{9bp}{10.35bp}\selectfont}]
+  \useasboundingbox (0, 0) rectangle (468, 126.89);
+  \fill[specshade] (85.94, -0.06) rectangle (229.25, 10.26);
+  \fill[specshade] (229.97, -0.06) rectangle (382.18, 10.26);
+  \fill[specshade] (85.94, 10.98) rectangle (229.25, 31.74);
+  \fill[specshade] (229.97, 10.98) rectangle (382.18, 31.74);
+  \fill[black] (85.22, -0.78) rectangle (382.90, -0.06);
+  \fill[black] (85.22, 10.26) rectangle (382.90, 10.98);
+  \fill[black] (85.22, 31.74) rectangle (382.90, 32.46);
+  \fill[black] (85.22, 134.49) rectangle (382.90, 135.21);
+  \fill[black] (85.22, -0.78) rectangle (85.94, 135.21);
+  \fill[black] (229.25, -0.78) rectangle (229.97, 135.21);
+  \fill[black] (382.18, -0.78) rectangle (382.90, 135.21);
+  \begin{scope}[nodes={font=\bfseries\fontsize{9bp}{10.35bp}\selectfont}]
+    \node at (157.65, 8.34) {Decimal};
+    \node at (306.06, 8.34) {Binary};
+    \node at (121.68, 24.66) {Symbol};
+    \node at (193.74, 19.38) {Power};
+    \node at (193.73, 29.82) {(base-10)};
+    \node at (272.33, 24.66) {Symbol};
+    \node at (348.68, 19.38) {Power};
+    \node at (348.73, 29.82) {(base-2)};
+  \end{scope}
+  \foreach \y/\d/\e/\b/\p in {42.06/{kilo / k}/3/{kibi / Ki}/10, 54.66/{mega / M}/6/{mebi / Mi}/20,
+      67.41/{giga / G}/9/{gibi / Gi}/30, 80.01/{tera / T}/12/{tebi / Ti}/40,
+      92.61/{peta / P}/15/{pebi / Pi}/50, 105.33/{exa / E}/18/{exbi / Ei}/60,
+      117.93/{zetta / Z}/21/{zebi / Zi}/70, 130.65/{yotta / Y}/24/{yobi / Yi}/80}{%
+    \node at (121.65, \y) {\d};
+    \node at (193.60, \y+0.72) {10\raisebox{3.96bp}{\fontsize{6.96bp}{0}\selectfont\e}};
+    \node at (272.25, \y) {\b};
+    \node at (348.57, \y+0.72) {2\raisebox{3.96bp}{\fontsize{6.96bp}{0}\selectfont\p}};
+  }
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Decimal and Binary Units\label{fig:units}}
+\introdrawunits%
+\end{specdrawing}
+
+The \textasciicircum{} operator raises a number, a symbol, or an expression to the power after the operator.
+
+Each name in an image uses the 8-bit Unicode Transformation Format.
+Such a name holds the byte values that sections 1 to 3 of Request for Comments 3629 define.
+The letter C occupies the first byte of the name Copyright.
+The letter after the C occupies the second byte of that name.
+The field before such a name holds the length of the name in bytes.
+
+The hexadecimal value 7Eh shows the lowercase h suffix of hexadecimal numbers.
+In a hexadecimal value with nine or more digits, an underscore divides each group of eight digits.
+The value 2\_8000000Ah shows that form.
+
+The binary value 1001b shows the lowercase b suffix of binary numbers.
+In a binary value with five or more digits, an underscore divides each group of four digits.
+The value 1000\_0101\_0010b shows that form.
+
+All other numbers use the decimal base.
+A decimal number, such as 175, consists of the numerals 0 to 9 and ends in a digit.
+In a decimal number, a dot separates the integer part from the fraction part.
+A comma separates each group of three digits in the integer part.
+The fraction part carries zero commas.
+
+\subsection{Relationships of the Byte, the Word, and the Double Word}\label{sec:byte-word}
+Figure~\ref{fig:byte-word-dword} shows the relationship of bytes, words, and double words.
+A quadruple word, or qword, holds 8 bytes, the size of two double words.
+Figure~\ref{fig:byte-word-dword} draws the units up to the double word for space.
+This specification stores each value of two or more bytes with the least significant byte first.
+The byte at the lowest address of each word holds bits 7 to 0 of that word.
+The byte at the next address holds bits 15 to 8 of that word.
+A double word holds word 0 at the lower address and word 1 at the higher address.
+A quadruple word holds double word 0 at the lower address and double word 1 at the higher address.
+Every field of every figure in this specification follows these relationships.
+Each bit number counts from bit 0, the least significant bit of the unit.
+
+\def\introdrawbytes{%
+\begin{tikzpicture}[spec, line width=0.48bp, nodes={inner sep=0pt, font=\fontsize{8.04bp}{9.2bp}\selectfont}]
+  \useasboundingbox (0, 0) rectangle (468, 423.44);
+  \foreach \i in {0, 1, 2, 3, 4, 5, 6, 7}{%
+    \draw (320.47+\i*13.50, 23.70) rectangle +(13.50, 46.20);
+    \pgfmathtruncatemacro\b{7-\i}
+    \node[anchor=base] at (327.22+\i*13.50, 21.78) {\b};
+  }
+  \node[anchor=base west] at (433.90, 52.74) {byte};
+  \foreach \i in {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15}{%
+    \draw (212.45+\i*13.50, 110.01) rectangle +(13.50, 46.08);
+    \pgfmathtruncatemacro\b{15-\i}
+    \pgfmathtruncatemacro\t{\b/10}
+    \pgfmathtruncatemacro\u{\b-10*\t}
+    \node[anchor=base] at (219.20+\i*13.50, 98.85) {\t};
+    \node[anchor=base] at (219.20+\i*13.50, 108.09) {\u};
+  }
+  \node[anchor=base west] at (433.90, 138.93) {word};
+  \draw (212.45, 171.81) rectangle (320.47, 217.89);
+  \draw (320.47, 171.81) rectangle (428.50, 217.89);
+  \node[anchor=base] at (266.46, 200.73) {byte 1};
+  \node[anchor=base] at (374.48, 200.73) {byte 0};
+  \foreach \i in {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
+      16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31}{%
+    \draw (0.02+\i*13.39, 257.99) rectangle +(13.39, 46.08);
+    \pgfmathtruncatemacro\b{31-\i}
+    \pgfmathtruncatemacro\t{\b/10}
+    \pgfmathtruncatemacro\u{\b-10*\t}
+    \node[anchor=base] at (6.71+\i*13.39, 246.83) {\t};
+    \node[anchor=base] at (6.71+\i*13.39, 256.07) {\u};
+  }
+  \node[anchor=base west] at (433.90, 287.03) {dword};
+  \draw (0.02, 319.79) rectangle (214.26, 365.87);
+  \draw (214.26, 319.79) rectangle (428.50, 365.87);
+  \node[anchor=base] at (107.14, 348.83) {word 1};
+  \node[anchor=base] at (321.38, 348.83) {word 0};
+  \foreach \i/\n in {0/3, 1/2, 2/1, 3/0}{%
+    \draw (0.02+\i*107.12, 381.59) rectangle +(107.12, 46.11);
+    \node[anchor=base] at (53.58+\i*107.12, 410.51) {byte \n};
+  }
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Byte, Word, and Dword Relationships\label{fig:byte-word-dword}}
+\introdrawbytes%
+\end{specdrawing}
+
+\section{Definitions}\label{sec:definitions}
+This section defines the terms of this specification in alphabetical order.
+Each definition names the term, the class of the term, and the property that sets the term apart.
+A definition names the section that defines the term in full.
+The Polytime Base Specification defines the Frontend, the Backend, the Plugin, and the Placement.
+The same specification defines the Runtime.
+
+\subsection{Address Family}
+The way in which a memory instruction forms the address of the access.
+PolyASM defines four address families:
+\begin{enumerate}
+\item Offset.
+\item Zero.
+\item Guarded.
+\item Indexed.
+\end{enumerate}
+
+The offset family adds a signed displacement to a base register.
+The zero family adds a signed displacement to a base register and faults on a zero base.
+The guarded family holds a base and a displacement to a bound in the opcode.
+The indexed family adds a scaled index register to a base register with a signed displacement.
+
+\subsection{Answer}
+The values that a record returns to the caller of that record, in the registers of the call.
+
+\subsection{Attribute}
+A marker on a function of a guest for the compiler.
+The export attribute publishes the functions of a guest.
+The offload attribute extends the export attribute.
+Section~\ref{ch:exposure-operation-set} defines both attributes.
+
+\subsection{Compiler Hint}
+A placement marker on a function or on a closure of a guest.
+A compiler hint states the properties of the marked body, with the placement of that body.
+A compiler hint selects zero instructions.
+Section~\ref{ch:compiler-hint-operation-set} defines the compiler hints.
+
+\subsection{Compiler Lane}
+The path of code generation through which the compiler builds a guest into PolyASM bytecode.
+The lane of the Low Level Virtual Machine serves as the default lane of the compiler.
+The lane of Cranelift serves as the second lane of the compiler.
+Section~\ref{ch:compiler-lane-operation-set} defines the compiler lanes.
+
+\subsection{Descriptor}
+A data structure in linear memory that an operator instruction reads.
+The first word of a descriptor holds the tag of the row, the operand count, and the attribute count.
+The words after the first word hold the operands and the attributes of the operation.
+Section~\ref{ch:operator-instruction-set} defines the descriptor.
+
+\subsection{Emission}
+The writing of target instructions that a Machine performs for each PolyASM instruction of a record.
+
+\subsection{Export Attribute}
+The attribute that publishes a function of a guest as a work of the image.
+The offload attribute extends the export attribute.
+Each work of an image carries the export attribute.
+A work for the offload carries the offload attribute, the extension of the export attribute.
+
+\subsection{Guest}
+A program written in plain Rust that the compiler builds into PolyASM bytecode.
+A guest names zero devices, zero device programs, and zero placements.
+The same guest runs on every Machine.
+
+\subsection{Image}
+A finished container of PolyASM bytecode with the poly extension.
+An image holds an envelope, the domain records, and the section table.
+
+\subsection{Immediate}
+A value that an instruction carries within the operands of that instruction.
+
+\subsection{Instruction}
+An opcode together with the operands that the operand schema of that opcode defines.
+Each instruction matches a single row of the opcode registry.
+
+\subsection{Intrinsic Function}
+A function that the compiler provides to a guest and lowers to a single PolyASM instruction.
+Each instruction that a guest reaches has a single intrinsic function.
+Section~\ref{ch:intrinsic-operation-set} defines the intrinsic functions.
+
+\subsection{Linear Memory}
+The contiguous range of bytes that a guest addresses.
+The Machine holds the linear memory of each guest.
+
+\subsection{Machine}
+The target on which a record runs.
+A Machine holds the register files and the linear memory of a guest.
+The Placement gives each record to a Machine.
+That Machine runs the instructions of the record.
+The Polytime Base Specification defines the Machine.
+
+\subsection{Offload Attribute}
+The extension of the export attribute that marks a work for the offload.
+Every other piece of offload data extends the offload attribute.
+
+\subsection{Opcode}
+The name of the operation that an instruction performs.
+The bytecode encodes the opcode of an instruction as the tag of the row of that instruction.
+
+\subsection{Operand}
+An item after the opcode of an instruction.
+Each operand holds a register index, an immediate, a displacement, or a record.
+
+\subsection{Operand Schema}
+The layout of the operands of an instruction in the bytecode.
+The operand schema states the count, the name, and the position of each operand.
+Each row names a single operand schema.
+
+\subsection{PolyASM}
+The instruction set architecture of guests.
+PolyASM forms a complex instruction set for single-thread programs over heterogeneous devices.
+The name PolyASM covers the language, the bytecode, and the family of the three targets.
+
+\subsection{PolyASM bytecode}
+The encoded form of the instructions of a guest within an image.
+Each instruction of the bytecode holds the tag of a row, followed by the operands of that row.
+
+\subsection{PolyASM IR}
+The representation in the middle of Polytime.
+A Frontend reads a source into PolyASM IR, and a Frontend carries PolyASM IR to the target.
+The Polytime Base Specification defines PolyASM IR\@.
+
+\subsection{Portable Body}
+The Rust body of an intrinsic function that runs on every Machine.
+A Machine with an engine for the instruction of that function emits the instruction for that engine.
+Every other Machine runs the portable body.
+
+\subsection{Record}
+A body of PolyASM IR that a caller enters from outside the body.
+A record forms the smallest unit of entry and the unit of placement.
+
+\subsection{Register}
+A slot of a register file, holding a single value.
+
+\subsection{Register File}
+The set of registers of a single class, held by a Machine for a guest.
+PolyASM defines three register files: the integer file, the floating-point file, and the vector file.
+
+\subsection{Ring}
+An eDMA ring in linear memory.
+Each eDMA ring serves as a submission ring or as a completion ring.
+A guest submits requests through the submission ring.
+The guest receives completions through the completion ring.
+A guest reaches the files, the sockets, the pipes, and the clocks through eDMA rings.
+
+\subsection{Row}
+An entry of the opcode registry that defines a single instruction.
+A row states the tag, the operand schema, and the register file of each operand slot.
+A row also states the width of the immediate and the access to linear memory.
+
+\subsection{Section}
+A region of an image that carries a section kind and a length.
+The section table of an image lists each section of that image.
+
+\subsection{Tag}
+The 16-bit value that encodes a row in the bytecode.
+
+\subsection{Target}
+A compilation target of the compiler that fixes the pointer width of an image.
+Section~\ref{sec:target-definitions} defines each target.
+
+\subsection{Work}
+A function that an image publishes for a caller to call.
+The compiler records every work of an image in the work table of that image.
+An image publishes a function through the export attribute.
+The offload attribute, the extension of the export attribute, marks a work for the offload.
+Every other piece of offload data extends the offload attribute.
+The compiler and the loader add zero other publications and zero other symbols.
+A developer marks a function for the offload with a compiler hint at each call.
+A call with zero offload data keeps the function local or leaves the choice to the Placement.
+A served model publishes a single work, the handler of the web requests of that model.
+The offload attribute marks that handler.
+The same image serves every target with zero change.
+The warm-up of an image steps through every work of the image in the stepping form.
+In the warm-up, each Machine reads the calls that each record takes.
+A device program compiles and loads within the warm-up and stays resident on the device.
+
+\section{Instruction Set Specific Definitions Used in This Specification}\label{sec:instruction-set-definitions}
+The following terms of this specification belong to the instruction sets that this specification defines.
+Each instruction set section of this specification defines the instructions of that set in full.
+An instruction of every set follows the encoding of Section~\ref{sec:instruction-sets}.
+Each set names the register files that the instructions of that set read and write.
+Each set also names the access of each instruction to linear memory or to packet storage.
+A Machine provides every instruction of every set by emission or by the portable body.
+A guest reaches the instructions of every set through the intrinsic functions of the compiler.
+
+\subsection{Base Instruction}
+An instruction of the base instruction set.
+A base instruction computes on integer values, on floating-point values, or on linear memory.
+A base instruction also transfers control through a call, a branch, a jump, or a return.
+Section~\ref{ch:base-instruction-set} defines the base instructions.
+
+\subsection{Elementary Instruction}
+An instruction of the elementary instruction set.
+An elementary instruction computes an elementary function of the C library.
+An elementary instruction also converts a value from a floating-point format to another format.
+Section~\ref{ch:elementary-instruction-set} defines the elementary instructions.
+
+\subsection{Operator Instruction}
+An instruction of the operator instruction set.
+An operator instruction performs a common operation on the operands that a descriptor names.
+The matrix product, the normalization, and the attention form examples of common operations.
+Section~\ref{ch:operator-instruction-set} defines the operator instructions.
+
+\subsection{Packet Instruction}
+An instruction of the packet instruction set.
+A packet instruction reads packet storage, an address space beside linear memory.
+Section~\ref{ch:packet-instruction-set} defines the packet instructions.
+
+\subsection{Service Instruction}
+An instruction of the service instruction set.
+A service instruction requests a service through an eDMA ring.
+Section~\ref{ch:system-instruction-set} defines the service instructions.
+
+\subsection{Vector Instruction}
+An instruction of the vector instruction set.
+A vector instruction computes on the packed values of the vector register file.
+Each register of the vector register file holds 16 bytes.
+A vector instruction splits those bytes into lanes of equal width.
+The opcode of a vector instruction names the width of each lane and the count of lanes.
+An insertion or an extraction of a lane names the lane in the immediate operand.
+A vector instruction that shifts the lanes reads the amount of the shift from the integer file.
+A vector instruction that compares lanes writes a mask of the lanes to the integer file.
+A vector instruction that splats a scalar reads the scalar from the floating-point file.
+A Machine with vector engines emits each vector instruction for those engines.
+Every other Machine runs the portable body of each vector instruction.
+The vector register file of a guest stays the same on every Machine and on every target.
+Section~\ref{ch:vector-instruction-set} defines the vector instructions.
+
+\section{Target Specific Definitions Used in This Specification}\label{sec:target-definitions}
+The Target specifications define the following terms.
+This document uses these terms as examples for a specific target.
+A target fixes the pointer width and the address width of a guest.
+The compiler builds a guest for a target and writes an image for that target.
+Both the 32-bit target and the 64-bit target fix the width of a pointer.
+The PolyASM target leaves that width to the Machine on which the image lands.
+Every image of the PolyASM target ports to the 32-bit target and to the 64-bit target.
+The descriptor of an operator instruction holds the same bytes on all three targets.
+Each field of a descriptor holds a quadruple word with the least significant byte first.
+The register of an operator instruction holds the address of the descriptor at the width of the image.
+A guest of any target reaches the same instruction sets through the same intrinsic functions.
+The width of a target changes the width of each address and leaves every instruction set whole.
+
+\subsection{32-Bit PolyASM Target}
+The target with a pointer width of 32 bits.
+
+\subsection{64-Bit PolyASM Target}
+The target with a pointer width of 64 bits.
+
+\subsection{PolyASM Target}
+The target that leaves the pointer width to the Machine on which an image lands.
+The compiler fixes every layout of a Rust body for a single pointer width.
+Thus, the compiler builds a guest of the PolyASM target for each pointer width.
+The image of the PolyASM target carries every such compilation in full.
+The image holds a port section for each pointer width, ordered by width.
+Each port section holds a complete container of that width.
+A port section opens with a byte that holds the width in bits.
+A port of the image to a width answers the container of that width.
+That container matches the image that the build for the target of that width writes.
+The container of each port holds a fixed width and keeps the rules of that width.
+The envelope of the ports declares the widest memory of the ports.
+The envelope leaves the entry to each port and holds port sections alone.
+Every guest of the PolyASM target instantiates on the 32-bit target and on the 64-bit target.
+
+\section{References}\label{sec:references}
+This section lists the documents that this specification names.
+Each entry names a document and the source of that document.
+The specifications of the PolyASM family carry the names that Figure~\ref{fig:family} shows.
+The entries follow the alphabetical order of the document names.
+The Rust Reference defines the language of every guest.
+The standard for the C language defines the elementary functions of the elementary instruction set.
+The standard for floating-point arithmetic defines the values of the floating-point register file.
+The Unicode Transformation Format defines the bytes of each name in an image.
+The Berkeley Packet Filter defines the packet model of the packet instruction set.
+
+{\def\UrlFont{\rmfamily}%
+AI Inference Serving Specification.
+
+Institute of Electrical and Electronics Engineers, Standard 754 for Floating-Point Arithmetic.
+Available from \url{https://standards.ieee.org}.
+
+International Standard 9899 for the C Programming Language.
+Available from \url{https://www.iso.org}.
+
+Language Reference Manual of the Low Level Virtual Machine Project.
+
+Polylogy Base Specification.
+
+Polytime Base Specification.
+
+PolyASM Python Specification.
+
+Request for Comments 3629, the 8-bit Unicode Transformation Format.
+Available from \url{https://www.rfc-editor.org/info/rfc3629}.
+
+Request for Comments 9669, Berkeley Packet Filter Instruction Set Architecture.
+Available from \url{https://www.rfc-editor.org/info/rfc9669}.
+
+The Rust Reference.
+Available from \url{https://doc.rust-lang.org/reference}.\par}

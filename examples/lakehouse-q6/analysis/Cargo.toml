@@ -7,9 +7,9 @@ version = { workspace = true }
 
 [features]
 default = []
-# `std` gates no item: this host analysis CLI pins `chrono` and `clap` to
-# their own `std` features outright, and no `wasm-direct-core` feature is
-# involved.  It is never enabled by default and never forwards a suite.
+# `std` gates zero items: this host analysis CLI pins `chrono` and `clap` to
+# their own `std` features outright, and `wasm-direct-core` takes its
+# features by name. Default builds leave it off.
 std = []
 
 [dependencies]
@@ -26,10 +26,12 @@ clap = { workspace = true, features = [
     "usage",
 ] }
 csv = { workspace = true }
-lakehouse-q6-evidence = { workspace = true }
+lakehouse-q6-dossier = { workspace = true }
 serde = { workspace = true, features = ["derive", "std"] }
 serde_json = { workspace = true, features = ["std"] }
-sha2 = { workspace = true, features = ["std"] }
-
-[dev-dependencies]
-tempfile = { workspace = true, features = ["getrandom"] }
+wasm-direct-core = { workspace = true, features = [
+    "clap",
+    "edma-blocking",
+    "opentelemetry",
+    "tracing",
+] }

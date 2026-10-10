@@ -12,7 +12,7 @@
 //! `Xpcadd` adds the displacement its field holds to the program counter and
 //! writes the sum into a register, so it carries `RegisterDisplacement`, and
 //! the branch family carries the four schemas a landing follows a comparison
-//! in. [`branches`] reads those schemas and no tag number. The call reading
+//! in. [`branches`] reads those schemas and zero tag numbers. The call reading
 //! names its spellings because they are seven and one schema serves a direct
 //! call and an indirect one alike.
 
@@ -24,13 +24,13 @@ use crate::{
 
 /// The in-record destinations carried by one complete instruction.
 ///
-/// A transfer either carries no destination, one destination, or the borrowed
+/// A transfer carries zero destinations, one destination, or the borrowed
 /// table selected by a register.  Keeping the three shapes closed means a
-/// control-flow walk cannot mistake a call's record ordinal or a trap's
-/// program counter for a landing in the current body.
+/// control-flow walk keeps a call's record ordinal and a trap's program
+/// counter apart from a landing in the current body.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Landings<'a> {
-    /// The instruction does not transfer within its record.
+    /// The instruction stays within its record's straight line.
     None,
 
     /// The instruction carries one destination in the current record.
@@ -40,37 +40,39 @@ pub enum Landings<'a> {
     Table(&'a [Option<u32>]),
 }
 
-/// Reads the destination-bearing layouts without restating opcode names.
-macro_rules! row_landings {
+/// Reads the destination-bearing layouts and restates zero opcode names.
+#[rustc_macro_transparency = "semiopaque"]
+pub(crate) macro row_landings {
     (Target, $operands:ident) => {
         Landings::One($operands.target)
-    };
+    },
     (RegisterTarget, $operands:ident) => {
         Landings::One($operands.target)
-    };
+    },
     (TwoRegistersTarget, $operands:ident) => {
         Landings::One($operands.target)
-    };
+    },
     (RegisterImmediate8Target, $operands:ident) => {
         Landings::One($operands.target)
-    };
+    },
     (RegisterImmediate32Target, $operands:ident) => {
         Landings::One($operands.target)
-    };
+    },
     (SteppedTarget, $operands:ident) => {
         Landings::One($operands.landing)
-    };
+    },
     (JumpTable, $operands:ident) => {
         Landings::Table($operands.arms)
-    };
+    },
     ($layout:ident, $operands:ident) => {{
         let _ = $operands;
         Landings::None
-    }};
+    }},
 }
 
 /// Gives every carried instruction the landing shape its schema declares.
-macro_rules! carried_landings {
+#[rustc_macro_transparency = "semiopaque"]
+pub(crate) macro carried_landings {
     ($($name:ident = $tag:literal => $layout:ident $(($named:tt))?
         => $banks:tt => $immediate:expr
         $(, $packed:expr)? $(=> $family:ident ($($declared:tt)*))?;)+) => {
@@ -91,7 +93,7 @@ macro_rules! carried_landings {
                 }
             }
         }
-    };
+    },
 }
 
 crate::opcode_registry!(carried_landings);
@@ -104,10 +106,10 @@ crate::opcode_registry!(carried_landings);
 /// recovers one. [`crate::wire`] states every schema's fields in wire order,
 /// and a trailing landing is the last of them, so this reads that map.
 ///
-/// `None` is the answer for a row whose schema spends no trailing bytes on a
-/// landing, and that is not the same claim as "reaches nowhere".
+/// `None` is the answer for a row whose schema spends zero trailing bytes on a
+/// landing, and that differs from the claim "reaches zero places".
 /// [`Opcode::BrTable32`] carries a landing for every arm of its table, and
-/// carries none of them at the tail, so it answers `None` here and `true` to
+/// carries zero of them at the tail, so it answers `None` here and `true` to
 /// [`branches`]; a caller asking where a *single* displacement sits is
 /// asking this, and a caller asking whether the counter moves is asking
 /// those.
@@ -148,18 +150,18 @@ pub const fn trailing_landing_bytes(opcode: Opcode) -> Option<usize> {
 /// Answers whether one opcode takes a branch when its operands say so.
 ///
 /// A branch carries its comparison in the opcode, which is why this is asked
-/// of the opcode and not of the step: a machine that fuses a compare into a
+/// of the opcode rather than of the step: a machine that fuses a compare into a
 /// branch needs to know before it has looked at an operand.
 ///
-/// Read off [`Opcode::operand_layout`] and knowing no tag. Four schemas carry
-/// a landing after a comparison, and they are the four every spelling of the
-/// branch family takes: a condition register, two registers, and a register
+/// Read off [`Opcode::operand_layout`] and knowing zero tags. Four schemas
+/// carry a landing after a comparison, and they are the four every spelling of
+/// the branch family takes: a condition register, two registers, and a register
 /// against a one-byte or a four-byte immediate. A row added to the registry
 /// under one of those four is a branch by the fact of its schema, and a row
-/// that is not a branch cannot be given one of them without saying so here.
+/// of any other kind takes one of them only by saying so here.
 #[inline]
 pub const fn branches(opcode: Opcode) -> bool {
-    matches!(reach(opcode), Some(Reach::Tested))
+    matches!(reach(opcode), Some(Reach::Compared))
 }
 
 /// How one row that takes its landing on its operands gets there.
@@ -175,31 +177,31 @@ pub const fn branches(opcode: Opcode) -> bool {
 /// this, so the three always agree.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Reach {
-    /// The row reads its operands, compares them, and goes. It writes no
-    /// register at all, which is what every schema but one of this family
+    /// The row reads its operands, compares them, and goes. It writes zero
+    /// registers, which is what every schema but one of this family
     /// means.
-    Tested,
+    Compared,
 
     /// The row adds its step into the register it names, writes the sum back
     /// into that register, and *then* compares the sum and goes.
     ///
     /// So it is a transfer by its tail and a definition by its first operand,
     /// and both halves are true at once.
-    SteppedThenTested,
+    SteppedThenCompared,
 }
 
 /// Answers how one row reaches the landing it takes on its operands, and
-/// nothing for a row that takes none.
+/// an absent answer for a row that takes zero landings.
 ///
-/// Read off [`Opcode::operand_layout`] and knowing no tag, for the reason
+/// Read off [`Opcode::operand_layout`] and knowing zero tags, for the reason
 /// [`branches`] was: five schemas carry a landing after a comparison, and a
 /// row added to the registry under one of them is a branch by the fact of its
 /// schema.
 ///
-/// `None` is not "reaches nowhere". [`Opcode::Jump`] goes every time it runs
-/// and every call enters a body; neither takes its landing *on its operands*,
-/// which is what this asks. [`trailing_landing_bytes`] is what says where a
-/// displacement sits, whatever this answers.
+/// `None` differs from "reaches zero places". [`Opcode::Jump`] goes every time
+/// it runs and every call enters a body; both take their landing apart from
+/// *their operands*, which is what this asks. [`trailing_landing_bytes`] is
+/// what says where a displacement sits, whatever this answers.
 #[inline]
 #[must_use]
 pub const fn reach(opcode: Opcode) -> Option<Reach> {
@@ -207,8 +209,8 @@ pub const fn reach(opcode: Opcode) -> Option<Reach> {
         OperandLayout::RegisterTarget
         | OperandLayout::TwoRegistersTarget
         | OperandLayout::RegisterImmediate8Target
-        | OperandLayout::RegisterImmediate32Target => Some(Reach::Tested),
-        OperandLayout::SteppedTarget => Some(Reach::SteppedThenTested),
+        | OperandLayout::RegisterImmediate32Target => Some(Reach::Compared),
+        OperandLayout::SteppedTarget => Some(Reach::SteppedThenCompared),
         _ => None,
     }
 }
@@ -217,25 +219,25 @@ pub const fn reach(opcode: Opcode) -> Option<Reach> {
 ///
 /// **The one property of this registry that two readings disagree about, and
 /// the disagreement is the point.** Every other row that ends in a landing is
-/// a test and a landing and nothing else: it reads its operands, compares
+/// a comparison and a landing alone: it reads its operands, compares
 /// them, and goes. A `SteppedTarget` row adds its step to a register, writes
 /// the sum back, and *then* compares the sum. So it is a transfer by its tail
 /// and a definition by its first operand, and a consumer that settles it with
 /// one question gets whichever half it asked about.
 ///
 /// [`branches`] answers **false** here and that is deliberate. What that
-/// reading is for is "this row's whole content is a test and a landing", and
-/// a pass that treats this row that way loses the write. A reachability walk
-/// still has to follow the landing, and [`trailing_landing_bytes`] is what
+/// reading is for is "this row's whole content is a comparison and a landing",
+/// and a pass that treats this row that way loses the write. A reachability
+/// walk still has to follow the landing, and [`trailing_landing_bytes`] is what
 /// says so — the tail is there whatever this answers.
 ///
 /// # The trap this exists to close
 ///
 /// A consumer that asks "does this row transfer?" before it asks "what does
-/// this row write?" answers *nothing written*, because no other transfer of
-/// this registry writes anything. Two things then go wrong at once, both
+/// this row write?" answers *zero writes*, because every other transfer of
+/// this registry writes zero registers. Two things then go wrong at once, both
 /// silently: a forwarding pass answers a load from the
-/// register's stale cell, because it does not know the register was just
+/// register's stale cell, because it misses that the register was just
 /// overwritten; and a definition counter counts one definition where there
 /// are two. Both produce a guest that runs and answers the wrong number.
 ///
@@ -253,15 +255,15 @@ pub const fn reach(opcode: Opcode) -> Option<Reach> {
 #[inline]
 #[must_use]
 pub const fn steps_and_branches(opcode: Opcode) -> bool {
-    matches!(reach(opcode), Some(Reach::SteppedThenTested))
+    matches!(reach(opcode), Some(Reach::SteppedThenCompared))
 }
 
 /// Answers whether one opcode enters another body.
 ///
-/// The indirect forms are included: what they enter is not known until the
+/// The indirect forms are included: what they enter stays open until the
 /// guest computes it, but that they are calls is what decides whether a
 /// selection spells a call at all, and
-/// [`crate::ir::Program::callee`] is what answers the ones that can be known.
+/// [`crate::ir::Program::callee`] is what answers the ones known ahead.
 ///
 /// Every operator row is included as well: it executes what `Call1`
 /// executes, entering the portable body its record names, and a machine that
@@ -274,9 +276,9 @@ pub const fn calls(opcode: Opcode) -> bool {
 
 /// Answers whether one opcode enters a body named at compile time.
 ///
-/// The one test a caller of [`crate::ir::Program::callee`] wants: an indirect
-/// call and a host call are calls, and neither has a record ordinal anyone
-/// could answer, so asking for one is a question about this narrower set.
+/// The one question a caller of [`crate::ir::Program::callee`] asks: an
+/// indirect call and a host call are calls, and both lack a record ordinal
+/// known ahead, so asking for one is a question about this narrower set.
 #[inline]
 pub const fn calls_direct(opcode: Opcode) -> bool {
     matches!(
@@ -290,32 +292,33 @@ pub const fn calls_direct(opcode: Opcode) -> bool {
     )
 }
 
-/// Whether the row standing after this one can be reached from it.
+/// Whether control reaches the row standing after this one from it.
 ///
-/// A closed pair and never a `bool`, because a reader that held a `bool`
+/// A closed pair rather than a `bool`, because a reader that held a `bool`
 /// named `terminator` would be asked *terminator of what* — a call ends a
-/// step and control comes back, a branch ends a step and control may or may
-/// not, and only these four end a step and never continue.
+/// step and control comes back, a branch ends a step and control comes back
+/// on one of its two outcomes, and only these four end a step and stop there.
 ///
 /// **What this is for.** A walk that wants to know whether two steps of one
 /// body stand on one road asks two things: whether anything between them
 /// leaves, and whether anything between them is landed on from somewhere
 /// else. This answers the first. A walk that asked only the second calls a
 /// landing reached from one place a fork, and a landing reached from one
-/// place is a join of one road with nothing — which is not a fork at all.
+/// place is a join of one road with itself alone — which forks zero roads.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Onward {
-    /// Control continues at the row standing after this one, whether or not
-    /// this row also reaches somewhere else.
+    /// Control continues at the row standing after this one, whatever else
+    /// this row also reaches.
     Continues,
 
-    /// Control never continues at the row standing after this one.
+    /// Control leaves for good, and the row standing after this one stays
+    /// unreached from here.
     Leaves,
 }
 
-/// Answers whether control can continue at the row standing after this one.
+/// Answers whether control continues at the row standing after this one.
 ///
-/// Three of the four are read off [`Opcode::operand_layout`] and not off a
+/// Three of the four are read off [`Opcode::operand_layout`] rather than off a
 /// name, for the reason [`branches`] is: `Target`, `Site` and `JumpTable` are
 /// schemas the registry gives to exactly one row each, and a second row given
 /// one of them is answered here by the fact of its schema. `Ret` carries the
@@ -338,7 +341,7 @@ pub const fn onward(opcode: Opcode) -> Onward {
 /// States the branch family's inverse relation, once, as pairs.
 ///
 /// Each pair is written once and both directions come out of it, so a
-/// relation that held one way and not the other cannot be spelled here.
+/// relation spelled here holds both ways by construction.
 ///
 /// # A negation is a row
 ///
@@ -346,13 +349,14 @@ pub const fn onward(opcode: Opcode) -> Onward {
 /// between two registers for the reason [`crate::compose::reversed_form`]
 /// states, so every negation is a change of row alone and this answers the
 /// row.
-macro_rules! inverses {
+#[rustc_macro_transparency = "semiopaque"]
+pub(crate) macro inverses {
     ($($left:ident = $right:ident;)+) => {
-        /// Answers the row that branches exactly where one row does not, and
-        /// nothing for a row that takes no branch on its operands.
+        /// Answers the row that branches exactly where one row falls through, and
+        /// an absent answer for a row that takes zero branches on its operands.
         ///
         /// A lowering that rotates a loop, or that falls through the taken
-        /// arm, needs the negation of the test the row carries, and reads it
+        /// arm, needs the negation of the comparison the row carries, and reads it
         /// here for all fifty-four rows of the family, the
         /// compare-against-an-immediate half included.
         ///
@@ -368,7 +372,7 @@ macro_rules! inverses {
                 _ => None,
             }
         }
-    };
+    },
 }
 
 inverses! {

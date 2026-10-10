@@ -1,26 +1,18 @@
 //! BF16 K leaves and an ascending device FP32 partial fold.
 
-use crate::compiler::device::{
-    NativeGroupedBf16Gemv, NativeGroupedBf16GemvConfiguration,
-};
+use crate::compiler::device::NativeGroupedBf16Gemv;
 use crate::compiler::native_matrix::MatrixOutput;
-pub(super) use crate::consts::compiler::native_matmul::device::GROUPS;
 
 #[derive(Copy, Clone)]
 pub(super) struct Tile {
-    pub vector: NativeGroupedBf16Gemv,
-    pub rows: u16,
-    pub groups: u16,
-    pub logical_leaf: u64,
-    pub products_per_root: u64,
-    pub leaf_columns: u64,
-    pub input_bytes: u64,
-    pub weight_scratch_bytes: u64,
-    pub output_bytes: u64,
+    pub(crate) vector: NativeGroupedBf16Gemv,
+    pub(crate) input_bytes: u64,
+    pub(crate) weight_scratch_bytes: u64,
+    pub(crate) output_bytes: u64,
 }
 
 impl Tile {
-    pub fn new(
+    pub(crate) fn new(
         columns: u64,
         groups: u16,
         _output: MatrixOutput,
@@ -51,11 +43,6 @@ impl Tile {
         }
         Ok(Self {
             vector,
-            rows: 1,
-            groups,
-            logical_leaf,
-            products_per_root,
-            leaf_columns,
             input_bytes: vector.input_bytes,
             weight_scratch_bytes: vector.weight_bytes
                 + if groups > 1 {
@@ -67,33 +54,7 @@ impl Tile {
         })
     }
 
-    pub fn workspace_bytes(self) -> u64 {
+    pub(crate) fn workspace_bytes(self) -> u64 {
         self.input_bytes + self.weight_scratch_bytes + self.output_bytes
-    }
-
-    pub fn configuration(
-        self,
-        output: MatrixOutput,
-    ) -> Result<NativeGroupedBf16GemvConfiguration, String> {
-        let partial_output = if self.groups > 1 {
-            MatrixOutput::F32
-        } else {
-            output
-        };
-        let leaf = NativeGroupedBf16Gemv::new(self.leaf_columns)?;
-        let mut configuration = match partial_output {
-            MatrixOutput::Bf16 => {
-                leaf.configuration_bf16(0x1000, 0x1_0000_0000, 0x3_0000_0000)
-            }
-            MatrixOutput::F32 => {
-                leaf.configuration(0x1000, 0x1_0000_0000, 0x3_0000_0000)
-            }
-        }?;
-        let row_bytes = i32::try_from(self.vector.input_bytes)
-            .map_err(|_| "matrix padded row stride exceeds i32")?;
-        configuration.dma[1].source_strides[1] = row_bytes;
-        configuration.dma[1].source_strides[2] =
-            row_bytes * NativeGroupedBf16Gemv::PHYSICAL_SLICES as i32;
-        Ok(configuration)
     }
 }

@@ -15,7 +15,8 @@ use ::polytime_core::Result;
 use ::wasm_direct_core::error::bail;
 
 /// One selected instruction, with its row-specific named operands intact.
-/// The empty default is caller-provided buffer space, never an instruction.
+/// The empty default is caller-provided buffer space rather than an
+/// instruction.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub struct Selected {
     pub(crate) instruction: Option<OpCode<'static>>,
@@ -41,45 +42,45 @@ impl Selected {
         match &self.instruction {
             Some(instruction) => Ok(instruction.opcode()),
             None => {
-                bail!(InvalidData, "an empty selection is not an instruction")
+                bail!(InvalidData, "an empty selection holds no instruction")
             }
         }
     }
 }
 
 // Jump tables are retained as one owned selection per arm by Emitter::select.
-// They cannot be squeezed into a single static operand value here.
-macro_rules! retained {
+// Each arm keeps its own selection rather than one static operand value.
+#[rustc_macro_transparency = "semiopaque"]
+macro retained {
     ([$row:ident] $name:ident [$($banks:tt)*] [$($attributes:tt)*]
         [$parameter:ident: $kind:ty = $source:tt,
          $borrowed:ident: $borrowed_kind:ty = (arms)]) => {{
         let _ = $row;
         bail!(Unsupported, "a jump table needs one selection per arm")
-    }};
+    }},
     ([$row:ident] $name:ident [$($banks:tt)*] [$($attributes:tt)*]
         [$($parameter:ident: $kind:ty = $source:tt),* $(,)?]) => {
         Ok(Selected {
             instruction: Some(OpCode::$name(*$row)),
             table: None,
         })
-    };
+    },
 }
 
-macro_rules! retained_rows {
-    ($($name:ident = $tag:literal => $layout:ident $(($named:tt))?
-        => [$($banks:tt)*] => $immediate:expr
-        $(, $packed:expr)? $(=> $family:ident ($($declared:tt)*))?;)+) => {
-        pub(crate) fn retained(opcode: &OpCode<'_>) -> Result<Selected> {
-            match opcode {
-                $(OpCode::$name(row) => {
-                    ::polyasm_format::operand_signature! {
-                        [retained] [row] [] $name $layout $(($named))?
-                        $([$family $($declared)*])?
-                    }
-                })+
-            }
+#[rustc_macro_transparency = "semiopaque"]
+macro retained_rows($($name:ident = $tag:literal => $layout:ident $(($named:tt))?
+    => [$($banks:tt)*] => $immediate:expr
+    $(, $packed:expr)? $(=> $family:ident ($($declared:tt)*))?;)+) {
+    pub(crate) fn retained(opcode: &OpCode<'_>) -> Result<Selected> {
+        match opcode {
+            $(OpCode::$name(row) => {
+                ::polyasm_format::operand_signature! {
+                    [retained] [row] [] $name $layout $(($named))?
+                    $([$family $($declared)*])?
+                }
+            })+
         }
-    };
+    }
 }
 ::polyasm_format::opcode_registry!(retained_rows);
 
@@ -91,13 +92,13 @@ macro_rules! retained_rows {
 /// this design synthesises is one integer file of `REGISTERS` words and
 /// nothing else. Read off [`Opcode::banks`], which is where the registry
 /// declares it: a design reading the file off the opcode's *name* is reading a
-/// name and not a declaration, and one that skipped the question would write
-/// `FConst32` as an integer assignment and answer that it had emitted the
+/// name rather than a declaration, and one that skipped the question would
+/// write `FConst32` as an integer assignment and answer that it had emitted the
 /// step.
 ///
-/// # Why the two other files are absent, and it is not that gates cannot
+/// # Why the two other files are absent, while gates would build them
 ///
-/// This is the machine where "the hardware has no such unit" is never the
+/// This is the machine where "the hardware has no such unit" is a wrong
 /// answer, because the hardware is whatever the design says. Both absences
 /// are the same fact about the *parameters* instead.
 ///
@@ -106,14 +107,14 @@ macro_rules! retained_rows {
 /// declaration in it is `XLEN` wide: the file, the memory port's read and
 /// write data, the status word. A packed step is a second width, and a
 /// hundred-and-twenty-eight-bit lane layout driven onto a thirty-two-bit port
-/// is not a narrower vector, it is four accesses and a shift network the
-/// options do not describe. A floating step is a third: an adder that rounds
+/// is four accesses and a shift network the options leave undescribed rather
+/// than a narrower vector. A floating step is a third: an adder that rounds
 /// is a unit whose area and latency have no parameter here at all, and
 /// [`crate::machine::VerilogMachine::cycles`] would charge it the scalar cost
 /// and be wrong by an order of magnitude.
 ///
-/// So each absence is a width the design is not parameterised over, and
-/// adding either means adding the parameter first, not adding a case here.
+/// So each absence is a width outside the design's parameters, and adding
+/// either means adding the parameter first, ahead of any case here.
 /// A record naming those files ends with an error, and every synthesised
 /// width is one the timing describes.
 pub fn banked(opcode: Opcode) -> Result<()> {
@@ -121,8 +122,8 @@ pub fn banked(opcode: Opcode) -> Result<()> {
         match bank {
             Bank::Float => bail!(
                 Unsupported,
-                "{opcode:?} names the floating-point file. A design can hold \
-                 one, but this module is generated at one data width and a \
+                "{opcode:?} names the floating-point file. A design holds \
+                 one in principle, and this module is generated at one data width and a \
                  rounding adder has no parameter here for its area or its \
                  latency, so the cycle counter would charge it the scalar \
                  cost and be wrong"
@@ -133,7 +134,7 @@ pub fn banked(opcode: Opcode) -> Result<()> {
                 "{opcode:?} names the vector file. Every declaration in this \
                  module is `XLEN` wide, and a packed lane layout driven onto \
                  that port is four accesses and a shift network the options \
-                 do not describe, not a narrower vector"
+                 leave undescribed rather than a narrower vector"
             ),
         }
     }
@@ -144,8 +145,8 @@ pub fn banked(opcode: Opcode) -> Result<()> {
 /// outside it.
 ///
 /// Direct calls use the circuit's shared register file and bounded return
-/// stack. An indirect call still requires a dynamic record-address contract
-/// that this design does not expose.
+/// stack. An indirect call still requires a dynamic record-address interface
+/// that this design leaves out.
 pub fn reached(opcode: Opcode) -> Result<()> {
     match opcode {
         Opcode::PacketDataLoad8Abs

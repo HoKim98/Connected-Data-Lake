@@ -18,12 +18,12 @@ use ::alloc::{
 use ::polyasm::{
     Definition, Module,
     object::{
-        CallableKind, FunctionContract,
+        CallableKind, FunctionSignature,
         domain::{
             AlwaysScope, AlwaysScopeKind, ClosureEnvironment, Fragment,
             Function, Instruction, Opcode, Source, ValueType,
             capability::close_always_scopes,
-            contract::{domain_signature, domain_signature_admits},
+            signature::{domain_signature, domain_signature_admits},
         },
     },
 };
@@ -31,39 +31,39 @@ use ::polyasm_format::{Section, container::NO_ENTRY, syscall::PointerWidth};
 
 /// One object's semantic fragment and the provenance of its real interchange
 /// bodies.
-pub struct LinkFragment {
+pub(crate) struct LinkFragment {
     /// Whether each interchange body of the object is a compiler instance,
     /// by symbol.
-    pub definitions: BTreeMap<String, bool>,
+    pub(crate) definitions: BTreeMap<String, bool>,
     /// The object's semantic fragment.
-    pub fragment: Fragment,
+    pub(crate) fragment: Fragment,
     /// The object's position in the link order.
-    pub origin: usize,
+    pub(crate) origin: usize,
 }
 
 /// Everything one closure of the semantic fragments reads.
-pub struct Finishing<'a, E>
+pub(crate) struct Finishing<'a, E>
 where
     E: FnOnce(&[Function]) -> Result<Section, String>,
 {
-    /// The linked interchange contract of every function, by index.
-    pub contracts: &'a [FunctionContract],
+    /// The linked interchange signature of every function, by index.
+    pub(crate) signatures: &'a [FunctionSignature],
     /// The guest address every linked data object starts at.
-    pub data_starts: &'a BTreeMap<String, u32>,
+    pub(crate) data_starts: &'a BTreeMap<String, u32>,
     /// The entry index, or [`NO_ENTRY`] for a library.
-    pub entry: u32,
+    pub(crate) entry: u32,
     /// The executable section, built once the semantic functions stand.
-    pub executable: E,
+    pub(crate) executable: E,
     /// Every object's fragment.
-    pub fragments: Vec<LinkFragment>,
+    pub(crate) fragments: Vec<LinkFragment>,
     /// The linear memory the image declares.
-    pub memory_bytes: u64,
+    pub(crate) memory_bytes: u64,
     /// The object each retained interchange body came from, by symbol.
-    pub retained_origins: &'a BTreeMap<String, usize>,
+    pub(crate) retained_origins: &'a BTreeMap<String, usize>,
     /// The sections the executable one is placed in front of.
-    pub sections: Vec<Section>,
+    pub(crate) sections: Vec<Section>,
     /// The target's pointer width.
-    pub width: PointerWidth,
+    pub(crate) width: PointerWidth,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -147,13 +147,13 @@ fn candidate_provenance(
 /// # Errors
 ///
 /// Answers `Err` where a fragment is malformed, two definitions conflict, or
-/// the container does not encode.
-pub fn finish<E>(finishing: Finishing<'_, E>) -> Result<Vec<u8>, String>
+/// the container fails to encode.
+pub(crate) fn finish<E>(finishing: Finishing<'_, E>) -> Result<Vec<u8>, String>
 where
     E: FnOnce(&[Function]) -> Result<Section, String>,
 {
     let Finishing {
-        contracts,
+        signatures,
         data_starts,
         entry,
         executable,
@@ -164,14 +164,14 @@ where
         width,
     } = finishing;
     let mut indices = BTreeMap::new();
-    for (index, contract) in contracts.iter().enumerate() {
+    for (index, signature) in signatures.iter().enumerate() {
         let index = u32::try_from(index)
             .map_err(|_| "PolyASM function index exceeds u32".to_owned())?;
-        indices.insert(contract.name.clone(), index);
+        indices.insert(signature.name.clone(), index);
     }
-    let mut emitted = vec![None; contracts.len()];
-    let mut exact_copies = vec![Vec::new(); contracts.len()];
-    let mut opaque = vec![false; contracts.len()];
+    let mut emitted = vec![None; signatures.len()];
+    let mut exact_copies = vec![Vec::new(); signatures.len()];
+    let mut opaque = vec![false; signatures.len()];
     let mut sources = Interned::default();
     let retained_compiler_instances = retained_origins
         .iter()
@@ -194,7 +194,7 @@ where
         } = input;
         let source_indices = intern_sources(&mut sources, fragment.sources)?;
         for mut function in fragment.functions {
-            // A dependency can carry semantic descriptions for functions that
+            // A dependency carries semantic descriptions for functions that
             // final interchange reachability eliminated. They stay out, even
             // where their rlib is present.
             let Some(&index) = indices.get(&function.name) else {
@@ -203,23 +203,23 @@ where
             let index = usize::try_from(index).map_err(|_| {
                 "PolyASM function index exceeds usize".to_owned()
             })?;
-            let Some(contract) = contracts.get(index) else {
+            let Some(signature) = signatures.get(index) else {
                 continue;
             };
-            if !function_matches_contract(&function, contract) {
+            if !function_matches_signature(&function, signature) {
                 continue;
             }
             let Some(&compiler_instance) = definitions.get(&function.name)
             else {
                 return Err(format!(
-                    "semantic definition `{}` has no interchange body in the same object",
+                    "semantic definition `{}` lacks an interchange body in the same object",
                     function.name
                 ));
             };
             let Some(retained_origin) = retained_origins.get(&function.name)
             else {
                 return Err(format!(
-                    "semantic definition `{}` has no retained interchange body",
+                    "semantic definition `{}` lacks a retained interchange body",
                     function.name
                 ));
             };
@@ -347,30 +347,30 @@ where
 
     // Keep a supported caller when one callee is portable-only and its
     // complete scalar ABI still matches the semantic call. The closed call
-    // index is shared by both representations, so the runtime can dispatch
+    // index is shared by both representations, so the runtime dispatches
     // that callee to its interchange record. Any stale or forged sidecar call
     // is discarded before public bytecode encoding.
     for function in &mut emitted {
         let rejected = function.as_ref().is_some_and(|function| {
-            !calls_match_contracts(function, contracts)
+            !calls_match_signatures(function, signatures)
         });
         if rejected {
             *function = None;
         }
     }
-    let mut functions = Vec::with_capacity(contracts.len());
-    for ((index, contract), function) in
-        contracts.iter().enumerate().zip(emitted)
+    let mut functions = Vec::with_capacity(signatures.len());
+    for ((index, signature), function) in
+        signatures.iter().enumerate().zip(emitted)
     {
         functions.push(match function {
             Some(function) => function,
-            None => fallback_function(contract, index, None)?,
+            None => fallback_function(signature, index, None)?,
         });
     }
     propagate_semantic_call_fallbacks(&mut functions, |index| {
-        contracts.get(index).map_or_else(
-            || Err("PolyASM function index exceeds the contracts".to_owned()),
-            |contract| fallback_function(contract, index, None),
+        signatures.get(index).map_or_else(
+            || Err("PolyASM function index exceeds the signatures".to_owned()),
+            |signature| fallback_function(signature, index, None),
         )
     })?;
     close_always_scopes(width, &mut functions)?;
@@ -580,10 +580,11 @@ fn remap_data_addresses(
     Ok(())
 }
 
-/// Validates every semantic call before changing any local index.
+/// Checks every semantic call before changing any local index.
 ///
-/// A direct lowering can leave a valid semantic-only call outside interchange
-/// reachability; that makes the whole optional function sidecar opaque.
+/// A direct lowering leaves a well-formed semantic-only call outside
+/// interchange reachability at times; that makes the whole optional function
+/// sidecar opaque.
 /// Malformed local indexes and portable fallbacks remain hard errors.
 fn remap_call_targets(
     function: &mut Function,
@@ -676,16 +677,16 @@ fn compact_sources(
     Ok(kept)
 }
 
-fn calls_match_contracts(
+fn calls_match_signatures(
     function: &Function,
-    contracts: &[FunctionContract],
+    signatures: &[FunctionSignature],
 ) -> bool {
     function
         .code
         .iter()
         .filter(|instruction| instruction.opcode == Opcode::Call)
         .all(|instruction| {
-            call_matches_contract(function, *instruction, contracts)
+            call_matches_signature(function, *instruction, signatures)
         })
 }
 
@@ -737,26 +738,26 @@ fn calls_match_functions(function: &Function, functions: &[Function]) -> bool {
         })
 }
 
-fn call_matches_contract(
+fn call_matches_signature(
     function: &Function,
     instruction: Instruction,
-    contracts: &[FunctionContract],
+    signatures: &[FunctionSignature],
 ) -> bool {
-    let Some(contract) = usize::try_from(instruction.immediate)
+    let Some(signature) = usize::try_from(instruction.immediate)
         .ok()
-        .and_then(|target| contracts.get(target))
+        .and_then(|target| signatures.get(target))
     else {
         return false;
     };
     let Some((params, result)) = semantic_call_signature(
         function,
         instruction,
-        contract.params.len(),
-        !contract.returns.is_empty(),
+        signature.params.len(),
+        !signature.returns.is_empty(),
     ) else {
         return false;
     };
-    domain_signature_admits(contract, params, result)
+    domain_signature_admits(signature, params, result)
 }
 
 /// Reads the argument registers and result of one semantic call.
@@ -797,12 +798,12 @@ fn semantic_call_signature(
     Some((params, result))
 }
 
-fn function_matches_contract(
+fn function_matches_signature(
     function: &Function,
-    contract: &FunctionContract,
+    signature: &FunctionSignature,
 ) -> bool {
-    semantic_callable_kind(function) == Some(contract.callable_kind)
-        && domain_signature_admits(contract, &function.params, function.result)
+    semantic_callable_kind(function) == Some(signature.callable_kind)
+        && domain_signature_admits(signature, &function.params, function.result)
         && function.registers.starts_with(&function.params)
 }
 
@@ -819,7 +820,7 @@ fn semantic_callable_kind(function: &Function) -> Option<CallableKind> {
 }
 
 fn fallback_function(
-    contract: &FunctionContract,
+    signature: &FunctionSignature,
     index: usize,
     source: Option<u32>,
 ) -> Result<Function, String> {
@@ -828,14 +829,14 @@ fn fallback_function(
     // and multiple returns. Where that ABI outgrows this scalar sidecar, the
     // sidecar keeps the stable function index and an opaque portable-fallback
     // instruction.
-    let signature = domain_signature(contract);
-    let (params, result) = signature.unwrap_or((Vec::new(), None));
+    let domain = domain_signature(signature);
+    let (params, result) = domain.unwrap_or((Vec::new(), None));
     let index = u32::try_from(index)
         .map_err(|_| "PolyASM function index exceeds u32".to_owned())?;
-    let Some(kind) = fallback_root_kind(contract.callable_kind) else {
+    let Some(kind) = fallback_root_kind(signature.callable_kind) else {
         return Err(format!(
-            "PolyASM function `{}` has no semantic fragment and no callable identity",
-            contract.name
+            "PolyASM function `{}` lacks both a semantic fragment and a callable identity",
+            signature.name
         ));
     };
     Ok(Function {
@@ -850,7 +851,7 @@ fn fallback_function(
         debug_scopes: Vec::new(),
         debug_variables: Vec::new(),
         locations: Vec::new(),
-        name: contract.name.clone(),
+        name: signature.name.clone(),
         params: params.clone(),
         registers: params,
         result,

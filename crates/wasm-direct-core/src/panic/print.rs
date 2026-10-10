@@ -2,31 +2,25 @@ use core::fmt;
 
 pub(super) fn panic_info(panic_info: impl fmt::Display) {
     cfg_select! {
-        all(
-            feature = "std",
-            not(target_os = "none"),
-            not(target_os = "unknown"),
-        ) => {
+        all(feature = "std", not(target_os = "none"), not(target_os = "unknown"),) =>
+        {
             let thread = crate::thread::current();
             crate::print::eprintln!("\n{thread} {panic_info}")
-        },
+        }
         _ => {
             let _ = panic_info;
-        },
+        }
     }
 }
 
 #[inline]
 pub(super) fn unwind_enter() {
     cfg_select! {
-        all(
-            feature = "std",
-            not(target_os = "none"),
-            not(target_os = "unknown"),
-        ) => {
+        all(feature = "std", not(target_os = "none"), not(target_os = "unknown"),) =>
+        {
             crate::print::eprintln!("stack backtrace:")
-        },
-        _ => {},
+        }
+        _ => {}
     }
 }
 
@@ -37,16 +31,13 @@ where
     File: fmt::Display,
 {
     cfg_select! {
-        all(
-            feature = "std",
-            not(target_os = "none"),
-            not(target_os = "unknown"),
-        ) => {
+        all(feature = "std", not(target_os = "none"), not(target_os = "unknown"),) =>
+        {
             crate::print::eprintln!("{span}")
-        },
+        }
         _ => {
             let _ = span;
-        },
+        }
     }
 }
 

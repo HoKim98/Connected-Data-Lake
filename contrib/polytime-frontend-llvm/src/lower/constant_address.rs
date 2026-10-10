@@ -16,13 +16,14 @@ pub(super) fn instruction(
 }
 
 impl<'a, 'ctx> Lowering<'a, 'ctx> {
-    /// A constant inbounds GEP carries one signed displacement without
-    /// wrapping its pointer-index width. Keeping that width equal to the
+    /// A constant inbounds GEP carries one signed displacement and stays clear
+    /// of wrapping its pointer-index width. Keeping that width equal to the
     /// address width makes the memory row's checked wide addition equivalent.
     ///
     /// Moving GEPs remain on their previous path. In particular, folding a
-    /// positive parent offset through a negative moving child can wrap the
-    /// child's partial base even when both original GEPs are inbounds.
+    /// positive parent offset through a negative moving child wraps the
+    /// child's partial base in some cases, even when both original GEPs are
+    /// inbounds.
     pub(super) fn constant_address(&self, gep: InstructionValue<'ctx>) -> bool {
         if gep.get_opcode() != InstructionOpcode::GetElementPtr
             // SAFETY: this is a live GEP instruction in the current module.

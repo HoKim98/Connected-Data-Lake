@@ -1,20 +1,20 @@
 //! What one PolyASM step is selected as, and how a selection becomes bytes.
 //!
-//! [`Selected`] carries names and not positions. An operation tag, the guest
-//! registers, the two immediates, the step a transfer names and the guest's
-//! own program counter; no slot, no displacement, no eBPF register. What an
-//! instruction costs in slots is not knowable while one step is being looked
-//! at, so it is not written down here: [`crate::emit::BpfMachine::finish`]
+//! [`Selected`] carries names rather than positions. An operation tag, the
+//! guest registers, the two immediates, the step a transfer names and the
+//! guest's own program counter; no slot, no displacement, no eBPF register.
+//! What an instruction costs in slots stays unknown while one step is being
+//! looked at, so it stays unwritten here: [`crate::emit::BpfMachine::finish`]
 //! walks the whole selection and computes it, and because the run of
 //! instructions one step becomes is decided by its opcode, its operands and
-//! this machine's policy alone, a second walk reproduces the first walk's
+//! this machine's policy alone, a second walk repeats the first walk's
 //! slots exactly. That is what lets a transfer be resolved without a map
 //! buffer beside the emits.
 //!
-//! [`Insn`] is made here and never selected. Its four fields carry a resolved
-//! displacement and a resolved register pair and name no target at all, so it
-//! cannot survive a `&self` selection that has not yet seen the rest of the
-//! record; it is what an [`Assembler`] writes once the selection is whole.
+//! [`Insn`] is made here and stays out of the selection. Its four fields carry
+//! a resolved displacement and a resolved register pair and name no target at
+//! all, so it belongs after a `&self` selection has seen the whole record; it
+//! is what an [`Assembler`] writes once the selection is whole.
 //!
 //! The lowering lives on that assembler and nowhere else. Both roads into this
 //! machine (the directive family a backend walks, and the selection the design
@@ -63,16 +63,16 @@ use crate::{
 ///
 /// `Default` is required of every [`::polytime_core::machine::Machine::Emit`]
 /// because the caller has to create the buffer it lends before anything is
-/// selected into it. The default value is that empty buffer slot and never an
-/// instruction: every element up to the length `select` answers is written
+/// selected into it. The default value is that empty buffer slot rather than
+/// an instruction: every element up to the length `select` answers is written
 /// before it is read.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Selected {
     /// The operation this instruction performs, as the opcode tag it came
     /// from.
     ///
-    /// The tag and not a decoded enum, so this crate never owns a second
-    /// spelling of the instruction set: an opcode added to `polyasm-format`
+    /// The tag rather than a decoded enum, so this crate owns zero second
+    /// spellings of the instruction set: an opcode added to `polyasm-format`
     /// needs no change here.
     pub operation: u32,
 
@@ -91,37 +91,38 @@ pub struct Selected {
 
     /// The step index a transfer reaches, absent where this is no transfer.
     ///
-    /// An index into the selection and not a slot, because how many
-    /// instructions the steps between here and there become is not known
+    /// An index into the selection rather than a slot, because how many
+    /// instructions the steps between here and there become stays unknown
     /// until every one of them is lowered.
     pub target: Option<u32>,
 
     /// The record a direct call enters, absent where this is no direct call.
     ///
     /// A different thing from [`Selected::target`] and it has to be: a
-    /// target indexes this selection, and a record is a body the selection
-    /// does not contain. Nothing on this road can turn it into a
-    /// displacement, because the callee's first slot is a fact about every
-    /// record and not about this one; it is carried so the error in
-    /// [`Assembler::lower`] can say which record went unwritten instead of
+    /// target indexes this selection, and a record is a body outside the
+    /// selection. Nothing on this road turns it into a displacement, because
+    /// the callee's first slot is a fact about every record rather than about
+    /// this one; it is carried so the error in [`Assembler::lower`] says which
+    /// record went unwritten instead of
     /// handing the caller back the step it holds.
     pub callee: Option<u32>,
 
     /// The program counter the guest's own image gave the step.
     ///
-    /// Carried so an error can name where in the guest's own body it
+    /// Carried so an error names where in the guest's own body it
     /// happened rather than in this machine's numbering.
     pub pc: u32,
 
-    /// Invocation-private storage identity, never an arithmetic immediate.
+    /// Invocation-private storage identity, apart from every arithmetic
+    /// immediate.
     pub private_slot: Option<::polyasm_format::spill::Slot>,
 }
 
 impl Selected {
     /// Answers the opcode this instruction is selected as.
     ///
-    /// A `Result` and not an `Option`, because a tag that names no opcode is
-    /// a selection this machine cannot have made and the caller has to hear
+    /// A `Result` rather than an `Option`, because a tag that names no opcode
+    /// is a selection from outside this machine and the caller has to hear
     /// which one it is.
     #[inline]
     pub fn opcode(&self) -> Result<Opcode> {
@@ -158,11 +159,11 @@ pub trait Sink {
 /// The sink that writes into an arena of instructions.
 ///
 /// What the directive family writes into: the machine holds its record as
-/// [`Insn`] values so a caller can assert on the fields it chose rather than
+/// [`Insn`] values so a caller asserts on the fields it chose rather than
 /// on the bytes they pack into.
 #[derive(Debug)]
 pub struct Slots<'a> {
-    /// The arena, whose length is the ceiling on what can be written.
+    /// The arena, whose length is the ceiling on what is written.
     into: &'a mut [Insn],
 }
 
@@ -193,7 +194,7 @@ impl Sink for Slots<'_> {
 /// is a byte offset divided by it.
 #[derive(Debug)]
 pub struct Bytes<'a> {
-    /// The lent bytes, whose length is the ceiling on what can be written.
+    /// The lent bytes, whose length is the ceiling on what is written.
     into: &'a mut [u8],
 }
 
@@ -227,8 +228,8 @@ impl Sink for Bytes<'_> {
 ///
 /// How a selection learns where a transfer's landing sits without keeping a map
 /// beside the emits: the same lowering runs over the steps before the landing
-/// and the cursor it leaves is the slot. It writes nothing, so it can never
-/// disagree with the walk that does, the instruction count is the same code
+/// and the cursor it leaves is the slot. It writes nothing, so it always
+/// agrees with the walk that does: the instruction count is the same code
 /// path in both.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Counted;
@@ -241,11 +242,11 @@ impl Sink for Counted {
     }
 }
 
-/// Answers the jump class one conditional move tests its condition with.
+/// Answers the jump class one conditional move checks its condition with.
 ///
-/// `JMP` is a sixty-four-bit test and `JMP32` a thirty-two-bit one, and the
-/// difference is not cosmetic: `XSelect32` names a thirty-two-bit condition,
-/// and testing the whole register would read a value whose upper half some
+/// `JMP` is a sixty-four-bit check and `JMP32` a thirty-two-bit one, and the
+/// difference is substantive: `XSelect32` names a thirty-two-bit condition,
+/// and checking the whole register would read a value whose upper half some
 /// earlier step left behind. The float spellings have no answer here at all,
 /// which [`integral`] answers with an error before this is asked.
 const fn selecting(opcode: Opcode) -> Option<u8> {
@@ -267,9 +268,9 @@ const fn accumulating(opcode: Opcode) -> Option<u8> {
 
 /// Answers whether one doubled-width step subtracts where its twin adds.
 ///
-/// An `Option` of a `bool` and not a `bool`: the absence says this is no
+/// An `Option` of a `bool` rather than a `bool`: the absence says this is no
 /// doubled-width step at all, which is a different answer from a step that
-/// adds, and one flag could not carry both.
+/// adds, and one flag carries one of the two alone.
 const fn doubling(opcode: Opcode) -> Option<bool> {
     Some(match opcode {
         Opcode::Xadd128 => false,
@@ -288,24 +289,24 @@ const fn widening_product(opcode: Opcode) -> Option<bool> {
 }
 
 /// Stops with an error at a step naming a register file this instruction set
-/// has not got.
+/// lacks.
 ///
 /// eBPF has one file. Every other machine in this tree has at least two, so a
-/// directive arriving here may name a float or a vector register and the
+/// directive arriving here names a float or a vector register at times and the
 /// number it carries indexes nothing: `R3` of the float file and `R3` of the
-/// integer file are the same three, and a machine that never asked which file
+/// integer file are the same three, and a machine that skips asking which file
 /// it is handed writes the integer one.
 ///
-/// That is not a hypothetical. `FConst64` reaches
+/// That is a concrete case. `FConst64` reaches
 /// [`::polytime_core::machine::Emitter::emit_const`] exactly as `Xconst64`
 /// does (a walk classifies both as a constant), it carries the bit pattern of
 /// a double, and a machine that read only the register number placed those
 /// bits in an integer register and reported nothing. The word emitted is a
-/// well-formed `mov`, the disassembler reads it, and the kernel verifier
-/// takes it, so nothing downstream of here can catch it. Only the registry
-/// can, and this is where it is asked.
+/// well-formed `mov`, the disassembler reads it, and the kernel checker
+/// takes it, so nothing downstream of here catches it. The registry alone
+/// does, and this is where it is asked.
 ///
-/// Every named slot is checked and not only the destination.
+/// Every named slot is checked, the destination and every source alike.
 /// `X64FromF64SSat` writes the integer file and reads the float one, and a
 /// check that looked at what a step writes would have admitted it.
 ///
@@ -321,10 +322,10 @@ const fn widening_product(opcode: Opcode) -> Option<bool> {
 /// the registry's own bank declaration standing right there unread.
 ///
 /// So the question is asked at each entry point of this assembler, before any
-/// table is consulted. The check narrows and never widens: an opcode naming
+/// table is consulted. The check only narrows: an opcode naming
 /// one file alone reaches exactly the lowering it reaches without this.
 ///
-/// The entry points and never [`Assembler::lower`], because two roads arrive
+/// The entry points rather than [`Assembler::lower`], because two roads arrive
 /// at them. `lower` is the selection road, and the directive road hands
 /// [`crate::BpfMachine`]'s `emit_binary`, `emit_load` and their neighbours
 /// straight to the same methods without passing through it. Every other
@@ -364,13 +365,13 @@ fn entered(selected: &Selected) -> Result<u32> {
     Ok(record)
 }
 
-/// Answers the record a selection asks this road to enter and cannot be told.
+/// Answers the record a selection asks this road to enter and leaves untold.
 ///
 /// The reader beside the error. An error in this tree is a category and
 /// holds no words: `Display` answers the kind alone, so the ordinal
 /// [`crate::emit::BpfMachine::finish`] names when it stops with an error at
 /// a direct call
-/// reaches a log and never the caller that has to act on it. This answers it
+/// reaches a log rather than the caller that has to act on it. This answers it
 /// as a value, off the same selection and the same field
 /// [`::polyasm_format::ir::Step::callee`] filled, so a caller holding an
 /// `Unsupported` from `finish` learns which body went unwritten instead of
@@ -390,8 +391,8 @@ pub fn unresolved(emits: &[Selected]) -> Result<Option<u32>> {
 
 /// The frame one reservation leaves open, and the peak it sets.
 ///
-/// eBPF has no stack pointer a program may move: the frame is a fixed window
-/// the verifier sizes from the offsets the program actually names, so a
+/// eBPF has no movable stack pointer: the frame is a fixed window the kernel
+/// checker sizes from the offsets the program actually names, so a
 /// reservation is a fact to be checked against the ceiling, with no
 /// instruction to write. Written once here because both roads into this
 /// machine make the same check and a second spelling of it would be a second
@@ -422,9 +423,9 @@ pub fn reserved(
 
 /// The frame one release leaves open.
 ///
-/// The count is [`::polyasm_format::frame::released`]'s and not this
+/// The count is [`::polyasm_format::frame::released`]'s rather than this
 /// machine's. What a release standing on a body that reserved nothing means
-/// is a question about the rows and not about eBPF, and the format answers
+/// is a question about the rows rather than about eBPF, and the format answers
 /// it once for every machine that lowers them.
 pub fn released(held: u32, bytes: u32) -> Result<u32> {
     let Some(reserved) =
@@ -450,7 +451,7 @@ pub fn named(operation: u32) -> Result<Opcode> {
     let Some(opcode) = Opcode::from_tag(tag) else {
         bail!(
             InvalidInput,
-            "a directive names opcode {tag}, which PolyASM does not carry"
+            "a directive names opcode {tag}, which lies outside PolyASM"
         )
     };
     Ok(opcode)
@@ -467,15 +468,14 @@ pub fn named(operation: u32) -> Result<Opcode> {
 ///
 /// So this answers `bswap` where the caller has told the machine its kernel
 /// carries the fourth instruction set revision, and otherwise the conversion
-/// whose named order is the one the target does *not* read numbers in. The
+/// whose named order is the one opposite to how the target reads numbers. The
 /// target's byte order is asked of the target rather than assumed, through
 /// [`crate::consts::LITTLE_ENDIAN_TARGET`], because the program this machine
 /// writes is loaded by the kernel of the machine it is emitted on.
 ///
-/// What stood here was `be` alone. On this host that is the reversal and
-/// every fixture beside it passed; on a big-endian kernel it is the register
-/// handed back unchanged, and a byte swap that swaps nothing is the kind of
-/// answer no fixture written on one host can see.
+/// `be` alone is the reversal on a little-endian host and the register handed
+/// back unchanged on a big-endian kernel, and a byte swap that swaps nothing
+/// stays invisible to every run on one host.
 #[inline]
 const fn reversing(byte_swap: bool) -> u8 {
     if byte_swap {
@@ -487,7 +487,7 @@ const fn reversing(byte_swap: bool) -> u8 {
     ALU32 | OP_END | SOURCE_IMMEDIATE
 }
 
-/// Answers whether an arithmetic operation may read its operands either way
+/// Answers whether an arithmetic operation reads its operands either way
 /// round.
 #[inline]
 const fn commutes(operation: u8) -> bool {
@@ -572,7 +572,10 @@ pub fn transfer(opcode: Opcode) -> Result<(u8, u8, bool)> {
         Opcode::BrIfXugt64U8 | Opcode::BrIfXugt64U32 => (JMP, OP_JGT, true),
         Opcode::BrIfXulteq64U8 | Opcode::BrIfXulteq64U32 => (JMP, OP_JLE, true),
         Opcode::BrIfXugteq64U8 | Opcode::BrIfXugteq64U32 => (JMP, OP_JGE, true),
-        _ => bail!(Unsupported, "{opcode:?} is not a transfer eBPF spells"),
+        _ => bail!(
+            Unsupported,
+            "{opcode:?} lies outside the transfers eBPF spells"
+        ),
     };
     Ok(answer)
 }
@@ -598,7 +601,7 @@ pub fn transfer(opcode: Opcode) -> Result<(u8, u8, bool)> {
 /// Every big-endian row the registry holds forms a four-byte address as well,
 /// so the width answers all nine of them with an error and this clause adds
 /// the order on its own. A row carrying the order over an eight-byte address
-/// passes the width test and reaches this clause, which keeps it from a plain
+/// passes the width check and reaches this clause, which keeps it from a plain
 /// load that answers the guest's bytes reversed.
 pub fn sized(opcode: Opcode) -> Result<(u8, bool)> {
     let Some(access) = access(opcode) else {
@@ -650,7 +653,7 @@ pub fn sized(opcode: Opcode) -> Result<(u8, bool)> {
 
 /// Answers the value one constant-placing step names.
 ///
-/// Where the value is written down is [`placement`]'s answer and never this
+/// Where the value is written down is [`placement`]'s answer rather than this
 /// module's. Three rows carry theirs somewhere other than an immediate field
 /// and each of them is a place a lowering went wrong: `Xzero` and `Xone` name
 /// theirs in the opcode and have no immediate field at all, so reading the
@@ -673,7 +676,7 @@ fn constant_of(selected: &Selected, opcode: Opcode) -> Result<u64> {
             "{opcode:?} places the address a relocation resolved in the \
              linked image, and an eBPF program names no such address: a call \
              is a displacement inside this program and every other pointer is \
-             one the verifier proved"
+             one the kernel checker accepted"
         ),
         None => bail!(
             InvalidData,
@@ -683,13 +686,13 @@ fn constant_of(selected: &Selected, opcode: Opcode) -> Result<u64> {
     Ok(value)
 }
 
-/// Answers whether one word-wide folded operand can be negative.
+/// Answers whether one word-wide folded operand reads as signed.
 ///
-/// The schema does not carry the signedness: `Xadd64U32` and `Xband64S32` are
+/// The schema leaves the signedness out: `Xadd64U32` and `Xband64S32` are
 /// both `TwoRegistersU32` and both spell the same unsigned field, and only
 /// the opcode says whether the thirty-two bits in it mean a number up to four
-/// thousand million or one that can be negative. Reading the field and not
-/// the opcode turns every negative mask into a positive one.
+/// thousand million or a signed one. Reading the field rather than the opcode
+/// turns every negative mask into a positive one.
 const fn folds_signed(opcode: Opcode) -> bool {
     matches!(
         opcode,
@@ -747,7 +750,7 @@ fn folded(selected: &Selected, opcode: Opcode) -> Result<i64> {
 /// Answers the constant one branch compares against.
 ///
 /// A branch whose schema carries no constant compares against none, which is
-/// an ordinary zero and not an absence: the comparison against a register
+/// an ordinary zero rather than an absence: the comparison against a register
 /// reads no immediate at all.
 #[inline]
 fn compared(selected: &Selected, opcode: Opcode) -> i64 {
@@ -760,7 +763,7 @@ fn compared(selected: &Selected, opcode: Opcode) -> i64 {
 
 /// The frame width one frame step reserves or releases.
 ///
-/// The word is not halved here. Which rows pack a callee-saved bank into
+/// The word stays whole here. Which rows pack a callee-saved bank into
 /// their one operand and where the extent sits inside it are the registry's
 /// answers, [`::polyasm_format::saved::halves`] and
 /// [`::polyasm_format::saved::extent`]; four machines each halved it
@@ -769,8 +772,8 @@ fn compared(selected: &Selected, opcode: Opcode) -> i64 {
 /// carries no word at all reserves nothing, and
 /// [`::polyasm_format::frame::frames_by_schema`] is what separates those.
 ///
-/// eBPF preserves no bank of its own (the verifier sizes the frame from the
-/// offsets a program names), so only the width is read here.
+/// eBPF preserves no bank of its own (the kernel checker sizes the frame from
+/// the offsets a program names), so only the width is read here.
 fn framed(selected: &Selected, opcode: Opcode) -> u32 {
     if !frames_by_schema(opcode) {
         return NO_FRAME_BYTES;
@@ -785,7 +788,7 @@ fn framed(selected: &Selected, opcode: Opcode) -> u32 {
 /// sign extension that is two shifts, a wide constant that is two slots) is
 /// chosen in exactly one place whichever road reached it.
 ///
-/// It allocates nothing. A machine can be hardware and hardware has no heap,
+/// It allocates nothing. A machine is often hardware and hardware has no heap,
 /// so the sink is the caller's and the only state here is a cursor and the
 /// frame arithmetic.
 #[derive(Debug)]
@@ -795,7 +798,7 @@ pub struct Assembler<'a, S> {
 
     /// How wide the guest register file is.
     ///
-    /// A value and not a parameter, because one assembler serves a machine
+    /// A value rather than a parameter, because one assembler serves a machine
     /// whose width is a const generic and a selection whose width is the
     /// trait's associated constant, and both are the same number.
     registers: usize,
@@ -863,13 +866,13 @@ impl<'a, S: Sink> Assembler<'a, S> {
         let at = self.written;
         self.sink.put(at, insn)?;
         let Some(next) = at.checked_add(1) else {
-            bail!(OutOfMemory, "this machine wrote past what a step can count")
+            bail!(OutOfMemory, "this machine wrote past what a step counts")
         };
         self.written = next;
         Ok(at)
     }
 
-    /// The eBPF register a directive may use when it needs one of its own.
+    /// The eBPF register a directive uses when it needs one of its own.
     ///
     /// eBPF arithmetic reads and writes one register, so a three-operand
     /// directive whose destination is also its right operand has nowhere to
@@ -879,15 +882,15 @@ impl<'a, S: Sink> Assembler<'a, S> {
     /// fewer than that, there is no answer and the directive ends with an error
     /// rather than misspelled.
     ///
-    /// A count and not a single register, because the directives differ in how
-    /// many they need and the difference is the whole of what a narrow file
-    /// costs. A staged binary step needs one; a doubled-width sum needs two,
-    /// because it holds both halves of its answer while it still has to read
-    /// the operands one of them is free to be written over; a widening multiply
-    /// needs four, because its upper half is built out of four partial
-    /// products and the carries between them. Stating the number per
-    /// directive is what lets a guest file of eight take the first two and
-    /// leave the third to an error.
+    /// A count rather than a single register, because the directives differ in
+    /// how many they need and the difference is the whole of what a narrow
+    /// file costs. A staged binary step needs one; a doubled-width sum
+    /// needs two, because it holds both halves of its answer while it still
+    /// has to read the operands one of them is free to be written over; a
+    /// widening multiply needs four, because its upper half is built out of
+    /// four partial products and the carries between them. Stating the
+    /// number per directive is what lets a guest file of eight take the
+    /// first two and leave the third to an error.
     #[inline]
     const fn scratch(&self, index: u8) -> Option<u8> {
         let Some(top) = FRAME_POINTER.checked_sub(1) else {
@@ -916,8 +919,7 @@ impl<'a, S: Sink> Assembler<'a, S> {
         if register >= FRAME_POINTER {
             bail!(
                 InvalidInput,
-                "eBPF register {register} is the frame pointer and is not \
-                 writable"
+                "eBPF register {register} is the read-only frame pointer"
             )
         }
         Ok(self.register_assignment[register.to_usize()].number())
@@ -940,7 +942,7 @@ impl<'a, S: Sink> Assembler<'a, S> {
     ///
     /// `low` says the step uses that word at thirty-two bits and nothing
     /// above them. It is read off the class this assembler chooses for the
-    /// step, so it is the same answer and never a second one.
+    /// step, so it is the same answer rather than a second one.
     ///
     /// The width is what separates the two ranges. A sixty-four-bit step
     /// sign-extends the word before it uses it, so an immediate above the
@@ -1030,8 +1032,8 @@ impl<'a, S: Sink> Assembler<'a, S> {
                 if !self.options.signed_division {
                     bail!(
                         Unsupported,
-                        "eBPF has no signed divide, so {opcode:?} cannot be \
-                         spelled"
+                        "eBPF has no signed divide, so {opcode:?} stays \
+                         unspelled"
                     )
                 }
                 match opcode {
@@ -1048,7 +1050,7 @@ impl<'a, S: Sink> Assembler<'a, S> {
             }
             _ => bail!(
                 Unsupported,
-                "{opcode:?} is not an arithmetic step eBPF spells"
+                "{opcode:?} lies outside the arithmetic steps eBPF spells"
             ),
         };
         Ok(answer)
@@ -1097,12 +1099,11 @@ impl<'a, S: Sink> Assembler<'a, S> {
     /// Writes one extension as eBPF spells it.
     ///
     /// **How many low bits an extension reads and whether their highest fills
-    /// the register above them are the registry's answers and not this
-    /// machine's.** This file used to write `0xff` against `0xffff` in one arm
-    /// and `Sext8 => 8` in the next, both read off the opcode's spelling, and
-    /// five other machines in this tree each wrote the same numbers down
-    /// again from the same place. A spelling is not a statement, and the six
-    /// readings could not disagree with anything.
+    /// the register above them are the registry's answers rather than this
+    /// machine's.** Reading `0xff` against `0xffff` and `Sext8 => 8` off the
+    /// opcode's spelling restates the registry, and six such restatements
+    /// agree with nothing outside themselves; a spelling stays a spelling,
+    /// and the registry is the statement.
     ///
     /// eBPF spells one of the six outright: an unsigned extension that keeps
     /// a whole subregister is the `ALU32` move, which is one instruction and
@@ -1153,7 +1154,7 @@ impl<'a, S: Sink> Assembler<'a, S> {
         Ok(())
     }
 
-    /// Writes a constant as a move where it fits and as a wide load where not.
+    /// Writes a constant as a move where it fits and as a wide load elsewhere.
     ///
     /// eBPF's immediate is a signed word, so any value that survives the
     /// round trip through `i32` is one instruction and everything else is the
@@ -1211,10 +1212,10 @@ impl<'a, S: Sink> Assembler<'a, S> {
     /// the right one: a commuting operation reads them the other way round,
     /// and everything else needs a register to stage the left operand in.
     ///
-    /// A comparison is not arithmetic here at all. eBPF compares only inside
-    /// a branch, so `Xeq64` and its kin become a conditional branch between
-    /// moves of zero and one. Where the result is neither input, the first
-    /// move can precede the comparison and the run is three instructions.
+    /// A comparison is a branch here rather than arithmetic. eBPF compares only
+    /// inside a branch, so `Xeq64` and its kin become a conditional branch
+    /// between moves of zero and one. Where the result is neither input, the
+    /// first move precedes the comparison and the run is three instructions.
     /// Where it overlaps an input, the comparison must happen first and an
     /// unconditional branch makes the run four instructions without a
     /// scratch register.
@@ -1323,11 +1324,6 @@ impl<'a, S: Sink> Assembler<'a, S> {
         Ok(())
     }
 
-    /// Folds an immediate into the instruction that carries one.
-    ///
-    /// eBPF's arithmetic is two-operand here as well, so the destination is
-    /// staged first where it is not the left operand. Nothing is
-    /// declined: the capability set says this machine folds.
     /// Writes one two-operand arithmetic step between two registers.
     fn combined(
         &mut self,
@@ -1365,12 +1361,12 @@ impl<'a, S: Sink> Assembler<'a, S> {
 
     /// Places the lower half of one register into another.
     ///
-    /// Two logical shifts and not a mask. eBPF carries its immediate in a
+    /// Two logical shifts rather than a mask. eBPF carries its immediate in a
     /// signed word, so the mask that keeps the low half is spelled minus one
     /// and is sign-extended over every bit, which masks nothing at all.
     /// Shifting up and back down says the same thing with no immediate wider
-    /// than the field, which is why a widening multiply here is shifts and not
-    /// masks.
+    /// than the field, which is why a widening multiply here is shifts rather
+    /// than masks.
     fn lower_half(&mut self, into: u8, from: u8) -> Result<()> {
         self.stage(into, from)?;
         self.shifted(into, OP_LSH, HALF_WORD_BITS)?;
@@ -1383,21 +1379,21 @@ impl<'a, S: Sink> Assembler<'a, S> {
         self.shifted(into, OP_RSH, HALF_WORD_BITS)
     }
 
-    /// Writes a conditional move as the jump over the answer not taken.
+    /// Writes a conditional move as the jump over the untaken answer.
     ///
     /// eBPF's baseline instruction set has no conditional move and does have a
-    /// conditional jump, so the side that is not taken is the side that is
-    /// jumped over. Three instructions and no arithmetic, against the eight a
+    /// conditional jump, so the untaken side is the side that is jumped
+    /// over. Three instructions and no arithmetic, against the eight a
     /// branchless mask would cost here (a negate, an or, a shift, a negate and
     /// three more to fold the two values through the result), and a jump of one
-    /// is a shape the verifier walks without difficulty.
+    /// is a shape the kernel checker walks without difficulty.
     ///
     /// Which side is written first is decided by where the answer lands, and it
     /// has to be. Writing the taken side first destroys the other side wherever
     /// the destination *is* the other side, and that is the ordinary shape:
     /// `r1 = c ? r2 : r1` is how a loop keeps a running minimum. So the untaken
-    /// side is written first where it can be, and the sense of the jump is
-    /// turned over where it cannot.
+    /// side is written first where the registers allow it, and the sense of
+    /// the jump is turned over elsewhere.
     ///
     /// A step whose two sides are one register answers that register whatever
     /// the condition holds, and is written as the move it is.
@@ -1414,7 +1410,7 @@ impl<'a, S: Sink> Assembler<'a, S> {
         let Some(class) = selecting(opcode) else {
             bail!(
                 Unsupported,
-                "{opcode:?} is not a conditional move eBPF spells"
+                "{opcode:?} lies outside the conditional moves eBPF spells"
             )
         };
         let into = self.holds(into)?;
@@ -1425,9 +1421,9 @@ impl<'a, S: Sink> Assembler<'a, S> {
             return self.stage(into, when_true);
         }
         if into == condition {
-            // Test the original condition before either answer overwrites it.
-            // The two moves are on exclusive paths, so an answer may also
-            // alias either source without requiring a scratch register.
+            // Check the original condition before either answer overwrites it.
+            // The two moves are on exclusive paths, so an answer also aliases
+            // either source without requiring a scratch register.
             self.put(Insn::new(
                 class | OP_JNE | SOURCE_IMMEDIATE,
                 condition,
@@ -1479,17 +1475,16 @@ impl<'a, S: Sink> Assembler<'a, S> {
     ///
     /// The directive exists because the register written is free to be the
     /// one accumulated into, and on a two-operand machine that is exactly
-    /// what a
-    /// multiply directive followed by an add directive cannot express: the
+    /// what a multiply directive followed by an add directive gets wrong: the
     /// product would land on the addend before the add read it. So the product
     /// is built in a register of this machine's own and the addend is read
     /// afterwards, whichever of the four the step named twice.
     ///
     /// Where the destination is neither the addend nor the right operand,
     /// nothing has to be staged and the step is three instructions instead of
-    /// four. That is not economy for its own sake: it is the case a guest file
-    /// wide enough to leave no scratch register can still be given, and a
-    /// machine that always staged would end it with an error.
+    /// four. That serves more than economy: it is the case a guest file wide
+    /// enough to leave no scratch register still reaches, and a machine that
+    /// always staged would end it with an error.
     pub fn multiply_add(
         &mut self,
         operation: u32,
@@ -1503,7 +1498,7 @@ impl<'a, S: Sink> Assembler<'a, S> {
         let Some(class) = accumulating(opcode) else {
             bail!(
                 Unsupported,
-                "{opcode:?} is not a multiply and an add eBPF spells"
+                "{opcode:?} lies outside the multiply-adds eBPF spells"
             )
         };
         let into = self.holds(into)?;
@@ -1535,10 +1530,10 @@ impl<'a, S: Sink> Assembler<'a, S> {
     /// and a difference borrowed exactly where the left operand stood below the
     /// right. `JGE` over an increment of the high half is that, and the
     /// difference between the two is only *when* the comparison is made, before
-    /// the subtraction and never after the addition.
+    /// the subtraction and after the addition.
     ///
     /// Both halves are built in registers of this machine's own and written
-    /// into the guest file last. That is not caution. The step names six
+    /// into the guest file last, by necessity. The step names six
     /// registers and any of the four it reads is free to be one of the two it
     /// writes, which is what a running hundred-and-twenty-eight-bit
     /// accumulator is, so a lowering that wrote either half before it had
@@ -1558,7 +1553,7 @@ impl<'a, S: Sink> Assembler<'a, S> {
         let Some(subtracts) = doubling(opcode) else {
             bail!(
                 Unsupported,
-                "{opcode:?} is not a doubled-width sum eBPF spells"
+                "{opcode:?} lies outside the doubled-width sums eBPF spells"
             )
         };
         let low = self.holds(low)?;
@@ -1621,14 +1616,14 @@ impl<'a, S: Sink> Assembler<'a, S> {
     /// bookkeeping: the middle column is accumulated whole and what it carries
     /// past thirty-two bits is added to the top column at the end. That
     /// accumulation is the part a shorter spelling gets wrong, because two
-    /// middle products can carry together where neither carries alone.
+    /// middle products carry together at times where neither carries alone.
     ///
     /// The signed product is the unsigned one corrected. An operand read as
     /// unsigned is two to the sixty-fourth too large exactly where it is
     /// negative, so the product is too large by that much times the other
     /// operand, which is what the two masked subtractions remove. One lowering
-    /// and not two, so the signed and the unsigned spelling cannot come to
-    /// disagree about the low half or about the carries.
+    /// rather than two, so the signed and the unsigned spelling always agree
+    /// about the low half and about the carries.
     ///
     /// Six registers are live at once and four of them are this machine's own:
     /// the two operands, which are read four times each, and the two column
@@ -1650,7 +1645,7 @@ impl<'a, S: Sink> Assembler<'a, S> {
         let Some(signed) = widening_product(opcode) else {
             bail!(
                 Unsupported,
-                "{opcode:?} is not a widening multiply eBPF spells"
+                "{opcode:?} lies outside the widening multiplies eBPF spells"
             )
         };
         let low = self.holds(low)?;
@@ -1755,12 +1750,12 @@ impl<'a, S: Sink> Assembler<'a, S> {
     ///
     /// The plain eBPF load zero-extends, so a signed narrow load is the load
     /// and the two shifts that follow it. The tag says which, so the machine
-    /// never guesses.
+    /// reads rather than guesses.
     ///
     /// The fourth revision spells the whole of that in one word, `BPF_MEMSX`,
     /// and [`crate::options::BpfMachineOptions::sign_extending_loads`] is
     /// where a caller says its kernel reads it. The two spellings leave the
-    /// same sixty-four bits, so which one is written is a length and never an
+    /// same sixty-four bits, so which one is written is a length rather than an
     /// answer, and nothing above has to be told which it got.
     ///
     /// Only one, two and four bytes take the short spelling. An eight-byte
@@ -1842,7 +1837,7 @@ impl<'a, S: Sink> Assembler<'a, S> {
     ///
     /// `distance` is what the transfer reaches, in slots, relative to the
     /// slot after this one, which is what eBPF's own displacement means. A
-    /// caller that does not yet know it writes zero and patches the slot this
+    /// caller still waiting for it writes zero and patches the slot this
     /// answers.
     #[inline]
     pub fn jump(&mut self, distance: i16) -> Result<u32> {
@@ -1913,11 +1908,11 @@ impl<'a, S: Sink> Assembler<'a, S> {
 
     /// Writes a call and answers the slot whose displacement a linker owes.
     ///
-    /// The record a call enters is not in the bytes this writes: eBPF spells
+    /// The record a call enters stays out of the bytes this writes: eBPF spells
     /// a call to a body in the same program as a relative instruction
-    /// displacement, and what lies between two records is not a record's own
-    /// business. The slot is answered so that whatever holds the records can
-    /// note it.
+    /// displacement, and what lies between two records belongs to whatever
+    /// holds them all. The slot is answered so that whatever holds the records
+    /// notes it.
     #[inline]
     pub fn call(&mut self) -> Result<u32> {
         self.put(Insn::new(JMP | OP_CALL, 0, CALL_PSEUDO, 0, 0))
@@ -1946,7 +1941,7 @@ impl<'a, S: Sink> Assembler<'a, S> {
     /// Accounts for a frame reservation without writing an instruction.
     ///
     /// A directive asking for more than the window holds ends with an error
-    /// here, where the error can say the number, rather than by a loader
+    /// here, where the error says the number, rather than by a loader
     /// that would only say no.
     pub fn frame_open(&mut self, bytes: u32) -> Result<()> {
         let (held, peak) = reserved(
@@ -1968,7 +1963,7 @@ impl<'a, S: Sink> Assembler<'a, S> {
 
     /// Reserves instruction-local scratch space below the open guest frame.
     /// The following instruction sees the same frame depth; the peak includes
-    /// the temporary slots so they cannot silently exceed the stack budget.
+    /// the temporary slots so they stay inside the stack budget.
     pub fn reserve_temporaries(&mut self, bytes: u32) -> Result<u32> {
         let (_, peak) = reserved(
             self.frame_bytes,
@@ -2033,7 +2028,7 @@ impl<'a, S: Sink> Assembler<'a, S> {
             }
             _ => bail!(
                 Unsupported,
-                "{opcode:?} is not a one-operand step eBPF spells"
+                "{opcode:?} lies outside the one-operand steps eBPF spells"
             ),
         }
         Ok(())
@@ -2044,13 +2039,13 @@ impl<'a, S: Sink> Assembler<'a, S> {
     /// Which atomic it is lives in the immediate rather than in the opcode, and
     /// whether the value the cell held is answered is one bit of that
     /// immediate. So a PolyASM atomic naming a destination carries the
-    /// fetch bit and one naming none does not. The four operations eBPF
+    /// fetch bit and one naming none leaves it clear. The four operations eBPF
     /// spells are add, and, or and xor, plus exchange and compare-and-swap;
     /// the rest (subtract, nand, the minima and the maxima) have no
     /// instruction and end with an error rather than expanded, because
-    /// expanding one without a lock would not be atomic.
+    /// expanding one without a lock would lose its atomicity.
     ///
-    /// # The width is the opcode's and never this word's default
+    /// # The width is the opcode's rather than this word's default
     ///
     /// `BPF_ATOMIC` carries its size in the same field an ordinary store
     /// carries one, and eBPF fills only two of the four: a word and a double
@@ -2059,14 +2054,15 @@ impl<'a, S: Sink> Assembler<'a, S> {
     /// the guest named four, and `AtomicAddI8` into eight where the guest
     /// named one.
     ///
-    /// Nothing could see it. The word decodes, `llvm-mc` names it
-    /// `lock *(u64*)(r1 + 0) += r2`, and the kernel verifier admits it,
+    /// Nothing else notices it. The word decodes, `llvm-mc` names it
+    /// `lock *(u64*)(r1 + 0) += r2`, and the kernel checker admits it,
     /// because a sixty-four-bit atomic against a frame slot is a perfectly
-    /// good program. It is simply not the program the guest asked for, and
+    /// good program. It is simply a different program from the one the guest
+    /// asked for, and
     /// the four bytes above the ones it meant to touch belong to whatever the
     /// guest put there. The width comes off
     /// [`::polyasm_format::access::Access`] now, which is the registry's
-    /// own declaration, and the two widths eBPF has not got end with an error
+    /// own declaration, and the two widths eBPF lacks end with an error
     /// where a machine reading the opcode alone widens them in silence.
     pub fn atomic(
         &mut self,
@@ -2081,7 +2077,7 @@ impl<'a, S: Sink> Assembler<'a, S> {
         if !matches!(opcode.operand_layout(), OperandLayout::Atomic) {
             bail!(
                 Unsupported,
-                "{opcode:?} is not an atomic step this machine writes"
+                "{opcode:?} lies outside the atomic steps this machine writes"
             )
         }
         if opcode == Opcode::AtomicFence {
@@ -2125,8 +2121,8 @@ impl<'a, S: Sink> Assembler<'a, S> {
             AtomicOperation::CompareAndSwap => ATOMIC_CMPXCHG,
             _ => bail!(
                 Unsupported,
-                "eBPF has no atomic {atomic:?}, and expanding one would not \
-                 be atomic"
+                "eBPF has no atomic {atomic:?}, and expanding one would lose \
+                 its atomicity"
             ),
         };
         let base = self.holds(base)?;
@@ -2184,10 +2180,10 @@ impl<'a, S: Sink> Assembler<'a, S> {
 
     /// Writes a trap the one way eBPF has: a status and an exit.
     ///
-    /// There is no trap instruction. A program that must not continue answers
+    /// There is no trap instruction. A program that has to stop answers
     /// and leaves, so the kind the guard decided on becomes the status the
     /// program answers. The program counter it stood at has nowhere to go and
-    /// is dropped, which is a loss the trait cannot express.
+    /// is dropped, which is a loss outside what the trait expresses.
     pub fn trap(&mut self, kind: u32) -> Result<()> {
         let Ok(kind) = i32::try_from(kind) else {
             bail!(
@@ -2219,28 +2215,28 @@ impl<'a, S: Sink> Assembler<'a, S> {
     /// Writes the instructions one selected step becomes.
     ///
     /// The dispatch a directive stream does above this machine, done here
-    /// instead, because a selection is one step and not one directive: what
+    /// instead, because a selection is one step rather than one directive: what
     /// kind of step an opcode is is read off `polyasm-format`'s own registry
-    /// (its access table, its transfer table and its operand schema), and never
-    /// off a second classification this crate would have to keep agreeing with
-    /// it.
+    /// (its access table, its transfer table and its operand schema), rather
+    /// than off a second classification this crate would have to keep in step
+    /// with it.
     ///
     /// `distance` is what a transfer reaches, in slots relative to the slot
     /// after it; it is `None` where the step is no transfer.
     ///
-    /// # The file is asked here and not left to the arms below
+    /// # The file is asked here rather than left to the arms below
     ///
     /// [`integral`] stands at the head, the way it stands at the head of
     /// every directive on the other road. Without it what answers for it is
     /// the shape of the arms: a constant arm and a move arm that name their
     /// opcodes one at a time let `FConst64` and `Vmov` fall past and end
-    /// them further down for some other reason. That is a cover and not a
+    /// them further down for some other reason. That is a cover rather than a
     /// check, since it holds only while those lists carry no row of another
     /// file, and replacing either list with the registry's own answer writes
     /// three float rows and two vector rows as integer instructions, which is
     /// what the census hears.
     ///
-    /// The check narrows and never widens. eBPF holds one file, so a row this
+    /// The check only narrows. eBPF holds one file, so a row this
     /// target spells names the integer file in every slot and reaches exactly
     /// the arm it reached without this.
     pub fn lower(
@@ -2581,7 +2577,7 @@ impl<'a, S: Sink> Assembler<'a, S> {
                 Opcode::CallIndirect => bail!(
                     Unsupported,
                     "eBPF has no indirect call: a tail call replaces the \
-                     caller and never returns to it"
+                     caller for good"
                 ),
                 Opcode::CallIndirectHost => self.host_call(selected.auxiliary),
                 _ => {
@@ -2592,8 +2588,8 @@ impl<'a, S: Sink> Assembler<'a, S> {
                          eBPF spells that as a displacement from this \
                          instruction to the record's first slot; where that \
                          slot lies is a fact about every record and this \
-                         selection holds one, so the displacement cannot be \
-                         computed and a zero left in the word is a call to \
+                         selection holds one, so the displacement stays \
+                         uncomputed and a zero left in the word is a call to \
                          the instruction after it. The directive road writes \
                          the call and records a relocation naming the \
                          record; this road has nowhere to put one",
@@ -2734,7 +2730,7 @@ impl<'a, S: Sink> Assembler<'a, S> {
             Opcode::PacketDataRange => {
                 bail!(
                     Unsupported,
-                    "packet range checks require the complete record for verifier proof preservation"
+                    "packet range checks require the complete record to keep the kernel checker's range bounds"
                 )
             }
             Opcode::XSpill64 => {
@@ -2894,7 +2890,7 @@ impl<'a, S: Sink> Assembler<'a, S> {
                 layout => bail!(
                     Unsupported,
                     "{opcode:?} carries a {layout:?} operand, which this \
-                     machine does not spell yet"
+                     machine leaves unspelled"
                 ),
             },
         }
@@ -2905,8 +2901,8 @@ impl<'a, S: Sink> Assembler<'a, S> {
 ///
 /// Counted by running the same lowering the emitting walk runs, over the
 /// steps before it and into nothing, which is what lets a transfer be
-/// resolved without a map buffer beside the emits: the count is not a second
-/// statement of what a step costs, it is the statement.
+/// resolved without a map buffer beside the emits: the count is the one
+/// statement of what a step costs.
 pub fn slot_of(
     options: &BpfMachineOptions,
     registers: usize,

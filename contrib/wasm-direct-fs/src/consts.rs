@@ -4,6 +4,11 @@
 /// footer; a larger footer takes a second read.
 pub(crate) const TAIL: u64 = 65_536;
 
+pub(crate) mod clock {
+    /// The lowercase hex digits by value.
+    pub(crate) const DIGITS: &[u8; 16] = b"0123456789abcdef";
+}
+
 pub(crate) mod group {
     /// The most staged objects, and the most staged rows, a batch keeps open up
     /// to its barrier; the others become durable right after their write and
@@ -77,6 +82,8 @@ pub(crate) mod parquet {
     /// The bytes that open and close a Parquet file.
     pub(crate) const MAGIC: &[u8; 4] = b"PAR1";
 
+    /// The physical type of a 32-bit integer column.
+    pub(crate) const INT32: i32 = 1;
     /// The physical type of a 64-bit integer column.
     pub(crate) const INT64: i32 = 2;
     /// The physical type of a variable-length bytes column.

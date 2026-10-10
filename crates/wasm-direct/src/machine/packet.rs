@@ -4,6 +4,7 @@ use super::*;
 use polytime_core::packet::{
     Context, ContextAddress, Identity, Storage, StorageAddress, StorageOffset,
 };
+use wasm_direct_core::primitive::U64Primitive;
 
 #[derive(Debug, Args)]
 #[group(skip)]
@@ -23,7 +24,7 @@ pub(super) struct ArtifactOutput<'a> {
 }
 
 impl Options {
-    pub(super) fn validate_artifact_output(
+    pub(super) fn check_artifact_output(
         &self,
         artifact: ArtifactOutput<'_>,
     ) -> Result<()> {
@@ -37,14 +38,14 @@ impl Options {
             if aliases(artifact.output, input)? {
                 bail!(
                     InvalidInput,
-                    "machine artifact output must not replace an input"
+                    "machine artifact output names a file apart from every input"
                 )
             }
         }
         Ok(())
     }
 
-    pub(super) fn validate_files(
+    pub(super) fn check_files(
         &self,
         sources: &[PathBuf],
         memory: Option<&Path>,
@@ -60,31 +61,31 @@ impl Options {
                 if aliases(output, input)? {
                     bail!(
                         InvalidInput,
-                        "packet output must not replace an input"
+                        "packet output names a file apart from every input"
                     )
                 }
             }
-            if let Some(memory_output) = memory_output {
-                if aliases(output, memory_output)? {
-                    bail!(
-                        InvalidInput,
-                        "packet and memory outputs must be distinct"
-                    )
-                }
-            }
-        }
-        if let (Some(input), Some(output)) = (self.source(), memory_output) {
-            if aliases(output, input)? {
+            if let Some(memory_output) = memory_output
+                && aliases(output, memory_output)?
+            {
                 bail!(
                     InvalidInput,
-                    "memory output must not replace packet input"
+                    "packet and memory outputs must be distinct"
                 )
             }
+        }
+        if let (Some(input), Some(output)) = (self.source(), memory_output)
+            && aliases(output, input)?
+        {
+            bail!(
+                InvalidInput,
+                "memory output names a file apart from the packet input"
+            )
         }
         Ok(())
     }
 
-    pub(super) fn validate(&self, target: Target) -> Result<()> {
+    pub(super) fn check(&self, target: Target) -> Result<()> {
         if self.machine_packet.is_some()
             && !matches!(
                 target,
@@ -140,13 +141,13 @@ impl Options {
     pub(super) fn context<'a>(&self, bytes: &'a [u8]) -> Context<'a> {
         // The runtime resolves this opaque token through its borrowed context
         // table; the host options object stays in host hands alone.
-        let token = self as *const Self as usize as u64;
+        let token = core::ptr::from_ref(self).expose_provenance().to_u64();
         Context {
             identity: Identity { value: token },
             address: ContextAddress { value: token },
             storage: Storage {
                 address: StorageAddress {
-                    value: bytes.as_ptr() as usize as u64,
+                    value: bytes.as_ptr().expose_provenance().to_u64(),
                 },
                 bytes,
             },
@@ -156,46 +157,4 @@ impl Options {
             fragments: &[],
         }
     }
-}
-
-// Resolve the parent too: two new output names can designate the same file
-// through a symlinked directory before either file exists.
-fn aliases(left: &Path, right: &Path) -> Result<bool> {
-    fn resolved(path: &Path) -> Result<PathBuf> {
-        match std::fs::canonicalize(path) {
-            Ok(path) => Ok(path),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                if std::fs::symlink_metadata(path)
-                    .is_ok_and(|metadata| metadata.file_type().is_symlink())
-                {
-                    bail!(
-                        InvalidInput,
-                        "packet output paths must not use dangling symlinks"
-                    )
-                }
-                let parent = path
-                    .parent()
-                    .filter(|p| !p.as_os_str().is_empty())
-                    .unwrap_or_else(|| Path::new("."));
-                let name = path
-                    .file_name()
-                    .ok_or_else(|| Error::from_kind(ErrorKind::InvalidInput))?;
-                Ok(std::fs::canonicalize(parent)?.join(name))
-            }
-            Err(error) => Err(error.into()),
-        }
-    }
-    if resolved(left)? == resolved(right)? {
-        return Ok(true);
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        if let (Ok(left), Ok(right)) =
-            (std::fs::metadata(left), std::fs::metadata(right))
-        {
-            return Ok(left.dev() == right.dev() && left.ino() == right.ino());
-        }
-    }
-    Ok(false)
 }

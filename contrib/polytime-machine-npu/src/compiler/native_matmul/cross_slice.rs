@@ -37,9 +37,9 @@ use crate::consts::compiler::native_matmul::cross_slice::{
     MAIN_COPY, MAX_BLOCK_ROWS, MAX_ENTRIES, NARROW, NEXT_BASE, NEXT_CHANNELS,
     NEXT_GROUPS, NEXT_POSTED, PANEL_BASE, PANEL_GROUPS, PE_CHANNELS, PIECE,
     POST_NEXT, R_FIN_A, R_FIN_B, R_GATHER, R_IN_A, R_IN_B, R_IN_Z, R_MAIN,
-    R_W_A, R_W_B, R_W_Z, R_W2_A, R_ZERO, ROW_GROUPS, ROW0, SET_BUFFER,
-    SET_SLOTS, SET_TABLE, SL_FIN_A, SL_FIN_B, SL_GATHER, SL_IN_A, SL_IN_B,
-    SL_IN_Z, SL_W_A, SL_W_B, SL_W_Z, SL_W2_A, SL_W2_B, SL_W2_Z, SLICE_CHANNELS,
+    R_W_A, R_W_B, R_W_Z, R_ZERO, ROW_GROUPS, ROW0, SET_BUFFER, SET_SLOTS,
+    SET_TABLE, SL_FIN_A, SL_FIN_B, SL_GATHER, SL_IN_A, SL_IN_B, SL_IN_Z,
+    SL_W_A, SL_W_B, SL_W_Z, SL_W2_A, SL_W2_B, SL_W2_Z, SLICE_CHANNELS,
     SLICE_STRIDE, TAIL_COLUMNS, UNIT, W_GROUP_STEP, WD_BASE, WD_BUFFER,
     WD_CHANNELS, WD_GROUPS, WD_SLOTS, WD_TABLE, WD_TAG, WEIGHTS, WEIGHTS_B,
     Y_ROW, ZERO_ADDRESS,
@@ -55,10 +55,10 @@ pub(super) fn narrow(forms: u8) -> bool {
 
 /// Widths of whole eight-slice groups of 128-column units: every slice of a
 /// group carries one chunk and no zero unit, and the slices hold one
-/// eighth of each input row (`benchmarks/rngd-matmul-bodies-20261003T021853`:
+/// eighth of each input row (`benchmarks/rngd-matmul-bodies-*`:
 /// 64 rows of K = 1024, N = 896 take 26.5 µs against 39.0 µs stationary).
 pub(super) fn whole_groups(columns: u64) -> bool {
-    columns % (8 * UNIT) == 0
+    columns.is_multiple_of(8 * UNIT)
 }
 
 /// K chunks of one width: `group` slices per K group (`log` its log2); the
@@ -90,7 +90,7 @@ impl Chunks {
         } else {
             stationary::MAX_K + 1
         };
-        if columns < least || columns % FLIT_COLUMNS != 0 {
+        if columns < least || !columns.is_multiple_of(FLIT_COLUMNS) {
             return None;
         }
         let total = columns.div_ceil(UNIT);
@@ -103,7 +103,7 @@ impl Chunks {
                 if units * UNIT > stationary::MAX_K || entries < 2 {
                     return None;
                 }
-                if columns % UNIT == 0 {
+                if columns.is_multiple_of(UNIT) {
                     let hi = total - group * (units - 1);
                     return Some(Self {
                         group,
@@ -140,11 +140,11 @@ impl Chunks {
     /// ones).
     pub(super) fn of_tail(columns: u64) -> Option<Self> {
         let chunks = Self::of(columns, false)?;
-        if columns % UNIT == 0 || chunks.short >= TAIL_COLUMNS {
+        if columns.is_multiple_of(UNIT) || chunks.short >= TAIL_COLUMNS {
             return Some(chunks);
         }
         let rest = columns - chunks.hi * chunks.columns();
-        (rest % FLIT_COLUMNS == 0 && rest <= chunks.columns())
+        (rest.is_multiple_of(FLIT_COLUMNS) && rest <= chunks.columns())
             .then_some(Self {
                 short: rest,
                 data: 1,
@@ -192,48 +192,6 @@ pub(super) fn admits(columns: u64, forms: u8) -> bool {
     Chunks::of(columns, narrow(forms)).is_some_and(|chunks| {
         Shape::with_entries(chunks.columns(), 2).is_some()
     })
-}
-
-/// The K parts of one width in slice order, `(first column, columns)`,
-/// and the entry counts a call's channels choose from, widest first; `None`
-/// outside the form. Slice `i` of a K group sums part `i`; the group
-/// accumulator folds the slices' partials in slice order.
-pub(crate) fn parts(
-    columns: u64,
-    forms: u8,
-) -> Option<(Vec<(u64, u64)>, Vec<u64>)> {
-    if !admits(columns, forms) {
-        return None;
-    }
-    let chunks = Chunks::of(columns, narrow(forms))?;
-    let mut parts = Vec::new();
-    let mut first = 0;
-    for slice in 0..chunks.group {
-        let width = if slice < chunks.hi {
-            chunks.columns()
-        } else {
-            chunks.short
-        };
-        if width > 0 {
-            parts.push((first, width));
-        }
-        first += width;
-    }
-    Some((parts, chunks.entry_counts()))
-}
-
-/// The tree depth (`+0xe9`) the width's group Main gives its DPE roots.
-pub(crate) fn depth(
-    columns: u64,
-    output: MatrixOutput,
-    forms: u8,
-) -> Option<u8> {
-    let chunks = Chunks::of(columns, narrow(forms))?;
-    let shape =
-        Shape::with_entries(chunks.columns(), *chunks.entry_counts().first()?)?;
-    main_template(shape, output, chunks, forms >> 5)
-        .ok()
-        .map(|sfr| sfr.bytes()[0xe9])
 }
 
 /// Route-11 Main of one chunk width and entry count: the stationary DPE
@@ -336,7 +294,7 @@ pub(super) fn block(
 /// common divisor of the whole and short chunk bytes, a multiple of 32 bytes
 /// up to 8 KiB. K of whole units keeps the aligned 256-byte fragments.
 pub(super) fn runs(chunks: Chunks) -> Option<u64> {
-    if chunks.short % UNIT == 0 {
+    if chunks.short.is_multiple_of(UNIT) {
         return None;
     }
     let (mut x, mut y) = (2 * chunks.columns(), 2 * chunks.short);
@@ -395,7 +353,7 @@ fn fragments(
 fn zero_fragments(a: &mut RngdAssembler, bytes: u64) -> Result<(), String> {
     let width = [256_u64, 128, 64, 32]
         .into_iter()
-        .find(|width| bytes % width == 0)
+        .find(|width| bytes.is_multiple_of(*width))
         .unwrap_or(32);
     axis(
         a,

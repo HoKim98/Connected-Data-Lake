@@ -1,4 +1,5 @@
-//! Backend that compiles every record before any is entered.
+//! Backend that defines the form the target takes: ahead of time. Every
+//! record is compiled before any is entered.
 //!
 //! The one backend that names another. An ahead-of-time image is the
 //! just-in-time compilation of every record, taken at once, so this backend
@@ -33,6 +34,7 @@ extern crate alloc;
 mod consts;
 mod global;
 pub mod lay;
+mod link;
 pub mod object;
 pub mod options;
 
@@ -53,14 +55,12 @@ use ::polytime_backend_jit::{
     walk::Shape,
 };
 use ::polytime_core::machine::{WrittenThrough, written_through};
-pub use ::polytime_core::{
+use ::polytime_core::{
     Result,
     backend::{
         Backend, Compiling, Directing, Extending, Extent, Reach, Reacher,
     },
-    capability::Capabilities,
-    environment::Environment,
-    machine::{Emitter, Machine, Machines, Member},
+    machine::{Machine, Machines, Member},
     placement::{Placed as PlacedOn, Placement},
     plugin::Guard,
 };
@@ -69,11 +69,9 @@ use ::wasm_direct_core::{
     primitive::{Primitive, ShortPrimitive},
 };
 
-pub use self::lay::{
-    Keeping, Laid, Laying, Measuring, Reaching, Records, Trial,
-};
+pub use self::lay::{Keeping, Laid, Laying, Reaching, Records, Trial};
 use self::{
-    lay::Keep,
+    lay::{Keep, Measuring},
     object::{Edge, Placed},
     options::AotBackendOptions,
 };
@@ -84,7 +82,8 @@ use self::{
 /// is the same generator's work, asked for every record at once.
 pub type AheadOfTime = AotBackend<JitBackend>;
 
-/// The ahead-of-time implementation of the PolyASM-to-runnable boundary.
+/// The ahead-of-time form a target takes: every record of a program stands
+/// runnable before any is entered.
 ///
 /// `J` is the just-in-time backend every record's body comes from.
 #[derive(Clone, Debug, Default)]
@@ -118,23 +117,6 @@ impl<J> AotBackend<J> {
         &self.jit
     }
 
-    /// Answers the tuning this backend compiles under.
-    #[inline]
-    pub const fn options(&self) -> &AotBackendOptions {
-        &self.options
-    }
-
-    /// Answers the target triple the records are compiled for.
-    ///
-    /// A method of the concrete backend, because a backend is
-    /// hardware-neutral and the boundary names a policy. This is what the
-    /// emitted object is stamped with, so a reader stops at an object built
-    /// for another target.
-    #[inline]
-    pub fn triple(&self) -> &str {
-        self.options.triple.as_str()
-    }
-
     /// Answers every call site in the image and what it binds to.
     ///
     /// A call naming a record this image defines binds straight to it, which
@@ -143,7 +125,7 @@ impl<J> AotBackend<J> {
     /// instructions carry their named registers in the body itself, so they
     /// add zero syscall edges here and reach the machine that emits that one
     /// operation unchanged.
-    pub fn edges(&self, image: &Image) -> Result<Vec<Edge>> {
+    pub(crate) fn edges(&self, image: &Image) -> Result<Vec<Edge>> {
         let mut edges = Vec::new();
         for (record, function) in image.functions().iter().enumerate() {
             if function.linkage() == Linkage::Import {
@@ -152,7 +134,7 @@ impl<J> AotBackend<J> {
             let Some(caller) = u32::try_from_usize(record) else {
                 bail!(
                     StorageFull,
-                    "the image names more records than an ordinal can count"
+                    "the image names more records than an ordinal counts"
                 )
             };
             for relocation in function.relocations() {
@@ -185,7 +167,7 @@ impl<J> AotBackend<J> {
     /// which is [`Self::edges`]. One built as an IR alone is read through
     /// [`Program::callee`], which names exactly the direct calls, at the
     /// program counter the step stands at.
-    pub fn edges_ir<P>(&self, program: &P) -> Result<Vec<Edge>>
+    pub(crate) fn edges_ir<P>(&self, program: &P) -> Result<Vec<Edge>>
     where
         P: Program + ?Sized,
     {
@@ -361,7 +343,10 @@ where
     /// bytes it writes are laid into the object at
     /// [`options::AotBackendOptions::code_align`]. Every other member is
     /// directed step by step under the [`options::Stopping`] policy, and its
-    /// bytes stay in the machine that wrote them.
+    /// bytes stay in the machine that wrote them. A whole record its member
+    /// stops stands under the same policy: [`options::Stopping::Fallback`]
+    /// leaves it out under its cause, and [`options::Stopping::Strict`] ends
+    /// the compilation there.
     #[::wasm_direct_core::tracing::instrument(
         name = "aot_compile",
         level = Level::INFO,
@@ -380,6 +365,13 @@ where
             machines,
             placement,
         } = compiling;
+        if let Some(compiled) = link::linked(link::Linking {
+            program,
+            machines: &*machines,
+            options: &self.options,
+        })? {
+            return Ok(compiled);
+        }
         let bodies = self.jit.shape_ir(program)?;
         let count = bodies.bodies().len();
         if count > self.options.record_capacity.to_usize() {
@@ -664,13 +656,29 @@ where
             whole,
         } = self;
         if D::WHOLE {
-            let written = written_through(WrittenThrough {
+            return match written_through(WrittenThrough {
                 into: &mut whole.scratch,
                 machine: &*machine,
                 program,
                 record: body.record,
-            })?;
-            return whole.push(body.record, written);
+            }) {
+                Ok(written) => whole.push(body.record, written),
+                Err(fault)
+                    if matches!(
+                        backend.options.stopping,
+                        options::Stopping::Strict
+                    ) =>
+                {
+                    Err(fault)
+                }
+                Err(fault) => {
+                    laid.tally(format!(
+                        "the machine stops {} while lowering this body whole",
+                        fault.kind()
+                    ));
+                    Ok(())
+                }
+            };
         }
         backend.keep(Keep {
             bodies,
@@ -689,7 +697,7 @@ where
 }
 
 /// Reads the PolyASM executable one program carries.
-pub fn decode_image(program: &[u8]) -> Result<Image> {
+pub(crate) fn decode_image(program: &[u8]) -> Result<Image> {
     Ok(decode_program(program)?.1)
 }
 
@@ -702,13 +710,13 @@ pub fn decode_image(program: &[u8]) -> Result<Image> {
 /// and looking for a section table in it opens only a container whose payload
 /// begins with that table, and a source-language artifact writes its domain
 /// records ahead of it, so the two readers of one format would disagree.
-pub fn decode_program(program: &[u8]) -> Result<(Header, Image)> {
+pub(crate) fn decode_program(program: &[u8]) -> Result<(Header, Image)> {
     let Ok(::polytime_core::portable::container::ExecutableContainer {
         header,
         sections,
     }) = ::polytime_core::portable::container::decode(program)
     else {
-        bail!(InvalidData, "not a container")
+        bail!(InvalidData, "the bytes hold no container")
     };
     for section in &sections {
         if section.standardized_kind() != SectionKind::PolytimeExecutable {
@@ -716,7 +724,7 @@ pub fn decode_program(program: &[u8]) -> Result<(Header, Image)> {
         }
         return match decode_executable(section) {
             Err(error) => {
-                bail!(InvalidData, "the executable does not decode: {error}")
+                bail!(InvalidData, "the executable fails to decode: {error}")
             }
             Ok(image) => Ok((header, image)),
         };

@@ -1,0 +1,1039 @@
+\chapter{Elementary Instruction Set}\label{ch:elementary-instruction-set}
+\def\einoteone{\textsuperscript{1}}%
+\def\einotetwo{\textsuperscript{2}}%
+\def\einotethree{\textsuperscript{3}}%
+\newenvironment{eibullets}{\itemize}{\enditemize}%
+
+An elementary instruction computes an elementary function of the C library over registers.
+An elementary instruction also performs a single narrow float conversion over registers.
+Figure~\ref{fig:ei-opcodes} lists the elementary instructions that PolyASM defines for every target.
+The following sections provide the definition of each instruction group.
+Section~\ref{sec:ar-instruction-support} names the required instructions of each target.
+
+The value format of each floating-point register follows the standard for floating-point arithmetic.
+Section~\ref{sec:ar-float-file} defines the place of each value in a floating-point register.
+Section~\ref{sec:ei-widening} defines the layout of each narrow float format.
+
+Every Machine answers each elementary instruction with the bits of a single reference body.
+Thus, all Machines give the same bits for the same operands on every target.
+A Machine reaches that body by emission or by a call into the body.
+
+Section~\ref{sec:ds-common-instruction} defines the Common Instruction Format of every instruction.
+The operand layouts of the elementary instructions follow in Section~\ref{sec:ds-operands}.
+This section defines the instruction specific fields of each elementary instruction.
+Those fields cover the operand bytes of each instruction.
+Each instruction group also defines a destination register with a set of stop reason codes.
+Each elementary instruction touches zero bytes of linear memory.
+
+The Combined Tag column holds the tag of each row in decimal form.
+The two Tag by Field columns hold the Tag Space and the Row Number, the 2 fields of that tag.
+Figure~\ref{fig:ds-tag} defines those fields.
+
+{\setlength{\LTleft}{-13.92bp}%
+\begin{spectable}{Opcodes for Elementary Instructions}{|C{40bp}|C{42bp}|C{30bp}|C{46bp}|C{76bp}|C{138.78bp}|C{46bp}|}{\multicolumn{2}{|c|}{\cellcolor{specshade}\textbf{Tag by Field}} & \cellcolor{specshade} & \cellcolor{specshade} & \cellcolor{specshade} & \cellcolor{specshade} & \cellcolor{specshade}\tabularnewline\cline{1-2}
+\spechd{15:12} & \spechd{11:00} & \cellcolor{specshade} & \cellcolor{specshade} & \cellcolor{specshade} & \cellcolor{specshade} & \cellcolor{specshade}\tabularnewline%
+\spechd{Tag Space} & \spechd{Row Number} & \multirow{-3}{=}{\centering\cellcolor{specshade}\textbf{O/M\einoteone}} & \multirow{-3}{=}{\centering\cellcolor{specshade}\textbf{Combined Tag\einotetwo}} & \multirow{-3}{=}{\centering\cellcolor{specshade}\textbf{Operand Schema\einotethree}} & \multirow{-3}{=}{\centering\cellcolor{specshade}\textbf{Instruction}} & \multirow{-3}{=}{\centering\cellcolor{specshade}\textbf{Reference}}}\label{fig:ei-opcodes}
+
+0001b & 1058 & M & 5154 & Two Registers & Exponential, Single Precision. &\ref{sec:ei-exp}\tabularnewline\cline{1-7}
+
+0001b & 1059 & M & 5155 & Two Registers & Exponential, Double Precision. &\ref{sec:ei-exp}\tabularnewline\cline{1-7}
+
+0001b & 1060 & M & 5156 & Two Registers & Natural Logarithm, Single Precision. &\ref{sec:ei-log}\tabularnewline\cline{1-7}
+
+0001b & 1061 & M & 5157 & Two Registers & Natural Logarithm, Double Precision. &\ref{sec:ei-log}\tabularnewline\cline{1-7}
+
+0001b & 1062 & M & 5158 & Two Registers & Sine, Single Precision. &\ref{sec:ei-sin}\tabularnewline\cline{1-7}
+
+0001b & 1063 & M & 5159 & Two Registers & Sine, Double Precision. &\ref{sec:ei-sin}\tabularnewline\cline{1-7}
+
+0001b & 1064 & M & 5160 & Two Registers & Cosine, Single Precision. &\ref{sec:ei-cos}\tabularnewline\cline{1-7}
+
+0001b & 1065 & M & 5161 & Two Registers & Cosine, Double Precision. &\ref{sec:ei-cos}\tabularnewline\cline{1-7}
+
+0001b & 1066 & M & 5162 & Two Registers & Hyperbolic Tangent, Single Precision. &\ref{sec:ei-tanh}\tabularnewline\cline{1-7}
+
+0001b & 1067 & M & 5163 & Two Registers & Hyperbolic Tangent, Double Precision. &\ref{sec:ei-tanh}\tabularnewline\cline{1-7}
+
+0001b & 1068 & M & 5164 & Two Registers & Error Function, Single Precision. &\ref{sec:ei-erf}\tabularnewline\cline{1-7}
+
+0001b & 1069 & M & 5165 & Two Registers & Error Function, Double Precision. &\ref{sec:ei-erf}\tabularnewline\cline{1-7}
+
+0001b & 1070 & M & 5166 & Two Registers & Nearest Away Integral, Single Precision. &\ref{sec:ei-nearest}\tabularnewline\cline{1-7}
+
+0001b & 1071 & M & 5167 & Two Registers & Nearest Away Integral, Double Precision. &\ref{sec:ei-nearest}\tabularnewline\cline{1-7}
+
+0001b & 1072 & M & 5168 & Three Registers & Power, Single Precision. &\ref{sec:ei-pow}\tabularnewline\cline{1-7}
+
+0001b & 1073 & M & 5169 & Three Registers & Power, Double Precision. &\ref{sec:ei-pow}\tabularnewline\cline{1-7}
+
+0001b & 1074 & M & 5170 & Two Registers & Half Precision to Single Precision. &\ref{sec:ei-widening}\tabularnewline\cline{1-7}
+
+0001b & 1075 & M & 5171 & Two Registers & Single Precision to Half Precision. &\ref{sec:ei-narrowing}\tabularnewline\cline{1-7}
+
+0001b & 1076 & M & 5172 & Two Registers & Brain Float to Single Precision. &\ref{sec:ei-widening}\tabularnewline\cline{1-7}
+
+0001b & 1077 & M & 5173 & Two Registers & Single Precision to Brain Float. &\ref{sec:ei-narrowing}\tabularnewline\cline{1-7}
+
+0001b & 1078 & M & 5174 & Two Registers & 8-Bit Float of 4 Exponent Bits to Single Precision. &\ref{sec:ei-widening}\tabularnewline\cline{1-7}
+
+0001b & 1079 & M & 5175 & Two Registers & Single Precision to 8-Bit Float of 4 Exponent Bits. &\ref{sec:ei-narrowing}\tabularnewline\cline{1-7}
+
+0001b & 1080 & M & 5176 & Two Registers & 8-Bit Float of 5 Exponent Bits to Single Precision. &\ref{sec:ei-widening}\tabularnewline\cline{1-7}
+
+0001b & 1081 & M & 5177 & Two Registers & Single Precision to 8-Bit Float of 5 Exponent Bits. &\ref{sec:ei-narrowing}\tabularnewline\cline{1-7}
+\specnotes{7}{%
+\item O/M definition: O = Optional, M = Required.
+\item The opcode registry assigns each tag of this figure to an elementary instruction.
+Tags outside this figure belong to the remaining instruction sets or stay reserved.
+\item Section~\ref{sec:ds-operands} defines the operand bytes of each layout.}
+\end{spectable}}
+
+\section{Exponential instructions}\label{sec:ei-exp}
+
+The Exponential instructions compute the exponential function of the value in the source register.
+Each instruction answers $e^{x}$ for a source value $x$ in the source register.
+Here, $e$ names the base of the natural logarithm.
+The Exponential instructions apply to a value of single precision or to a value of double precision.
+A guest selects the row by the precision of the source value:
+
+\begin{eibullets}
+\item The single precision row reads the low word of the source register.
+\item The double precision row reads all 64 bits of the source register.
+\end{eibullets}
+
+The Exponential instructions use the Two Registers layout of Figure~\ref{fig:ds-rl}.
+Bits 07:05 of each register byte stay reserved, as Figure~\ref{fig:ds-ro} defines.
+Figure~\ref{fig:ei-exp-operands} defines the operands of the Exponential instructions.
+
+\begin{specbytes}{Exponential \textendash{} Two Registers Operands}\label{fig:ei-exp-operands}
+00 & \textbf{Destination Register:} a floating-point register.
+This register receives the answer.
+\tabularnewline\cline{1-2}
+01 & \textbf{Source Register:} a floating-point register.
+This register holds the source value of the instruction.
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+\subsection{Range Reduction requirements}\label{sec:ei-exp-reduction}
+
+The single precision row computes the exponential in double precision arithmetic.
+That row writes the source as $k \ln 2 + r$, with an integral count $k$ and a rest $r$ of the split.
+The rest stays within half of the step $\ln 2$ on each side of zero.
+An 18-term series then gives the exponential of that rest.
+The scale $2^{k}$ then joins that series, and a single rounding gives the single precision answer.
+The double precision row computes the exponential with the algorithm of the C library.
+For each source value, the Machine writes the answer of the reference body into the destination register.
+
+Figure~\ref{fig:ei-exp-values} lists the fixed answers of the Exponential instructions.
+Every source value outside the figure takes the answer of the reference body.
+The single precision row reaches plus infinity and plus zero at the bounds of the figure.
+
+\begin{spectable}{Exponential \textendash{} Fixed Answers}{|L{150bp}|D{285.68bp}|}{\spechd{Source Value} & \spechd{Answer}}\label{fig:ei-exp-values}
+Plus zero or minus zero & Plus 1 at the precision of the row.
+\tabularnewline\cline{1-2}
+Plus infinity & The source value.
+\tabularnewline\cline{1-2}
+Minus infinity & Plus zero.
+\tabularnewline\cline{1-2}
+A value off the extended number line & A value off the line.
+\tabularnewline\cline{1-2}
+A single precision value beyond 90 & Plus infinity.
+\tabularnewline\cline{1-2}
+A single precision value below $-105$ & Plus zero.
+\tabularnewline\cline{1-2}
+A double precision value with an answer beyond the largest finite value & Plus infinity.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+\subsection{Instruction Completion}\label{sec:ei-exp-completion}
+
+Upon completion of the Exponential instruction, the Machine writes the answer into the destination register.
+If the row holds single precision, then the Machine writes zeros into the high word of that register.
+Figure~\ref{fig:ei-exp-status} defines the stop reason codes specific to these instructions.
+Figure~\ref{fig:ar-stop-reasons} holds the stop reason codes common to every instruction.
+
+\begin{specvalues}{Exponential \textendash{} Stop Reason Codes}[Description][52bp]\label{fig:ei-exp-status}
+1 & \textbf{Spelling Gap:} the Machine stops the guest.
+The Machine holds zero spellings for the instruction at that place.
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+The destination register holds the answer of the instruction.
+Figure~\ref{fig:ei-exp-answer} defines the destination register.
+
+\begin{specbits}{Exponential \textendash{} Destination Register}\label{fig:ei-exp-answer}
+63:32 & \textbf{High Word:} the upper answer bits.
+A row of double precision writes bits 63 to 32 of the answer here.
+A row of single precision writes zeros to these bits.
+\tabularnewline\cline{1-2}
+31:00 & \textbf{Low Word:} the lower answer bits.
+A row of single precision writes the answer here.
+A row of double precision writes bits 31 to 0 of the answer here.
+\tabularnewline\cline{1-2}
+\end{specbits}
+
+The instruction writes a single register and reads zero bytes of linear memory.
+
+\section{Natural Logarithm instructions}\label{sec:ei-log}
+
+The Natural Logarithm instructions compute the logarithm of the value in the source register.
+Each instruction answers $\ln x$ for a source value $x$ in the source register.
+The base of that logarithm equals $e$, the base of the natural logarithm.
+The Natural Logarithm instructions apply to a value of single precision or to a value of double precision.
+A guest selects the row by the precision of the source value:
+
+\begin{eibullets}
+\item The single precision row reads the low word of the source register.
+\item The double precision row reads all 64 bits of the source register.
+\end{eibullets}
+
+The Natural Logarithm instructions use the Two Registers layout of Figure~\ref{fig:ds-rl}.
+Bits 07:05 of each register byte stay reserved, as Figure~\ref{fig:ds-ro} defines.
+Figure~\ref{fig:ei-log-operands} defines the operands of the Natural Logarithm instructions.
+
+\begin{specbytes}{Natural Logarithm \textendash{} Two Registers Operands}\label{fig:ei-log-operands}
+00 & \textbf{Destination Register:} a floating-point register.
+This register receives the answer.
+\tabularnewline\cline{1-2}
+01 & \textbf{Source Register:} a floating-point register.
+This register holds the source value of the instruction.
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+\subsection{Reference Body requirements}\label{sec:ei-log-reference}
+
+Both rows compute the logarithm with the algorithm of the C library.
+That algorithm writes the source as a fraction near 1 times a power of two.
+A polynomial over that fraction then gives the rest of the logarithm.
+A source of reduced precision takes the logarithm of that source.
+Such a source carries an exponent field of zero, and the leading bit holds 0 as well.
+For each source value, the Machine writes the answer of the reference body into the destination register.
+
+Figure~\ref{fig:ei-log-values} lists the fixed answers of the Natural Logarithm instructions.
+Every source value outside the figure takes the answer of the reference body.
+A source below zero answers a value off the extended number line.
+
+\begin{spectable}{Natural Logarithm \textendash{} Fixed Answers}{|L{150bp}|D{285.68bp}|}{\spechd{Source Value} & \spechd{Answer}}\label{fig:ei-log-values}
+Plus zero or minus zero & Minus infinity.
+\tabularnewline\cline{1-2}
+The value 1 & Plus zero.
+\tabularnewline\cline{1-2}
+A value below zero, minus infinity included & A value off the line.
+\tabularnewline\cline{1-2}
+Plus infinity & The source value.
+\tabularnewline\cline{1-2}
+A value off the extended number line & A value off the line.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+\subsection{Instruction Completion}\label{sec:ei-log-completion}
+
+Upon completion of the Natural Logarithm instruction, the Machine writes the answer into the destination register.
+If the row holds single precision, then the Machine writes zeros into the high word of that register.
+Figure~\ref{fig:ei-log-status} defines the stop reason codes specific to these instructions.
+Figure~\ref{fig:ar-stop-reasons} holds the stop reason codes common to every instruction.
+
+\begin{specvalues}{Natural Logarithm \textendash{} Stop Reason Codes}[Description][52bp]\label{fig:ei-log-status}
+1 & \textbf{Spelling Gap:} the Machine stops the guest.
+The Machine holds zero spellings for the instruction at that place.
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+The destination register holds the answer of the instruction.
+Figure~\ref{fig:ei-log-answer} defines the destination register.
+
+\begin{specbits}{Natural Logarithm \textendash{} Destination Register}\label{fig:ei-log-answer}
+63:32 & \textbf{High Word:} the upper answer bits.
+A row of double precision writes bits 63 to 32 of the answer here.
+A row of single precision writes zeros to these bits.
+\tabularnewline\cline{1-2}
+31:00 & \textbf{Low Word:} the lower answer bits.
+A row of single precision writes the answer here.
+A row of double precision writes bits 31 to 0 of the answer here.
+\tabularnewline\cline{1-2}
+\end{specbits}
+
+The instruction writes a single register and reads zero bytes of linear memory.
+
+\section{Sine instructions}\label{sec:ei-sin}
+
+The Sine instructions compute the sine of the value in the source register.
+Each instruction answers $\sin x$ for a source value $x$ in the source register.
+The source value gives an angle in radians.
+The Sine instructions apply to a value of single precision or to a value of double precision.
+A guest selects the row by the precision of the source value:
+
+\begin{eibullets}
+\item The single precision row reads the low word of the source register.
+\item The double precision row reads all 64 bits of the source register.
+\end{eibullets}
+
+The Sine instructions use the Two Registers layout of Figure~\ref{fig:ds-rl}.
+Bits 07:05 of each register byte stay reserved, as Figure~\ref{fig:ds-ro} defines.
+Figure~\ref{fig:ei-sin-operands} defines the operands of the Sine instructions.
+
+\begin{specbytes}{Sine \textendash{} Two Registers Operands}\label{fig:ei-sin-operands}
+00 & \textbf{Destination Register:} a floating-point register.
+This register receives the answer.
+\tabularnewline\cline{1-2}
+01 & \textbf{Source Register:} a floating-point register.
+This register holds the source value of the instruction.
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+\subsection{Argument Reduction requirements}\label{sec:ei-sin-reduction}
+
+Both rows compute the sine with the algorithm of the C library.
+That algorithm reduces the source by an integral count of $\pi/2$ steps.
+A polynomial over the rest of that reduction then gives the sine.
+The count of steps selects the sine or the cosine of the rest, together with the sign.
+The reduction keeps the full precision of the rest for sources of every size.
+For each source value, the Machine writes the answer of the reference body into the destination register.
+
+Figure~\ref{fig:ei-sin-values} lists the fixed answers of the Sine instructions.
+Every source value outside the figure takes the answer of the reference body.
+Each infinity answers a value off the extended number line.
+
+\begin{spectable}{Sine \textendash{} Fixed Answers}{|L{150bp}|D{285.68bp}|}{\spechd{Source Value} & \spechd{Answer}}\label{fig:ei-sin-values}
+Plus zero or minus zero & The source value.
+\tabularnewline\cline{1-2}
+Plus infinity or minus infinity & A value off the line.
+\tabularnewline\cline{1-2}
+A value off the extended number line & A value off the line.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+\subsection{Instruction Completion}\label{sec:ei-sin-completion}
+
+Upon completion of the Sine instruction, the Machine writes the answer into the destination register.
+If the row holds single precision, then the Machine writes zeros into the high word of that register.
+Figure~\ref{fig:ei-sin-status} defines the stop reason codes specific to these instructions.
+Figure~\ref{fig:ar-stop-reasons} holds the stop reason codes common to every instruction.
+
+\begin{specvalues}{Sine \textendash{} Stop Reason Codes}[Description][52bp]\label{fig:ei-sin-status}
+1 & \textbf{Spelling Gap:} the Machine stops the guest.
+The Machine holds zero spellings for the instruction at that place.
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+The destination register holds the answer of the instruction.
+Figure~\ref{fig:ei-sin-answer} defines the destination register.
+
+\begin{specbits}{Sine \textendash{} Destination Register}\label{fig:ei-sin-answer}
+63:32 & \textbf{High Word:} the upper answer bits.
+A row of double precision writes bits 63 to 32 of the answer here.
+A row of single precision writes zeros to these bits.
+\tabularnewline\cline{1-2}
+31:00 & \textbf{Low Word:} the lower answer bits.
+A row of single precision writes the answer here.
+A row of double precision writes bits 31 to 0 of the answer here.
+\tabularnewline\cline{1-2}
+\end{specbits}
+
+The instruction writes a single register and reads zero bytes of linear memory.
+
+\section{Cosine instructions}\label{sec:ei-cos}
+
+The Cosine instructions compute the cosine of the value in the source register.
+Each instruction answers $\cos x$ for a source value $x$ in the source register.
+The source value gives an angle in radians.
+The Cosine instructions apply to a value of single precision or to a value of double precision.
+A guest selects the row by the precision of the source value:
+
+\begin{eibullets}
+\item The single precision row reads the low word of the source register.
+\item The double precision row reads all 64 bits of the source register.
+\end{eibullets}
+
+The Cosine instructions use the Two Registers layout of Figure~\ref{fig:ds-rl}.
+Bits 07:05 of each register byte stay reserved, as Figure~\ref{fig:ds-ro} defines.
+Figure~\ref{fig:ei-cos-operands} defines the operands of the Cosine instructions.
+
+\begin{specbytes}{Cosine \textendash{} Two Registers Operands}\label{fig:ei-cos-operands}
+00 & \textbf{Destination Register:} a floating-point register.
+This register receives the answer.
+\tabularnewline\cline{1-2}
+01 & \textbf{Source Register:} a floating-point register.
+This register holds the source value of the instruction.
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+\subsection{Argument Reduction requirements}\label{sec:ei-cos-reduction}
+
+Both rows compute the cosine with the algorithm of the C library.
+That algorithm shares the reduction of the source with the Sine instructions of Section~\ref{sec:ei-sin}.
+A polynomial over the rest of that reduction then gives the cosine.
+The count of steps selects the cosine or the sine of the rest, together with the sign.
+The reduction keeps the full precision of the rest for sources of every size.
+For each source value, the Machine writes the answer of the reference body into the destination register.
+
+Figure~\ref{fig:ei-cos-values} lists the fixed answers of the Cosine instructions.
+Every source value outside the figure takes the answer of the reference body.
+Each infinity answers a value off the extended number line.
+
+\begin{spectable}{Cosine \textendash{} Fixed Answers}{|L{150bp}|D{285.68bp}|}{\spechd{Source Value} & \spechd{Answer}}\label{fig:ei-cos-values}
+Plus zero or minus zero & Plus 1 at the precision of the row.
+\tabularnewline\cline{1-2}
+Plus infinity or minus infinity & A value off the line.
+\tabularnewline\cline{1-2}
+A value off the extended number line & A value off the line.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+\subsection{Instruction Completion}\label{sec:ei-cos-completion}
+
+Upon completion of the Cosine instruction, the Machine writes the answer into the destination register.
+If the row holds single precision, then the Machine writes zeros into the high word of that register.
+Figure~\ref{fig:ei-cos-status} defines the stop reason codes specific to these instructions.
+Figure~\ref{fig:ar-stop-reasons} holds the stop reason codes common to every instruction.
+
+\begin{specvalues}{Cosine \textendash{} Stop Reason Codes}[Description][52bp]\label{fig:ei-cos-status}
+1 & \textbf{Spelling Gap:} the Machine stops the guest.
+The Machine holds zero spellings for the instruction at that place.
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+The destination register holds the answer of the instruction.
+Figure~\ref{fig:ei-cos-answer} defines the destination register.
+
+\begin{specbits}{Cosine \textendash{} Destination Register}\label{fig:ei-cos-answer}
+63:32 & \textbf{High Word:} the upper answer bits.
+A row of double precision writes bits 63 to 32 of the answer here.
+A row of single precision writes zeros to these bits.
+\tabularnewline\cline{1-2}
+31:00 & \textbf{Low Word:} the lower answer bits.
+A row of single precision writes the answer here.
+A row of double precision writes bits 31 to 0 of the answer here.
+\tabularnewline\cline{1-2}
+\end{specbits}
+
+The instruction writes a single register and reads zero bytes of linear memory.
+
+\section{Hyperbolic Tangent instructions}\label{sec:ei-tanh}
+
+The Hyperbolic Tangent instructions compute the hyperbolic tangent of the value in the source register.
+Each instruction answers $\tanh x$ for a source value $x$ in the source register.
+The Hyperbolic Tangent instructions apply to a value of single precision or to a value of double precision.
+A guest selects the row by the precision of the source value:
+
+\begin{eibullets}
+\item The single precision row reads the low word of the source register.
+\item The double precision row reads all 64 bits of the source register.
+\end{eibullets}
+
+The Hyperbolic Tangent instructions use the Two Registers layout of Figure~\ref{fig:ds-rl}.
+Bits 07:05 of each register byte stay reserved, as Figure~\ref{fig:ds-ro} defines.
+Figure~\ref{fig:ei-tanh-operands} defines the operands of the Hyperbolic Tangent instructions.
+
+\begin{specbytes}{Hyperbolic Tangent \textendash{} Two Registers Operands}\label{fig:ei-tanh-operands}
+00 & \textbf{Destination Register:} a floating-point register.
+This register receives the answer.
+\tabularnewline\cline{1-2}
+01 & \textbf{Source Register:} a floating-point register.
+This register holds the source value of the instruction.
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+\subsection{Reference Body requirements}\label{sec:ei-tanh-reference}
+
+Both rows compute the hyperbolic tangent with the algorithm of the C library.
+That algorithm builds the hyperbolic tangent from the exponential of twice the source.
+The absolute value of the answer stays at or below 1 for every finite source.
+A source of a large absolute value answers 1 with the sign of the source.
+The answer keeps the sign of the source for every source value.
+For each source value, the Machine writes the answer of the reference body into the destination register.
+
+Figure~\ref{fig:ei-tanh-values} lists the fixed answers of the Hyperbolic Tangent instructions.
+Every source value outside the figure takes the answer of the reference body.
+Each infinity answers 1 with the sign of that infinity.
+
+\begin{spectable}{Hyperbolic Tangent \textendash{} Fixed Answers}{|L{150bp}|D{285.68bp}|}{\spechd{Source Value} & \spechd{Answer}}\label{fig:ei-tanh-values}
+Plus zero or minus zero & The source value.
+\tabularnewline\cline{1-2}
+Plus infinity & Plus 1 at the precision of the row.
+\tabularnewline\cline{1-2}
+Minus infinity & Minus 1 at the precision of the row.
+\tabularnewline\cline{1-2}
+A value off the extended number line & A value off the line.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+\subsection{Instruction Completion}\label{sec:ei-tanh-completion}
+
+Upon completion of the Hyperbolic Tangent instruction, the Machine writes the answer into the destination.
+If the row holds single precision, then the Machine writes zeros into the high word of that register.
+Figure~\ref{fig:ei-tanh-status} defines the stop reason codes specific to these instructions.
+Figure~\ref{fig:ar-stop-reasons} holds the stop reason codes common to every instruction.
+
+\begin{specvalues}{Hyperbolic Tangent \textendash{} Stop Reason Codes}[Description][52bp]\label{fig:ei-tanh-status}
+1 & \textbf{Spelling Gap:} the Machine stops the guest.
+The Machine holds zero spellings for the instruction at that place.
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+The destination register holds the answer of the instruction.
+Figure~\ref{fig:ei-tanh-answer} defines the destination register.
+
+\begin{specbits}{Hyperbolic Tangent \textendash{} Destination Register}\label{fig:ei-tanh-answer}
+63:32 & \textbf{High Word:} the upper answer bits.
+A row of double precision writes bits 63 to 32 of the answer here.
+A row of single precision writes zeros to these bits.
+\tabularnewline\cline{1-2}
+31:00 & \textbf{Low Word:} the lower answer bits.
+A row of single precision writes the answer here.
+A row of double precision writes bits 31 to 0 of the answer here.
+\tabularnewline\cline{1-2}
+\end{specbits}
+
+The instruction writes a single register and reads zero bytes of linear memory.
+
+\section{Error Function instructions}\label{sec:ei-erf}
+
+The Error Function instructions compute the error function of the value in the source register.
+Each instruction answers $\mathrm{erf}(x)$ for a source value $x$ in the source register.
+The Error Function instructions apply to a value of single precision or to a value of double precision.
+A guest selects the row by the precision of the source value:
+
+\begin{eibullets}
+\item The single precision row reads the low word of the source register.
+\item The double precision row reads all 64 bits of the source register.
+\end{eibullets}
+
+The Error Function instructions use the Two Registers layout of Figure~\ref{fig:ds-rl}.
+Bits 07:05 of each register byte stay reserved, as Figure~\ref{fig:ds-ro} defines.
+Figure~\ref{fig:ei-erf-operands} defines the operands of the Error Function instructions.
+
+\begin{specbytes}{Error Function \textendash{} Two Registers Operands}\label{fig:ei-erf-operands}
+00 & \textbf{Destination Register:} a floating-point register.
+This register receives the answer.
+\tabularnewline\cline{1-2}
+01 & \textbf{Source Register:} a floating-point register.
+This register holds the source value of the instruction.
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+\subsection{Reference Body requirements}\label{sec:ei-erf-reference}
+
+Both rows compute the error function with the algorithm of the C library.
+That algorithm splits the source range into intervals.
+Each interval takes a separate rational function over the source.
+A source of a large absolute value answers 1 with the sign of the source.
+The answer keeps the sign of the source for every source value.
+For each source value, the Machine writes the answer of the reference body into the destination register.
+
+Figure~\ref{fig:ei-erf-values} lists the fixed answers of the Error Function instructions.
+Every source value outside the figure takes the answer of the reference body.
+Each infinity answers 1 with the sign of that infinity.
+
+\begin{spectable}{Error Function \textendash{} Fixed Answers}{|L{150bp}|D{285.68bp}|}{\spechd{Source Value} & \spechd{Answer}}\label{fig:ei-erf-values}
+Plus zero or minus zero & The source value.
+\tabularnewline\cline{1-2}
+Plus infinity & Plus 1 at the precision of the row.
+\tabularnewline\cline{1-2}
+Minus infinity & Minus 1 at the precision of the row.
+\tabularnewline\cline{1-2}
+A value off the extended number line & A value off the line.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+\subsection{Instruction Completion}\label{sec:ei-erf-completion}
+
+Upon completion of the Error Function instruction, the Machine writes the answer into the destination register.
+If the row holds single precision, then the Machine writes zeros into the high word of that register.
+Figure~\ref{fig:ei-erf-status} defines the stop reason codes specific to these instructions.
+Figure~\ref{fig:ar-stop-reasons} holds the stop reason codes common to every instruction.
+
+\begin{specvalues}{Error Function \textendash{} Stop Reason Codes}[Description][52bp]\label{fig:ei-erf-status}
+1 & \textbf{Spelling Gap:} the Machine stops the guest.
+The Machine holds zero spellings for the instruction at that place.
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+The destination register holds the answer of the instruction.
+Figure~\ref{fig:ei-erf-answer} defines the destination register.
+
+\begin{specbits}{Error Function \textendash{} Destination Register}\label{fig:ei-erf-answer}
+63:32 & \textbf{High Word:} the upper answer bits.
+A row of double precision writes bits 63 to 32 of the answer here.
+A row of single precision writes zeros to these bits.
+\tabularnewline\cline{1-2}
+31:00 & \textbf{Low Word:} the lower answer bits.
+A row of single precision writes the answer here.
+A row of double precision writes bits 31 to 0 of the answer here.
+\tabularnewline\cline{1-2}
+\end{specbits}
+
+The instruction writes a single register and reads zero bytes of linear memory.
+
+\section{Rounding instructions}\label{sec:ei-nearest}
+
+The Nearest Away Integral instructions carry the value in the source register to an integral value.
+Each Nearest Away Integral instruction answers the integral value nearest to the source value.
+The Nearest Away Integral instructions apply to a value of single precision or to a value of double precision.
+A guest selects the row by the precision of the source value:
+
+\begin{eibullets}
+\item The single precision row reads the low word of the source register.
+\item The double precision row reads all 64 bits of the source register.
+\end{eibullets}
+
+The Nearest Away Integral instructions use the Two Registers layout of Figure~\ref{fig:ds-rl}.
+Bits 07:05 of each register byte stay reserved, as Figure~\ref{fig:ds-ro} defines.
+Figure~\ref{fig:ei-nearest-operands} defines the operands of the Nearest Away Integral instructions.
+
+\begin{specbytes}{Nearest Away Integral \textendash{} Two Registers Operands}\label{fig:ei-nearest-operands}
+00 & \textbf{Destination Register:} a floating-point register.
+This register receives the answer.
+\tabularnewline\cline{1-2}
+01 & \textbf{Source Register:} a floating-point register.
+This register holds the source value of the instruction.
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+\subsection{Midpoint requirements}\label{sec:ei-nearest-midpoint}
+
+A source at the midpoint of two neighboring integral values takes the neighbor away from zero.
+Thus, a source of 2.5 answers 3, and a source of $-2.5$ answers $-3$ by the same rule.
+The Nearest Even Integral row of the base instruction set takes the even neighbor at a midpoint.
+Both rows of this section compute the integral value with the algorithm of the C library.
+The answer keeps the sign of the source, and an integral source answers itself.
+For each source value, the Machine writes the answer of the reference body into the destination register.
+
+Figure~\ref{fig:ei-nearest-values} lists the fixed answers of the Nearest Away Integral instructions.
+Every source value outside the figure takes the answer of the reference body.
+A source of a large absolute value carries zero fraction bits, and that source answers itself.
+
+\begin{spectable}{Nearest Away Integral \textendash{} Fixed Answers}{|L{150bp}|D{285.68bp}|}{\spechd{Source Value} & \spechd{Answer}}\label{fig:ei-nearest-values}
+Plus zero or minus zero & The source value.
+\tabularnewline\cline{1-2}
+Plus infinity or minus infinity & The source value.
+\tabularnewline\cline{1-2}
+A single precision value of at least $2^{23}$ in absolute value & The source value.
+\tabularnewline\cline{1-2}
+A double precision value of at least $2^{52}$ in absolute value & The source value.
+\tabularnewline\cline{1-2}
+A value in the open interval from $-0.5$ to zero & Minus zero.
+\tabularnewline\cline{1-2}
+A value off the extended number line & A value off the line.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+\subsection{Instruction Completion}\label{sec:ei-nearest-completion}
+
+Upon completion of the Nearest Away Integral instruction, the Machine writes the answer into the destination.
+If the row holds single precision, then the Machine writes zeros into the high word of that register.
+Figure~\ref{fig:ei-nearest-status} defines the stop reason codes specific to these instructions.
+Figure~\ref{fig:ar-stop-reasons} holds the stop reason codes common to every instruction.
+
+\begin{specvalues}{Nearest Away Integral \textendash{} Stop Reason Codes}[Description][52bp]\label{fig:ei-nearest-status}
+1 & \textbf{Spelling Gap:} the Machine stops the guest.
+The Machine holds zero spellings for the instruction at that place.
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+The destination register holds the answer of the instruction.
+Figure~\ref{fig:ei-nearest-answer} defines the destination register.
+
+\begin{specbits}{Nearest Away Integral \textendash{} Destination Register}\label{fig:ei-nearest-answer}
+63:32 & \textbf{High Word:} the upper answer bits.
+A row of double precision writes bits 63 to 32 of the answer here.
+A row of single precision writes zeros to these bits.
+\tabularnewline\cline{1-2}
+31:00 & \textbf{Low Word:} the lower answer bits.
+A row of single precision writes the answer here.
+A row of double precision writes bits 31 to 0 of the answer here.
+\tabularnewline\cline{1-2}
+\end{specbits}
+
+The instruction writes a single register and reads zero bytes of linear memory.
+
+\section{Power instructions}\label{sec:ei-pow}
+
+The Power instructions raise the value in the base register to the value in the exponent register.
+Each Power instruction answers $x^{y}$ for a base value $x$ in the base register.
+The exponent value $y$ comes from the exponent register.
+The Power instructions apply to values of single precision or to values of double precision.
+A guest selects the row by the precision of the source values:
+
+\begin{eibullets}
+\item The single precision row reads the low words of both source registers.
+\item The double precision row reads all 64 bits of both source registers.
+\end{eibullets}
+
+The Power instructions use the Three Registers layout of Figure~\ref{fig:ds-rl}.
+Bits 07:05 of each register byte stay reserved, as Figure~\ref{fig:ds-ro} defines.
+Figure~\ref{fig:ei-pow-operands} defines the operands of the Power instructions.
+
+\begin{specbytes}{Power \textendash{} Three Registers Operands}\label{fig:ei-pow-operands}
+00 & \textbf{Destination Register:} a floating-point register.
+This register receives the answer.
+\tabularnewline\cline{1-2}
+01 & \textbf{Base Register:} a floating-point register.
+This register holds the base value of the instruction.
+\tabularnewline\cline{1-2}
+02 & \textbf{Exponent Register:} a floating-point register.
+This register holds the exponent value of the instruction.
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+\subsection{Fixed Answer requirements}\label{sec:ei-pow-fixed}
+
+Both rows compute the power with the algorithm of the C library.
+That algorithm computes the logarithm of the base in extended precision.
+For each pair of source values, the Machine writes the answer of the reference body.
+Figure~\ref{fig:ei-pow-values} lists the fixed answers of the Power instructions.
+The rows of the figure apply in order, and the first row that matches gives the answer.
+Every other pair of source values takes the answer of the reference body.
+
+\begin{spectable}{Power \textendash{} Fixed Answers}{|C{30bp}|L{120bp}|L{140bp}|D{134.88bp}|}{\spechd{Order} & \spechd{Base} & \spechd{Exponent} & \spechd{Answer}}\label{fig:ei-pow-values}
+1 & Every value & Plus or minus zero & Plus 1 at the row precision.
+\tabularnewline\cline{1-4}
+2 & Plus 1 & Every value & Plus 1 at the row precision.
+\tabularnewline\cline{1-4}
+3 & A value off the extended number line & Every value & A value off the line.
+\tabularnewline\cline{1-4}
+4 & Every value & A value off the extended number line & A value off the line.
+\tabularnewline\cline{1-4}
+5 & Plus or minus zero & An odd integral value below zero & An infinity with the sign of the base.
+\tabularnewline\cline{1-4}
+6 & Plus or minus zero & Every other value below zero & Plus infinity.
+\tabularnewline\cline{1-4}
+7 & Plus or minus zero & A positive odd integral value & The base value.
+\tabularnewline\cline{1-4}
+8 & Plus or minus zero & Every other positive value & Plus zero.
+\tabularnewline\cline{1-4}
+9 & Minus 1 & Plus or minus infinity & Plus 1 at the row precision.
+\tabularnewline\cline{1-4}
+10 & A value with an absolute value below 1 & Minus infinity & Plus infinity.
+\tabularnewline\cline{1-4}
+11 & A value with an absolute value beyond 1 & Minus infinity & Plus zero.
+\tabularnewline\cline{1-4}
+12 & A value with an absolute value below 1 & Plus infinity & Plus zero.
+\tabularnewline\cline{1-4}
+13 & A value with an absolute value beyond 1 & Plus infinity & The exponent value.
+\tabularnewline\cline{1-4}
+14 & Minus infinity & An odd integral value below zero & Minus zero.
+\tabularnewline\cline{1-4}
+15 & Minus infinity & Every other value below zero & Plus zero.
+\tabularnewline\cline{1-4}
+16 & Minus infinity & A positive odd integral value & The base value.
+\tabularnewline\cline{1-4}
+17 & Minus infinity & Every other positive value & Plus infinity.
+\tabularnewline\cline{1-4}
+18 & Plus infinity & A value below zero & Plus zero.
+\tabularnewline\cline{1-4}
+19 & Plus infinity & A positive value & The base value.
+\tabularnewline\cline{1-4}
+20 & A finite value below zero & A finite value with a fractional part & A value off the line.
+\tabularnewline\cline{1-4}
+\end{spectable}
+
+\subsection{Instruction Completion}\label{sec:ei-pow-completion}
+
+Upon completion of the Power instruction, the Machine writes the answer into the destination register.
+If the row holds single precision, then the Machine writes zeros into the high word of that register.
+Figure~\ref{fig:ei-pow-status} defines the stop reason codes specific to these instructions.
+Figure~\ref{fig:ar-stop-reasons} holds the stop reason codes common to every instruction.
+
+\begin{specvalues}{Power \textendash{} Stop Reason Codes}[Description][52bp]\label{fig:ei-pow-status}
+1 & \textbf{Spelling Gap:} the Machine stops the guest.
+The Machine holds zero spellings for the instruction at that place.
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+The destination register holds the answer of the instruction.
+Figure~\ref{fig:ei-pow-answer} defines the destination register.
+
+\begin{specbits}{Power \textendash{} Destination Register}\label{fig:ei-pow-answer}
+63:32 & \textbf{High Word:} the upper answer bits.
+A row of double precision writes bits 63 to 32 of the answer here.
+A row of single precision writes zeros to these bits.
+\tabularnewline\cline{1-2}
+31:00 & \textbf{Low Word:} the lower answer bits.
+A row of single precision writes the answer here.
+A row of double precision writes bits 31 to 0 of the answer here.
+\tabularnewline\cline{1-2}
+\end{specbits}
+
+The instruction writes a single register and reads zero bytes of linear memory.
+
+\section{Narrow Float Widening instructions}\label{sec:ei-widening}
+
+The Narrow Float Widening instructions convert a narrow float value to a value of single precision.
+The narrow value travels in the low bits of a register of the integer file.
+Each widening instruction keeps every bit of the narrow value.
+Thus, the answer holds the same number as the narrow value, and the widening carries zero rounding.
+A guest selects the row by the format of the narrow value:
+
+\begin{eibullets}
+\item Half Precision to Single Precision reads a value of the half precision format.
+\item Brain Float to Single Precision reads a value of the brain float format.
+\item The row for the 8-bit float of 4 exponent bits reads a value of that format.
+\item The row for the 8-bit float of 5 exponent bits reads a value of that format.
+\end{eibullets}
+
+The Narrow Float Widening instructions use the Two Registers layout of Figure~\ref{fig:ds-rl}.
+Bits 07:05 of each register byte stay reserved, as Figure~\ref{fig:ds-ro} defines.
+Figure~\ref{fig:ei-widening-operands} defines the operands of the Narrow Float Widening instructions.
+
+\begin{specbytes}{Narrow Float Widening \textendash{} Two Registers Operands}\label{fig:ei-widening-operands}
+00 & \textbf{Destination Register:} a floating-point register.
+This register receives the single precision answer.
+\tabularnewline\cline{1-2}
+01 & \textbf{Source Register:} an integer register.
+This register holds the narrow value in the low bits.
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+\subsection{Narrow Float Format requirements}\label{sec:ei-widening-formats}
+
+PolyASM defines four narrow float formats.
+Each format holds a sign bit, a biased exponent field, and a fraction field.
+A value of reduced precision carries an exponent field of zero, and the leading bit holds 0 as well.
+Figure~\ref{fig:ei-half} defines the half precision format of the standard for floating-point arithmetic.
+
+\begin{specbits}{Half Precision Format}\label{fig:ei-half}
+15 & \textbf{Sign:} the sign of the value.
+This bit holds `1' for a value below zero and for minus zero.
+\tabularnewline\cline{1-2}
+14:10 & \textbf{Exponent:} the biased exponent of the value, with 15 as the bias.
+A field of 11111b with a fraction of zero holds an infinity.
+With every other fraction, that field holds a value off the extended number line.
+A field of 00000b holds plus zero, minus zero, or a value of reduced precision.
+\tabularnewline\cline{1-2}
+09:00 & \textbf{Fraction:} the 10 fraction bits of the value.
+The format reaches 65504 as the largest finite value.
+\tabularnewline\cline{1-2}
+\end{specbits}
+
+The brain float format holds the upper 16 bits of a single precision value.
+Figure~\ref{fig:ei-brain} defines the brain float format.
+
+\begin{specbits}{Brain Float Format}\label{fig:ei-brain}
+15 & \textbf{Sign:} the sign of the value.
+This bit holds `1' for a value below zero and for minus zero.
+\tabularnewline\cline{1-2}
+14:07 & \textbf{Exponent:} the biased exponent of the value, with 127 as the bias.
+The field matches the exponent field of single precision.
+\tabularnewline\cline{1-2}
+06:00 & \textbf{Fraction:} the 7 upper fraction bits of a single precision value.
+\tabularnewline\cline{1-2}
+\end{specbits}
+
+The 8-bit float of 4 exponent bits holds finite values and values off the extended number line.
+That format holds zero infinities.
+Figure~\ref{fig:ei-e4} defines the 8-bit float of 4 exponent bits.
+
+\begin{specbits}{8-Bit Float, 4 Exponent Bits}\label{fig:ei-e4}
+07 & \textbf{Sign:} the sign of the value.
+This bit holds `1' for a value below zero and for minus zero.
+\tabularnewline\cline{1-2}
+06:03 & \textbf{Exponent:} the biased exponent of the value, with 7 as the bias.
+A field of 0000b holds plus zero, minus zero, or a value of reduced precision.
+\tabularnewline\cline{1-2}
+02:00 & \textbf{Fraction:} the 3 fraction bits of the value.
+An exponent of 1111b with a fraction of 111b holds a value off the extended number line.
+Every other pattern holds a finite value.
+The format reaches 448 as the largest finite value.
+\tabularnewline\cline{1-2}
+\end{specbits}
+
+The 8-bit float of 5 exponent bits holds the upper byte of a half precision value.
+Figure~\ref{fig:ei-e5} defines the 8-bit float of 5 exponent bits.
+
+\begin{specbits}{8-Bit Float, 5 Exponent Bits}\label{fig:ei-e5}
+07 & \textbf{Sign:} the sign of the value.
+This bit holds `1' for a value below zero and for minus zero.
+\tabularnewline\cline{1-2}
+06:02 & \textbf{Exponent:} the biased exponent of the value, with 15 as the bias.
+A field of 11111b with a fraction of zero holds an infinity.
+With every other fraction, that field holds a value off the extended number line.
+A field of 00000b holds plus zero, minus zero, or a value of reduced precision.
+\tabularnewline\cline{1-2}
+01:00 & \textbf{Fraction:} the 2 fraction bits of the value.
+The format reaches 57344 as the largest finite value.
+\tabularnewline\cline{1-2}
+\end{specbits}
+
+The widening instruction reads the narrow value from the source register.
+Figure~\ref{fig:ei-widening-source} defines the source register.
+
+\begin{specbits}{Narrow Float Widening \textendash{} Source Register}\label{fig:ei-widening-source}
+63:16 & Reserved
+\tabularnewline\cline{1-2}
+15:08 & \textbf{Upper Narrow Byte:} bits 15 to 8 of a 16-bit format.
+For an 8-bit format, this field stays reserved.
+\tabularnewline\cline{1-2}
+07:00 & \textbf{Lower Narrow Byte:} bits 7 to 0 of a 16-bit format.
+For an 8-bit format, this field holds the whole narrow value.
+\tabularnewline\cline{1-2}
+\end{specbits}
+
+Figure~\ref{fig:ei-widening-values} lists the answer of each widening row.
+Each widening answer holds the same number as the narrow value.
+
+\begin{spectable}{Narrow Float Widening \textendash{} Answers}{|L{110bp}|D{325.68bp}|}{\spechd{Format} & \spechd{Answer}}\label{fig:ei-widening-values}
+Half precision & The single precision value of the same number.
+Each infinity keeps the sign.
+A value off the line keeps the sign, and the 10 fraction bits move to bits 22:13 of the answer.
+A value of reduced precision answers a single precision value of full precision.
+\tabularnewline\cline{1-2}
+Brain float & The source pattern in bits 31:16 of the answer, with zeros in the low 16 bits.
+\tabularnewline\cline{1-2}
+The 8-bit float of 4 exponent bits & The single precision value of the same number.
+A pattern of 7 set bits under the sign bit answers a value off the line.
+That answer keeps the sign of the source.
+\tabularnewline\cline{1-2}
+The 8-bit float of 5 exponent bits & The half precision answer for the source pattern followed by 8 bits of zero.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+\subsection{Instruction Completion}\label{sec:ei-widening-completion}
+
+Upon completion of the widening instruction, the Machine writes the answer into the destination register.
+The Machine writes zeros into the high word of that register.
+Every narrow value has a single precision value of the same number.
+Thus, each widening row completes for every source pattern.
+Figure~\ref{fig:ei-widening-status} defines the stop reason codes specific to these instructions.
+Figure~\ref{fig:ar-stop-reasons} holds the stop reason codes common to every instruction.
+
+\begin{specvalues}{Narrow Float Widening \textendash{} Stop Reason Codes}[Description][52bp]\label{fig:ei-widening-status}
+1 & \textbf{Spelling Gap:} the Machine stops the guest.
+The Machine holds zero spellings for the instruction at that place.
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+The destination register holds the answer of the instruction.
+Figure~\ref{fig:ei-widening-answer} defines the destination register.
+
+\begin{specbits}{Narrow Float Widening \textendash{} Destination Register}\label{fig:ei-widening-answer}
+63:32 & \textbf{High Word:} zeros.
+Every widening row writes zeros to these bits.
+\tabularnewline\cline{1-2}
+31:00 & \textbf{Low Word:} the single precision answer.
+The single precision arithmetic of the base instruction set reads the answer from this word.
+\tabularnewline\cline{1-2}
+\end{specbits}
+
+The instruction writes a single register of the floating-point file.
+The instruction reads a single register of the integer file and zero bytes of linear memory.
+A guest widens a run of narrow values by a widening row for each value.
+
+\section{Narrow Float Narrowing instructions}\label{sec:ei-narrowing}
+
+The Narrow Float Narrowing instructions convert a value of single precision to a narrow float value.
+The answer travels in the low bits of a register of the integer file.
+Section~\ref{sec:ei-widening-formats} defines the four narrow float formats.
+A guest selects the row by the format of the answer:
+
+\begin{eibullets}
+\item Single Precision to Half Precision writes a value of the half precision format.
+\item Single Precision to Brain Float writes a value of the brain float format.
+\item The row for the 8-bit float of 4 exponent bits writes a value of that format.
+\item The row for the 8-bit float of 5 exponent bits writes a value of that format.
+\end{eibullets}
+
+The Narrow Float Narrowing instructions use the Two Registers layout of Figure~\ref{fig:ds-rl}.
+Bits 07:05 of each register byte stay reserved, as Figure~\ref{fig:ds-ro} defines.
+Figure~\ref{fig:ei-narrowing-operands} defines the operands of the Narrow Float Narrowing instructions.
+
+\begin{specbytes}{Narrow Float Narrowing \textendash{} Two Registers Operands}\label{fig:ei-narrowing-operands}
+00 & \textbf{Destination Register:} an integer register.
+This register receives the narrow answer in the low bits.
+\tabularnewline\cline{1-2}
+01 & \textbf{Source Register:} a floating-point register.
+This register holds the single precision source value.
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+\subsection{Nearest Even requirements}\label{sec:ei-narrowing-nearest}
+
+Each narrowing row reads the single precision value from the low word of the source register.
+The row carries that value to the nearest value of the format, with ties to the even value.
+At a midpoint of two neighbors, the answer takes the neighbor with a last fraction bit of zero.
+A source below the smallest value of full precision takes the nearest value of the format.
+That answer keeps the sign of the source, zero included.
+A value beyond the largest finite value takes an infinity or a fixed pattern of the format.
+
+Figure~\ref{fig:ei-narrowing-half} lists the fixed answers of the half precision row.
+Every other source value takes the nearest value of the format, with ties to the even value.
+
+\begin{spectable}{Half Precision Narrowing \textendash{} Fixed Answers}{|L{150bp}|D{285.68bp}|}{\spechd{Source Value} & \spechd{Answer}}\label{fig:ei-narrowing-half}
+An infinity & The same infinity.
+\tabularnewline\cline{1-2}
+A finite value of at least 65520 in absolute value & The infinity of the same sign.
+\tabularnewline\cline{1-2}
+A value off the extended number line & A set bit fills every exponent bit together with the top fraction bit.
+The sign comes from the source, and the other fraction bits stay clear.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+Figure~\ref{fig:ei-narrowing-brain} lists the fixed answers of the brain float row.
+That row gives every value off the line the same pattern, with a clear sign bit.
+
+\begin{spectable}{Brain Float Narrowing \textendash{} Fixed Answers}{|L{150bp}|D{285.68bp}|}{\spechd{Source Value} & \spechd{Answer}}\label{fig:ei-narrowing-brain}
+An infinity & The same infinity.
+\tabularnewline\cline{1-2}
+A finite value beyond the largest finite value after rounding & The infinity of the same sign.
+\tabularnewline\cline{1-2}
+A value off the extended number line & A set bit fills every exponent bit together with the top fraction bit.
+The sign bit stays clear, as do the other fraction bits.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+The 8-bit float of 4 exponent bits holds zero infinities.
+Thus, the row of that format writes the pattern of a value off the line for each infinity.
+Figure~\ref{fig:ei-narrowing-e4} lists the fixed answers of that row.
+
+\begin{spectable}{8-Bit Float, 4 Exponent Bits \textendash{} Fixed Answers}{|L{150bp}|D{285.68bp}|}{\spechd{Source Value} & \spechd{Answer}}\label{fig:ei-narrowing-e4}
+An infinity & The sign of the source over 7 set bits.
+\tabularnewline\cline{1-2}
+A value over 464 in absolute value & The sign of the source over 7 set bits.
+\tabularnewline\cline{1-2}
+A value off the extended number line & The sign of the source over 7 set bits.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+Figure~\ref{fig:ei-narrowing-e5} lists the fixed answers of the last narrowing row.
+That row keeps the sign of the source for every answer of the figure.
+
+\begin{spectable}{8-Bit Float, 5 Exponent Bits \textendash{} Fixed Answers}{|L{150bp}|D{285.68bp}|}{\spechd{Source Value} & \spechd{Answer}}\label{fig:ei-narrowing-e5}
+An infinity & The same infinity.
+\tabularnewline\cline{1-2}
+A finite value of at least 61440 in absolute value & The infinity of the same sign.
+\tabularnewline\cline{1-2}
+A value off the extended number line & The sign of the source over 7 set bits.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+\subsection{Instruction Completion}\label{sec:ei-narrowing-completion}
+
+Upon completion of the narrowing instruction, the Machine writes the narrow answer into the destination.
+The Machine writes zeros into every bit of that register over the narrow answer.
+Figure~\ref{fig:ei-narrowing-status} defines the stop reason codes specific to these instructions.
+Figure~\ref{fig:ar-stop-reasons} holds the stop reason codes common to every instruction.
+
+\begin{specvalues}{Narrow Float Narrowing \textendash{} Stop Reason Codes}[Description][52bp]\label{fig:ei-narrowing-status}
+1 & \textbf{Spelling Gap:} the Machine stops the guest.
+The Machine holds zero spellings for the instruction at that place.
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+The destination register holds the answer of the instruction.
+Figure~\ref{fig:ei-narrowing-answer} defines the destination register.
+
+\begin{specbits}{Narrow Float Narrowing \textendash{} Destination Register}\label{fig:ei-narrowing-answer}
+63:16 & \textbf{Upper Bits:} zeros.
+Every narrowing row writes zeros to these bits.
+\tabularnewline\cline{1-2}
+15:08 & \textbf{Upper Narrow Byte:} bits 15 to 8 of a 16-bit answer.
+For an 8-bit answer, the row writes zeros to these bits.
+\tabularnewline\cline{1-2}
+07:00 & \textbf{Lower Narrow Byte:} bits 7 to 0 of a 16-bit answer.
+For an 8-bit answer, this field holds the whole narrow answer.
+\tabularnewline\cline{1-2}
+\end{specbits}
+
+The instruction writes a single register of the integer file.
+The instruction reads a single register of the floating-point file and zero bytes of linear memory.
+A widening row reads each finite answer back as the same number.

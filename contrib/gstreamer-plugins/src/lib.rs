@@ -1,5 +1,7 @@
 //! GStreamer elements over the wasm-direct runtimes.
 
+#![feature(decl_macro)]
+
 mod asrfilter;
 mod consts;
 mod parser;

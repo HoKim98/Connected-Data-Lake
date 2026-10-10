@@ -17,5 +17,5 @@ require_always::<XDP, arch::Xdp, _>(filter);
 3. [짧은 XDP 예제](../../../examples/polyasm-xdp/README.md)
 
 `cargo build`로 최종 `.poly`를 생성하면 monomorphization 단계의 검사까지
-실행됩니다. Linux 실행은 커널 verifier, context ABI, 장치 부착 조건을 따로
+실행됩니다. Linux 실행은 커널 적재 검사, context ABI, 장치 부착 조건을 따로
 충족합니다. 컴파일 결과와 커널 실행 결과는 각각 확인합니다.

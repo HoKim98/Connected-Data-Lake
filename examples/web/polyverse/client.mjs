@@ -9,13 +9,13 @@ try {
   canvas.style.height = 'auto';
   canvas.style.aspectRatio = `${settings.width} / ${settings.height}`;
   const adapter = await navigator.gpu.requestAdapter({ forceFallbackAdapter: settings.software });
-  if (!adapter) throw new Error('WebGPU 어댑터를 사용할 수 없습니다.');
+  if (!adapter) throw new Error('이 예제는 WebGPU 어댑터를 요구합니다.');
   const device = await adapter.requestDevice();
   let active = true;
-  device.lost.then(info => { active = false; error.textContent = `GPU 연결이 종료되었습니다: ${info.message}`; });
+  device.lost.then(info => { active = false; error.textContent = `GPU 연결 종료: ${info.message}`; });
   device.addEventListener('uncapturederror', event => { error.textContent = event.error.message; });
   const response = await fetch('/guest.wgsl');
-  if (!response.ok) throw new Error(`Guest를 불러오지 못했습니다: ${response.status}`);
+  if (!response.ok) throw new Error(`Guest 응답 상태: ${response.status}`);
   const module = device.createShaderModule({ code: await response.text() });
   const compilation = await module.getCompilationInfo();
   const failures = compilation.messages.filter(message => message.type === 'error');

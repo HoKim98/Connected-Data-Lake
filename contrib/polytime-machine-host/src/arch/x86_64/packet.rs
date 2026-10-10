@@ -11,7 +11,8 @@ pub(super) struct Exiting {
 }
 
 impl super::Machine<'_> {
-    /// Admission is tied to the original record and PC, never pointer bits.
+    /// Admission is tied to the original record and PC alone, apart from
+    /// pointer bits.
     pub(super) fn window_bound(
         &self,
     ) -> Result<crate::executable::packet::Bound> {
@@ -29,11 +30,11 @@ impl super::Machine<'_> {
         };
         if !self
             .window
-            .is_some_and(|proof| proof.operations.contains(&location))
+            .is_some_and(|admitted| admitted.operations.contains(&location))
         {
             return Err(error!(
                 InvalidData,
-                "packet window operation has no provenance proof at {location:?}"
+                "packet window operation lacks a provenance admission at {location:?}"
             ));
         }
         self.packet.ok_or_else(|| {

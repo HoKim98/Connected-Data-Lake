@@ -29,13 +29,16 @@ use wasm_direct_core::{
     path::Path,
 };
 
-use crate::consts::tokenizer::*;
+use crate::{
+    checkpoint::{AssetError, read_exact_at},
+    consts::tokenizer::*,
+};
 
 /// Why a `tokenizer.json` stopped the reader.
 #[derive(Debug)]
 pub enum TokenizerError {
     /// The file failed to open, read or close.
-    Io(Error),
+    Io,
     /// The file outruns the read bound.
     Capacity,
     /// The document carries another layout.
@@ -43,8 +46,17 @@ pub enum TokenizerError {
 }
 
 impl From<Error> for TokenizerError {
-    fn from(value: Error) -> Self {
-        Self::Io(value)
+    fn from(_: Error) -> Self {
+        Self::Io
+    }
+}
+
+impl From<AssetError> for TokenizerError {
+    fn from(error: AssetError) -> Self {
+        match error {
+            AssetError::Io => Self::Io,
+            AssetError::Format => Self::Format,
+        }
     }
 }
 
@@ -78,25 +90,11 @@ impl Tokenizer {
         let file =
             File::open(&path, FileOptions::default().read_only()).await?;
         let result = async {
-            if file.metadata.size > MAX_TOKENIZER_BYTES {
+            let size = file.metadata.size;
+            if size > MAX_TOKENIZER_BYTES {
                 return Err(TokenizerError::Capacity);
             }
-            let size = usize::try_from(file.metadata.size)
-                .map_err(|_| TokenizerError::Capacity)?;
-            let mut bytes = Vec::new();
-            bytes
-                .try_reserve_exact(size)
-                .map_err(|_| TokenizerError::Capacity)?;
-            while bytes.len() < size {
-                let offset = i64::try_from(bytes.len())
-                    .map_err(|_| TokenizerError::Capacity)?;
-                let left = u64::try_from(size - bytes.len())
-                    .map_err(|_| TokenizerError::Capacity)?;
-                if file.read_buf(&mut bytes, offset, left).await? == 0 {
-                    return Err(TokenizerError::Format);
-                }
-            }
-            Self::from_bytes(&bytes)
+            Self::from_bytes(&read_exact_at(&file, 0, size).await?)
         }
         .await;
         file.close().await?;

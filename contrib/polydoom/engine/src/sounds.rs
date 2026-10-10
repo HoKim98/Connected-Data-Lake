@@ -2,7 +2,7 @@ use crate::consts::sounds::{MUSIC_NAMES, SFX_TABLE};
 pub use crate::consts::sounds::{NUMMUSIC, NUMSFX};
 use crate::fixed_cstr::FixedCStr;
 use crate::w_wad::LumpNum;
-#[derive(Clone, Copy, Eq, PartialEq)]
+#[derive(Copy, Clone, PartialEq, Eq)]
 #[expect(
     dead_code,
     reason = "the enum mirrors a C index table, and every variant keeps its place in that order"
@@ -77,7 +77,7 @@ pub enum MusicName {
     Dm2ttl,
     Dm2int,
 }
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 pub struct SfxInfo {
     pub tagname: Option<&'static str>,
     pub name: FixedCStr<9>,
@@ -89,13 +89,13 @@ pub struct SfxInfo {
     pub lumpnum: Option<LumpNum>,
     pub numchannels: i32,
 }
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 pub struct MusicInfo {
     pub name: FixedCStr<7>,
     pub lumpnum: Option<LumpNum>,
     pub handle: usize,
 }
-#[derive(Clone, Copy, Eq, PartialEq)]
+#[derive(Copy, Clone, PartialEq, Eq)]
 pub enum SfxName {
     SfxNone,
     Pistol,
@@ -208,7 +208,7 @@ pub enum SfxName {
     Radio,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct SfxId(pub u32);
 
 pub struct SoundsState {

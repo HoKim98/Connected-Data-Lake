@@ -1,17 +1,37 @@
 //! Every constant this crate defines.
 
-/// The engine's savegame directory in `RUN` (`<configdir>/.savegame/`,
-/// configdir `.`).
+/// Bytes one read of the argument text on standard input asks for.
+pub(crate) const ARGS_CHUNK: u64 = 4096;
+
+/// The store file a headless run (zero windows, zero links) leaves its last
+/// frame image in.
+pub(crate) const FINAL_FRAME: &str = "final.frame";
+
+/// The engine's savegame directory (`<configdir>/.savegame/`, configdir
+/// `.`), a directory of the store.
 pub(crate) const SAVE_DIR: &str = ".savegame/";
 
 /// The savegame slots of the load and save menus.
 pub(crate) const SAVE_SLOTS: u32 = 8;
 
+/// The wasm-direct-fs root of the store unless `-polydoom-store DIR` names
+/// another: the run directory.
+pub(crate) const STORE_ROOT: &str = ".";
+
 /// The longest pause between two frames, one tic.
 pub(crate) const TIC_MS: i64 = 29;
 
-/// The pause between two reads of a watched `DIR/frame`.
-pub(crate) const WATCH_POLL_MS: u64 = 8;
+pub(crate) mod link {
+    /// Connections the listening socket of a watch queues.
+    pub(crate) const BACKLOG: i32 = 1;
+
+    /// Bytes of the length word of a message and of the count word of an
+    /// answer.
+    pub(crate) const COUNT_BYTES: usize = 4;
+
+    /// Bytes of one input word of an answer.
+    pub(crate) const WORD_BYTES: usize = 2;
+}
 
 pub(crate) mod screen {
     use polydoom_pure::protocol::{SCREEN_HEIGHT, SCREEN_WIDTH};

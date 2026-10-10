@@ -1,16 +1,16 @@
 //! Builds the freestanding driver archive and folds its exported symbols into
-//! the object linked by kbuild.
+//! the object kbuild links.
 
 use std::path::{Path, PathBuf};
 
 use crate::{
-    Layout, Outcome, Refusal, capture, make_directory, run, write_file,
+    Layout, Outcome, capture,
+    consts::shim::{ARCHIVE, PACKAGE, TARGET},
+    make_directory, run, write_file,
 };
 
-const PACKAGE: &str = "wasm-direct-example-furiosa-npu-driver-rngd-guest";
-const TARGET: &str = "x86_64-unknown-none";
-const ARCHIVE: &str = "libfuriosa_npu_driver_rngd_guest.a";
-
+/// The cargo target directory of the freestanding build, one per work
+/// directory.
 fn freestanding_target(layout: &Layout) -> PathBuf {
     let leaf = layout.work.display().to_string().replace('/', "-");
     layout
@@ -19,23 +19,11 @@ fn freestanding_target(layout: &Layout) -> PathBuf {
         .join(leaf.trim_matches('-'))
 }
 
-fn archive_path(layout: &Layout) -> PathBuf {
-    freestanding_target(layout)
-        .join(TARGET)
-        .join("release")
-        .join(ARCHIVE)
-}
-
+/// Builds the archive and folds it into the object kbuild links.
 pub fn fold(layout: &Layout) -> Outcome<PathBuf> {
     make_directory(&layout.module())?;
     let archive = build_archive(layout)?;
     let symbols = exported(&archive)?;
-    if symbols.is_empty() {
-        return Err(Refusal::new(format!(
-            "{}: the archive exports no driver symbol",
-            archive.display()
-        )));
-    }
     let object = layout.archive_object();
     let mut arguments = vec!["-r".to_owned()];
     for symbol in &symbols {
@@ -47,22 +35,24 @@ pub fn fold(layout: &Layout) -> Outcome<PathBuf> {
     arguments.push(object.display().to_string());
     run(Path::new("ld"), &arguments, None, &[])?;
 
-    // modpost consumes kbuild's command metadata for every linked object.
+    // modpost reads kbuild's command record of every linked object.
     let command = layout.module().join(".wdcshim.o.cmd");
     write_file(
         &command,
         &format!("savedcmd_wdcshim.o := ld {}\n", arguments.join(" ")),
     )?;
-    println!("folded object: {}", object.display());
+    ::wasm_direct_core::tracing::info!(
+        object = %object.display(),
+        symbols = symbols.len(),
+        "the freestanding object stands",
+    );
     Ok(object)
 }
 
+/// Builds the freestanding archive and answers its path.
 fn build_archive(layout: &Layout) -> Outcome<PathBuf> {
-    let variables = vec![(
-        "CARGO_TARGET_DIR".to_owned(),
-        freestanding_target(layout).display().to_string(),
-    )];
-    let arguments = [
+    let target = freestanding_target(layout);
+    let mut arguments = [
         "rustc",
         "--offline",
         "--release",
@@ -72,34 +62,37 @@ fn build_archive(layout: &Layout) -> Outcome<PathBuf> {
         TARGET,
         "--crate-type",
         "staticlib",
-        "--",
-        "-C",
-        "panic=abort",
-        "-C",
-        "relocation-model=static",
-        "-Z",
-        "plt=yes",
+        "--target-dir",
     ]
     .iter()
     .map(|argument| (*argument).to_owned())
     .collect::<Vec<_>>();
+    arguments.push(target.display().to_string());
+    arguments.push("-j".to_owned());
+    arguments.push(layout.jobs.to_string());
+    arguments.extend(
+        [
+            "--",
+            "-C",
+            "panic=abort",
+            "-C",
+            "relocation-model=static",
+            "-Z",
+            "plt=yes",
+        ]
+        .iter()
+        .map(|argument| (*argument).to_owned()),
+    );
     run(
         Path::new("cargo"),
         &arguments,
         Some(&layout.repository),
-        &variables,
+        &[],
     )?;
-    let archive = archive_path(layout);
-    if archive.is_file() {
-        Ok(archive)
-    } else {
-        Err(Refusal::new(format!(
-            "{}: cargo wrote no archive",
-            archive.display()
-        )))
-    }
+    Ok(target.join(TARGET).join("release").join(ARCHIVE))
 }
 
+/// Every driver symbol the archive defines.
 fn exported(archive: &Path) -> Outcome<Vec<String>> {
     let listing = capture(
         Path::new("nm"),

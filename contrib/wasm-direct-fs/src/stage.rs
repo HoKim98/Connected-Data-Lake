@@ -7,7 +7,7 @@ use alloc::{format, string::String, vec::Vec};
 
 use wasm_direct_core::{
     builtins,
-    error::{ErrorKind, bail},
+    error::{Error, ErrorKind, bail},
     fd::{IntoRawFd, RawFd},
     fs::FileOptions,
     futures::{StreamExt, future::join},
@@ -84,7 +84,7 @@ impl Staged {
                 }
                 Hold::Closed => staged.close().await?,
             }
-            Ok::<_, wasm_direct_core::error::Error>(())
+            Ok::<_, Error>(())
         }
         .await;
         if let Err(error) = written {
@@ -199,6 +199,23 @@ where
     .collect()
     .await;
     outcomes.into_iter().collect()
+}
+
+/// The values of `outcomes` in order beside the first error among them.
+pub(crate) fn split<T>(
+    outcomes: impl IntoIterator<Item = Result<T>>,
+) -> (Vec<T>, Option<Error>) {
+    let mut values = Vec::new();
+    let mut failure = None;
+    for outcome in outcomes {
+        match outcome {
+            Ok(value) => values.push(value),
+            Err(error) => {
+                failure.get_or_insert(error);
+            }
+        }
+    }
+    (values, failure)
 }
 
 /// Awaits `futures` side by side, at most `width` at once, and answers

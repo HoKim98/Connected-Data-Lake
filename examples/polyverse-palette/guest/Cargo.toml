@@ -21,10 +21,7 @@ crate-type = ["cdylib", "rlib"]
 
 [features]
 default = []
-std = ["polyasm/std", "wasm-direct-core/std"]
+std = ["wasm-direct-core/std"]
 
 [dependencies]
 wasm-direct-core = { workspace = true, features = ["alloc"] }
-
-[target.'cfg(target_abi = "polyasm")'.dependencies]
-polyasm = { workspace = true }

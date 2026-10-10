@@ -1,13 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0
 //! PE-triggered linear DMA owns its channel and peer IOVAs across CQ polls.
 
+use crate::consts::peer_pdma::{BUSY, DMA_WAIT_NS, TIMEOUT};
 use kernel::prelude::*;
 
-const BUSY: i32 = -16;
-const TIMEOUT: i32 = -110;
-const DMA_WAIT_NS: u64 = 1_000_000_000;
-
-unsafe extern "C" { fn ktime_get_mono_fast_ns() -> u64; }
+unsafe extern "C" {
+    fn ktime_get_mono_fast_ns() -> u64;
+}
 
 pub(crate) struct PendingPeerDma {
     pub(crate) id: u32,
@@ -23,18 +22,40 @@ pub(crate) struct PendingPeerDma {
 }
 
 impl PendingPeerDma {
-    pub(crate) fn new(chip: u32, pe: usize, id: u32, words: [u64; 3]) -> Result<KBox<Self>, i32> {
-        let deadline = unsafe { ktime_get_mono_fast_ns() }.saturating_add(DMA_WAIT_NS);
-        KBox::new(Self {
-            id, next: None, chip, pe, words, deadline,
-            mapping: None, channel: None, submitted: false, result: None,
-        }, GFP_KERNEL).map_err(|_| -12)
+    pub(crate) fn new(
+        chip: u32,
+        pe: usize,
+        id: u32,
+        words: [u64; 3],
+    ) -> Result<KBox<Self>, i32> {
+        let deadline =
+            unsafe { ktime_get_mono_fast_ns() }.saturating_add(DMA_WAIT_NS);
+        KBox::new(
+            Self {
+                id,
+                next: None,
+                chip,
+                pe,
+                words,
+                deadline,
+                mapping: None,
+                channel: None,
+                submitted: false,
+                result: None,
+            },
+            GFP_KERNEL,
+        )
+        .map_err(|_| -12)
     }
 
-    pub(crate) fn result(&self) -> Option<i64> { self.result }
+    pub(crate) fn result(&self) -> Option<i64> {
+        self.result
+    }
 
+    /// Ends the task. A transfer that ended acknowledged its latch in the
+    /// poll that saw the end; every other ending stops the channel first.
     fn complete(&mut self, result: i32) -> Result<(), i32> {
-        if self.submitted {
+        if self.submitted && result != 0 {
             if let Some(lease) = self.channel.as_ref() {
                 unsafe { lease.bridge().finish_peer_linear(lease.channel())? };
             }
@@ -48,8 +69,12 @@ impl PendingPeerDma {
 
     /// Advances admission, one hardware status read, or terminal completion.
     pub(crate) fn advance(&mut self) -> Result<(), i32> {
-        if self.result.is_some() { return Ok(()); }
-        if unsafe { ktime_get_mono_fast_ns() } >= self.deadline { return self.complete(TIMEOUT); }
+        if self.result.is_some() {
+            return Ok(());
+        }
+        if unsafe { ktime_get_mono_fast_ns() } >= self.deadline {
+            return self.complete(TIMEOUT);
+        }
         if self.mapping.is_none() {
             match crate::peer::lease_transfer(self.chip, self.pe, &self.words) {
                 Ok(mapping) => self.mapping = Some(mapping),
@@ -67,12 +92,19 @@ impl PendingPeerDma {
         let mapping = self.mapping.as_ref().ok_or(-5)?;
         let lease = self.channel.as_ref().ok_or(-5)?;
         if !self.submitted {
-            // START can reach the controller before a posted read returns.
+            // START reaches the controller before a posted read returns.
             self.submitted = true;
             let started = unsafe {
-                lease.bridge().start_peer_linear(lease.channel(), mapping.source, mapping.destination, mapping.size)
+                lease.bridge().start_peer_linear(
+                    lease.channel(),
+                    mapping.source,
+                    mapping.destination,
+                    mapping.size,
+                )
             };
-            if let Err(code) = started { return self.complete(code); }
+            if let Err(code) = started {
+                return self.complete(code);
+            }
             return Ok(());
         }
         match unsafe { lease.bridge().poll_peer_linear(lease.channel()) } {
@@ -82,5 +114,7 @@ impl PendingPeerDma {
         }
     }
 
-    pub(crate) fn cancel(&mut self) -> Result<(), i32> { self.complete(-125) }
+    pub(crate) fn cancel(&mut self) -> Result<(), i32> {
+        self.complete(-125)
+    }
 }

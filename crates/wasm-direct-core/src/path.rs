@@ -226,9 +226,8 @@ cfg_select! {
             where
                 D: ::serde::Deserializer<'de>,
             {
-                let s: CString = ::serde::Deserialize::deserialize(
-                    deserializer
-                )?;
+                let s: CString =
+                    ::serde::Deserialize::deserialize(deserializer)?;
                 Ok(s.into())
             }
         }
@@ -304,8 +303,8 @@ cfg_select! {
                 unsafe { Self::from_vec_without_nul_unchecked(buf) }
             }
         }
-    },
-    _ => {},
+    }
+    _ => {}
 }
 
 cfg_select! {
@@ -318,9 +317,11 @@ cfg_select! {
             /// Returns the Rust's [`std::path::Path`].
             #[inline]
             pub const fn to_std<'a>(&'a self) -> &'a std::path::Path {
-                unsafe { mem::transmute::<&[u8], &'a std::path::Path>(
-                    self.slice.to_bytes(),
-                ) }
+                unsafe {
+                    mem::transmute::<&[u8], &'a std::path::Path>(
+                        self.slice.to_bytes(),
+                    )
+                }
             }
         }
 
@@ -343,8 +344,8 @@ cfg_select! {
                 path.into_os_string().try_into()
             }
         }
-    },
-    _ => {},
+    }
+    _ => {}
 }
 
 #[cfg(all(test, feature = "std"))]

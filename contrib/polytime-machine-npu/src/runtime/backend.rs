@@ -21,11 +21,11 @@ use std::{
 };
 
 use polylogy::Namespace;
-pub use polylogy::{Deployment, Endpoint, Held};
+pub(crate) use polylogy::{Deployment, Endpoint, Held};
 use polylogy_control::Fault;
-pub use polylogy_graph::{
-    AcceleratorClass, Cost, Costs, Form, Group, Lease, Objective, Plan,
-    PlanDemand, Row, Shape, Table, TableCosts, Task, Workload,
+pub(crate) use polylogy_graph::{
+    AcceleratorClass, Cost, Costs, Form, Group, Lease, Objective, PlanDemand,
+    Row, Shape, Table, TableCosts, Task, Workload,
 };
 use wasm_direct_core::error::ErrorKind;
 
@@ -34,7 +34,7 @@ use super::{
     driver::{DriverConfig, RngdSession},
 };
 use crate::consts::runtime::backend::READY_WAIT;
-pub use crate::consts::runtime::backend::TARGET;
+pub(crate) use crate::consts::runtime::backend::TARGET;
 use crate::{
     arch::furiosa::{Architecture, rngd},
     pci::Address,
@@ -43,29 +43,22 @@ use crate::{
 
 static PLACEMENT_EXCLUSIONS: OnceLock<Vec<String>> = OnceLock::new();
 
-/// Restricts every deployment of this process to its caller's device pool.
-pub fn set_placement_exclusions(vertices: Vec<String>) -> io::Result<()> {
-    PLACEMENT_EXCLUSIONS.set(vertices).map_err(|_| {
-        io::Error::other("the process already holds its placement policy")
-    })
-}
-
 /// What a session keeps alive: the held group whose drop returns its cards.
-pub type Hold = Arc<dyn Any + Send + Sync>;
+pub(crate) type Hold = Arc<dyn Any + Send + Sync>;
 
 fn invalid(message: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, message.into())
 }
 
 /// The classes this runtime drives, for the namespace a plan reads.
-pub fn classes() -> Vec<AcceleratorClass> {
+pub(crate) fn classes() -> Vec<AcceleratorClass> {
     vec![claim::rngd_class(claim::locate_module().ok().as_deref())]
 }
 
 /// Plans a demand over the namespace with the classes a runtime drives and
 /// holds the plan's groups for this process. `here` keeps the plan on this
 /// machine, where the calling process opens the groups itself.
-pub fn deploy<C: Costs + Send + 'static>(
+pub(crate) fn deploy<C: Costs + Send + 'static>(
     classes: Vec<AcceleratorClass>,
     mut demand: PlanDemand,
     costs: C,
@@ -135,7 +128,7 @@ pub fn deploy<C: Costs + Send + 'static>(
 /// One group of `k` cards with `units` free PE clusters each on this
 /// machine, for a work that names its own shape, with the sessions open
 /// over it ([`RngdBackend::open_within`]).
-pub fn sessions(
+pub(crate) fn sessions(
     k: u32,
     units: u32,
     footprint: u64,
@@ -232,14 +225,14 @@ impl Costs for Shaped {
 }
 
 /// The RNGD runtime over this node's device and sysfs roots.
-pub struct RngdBackend {
+pub(crate) struct RngdBackend {
     devfs: PathBuf,
     sysfs: PathBuf,
 }
 
 impl RngdBackend {
     /// The backend over the roots of the node configuration.
-    pub fn new() -> io::Result<Self> {
+    pub(crate) fn new() -> io::Result<Self> {
         let (devfs, sysfs) = polylogy(|config| async move {
             Ok((config.devfs.clone(), config.sysfs.clone()))
         })?;
@@ -249,21 +242,19 @@ impl RngdBackend {
         })
     }
 
-    /// The directory of the own module's character devices.
-    pub fn devfs(&self) -> &Path {
-        &self.devfs
-    }
-
     /// The target a held lease describes, from the class's record attributes
     /// under each leased card's management device.
-    pub fn target(&self, lease: &Lease) -> io::Result<crate::target::Target> {
+    pub(crate) fn target(
+        &self,
+        lease: &Lease,
+    ) -> io::Result<crate::target::Target> {
         let names = claim::rngd_class(None).record_attributes;
         super::target::of_lease(lease, &self.sysfs, &names)
     }
 
     /// One session per device of a held lease in ring order, each over the
     /// lowest `shape.units` free PE clusters of its card and keeping `hold`.
-    pub fn open(
+    pub(crate) fn open(
         &self,
         lease: &Lease,
         shape: &Shape,
@@ -430,7 +421,7 @@ fn element_bytes(element_type: &str) -> u64 {
 
 /// The traffic one call of every stage moves: input ports from the host to
 /// the cards and output ports back.
-pub fn program_workload(programs: &[DeviceStage]) -> Workload {
+pub(crate) fn program_workload(programs: &[DeviceStage]) -> Workload {
     let bytes = |ports: &[PublicPort]| {
         ports
             .iter()

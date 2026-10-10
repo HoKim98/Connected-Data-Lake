@@ -638,8 +638,12 @@ pub fn bfgsound(state: &mut GameState, player: PlayerId, _position: i32) {
 }
 pub fn setup_psprites(state: &mut GameState, player_id: PlayerId) {
     let player = player_id;
-    for i in 0..NUMPSPRITES {
-        state.game.g_game.players[player].psprites[i].state = None;
+    for psprite in state.game.g_game.players[player]
+        .psprites
+        .iter_mut()
+        .take(NUMPSPRITES)
+    {
+        psprite.state = None;
     }
     state.game.g_game.players[player].pendingweapon =
         state.game.g_game.players[player].readyweapon;

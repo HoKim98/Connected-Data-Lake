@@ -23,9 +23,27 @@ use alloc::{
     vec,
     vec::Vec,
 };
-use std::{sync::Mutex, time::Instant};
+use std::{
+    sync::{
+        Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::{Duration, Instant},
+};
 
-use polytime_machine_npu::compiler::store::Origin;
+use wasm_direct_core::primitive::{
+    Primitive, ShortPrimitive, SignedPrimitive, SplitPrimitive, U64Primitive,
+    UnsignedPrimitive,
+};
+
+/// The file a descriptor reads.
+#[derive(Clone, Debug)]
+pub(crate) enum Origin {
+    /// An object of the attached root, by key.
+    Object { key: String },
+    /// Any other host file, by path.
+    Host { path: std::path::PathBuf },
+}
 
 /// What a descriptor reads.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -61,7 +79,7 @@ pub(crate) struct Span {
 }
 
 /// What one guest memory read since it last settled: its object reads, the
-/// guest ranges host operations this side left to the host may still write,
+/// guest ranges host operations this side left to the host still write,
 /// its anonymous resident bytes at the last re-backing pass, and whether its
 /// huge pages stand off for the load.
 #[derive(Default)]
@@ -76,6 +94,10 @@ pub(crate) struct Loading {
 
 /// Loading guest memories by base, kept until each settles.
 static LOADING: Mutex<BTreeMap<usize, Loading>> = Mutex::new(BTreeMap::new());
+
+/// How many guest memories [`LOADING`] holds, read ahead of its lock: a host
+/// call and a settle on a memory that loads zero objects take zero locks.
+static LOADING_COUNT: AtomicUsize = AtomicUsize::new(0);
 
 /// Advises a guest memory's huge pages: off while it reads objects into a
 /// host that stalls on memory or whose free huge blocks fall short of a load
@@ -143,25 +165,12 @@ fn resolve(fd: i32) -> Option<Source> {
                 Class::Object,
                 Some(Origin::Object {
                     key: String::from(key),
-                    offset: 0,
                 }),
             ),
             None if fs.is_row(text) => (Class::Row, None),
-            None => (
-                Class::Host,
-                Some(Origin::Host {
-                    path: path.clone(),
-                    offset: 0,
-                }),
-            ),
+            None => (Class::Host, Some(Origin::Host { path: path.clone() })),
         },
-        None => (
-            Class::Host,
-            Some(Origin::Host {
-                path: path.clone(),
-                offset: 0,
-            }),
-        ),
+        None => (Class::Host, Some(Origin::Host { path: path.clone() })),
     };
     Some(Source {
         class,
@@ -176,8 +185,8 @@ pub(crate) fn source(fd: i32) -> Option<Source> {
     sources.entry(fd).or_insert_with(|| resolve(fd)).clone()
 }
 
-/// Forgets descriptor `fd` at its close: the number may name another file
-/// next.
+/// Forgets descriptor `fd` at its close: the number names another file at
+/// its next open.
 pub(crate) fn forget(fd: i32) {
     if let Ok(mut sources) = SOURCES.lock() {
         sources.remove(&fd);
@@ -186,17 +195,21 @@ pub(crate) fn forget(fd: i32) {
 
 /// Takes what the guest memory at `base` read since it last settled.
 pub(crate) fn take_loading(base: usize) -> Option<Loading> {
-    LOADING
-        .lock()
-        .ok()
-        .and_then(|mut loading| loading.remove(&base))
+    LOADING.lock().ok().and_then(|mut loading| {
+        let taken = loading.remove(&base);
+        if taken.is_some() {
+            LOADING_COUNT.fetch_sub(1, Ordering::Release);
+        }
+        taken
+    })
 }
 
 /// Whether the guest memory at `base` read objects since it last settled.
 pub(crate) fn is_loading(base: usize) -> bool {
-    LOADING
-        .lock()
-        .is_ok_and(|loading| loading.contains_key(&base))
+    LOADING_COUNT.load(Ordering::Acquire) != 0
+        && LOADING
+            .lock()
+            .is_ok_and(|loading| loading.contains_key(&base))
 }
 
 /// The anonymous resident bytes of this process.
@@ -269,7 +282,7 @@ fn huge_free() -> u64 {
     .ok()
     .and_then(|text| text.trim().parse::<u64>().ok())
     .unwrap_or(2 << 20);
-    let order = (huge / page()).trailing_zeros() as usize;
+    let order = (huge / page()).trailing_zeros().to_usize();
     let Ok(text) = std::fs::read_to_string("/proc/buddyinfo") else {
         return 0;
     };
@@ -303,20 +316,21 @@ pub(crate) fn host_call(
     let served = match id {
         Id::PipeClose => {
             if let Some(&fd) = args.get(1) {
-                forget(fd as u32 as i32);
+                forget(fd.low_half().to_signed());
             }
             None
         }
         Id::PipePreadRaw => pread(args, memory, memory_bytes),
         _ => None,
     };
-    // While a guest memory loads, the ranges a host operation may write
+    // While a guest memory loads, the ranges a host operation still writes
     // after this call returns stay out of every re-backing pass; an
     // operation whose arguments leave its ranges open keeps the whole memory
     // out until the settle.
     if served.is_none()
+        && LOADING_COUNT.load(Ordering::Acquire) != 0
         && let Ok(mut loading) = LOADING.lock()
-        && let Some(held) = loading.get_mut(&(memory as usize))
+        && let Some(held) = loading.get_mut(&memory.addr())
     {
         match super::host_call_ranges(id, args) {
             Some(ranges) => held.pending.extend(
@@ -324,7 +338,7 @@ pub(crate) fn host_call(
                     |(offset, bytes)| (offset, offset.saturating_add(bytes)),
                 ),
             ),
-            None => held.pending.push((0, memory_bytes as u64)),
+            None => held.pending.push((0, memory_bytes.to_u64())),
         }
     }
     served
@@ -338,16 +352,16 @@ fn pread(args: &[u64], memory: *mut u8, memory_bytes: usize) -> Option<u64> {
         args.get(3)?,
         args.get(4)?,
     );
-    let fd = fd as u32 as i32;
+    let fd = fd.low_half().to_signed();
     let source = source(fd)?;
     let index = match source.class {
         Class::Object => 0,
         Class::Row => 1,
         Class::Host => 2,
     };
-    let offset = offset as i64;
+    let offset = offset.to_signed();
     let length = if offset >= 0 {
-        count.min(source.size.saturating_sub(offset as u64))
+        count.min(source.size.saturating_sub(offset.to_unsigned()))
     } else {
         count
     };
@@ -371,7 +385,8 @@ fn pread(args: &[u64], memory: *mut u8, memory_bytes: usize) -> Option<u64> {
         let Ok(mut loading) = LOADING.lock() else {
             return None;
         };
-        let held = loading.entry(memory as usize).or_insert_with(|| {
+        let held = loading.entry(memory.addr()).or_insert_with(|| {
+            LOADING_COUNT.fetch_add(1, Ordering::Release);
             let pressed = pressed();
             let huge_off = pressed || huge_free() < pass_step(pressed);
             if huge_off {
@@ -386,7 +401,7 @@ fn pread(args: &[u64], memory: *mut u8, memory_bytes: usize) -> Option<u64> {
         });
         held.spans.push(Span {
             key: key.clone(),
-            offset: offset as u64,
+            offset: offset.to_unsigned(),
             length,
         });
         // The first read of an object starts a pass once the anonymous bytes
@@ -398,14 +413,21 @@ fn pread(args: &[u64], memory: *mut u8, memory_bytes: usize) -> Option<u64> {
     if let Some((spans, pending)) = pass {
         super::reback::pass(memory, memory_bytes, spans, &pending);
         if let Ok(mut loading) = LOADING.lock()
-            && let Some(held) = loading.get_mut(&(memory as usize))
+            && let Some(held) = loading.get_mut(&memory.addr())
         {
             held.passed = anonymous();
         }
     }
     let began = Instant::now();
-    let served =
-        map_read(fd, offset as u64, length, ret, guest, memory, memory_bytes);
+    let served = map_read(
+        fd,
+        offset.to_unsigned(),
+        length,
+        ret,
+        guest,
+        memory,
+        memory_bytes,
+    );
     tally(|tally| {
         let first = tally.window.map_or(began, |(first, _)| first);
         tally.window = Some((first, Instant::now()));
@@ -432,10 +454,12 @@ fn map_read(
     }
     let page = page();
     let end = guest.checked_add(length)?;
-    if end > memory_bytes as u64 || ret.checked_add(16)? > memory_bytes as u64 {
+    if end > memory_bytes.to_u64()
+        || ret.checked_add(16)? > memory_bytes.to_u64()
+    {
         return None;
     }
-    let base = memory as u64;
+    let base = memory.expose_provenance().to_u64();
     let start = base + guest;
     if start % page != offset % page {
         return None;
@@ -449,15 +473,14 @@ fn map_read(
     // A destination the guest touched already is a buffer it reuses: a copy
     // into its present pages costs less than a mapping its next write would
     // copy again. Fresh pages take the mapping.
-    let mut present = vec![0u8; ((last - first) / page) as usize];
+    let mut present = vec![0u8; ((last - first) / page).to_usize_or_max()];
+    let window = core::ptr::with_exposed_provenance_mut::<libc::c_void>(
+        first.to_usize_or_max(),
+    );
+    let span = (last - first).to_usize_or_max();
+    let position = libc::off_t::try_from(offset + (first - start)).ok()?;
     // SAFETY: the vector holds one byte per page of the range.
-    let answered = unsafe {
-        libc::mincore(
-            first as *mut libc::c_void,
-            (last - first) as usize,
-            present.as_mut_ptr(),
-        )
-    };
+    let answered = unsafe { libc::mincore(window, span, present.as_mut_ptr()) };
     if answered != 0 || present.iter().any(|&byte| byte & 1 != 0) {
         return None;
     }
@@ -466,34 +489,29 @@ fn map_read(
     // under its key, so a private mapping of it holds exactly them.
     let mapped = unsafe {
         libc::mmap(
-            first as *mut libc::c_void,
-            (last - first) as usize,
+            window,
+            span,
             libc::PROT_READ | libc::PROT_WRITE,
             libc::MAP_PRIVATE | libc::MAP_FIXED,
             fd,
-            (offset + (first - start)) as libc::off_t,
+            position,
         )
     };
-    if mapped as u64 != first {
+    if mapped.addr().to_u64() != first {
         return None;
     }
     // Page tables for reading: a population for writing would copy every
     // page of a private mapping.
     // SAFETY: the mapping just made.
-    unsafe {
-        libc::madvise(
-            first as *mut libc::c_void,
-            (last - first) as usize,
-            libc::MADV_POPULATE_READ,
-        )
-    };
+    unsafe { libc::madvise(window, span, libc::MADV_POPULATE_READ) };
     let head = read_exact(fd, start, first - start, offset);
     let tail = read_exact(fd, last, base + end - last, offset + (last - start));
     let answer = head.and(tail);
     // SAFETY: the guest's result slot for this call, inside its window.
     let slot = unsafe {
-        &*(memory.add(ret as usize)
-            as *const wasm_direct_core::edma::result::Return<u64>)
+        &*memory
+            .add(ret.to_usize_or_max())
+            .cast::<wasm_direct_core::edma::result::Return<u64>>()
     };
     match answer {
         Ok(()) => slot.write(Ok::<u64, wasm_direct_core::error::Error>(length)),
@@ -501,7 +519,8 @@ fn map_read(
     }
     tally(|tally| {
         tally.mapped += last - first;
-        tally.load_micros += began.elapsed().as_micros() as u64;
+        tally.load_micros +=
+            u64::try_from(began.elapsed().as_micros()).unwrap_or(u64::MAX);
     });
     Some(u64::from(
         wasm_direct_core::runtime::WorkId::NIL
@@ -519,19 +538,25 @@ fn read_exact(
 ) -> Result<(), wasm_direct_core::error::ErrorKind> {
     let mut done = 0u64;
     while done < length {
+        let Ok(position) = libc::off_t::try_from(offset + done) else {
+            return Err(wasm_direct_core::error::ErrorKind::InvalidInput);
+        };
         // SAFETY: `[at, at + length)` lies inside the guest's window.
         let read = unsafe {
             libc::pread(
                 fd,
-                (at + done) as *mut libc::c_void,
-                (length - done) as usize,
-                (offset + done) as libc::off_t,
+                core::ptr::with_exposed_provenance_mut(
+                    (at + done).to_usize_or_max(),
+                ),
+                (length - done).to_usize_or_max(),
+                position,
             )
         };
-        if read <= 0 {
+        let Some(read) = usize::try_from(read).ok().filter(|&read| read > 0)
+        else {
             return Err(wasm_direct_core::error::ErrorKind::UnexpectedEof);
-        }
-        done += read as u64;
+        };
+        done += read.to_u64();
     }
     Ok(())
 }
@@ -571,7 +596,8 @@ pub(crate) fn report(module: &str) {
         tally.load_micros,
     ));
     let window = tally.window.map_or(0, |(first, last)| {
-        last.duration_since(first).as_micros() as u64
+        u64::try_from(last.duration_since(first).as_micros())
+            .unwrap_or(u64::MAX)
     });
     rows.push((
         String::from("object-window"),
@@ -586,13 +612,13 @@ pub(crate) fn report(module: &str) {
          {:.2} s",
         tally.bytes[0],
         tally.reads[0],
-        window as f64 / 1e6,
+        Duration::from_micros(window).as_secs_f64(),
         tally.mapped,
-        tally.load_micros as f64 / 1e6,
+        Duration::from_micros(tally.load_micros).as_secs_f64(),
         tally.bytes[1],
         tally.bytes[2],
         tally.rebacked,
-        tally.settle_micros as f64 / 1e6
+        Duration::from_micros(tally.settle_micros).as_secs_f64()
     );
     rows.push((
         String::from("rebacked"),
@@ -603,7 +629,10 @@ pub(crate) fn report(module: &str) {
     ));
     let integer = |values: Vec<u64>| {
         wasm_direct_fs::Values::Integer(
-            values.into_iter().map(|value| value as i64).collect(),
+            values
+                .into_iter()
+                .map(UnsignedPrimitive::to_signed)
+                .collect(),
         )
     };
     let columns = vec![

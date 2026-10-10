@@ -391,8 +391,9 @@ unsafe fn reach(
     Reached::At(offset)
 }
 
-/// Whether a take form moves whole rows: the innermost axis of the table is
-/// not the indexed one, so it is the innermost axis of the indexed operand.
+/// Whether a take form moves whole rows: the innermost axis of the table
+/// differs from the indexed one, so it is the innermost axis of the indexed
+/// operand.
 fn rowwise(
     table: &View,
     index: &View,

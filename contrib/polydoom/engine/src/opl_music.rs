@@ -35,7 +35,7 @@ fn attenuation(volume: u8) -> u32 {
     u32::from(ATTENUATION[usize::from(volume.min(127))])
 }
 
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 struct Channel {
     program: u8,
     volume: u8,
@@ -55,7 +55,7 @@ impl Channel {
 }
 
 /// A note held by one of the chip's voices.
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 struct Playing {
     channel: u8,
     key: u8,
@@ -69,7 +69,7 @@ struct Playing {
     started: u32,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 struct Voice {
     playing: Option<Playing>,
     /// When the voice was last released; the one released longest ago is
@@ -431,7 +431,7 @@ impl MusicPlayer {
         }
     }
 
-    /// Loads a MUS lump. Returns `false` if it is not one.
+    /// Loads a MUS lump. Returns `false` for any other lump.
     pub fn register(&mut self, lump: &[u8]) -> bool {
         self.stop();
         self.song = Song::parse(lump);
@@ -474,7 +474,7 @@ impl MusicPlayer {
     }
 
     /// Adds the next `acc.len() / 2` frames of music to `acc` (interleaved
-    /// stereo, 32-bit so it can be summed with the effects before clipping).
+    /// stereo, 32-bit so it sums with the effects before clipping).
     pub fn render_add(&mut self, acc: &mut [i32]) {
         if self.paused || !(self.playing || self.driver.is_sounding()) {
             return;

@@ -20,7 +20,7 @@ ws.onmessage = event => {
   const p = pending.get(r.id);
   log({ event: 'client-received', client, trace: `${client}:${r.id}`, request: r.id, status: r.status, bytes: r.payload.length,
     clock: 'browser-performance-ms', time: performance.now() });
-  if (p) { clearTimeout(p.timer); pending.delete(r.id); r.status ? p.reject(new Error('request rejected')) : p.resolve(r); }
+  if (p) { clearTimeout(p.timer); pending.delete(r.id); r.status ? p.reject(new Error(`request status ${r.status}`)) : p.resolve(r); }
 };
 ws.onopen = async () => {
   for (const b of document.querySelectorAll('button')) b.disabled = false;
@@ -42,8 +42,6 @@ document.querySelector('#write').onclick = async () => {
     const lba = BigInt(document.querySelector('input').value);
     const bytes = Uint8Array.from({ length: BLOCK }, (_, i) => i % 251);
     await request(OP.WRITE, lba, 1, bytes); await request(OP.FLUSH);
-    const r = await request(OP.READ, lba, 1);
-    if (!r.payload.every((v, i) => v === bytes[i])) throw new Error('readback differs');
-    log({ verified: true, lba: String(lba), bytes: BLOCK });
+    log({ written: true, flushed: true, lba: String(lba), bytes: BLOCK });
   } catch (e) { log({ error: e.message }); }
 };

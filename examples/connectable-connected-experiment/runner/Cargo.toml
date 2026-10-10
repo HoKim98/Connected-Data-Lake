@@ -18,7 +18,7 @@ version = { workspace = true }
 workspace = true
 
 [features]
-default = []
+default = ["tracing"]
 tracing = [
     "wasm-direct-core/clap",
     "wasm-direct-core/edma-blocking",
@@ -28,7 +28,7 @@ tracing = [
 
 [dependencies]
 clap = { workspace = true, features = ["derive", "env", "std"] }
-hex ={ workspace = true, features = ["alloc"] }
+hex = { workspace = true, features = ["alloc"] }
 sha2 = { workspace = true }
 wasm-direct-core = { workspace = true, features = ["std"] }
 wasm-direct-example-base = { workspace = true }

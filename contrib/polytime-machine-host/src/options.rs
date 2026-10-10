@@ -9,47 +9,38 @@ use std::string::String;
 use ::clap::Parser;
 
 /// What the host machine is told about the geometry it runs under.
-#[derive(Clone, Copy, Debug, Eq, Parser, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Parser)]
 #[command(next_help_heading = "Polytime host machine")]
 pub struct HostMachineOptions {
     /// The number this machine answers when a guest asks which one it is.
     #[arg(
         long = "machine-host-identity",
         env = "POLYTIME_MACHINE_HOST_IDENTITY",
-        default_value_t = 0
+        default_value_t = crate::consts::options::IDENTITY
     )]
     pub identity: u32,
 
-    /// How many bytes at the top of linear memory the guest stack may take.
+    /// How many bytes at the top of linear memory the guest stack takes at
+    /// most.
     ///
     /// A record that asks for more than this stops before it runs, so a guest
     /// keeps its own stack out of the memory it addresses.
     #[arg(
         long = "machine-host-stack-bytes",
         env = "POLYTIME_MACHINE_HOST_STACK_BYTES",
-        default_value_t = 8 * 1024 * 1024
+        default_value_t = crate::consts::options::STACK_BYTES
     )]
     pub stack_bytes: u64,
 }
 
 impl Default for HostMachineOptions {
-    /// Answers what the environment says, which is what the command line
-    /// would have answered had it been given nothing.
+    /// Answers the defaults the arguments above declare.
     #[inline]
     fn default() -> Self {
-        Self::from_env()
-    }
-}
-
-impl HostMachineOptions {
-    /// Reads every option from the environment alone.
-    #[inline]
-    #[::wasm_direct_core::tracing::instrument(
-        name = "host_machine_from_env",
-        level = Level::INFO
-    )]
-    pub fn from_env() -> Self {
-        Self::parse_from([env!("CARGO_PKG_NAME")])
+        Self {
+            identity: crate::consts::options::IDENTITY,
+            stack_bytes: crate::consts::options::STACK_BYTES,
+        }
     }
 }
 
@@ -58,7 +49,7 @@ impl HostMachineOptions {
 /// Every field is an emission decision, so it belongs to the machine that
 /// emits. Each switch changes the emitted body and nothing else, so one
 /// build measures both of its answers.
-#[derive(Clone, Copy, Debug, Eq, Parser, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Parser)]
 #[command(next_help_heading = "Polytime native machine")]
 pub struct NativeMachineOptions {
     /// Which slot of the guest register file carries the indirect dispatcher.
@@ -74,7 +65,7 @@ pub struct NativeMachineOptions {
     #[arg(
         long = "machine-native-indirect-dispatch-slot",
         env = "POLYTIME_MACHINE_NATIVE_INDIRECT_DISPATCH_SLOT",
-        default_value_t = crate::file::Region::IndirectDispatch.slot(),
+        default_value_t = crate::consts::options::INDIRECT_DISPATCH_SLOT,
     )]
     pub indirect_dispatch_slot: u32,
 
@@ -82,7 +73,7 @@ pub struct NativeMachineOptions {
     #[arg(
         long = "machine-native-status-returned",
         env = "POLYTIME_MACHINE_NATIVE_STATUS_RETURNED",
-        default_value_t = 0
+        default_value_t = crate::consts::options::STATUS_RETURNED
     )]
     pub status_returned: u32,
 
@@ -90,7 +81,7 @@ pub struct NativeMachineOptions {
     #[arg(
         long = "machine-native-status-trapped",
         env = "POLYTIME_MACHINE_NATIVE_STATUS_TRAPPED",
-        default_value_t = 1
+        default_value_t = crate::consts::options::STATUS_TRAPPED
     )]
     pub status_trapped: u32,
 
@@ -104,7 +95,7 @@ pub struct NativeMachineOptions {
     #[arg(
         long = "machine-native-hold-across-branch",
         env = "POLYTIME_MACHINE_NATIVE_HOLD_ACROSS_BRANCH",
-        default_value_t = true,
+        default_value_t = crate::consts::options::HOLD_ACROSS_BRANCH,
         action = ::clap::ArgAction::Set
     )]
     pub hold_across_branch: bool,
@@ -122,7 +113,7 @@ pub struct NativeMachineOptions {
     #[arg(
         long = "machine-native-indexed-add",
         env = "POLYTIME_MACHINE_NATIVE_INDEXED_ADD",
-        default_value_t = true,
+        default_value_t = crate::consts::options::INDEXED_ADD,
         action = ::clap::ArgAction::Set
     )]
     pub indexed_add: bool,
@@ -140,14 +131,14 @@ pub struct NativeMachineOptions {
     #[arg(
         long = "machine-native-counted-extension",
         env = "POLYTIME_MACHINE_NATIVE_COUNTED_EXTENSION",
-        default_value_t = false,
+        default_value_t = crate::consts::options::COUNTED_EXTENSION,
         action = ::clap::ArgAction::Set
     )]
     pub counted_extension: bool,
 
     /// Whether a landing one edge reaches keeps what the cache holds.
     ///
-    /// A landing is where control can arrive from somewhere else, so the
+    /// A landing is where control arrives from somewhere else, so the
     /// register file is written and the cache emptied at every one of them. A
     /// landing exactly one edge reaches has nobody to agree with: the edge
     /// either falls in, carrying exactly what the cache holds, or transfers,
@@ -156,7 +147,7 @@ pub struct NativeMachineOptions {
     #[arg(
         long = "machine-native-hold-across-landing",
         env = "POLYTIME_MACHINE_NATIVE_HOLD_ACROSS_LANDING",
-        default_value_t = false,
+        default_value_t = crate::consts::options::HOLD_ACROSS_LANDING,
         action = ::clap::ArgAction::Set
     )]
     pub hold_across_landing: bool,
@@ -166,16 +157,16 @@ pub struct NativeMachineOptions {
     ///
     /// A forwarding permission names a cell a host register already holds, and
     /// the machine answers an address out of that register only where nothing
-    /// since has written it. Off, the proof is position alone: the store ended
-    /// at the byte this instruction begins at. On, the machine walks its own
+    /// since has written it. Off, position alone decides: the store ended at
+    /// the byte this instruction begins at. On, the machine walks its own
     /// emission from the store to the instruction it is spelling and ends the
-    /// window at a spelling it cannot take apart, a transfer, a return, a
+    /// window at the first spelling opaque to it: a transfer, a return, a
     /// landing, or a write of the carrier or the cell. It pairs with
-    /// [`Self::seat_beyond_first_read`], which it gives a proof to rest on.
+    /// [`Self::seat_beyond_first_read`], which rests on what it decides.
     #[arg(
         long = "machine-native-vouch-by-reading-back",
         env = "POLYTIME_MACHINE_NATIVE_VOUCH_BY_READING_BACK",
-        default_value_t = true,
+        default_value_t = crate::consts::options::VOUCH_BY_READING_BACK,
         action = ::clap::ArgAction::Set
     )]
     pub vouch_by_reading_back: bool,
@@ -190,7 +181,7 @@ pub struct NativeMachineOptions {
     #[arg(
         long = "machine-native-seat-beyond-first-read",
         env = "POLYTIME_MACHINE_NATIVE_SEAT_BEYOND_FIRST_READ",
-        default_value_t = true,
+        default_value_t = crate::consts::options::SEAT_BEYOND_FIRST_READ,
         action = ::clap::ArgAction::Set
     )]
     pub seat_beyond_first_read: bool,
@@ -208,7 +199,7 @@ pub struct NativeMachineOptions {
     #[arg(
         long = "machine-native-withdraw-settled-round-trips",
         env = "POLYTIME_MACHINE_NATIVE_WITHDRAW_SETTLED_ROUND_TRIPS",
-        default_value_t = true,
+        default_value_t = crate::consts::options::WITHDRAW_SETTLED_ROUND_TRIPS,
         action = ::clap::ArgAction::Set
     )]
     pub withdraw_settled_round_trips: bool,
@@ -225,7 +216,7 @@ pub struct NativeMachineOptions {
     #[arg(
         long = "machine-native-clear-upper-half-round-trips",
         env = "POLYTIME_MACHINE_NATIVE_CLEAR_UPPER_HALF_ROUND_TRIPS",
-        default_value_t = false,
+        default_value_t = crate::consts::options::CLEAR_UPPER_HALF_ROUND_TRIPS,
         action = ::clap::ArgAction::Set
     )]
     pub clear_upper_half_round_trips: bool,
@@ -242,7 +233,7 @@ pub struct NativeMachineOptions {
     #[arg(
         long = "machine-native-record-loaded-cells",
         env = "POLYTIME_MACHINE_NATIVE_RECORD_LOADED_CELLS",
-        default_value_t = true,
+        default_value_t = crate::consts::options::RECORD_LOADED_CELLS,
         action = ::clap::ArgAction::Set
     )]
     pub record_loaded_cells: bool,
@@ -263,7 +254,7 @@ pub struct NativeMachineOptions {
     #[arg(
         long = "machine-native-landing-window",
         env = "POLYTIME_MACHINE_NATIVE_LANDING_WINDOW",
-        default_value_t = crate::consts::UNSEATED_WINDOW,
+        default_value_t = crate::consts::options::LANDING_WINDOW,
     )]
     pub landing_window: usize,
 
@@ -277,21 +268,21 @@ pub struct NativeMachineOptions {
     #[arg(
         long = "machine-native-preserved-bank",
         env = "POLYTIME_MACHINE_NATIVE_PRESERVED_BANK",
-        default_value_t = false,
+        default_value_t = crate::consts::options::PRESERVED_BANK,
         action = ::clap::ArgAction::Set
     )]
     pub preserved_bank: bool,
 
     /// Whether a write-back is narrowed to the registers a reader exists for.
     ///
-    /// A walk answers, at every point control can leave, which guest registers
-    /// a later step may still read. On, a held register outside that answer is
+    /// A walk answers, at every point control leaves, which guest registers a
+    /// later step still reads. On, a held register outside that answer is
     /// left unwritten; off, every held register is written back. A walk that
     /// says nothing names every register.
     #[arg(
         long = "machine-native-live-write-back",
         env = "POLYTIME_MACHINE_NATIVE_LIVE_WRITE_BACK",
-        default_value_t = true,
+        default_value_t = crate::consts::options::LIVE_WRITE_BACK,
         action = ::clap::ArgAction::Set
     )]
     pub live_write_back: bool,
@@ -308,7 +299,7 @@ pub struct NativeMachineOptions {
     #[arg(
         long = "machine-native-promote-frame-cell",
         env = "POLYTIME_MACHINE_NATIVE_PROMOTE_FRAME_CELL",
-        default_value_t = true,
+        default_value_t = crate::consts::options::PROMOTE_FRAME_CELL,
         action = ::clap::ArgAction::Set
     )]
     pub promote_frame_cell: bool,
@@ -325,7 +316,7 @@ pub struct NativeMachineOptions {
     #[arg(
         long = "machine-native-resident-bank",
         env = "POLYTIME_MACHINE_NATIVE_RESIDENT_BANK",
-        default_value_t = true,
+        default_value_t = crate::consts::options::RESIDENT_BANK,
         action = ::clap::ArgAction::Set
     )]
     pub resident_bank: bool,
@@ -341,7 +332,7 @@ pub struct NativeMachineOptions {
     #[arg(
         long = "machine-native-narrow-call-readers",
         env = "POLYTIME_MACHINE_NATIVE_NARROW_CALL_READERS",
-        default_value_t = false,
+        default_value_t = crate::consts::options::NARROW_CALL_READERS,
         action = ::clap::ArgAction::Set
     )]
     pub narrow_call_readers: bool,
@@ -356,7 +347,7 @@ pub struct NativeMachineOptions {
     #[arg(
         long = "machine-native-settle-once-a-call",
         env = "POLYTIME_MACHINE_NATIVE_SETTLE_ONCE_A_CALL",
-        default_value_t = true,
+        default_value_t = crate::consts::options::SETTLE_ONCE_A_CALL,
         action = ::clap::ArgAction::Set
     )]
     pub settle_once_a_call: bool,
@@ -372,7 +363,7 @@ pub struct NativeMachineOptions {
     #[arg(
         long = "machine-native-even-resident-bank",
         env = "POLYTIME_MACHINE_NATIVE_EVEN_RESIDENT_BANK",
-        default_value_t = false,
+        default_value_t = crate::consts::options::EVEN_RESIDENT_BANK,
         action = ::clap::ArgAction::Set
     )]
     pub even_resident_bank: bool,
@@ -389,29 +380,44 @@ pub struct NativeMachineOptions {
     #[arg(
         long = "machine-native-index-linear-accesses",
         env = "POLYTIME_MACHINE_NATIVE_INDEX_LINEAR_ACCESSES",
-        default_value_t = true,
+        default_value_t = crate::consts::options::INDEX_LINEAR_ACCESSES,
         action = ::clap::ArgAction::Set
     )]
     pub index_linear_accesses: bool,
 }
 
 impl Default for NativeMachineOptions {
-    /// Answers what the environment says, which is what the command line
-    /// would have answered had it been given nothing.
+    /// Answers the defaults the arguments above declare.
     #[inline]
     fn default() -> Self {
-        Self::from_env()
-    }
-}
-
-impl NativeMachineOptions {
-    /// Reads every option from the environment alone.
-    #[inline]
-    #[::wasm_direct_core::tracing::instrument(
-        name = "native_machine_from_env",
-        level = Level::INFO
-    )]
-    pub fn from_env() -> Self {
-        Self::parse_from([env!("CARGO_PKG_NAME")])
+        Self {
+            indirect_dispatch_slot:
+                crate::consts::options::INDIRECT_DISPATCH_SLOT,
+            status_returned: crate::consts::options::STATUS_RETURNED,
+            status_trapped: crate::consts::options::STATUS_TRAPPED,
+            hold_across_branch: crate::consts::options::HOLD_ACROSS_BRANCH,
+            indexed_add: crate::consts::options::INDEXED_ADD,
+            counted_extension: crate::consts::options::COUNTED_EXTENSION,
+            hold_across_landing: crate::consts::options::HOLD_ACROSS_LANDING,
+            vouch_by_reading_back:
+                crate::consts::options::VOUCH_BY_READING_BACK,
+            seat_beyond_first_read:
+                crate::consts::options::SEAT_BEYOND_FIRST_READ,
+            withdraw_settled_round_trips:
+                crate::consts::options::WITHDRAW_SETTLED_ROUND_TRIPS,
+            clear_upper_half_round_trips:
+                crate::consts::options::CLEAR_UPPER_HALF_ROUND_TRIPS,
+            record_loaded_cells: crate::consts::options::RECORD_LOADED_CELLS,
+            landing_window: crate::consts::options::LANDING_WINDOW,
+            preserved_bank: crate::consts::options::PRESERVED_BANK,
+            live_write_back: crate::consts::options::LIVE_WRITE_BACK,
+            promote_frame_cell: crate::consts::options::PROMOTE_FRAME_CELL,
+            resident_bank: crate::consts::options::RESIDENT_BANK,
+            narrow_call_readers: crate::consts::options::NARROW_CALL_READERS,
+            settle_once_a_call: crate::consts::options::SETTLE_ONCE_A_CALL,
+            even_resident_bank: crate::consts::options::EVEN_RESIDENT_BANK,
+            index_linear_accesses:
+                crate::consts::options::INDEX_LINEAR_ACCESSES,
+        }
     }
 }

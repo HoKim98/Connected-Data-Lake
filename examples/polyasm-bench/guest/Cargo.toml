@@ -22,21 +22,17 @@ crate-type = ["cdylib", "rlib", "staticlib"]
 [features]
 default = ["export"]
 # Publishes every measured work. A host that links this crate for its inputs
-# and kernels alone leaves it off, because every work imports the host
-# interface the benchmarker supplies.
+# and kernels builds it without the works, which import the host interface
+# the benchmarker supplies.
 export = [
     "dep:regex",
     "wasm-direct-core/alloc",
-    "wasm-direct-core/builtins-epipe",
     "wasm-direct-core/builtins-time",
-    "wasm-direct-core/epipe-parser",
     "wasm-direct-core/macros",
     "wasm-direct-core/regex",
 ]
-std = ["wasm-direct-core/std"]
 unwind = ["wasm-direct-core/unwind"]
 
 [dependencies]
-wasm-direct-core = { workspace = true }
-
 regex = { workspace = true, optional = true }
+wasm-direct-core = { workspace = true }

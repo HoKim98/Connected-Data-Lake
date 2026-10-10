@@ -1,3 +1,6 @@
+//! Interpret backend: defines the form the target takes, interpreted, under
+//! the Backend impl of [`InterpretBackend`].
+//!
 //! The backend that performs a body in place of compiling one.
 //!
 //! Reached through [`::polytime_core::backend::Backend`], as every backend is.
@@ -59,38 +62,40 @@ extern crate alloc;
 extern crate std;
 
 mod address;
-pub mod consts;
-pub mod global;
-pub mod options;
+mod consts;
+mod global;
+mod options;
 mod packet;
 mod prepared;
-pub mod step;
-pub mod vector;
+mod step;
+mod vector;
 
 use ::alloc::vec;
 use ::core::marker::PhantomData;
 
 use ::polyasm_format::ir::Program;
-pub use ::polytime_backend_jit::analysis::{self, Metrics};
 use ::polytime_backend_jit::{Settling, settle};
-pub use ::polytime_core::{
-    Result,
-    backend::{
-        Backend, Compiling, Directing, Extending, Extent, Reach, Reacher,
-    },
-    capability::Capabilities,
-    environment::{Calling, Environment, Ranged, VectorFile, Vectors},
-    machine::{Emitter, Machine},
+use ::polytime_core::{
+    backend::{Backend, Compiling, Directing, Extending, Extent, Reacher},
+    machine::Machine,
     placement::{Placed, Placement},
-    plugin::Guard,
 };
 use ::wasm_direct_core::{error::bail, primitive::ShortPrimitive};
 
-pub use self::{
-    options::InterpretOptions,
-    prepared::Prepared,
-    step::{Index, Ran, Running, run},
+// `polytime::RuntimeWorkModule` names the shape policy through this path and
+// fills `InterpretOptions`, and `polytime-machine-npu` steps a reference call
+// through `Prepared` over these `polytime-core` names: both callers read them
+// here.
+pub use ::polytime_backend_jit::analysis;
+pub use ::polytime_core::{
+    Result,
+    backend::Reach,
+    capability::Capabilities,
+    environment::{Calling, Environment, Ranged, VectorFile, Vectors},
+    plugin::Guard,
 };
+
+pub use self::{options::InterpretOptions, prepared::Prepared};
 
 /// The backend that steps a record where it stands.
 ///
@@ -163,69 +168,12 @@ impl InterpretBackend {
 }
 
 impl<L> InterpretBackend<L> {
-    /// Answers the policy this backend steps with.
-    #[inline]
-    pub const fn options(&self) -> &InterpretOptions {
-        &self.options
-    }
-
     /// Shapes an immutable program once for repeated record invocations.
     pub fn prepare(
         &self,
         program: &(impl Program + ?Sized),
     ) -> Result<Prepared> {
         Prepared::new(program, self.options.clone())
-    }
-
-    /// Steps whatever `reach` names, and answers what the run did.
-    ///
-    /// Named beside the trait, because what a run answers is more than the
-    /// count [`Reacher::reach`] has room for, and a caller that wants to know
-    /// how far a body got reads it here directly.
-    #[::wasm_direct_core::tracing::instrument(
-        name = "interpret_perform",
-        level = Level::INFO,
-        fields(reach = ?reach),
-        err(Display),
-    )]
-    pub fn perform<E>(
-        &self,
-        program: &(impl Program + ?Sized),
-        reach: Reach,
-        environment: &mut E,
-    ) -> Result<Ran>
-    where
-        E: Environment + ?Sized,
-    {
-        self.perform_under(program, reach, environment, &())
-    }
-
-    /// Steps the same program under the chain a build assembled.
-    ///
-    /// Every ceiling a run meets is a [`Guard`]'s: how many steps it takes and
-    /// how deep it calls are asked here and answered by the guard. A build that
-    /// assembles zero checks passes the identity, which admits everything and
-    /// folds its comparison away, so [`Self::perform`] is this method under
-    /// `()` and a measurement pays zero for the question.
-    #[::wasm_direct_core::tracing::instrument(
-        name = "interpret_perform_under",
-        level = Level::INFO,
-        fields(reach = ?reach),
-        err(Display),
-    )]
-    pub fn perform_under<E, G>(
-        &self,
-        program: &(impl Program + ?Sized),
-        reach: Reach,
-        environment: &mut E,
-        plugin: &G,
-    ) -> Result<Ran>
-    where
-        E: Environment + ?Sized,
-        G: Guard + ?Sized,
-    {
-        self.prepare(program)?
-            .perform_under(reach, environment, plugin)
     }
 
     /// Steps `reach` through the program [`Backend::compile`] prepared, or

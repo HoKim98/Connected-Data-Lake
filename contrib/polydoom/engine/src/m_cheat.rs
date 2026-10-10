@@ -1,4 +1,4 @@
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 pub struct CheatSeq {
     sequence: &'static [u8],
     parameter_chars: usize,

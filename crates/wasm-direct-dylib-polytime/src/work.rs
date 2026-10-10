@@ -41,8 +41,8 @@ cfg_select! {
         /// Creates a new [`JitModule`] from exact loaded bytes.
         ///
         /// Which lane a guest retires on is the combination `polytime` is
-        /// named with, so an engine stopped at its lane at build time never
-        /// reaches here and every module keeps the lane it was built with.
+        /// named with, so an engine stopped at its lane at build time stops
+        /// ahead of here and every module keeps the lane it was built with.
         ///
         /// What the shape passes decide is the one thing about a module a
         /// caller decides, and it is taken here rather than defaulted deeper
@@ -58,7 +58,7 @@ cfg_select! {
                 map_result(RawWorkModule::decode_shaped(bytes, shape))?;
             Ok(self::decoded(bytes, module))
         }
-    },
+    }
     _ => {
         /// Creates a new [`JitModule`] from exact loaded bytes.
         ///
@@ -69,7 +69,7 @@ cfg_select! {
             let module = map_result(RawWorkModule::decode(bytes))?;
             Ok(self::decoded(bytes, module))
         }
-    },
+    }
 }
 
 /// Wraps one decoded module and records what it publishes.
@@ -157,7 +157,7 @@ impl JitTemplate {
 
     /// Answers the namespace and the name this work is entered under.
     ///
-    /// A work's numeric identity is a one-way hash of the two, so the name is
+    /// A work's numeric identity is folded one-way from the two, so the name is
     /// read off one of the records the lifecycle points at: the compiler names
     /// those after the work, and the linker keeps a body's name beside its
     /// bytes. The object writer reads the same name when it publishes a symbol

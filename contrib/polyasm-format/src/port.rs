@@ -98,7 +98,7 @@ pub struct Companion<'a> {
 
 impl<'a> Companion<'a> {
     /// Reads one `<bits>=<path>` spelling, and answers `None` for a spelling
-    /// without `=` or with bits outside the PolyASM widths 32 and 64.
+    /// missing `=` or with bits outside the PolyASM widths 32 and 64.
     #[must_use]
     pub fn named(spelled: &'a str) -> Option<Self> {
         let (bits, path) = spelled.split_once('=')?;
@@ -124,7 +124,7 @@ pub fn paired(own: Port<'_>, companion: Port<'_>) -> Result<Vec<u8>> {
 /// [`bundle`] writes. Every other container is a fixed-width image: its
 /// payload opens with its own records, and the stages that read it decode
 /// those. Each answered image is a slice of `bytes`, so asking costs one walk
-/// of the section table and copies nothing.
+/// of the section table and copies zero bytes.
 pub fn ported(bytes: &[u8]) -> Result<Vec<Port<'_>>> {
     let view = decode_container(bytes)?;
     let header = view.header();
@@ -178,7 +178,7 @@ pub fn port(bytes: &[u8], width: PointerWidth) -> Result<&[u8]> {
         .ok_or_else(|| Error::module(ErrorKind::InvalidType))
 }
 
-little_endian_cursor! {
+crate::little_endian_cursor! {
     #[derive(Copy, Clone, Debug)]
     struct Cursor {
         len,

@@ -1,0 +1,1086 @@
+\chapter{Vector Instruction Set}\label{ch:vector-instruction-set}
+\def\vinoteone{\textsuperscript{1}}%
+\def\vinotetwo{\textsuperscript{2}}%
+\def\vinotethree{\textsuperscript{3}}%
+
+A vector instruction operates on a PolyASM vector register.
+Figure~\ref{fig:vi-opcodes} lists the vector instructions that PolyASM defines for every target.
+The following sections provide the definition of each instruction group.
+Section~\ref{sec:ar-instruction-support} names the required instructions of each target.
+
+PolyASM publishes byte vectors in a vector bank beside the integer file.
+A byte vector holds 128 bits at the narrowest width and 512 bits at the widest width.
+The middle width holds 256 bits.
+Each register of the vector file holds 16 bytes, as Section~\ref{sec:ar-vector-file} describes.
+A byte vector of 256 bits fills 2 adjacent registers from the named register upward.
+At 512 bits, a byte vector fills 4 adjacent registers likewise.
+
+Each Machine runs every vector instruction on the vector register file of the guest.
+A Machine provides a vector instruction by emission or by the portable body of the instruction.
+Thus, a vector instruction keeps the same meaning on every Machine and on every target.
+
+Section~\ref{sec:ds-common-instruction} defines the Common Instruction Format of every instruction.
+The operand layouts of the vector instructions follow in Section~\ref{sec:ds-operands}.
+This section defines the instruction specific fields of each vector instruction.
+Those fields cover the operand bytes of each instruction.
+Each instruction group also defines a destination register with a set of stop reason codes.
+
+The Combined Tag column holds the tag of each row in decimal form.
+The two Tag by Field columns hold the Tag Space and the Row Number, the 2 fields of that tag.
+Figure~\ref{fig:ds-tag} defines those fields.
+
+{\setlength{\LTleft}{-13.92bp}%
+\begin{spectable}{Opcodes for Vector Instructions}{|C{40bp}|C{42bp}|C{30bp}|C{46bp}|C{76bp}|C{138.78bp}|C{46bp}|}{\multicolumn{2}{|c|}{\cellcolor{specshade}\textbf{Tag by Field}} & \cellcolor{specshade} & \cellcolor{specshade} & \cellcolor{specshade} & \cellcolor{specshade} & \cellcolor{specshade}\tabularnewline\cline{1-2}
+\spechd{15:12} & \spechd{11:00} & \cellcolor{specshade} & \cellcolor{specshade} & \cellcolor{specshade} & \cellcolor{specshade} & \cellcolor{specshade}\tabularnewline%
+\spechd{Tag Space} & \spechd{Row Number} & \multirow{-3}{=}{\centering\cellcolor{specshade}\textbf{O/M\vinoteone}} & \multirow{-3}{=}{\centering\cellcolor{specshade}\textbf{Combined Tag\vinotetwo}} & \multirow{-3}{=}{\centering\cellcolor{specshade}\textbf{Operand Schema\vinotethree}} & \multirow{-3}{=}{\centering\cellcolor{specshade}\textbf{Instruction}} & \multirow{-3}{=}{\centering\cellcolor{specshade}\textbf{Reference}}}\label{fig:vi-opcodes}
+
+0001b & 256 & M & 4352 & Offset Load & Vector Load, 32-Bit Offset. &\ref{sec:vi-load}\tabularnewline\cline{1-7}
+
+0001b & 257 & M & 4353 & Offset Store & Vector Store, 32-Bit Offset. &\ref{sec:vi-load}\tabularnewline\cline{1-7}
+
+0001b & 258 & M & 4354 & Offset Load & Vector Load, Zero Base. &\ref{sec:vi-load}\tabularnewline\cline{1-7}
+
+0001b & 259 & M & 4355 & Offset Store & Vector Store, Zero Base. &\ref{sec:vi-load}\tabularnewline\cline{1-7}
+
+0001b & 260 & M & 4356 & Guarded Load & Vector Load, 32-Bit Guard. &\ref{sec:vi-load}\tabularnewline\cline{1-7}
+
+0001b & 261 & M & 4357 & Guarded Store & Vector Store, 32-Bit Guard. &\ref{sec:vi-load}\tabularnewline\cline{1-7}
+
+0001b & 263 & M & 4359 & Two Registers & Vector Move. &\ref{sec:vi-constant}\tabularnewline\cline{1-7}
+
+0001b & 349 & M & 4445 & Wide Constant & Vector Constant. &\ref{sec:vi-constant}\tabularnewline\cline{1-7}
+
+0001b & 380 & M & 4476 & Offset Load & Narrow Load of 8 Bytes to Word Lanes, Sign Fill. &\ref{sec:vi-narrow}\tabularnewline\cline{1-7}
+
+0001b & 381 & M & 4477 & Offset Load & Narrow Load of 8 Bytes to Word Lanes, Zero Fill. &\ref{sec:vi-narrow}\tabularnewline\cline{1-7}
+
+0001b & 382 & M & 4478 & Offset Load & Narrow Load of 4 Words to Double Word Lanes, Sign Fill. &\ref{sec:vi-narrow}\tabularnewline\cline{1-7}
+
+0001b & 383 & M & 4479 & Offset Load & Narrow Load of 4 Words to Double Word Lanes, Zero Fill. &\ref{sec:vi-narrow}\tabularnewline\cline{1-7}
+
+0001b & 384 & M & 4480 & Offset Load & Narrow Load of 2 Double Words to Quadruple Word Lanes, Sign Fill. &\ref{sec:vi-narrow}\tabularnewline\cline{1-7}
+
+0001b & 385 & M & 4481 & Offset Load & Narrow Load of 2 Double Words to Quadruple Word Lanes, Zero Fill. &\ref{sec:vi-narrow}\tabularnewline\cline{1-7}
+
+0001b & 448 & M & 4544 & Pair with Byte & Read Byte Lane. &\ref{sec:vi-lane}\tabularnewline\cline{1-7}
+
+0001b & 449 & M & 4545 & Pair with Byte & Read Word Lane. &\ref{sec:vi-lane}\tabularnewline\cline{1-7}
+
+0001b & 450 & M & 4546 & Pair with Byte & Read Double Word Lane. &\ref{sec:vi-lane}\tabularnewline\cline{1-7}
+
+0001b & 451 & M & 4547 & Pair with Byte & Read Quadruple Word Lane. &\ref{sec:vi-lane}\tabularnewline\cline{1-7}
+
+0001b & 452 & M & 4548 & Pair with Byte & Read Single Precision Lane. &\ref{sec:vi-lane}\tabularnewline\cline{1-7}
+
+0001b & 453 & M & 4549 & Pair with Byte & Read Double Precision Lane. &\ref{sec:vi-lane}\tabularnewline\cline{1-7}
+
+0001b & 454 & M & 4550 & Triple with Byte & Insert Byte Lane. &\ref{sec:vi-lane}\tabularnewline\cline{1-7}
+
+0001b & 455 & M & 4551 & Triple with Byte & Insert Word Lane. &\ref{sec:vi-lane}\tabularnewline\cline{1-7}
+
+0001b & 456 & M & 4552 & Triple with Byte & Insert Double Word Lane. &\ref{sec:vi-lane}\tabularnewline\cline{1-7}
+
+0001b & 457 & M & 4553 & Triple with Byte & Insert Quadruple Word Lane. &\ref{sec:vi-lane}\tabularnewline\cline{1-7}
+
+0001b & 458 & M & 4554 & Triple with Byte & Insert Single Precision Lane. &\ref{sec:vi-lane}\tabularnewline\cline{1-7}
+
+0001b & 459 & M & 4555 & Triple with Byte & Insert Double Precision Lane. &\ref{sec:vi-lane}\tabularnewline\cline{1-7}
+
+0001b & 511 & M & 4607 & Triple with Wide Constant & Vector Shuffle. &\ref{sec:vi-shuffle}\tabularnewline\cline{1-7}
+
+0001b & 704 & M & 4800 & Two Registers & Byte Splat, 128 Bits. &\ref{sec:vi-splat}\tabularnewline\cline{1-7}
+
+0001b & 705 & M & 4801 & Offset Load & Byte Vector Load, 128 Bits. &\ref{sec:vi-load}\tabularnewline\cline{1-7}
+
+0001b & 706 & M & 4802 & Offset Store & Byte Vector Store, 128 Bits. &\ref{sec:vi-load}\tabularnewline\cline{1-7}
+
+0001b & 707 & M & 4803 & Three Registers & Set Bytes If Equal, 128 Bits. &\ref{sec:vi-compare}\tabularnewline\cline{1-7}
+
+0001b & 708 & M & 4804 & Three Registers & Byte Vector And, 128 Bits. &\ref{sec:vi-logic}\tabularnewline\cline{1-7}
+
+0001b & 709 & M & 4805 & Three Registers & Byte Vector Or, 128 Bits. &\ref{sec:vi-logic}\tabularnewline\cline{1-7}
+
+0001b & 710 & M & 4806 & Two Registers & Byte Bit Mask, 128 Bits. &\ref{sec:vi-mask}\tabularnewline\cline{1-7}
+
+0001b & 711 & M & 4807 & Three Registers & Byte Swizzle, 128 Bits. &\ref{sec:vi-shuffle}\tabularnewline\cline{1-7}
+
+0001b & 712 & M & 4808 & Three Registers & Byte Shift Left, 128 Bits. &\ref{sec:vi-shift}\tabularnewline\cline{1-7}
+
+0001b & 713 & M & 4809 & Three Registers & Byte Shift Right, Zero Fill, 128 Bits. &\ref{sec:vi-shift}\tabularnewline\cline{1-7}
+
+0001b & 714 & M & 4810 & Three Registers & Byte Shift Right, Sign Fill, 128 Bits. &\ref{sec:vi-shift}\tabularnewline\cline{1-7}
+
+0001b & 715 & M & 4811 & Triple with Wide Constant & Byte Shuffle, 128 Bits. &\ref{sec:vi-shuffle}\tabularnewline\cline{1-7}
+
+0001b & 716 & M & 4812 & Three Registers & Set Bytes If Signed Lower, 128 Bits. &\ref{sec:vi-compare}\tabularnewline\cline{1-7}
+
+0001b & 717 & M & 4813 & Three Registers & Set Bytes If Signed Lower or Equal, 128 Bits. &\ref{sec:vi-compare}\tabularnewline\cline{1-7}
+
+0001b & 718 & M & 4814 & Three Registers & Set Bytes If Natural Lower, 128 Bits. &\ref{sec:vi-compare}\tabularnewline\cline{1-7}
+
+0001b & 719 & M & 4815 & Three Registers & Set Bytes If Natural Lower or Equal, 128 Bits. &\ref{sec:vi-compare}\tabularnewline\cline{1-7}
+
+0001b & 720 & M & 4816 & Two Registers & Byte Splat, 256 Bits. &\ref{sec:vi-splat}\tabularnewline\cline{1-7}
+
+0001b & 721 & M & 4817 & Offset Load & Byte Vector Load, 256 Bits. &\ref{sec:vi-load}\tabularnewline\cline{1-7}
+
+0001b & 722 & M & 4818 & Offset Store & Byte Vector Store, 256 Bits. &\ref{sec:vi-load}\tabularnewline\cline{1-7}
+
+0001b & 723 & M & 4819 & Three Registers & Set Bytes If Equal, 256 Bits. &\ref{sec:vi-compare}\tabularnewline\cline{1-7}
+
+0001b & 724 & M & 4820 & Three Registers & Byte Vector And, 256 Bits. &\ref{sec:vi-logic}\tabularnewline\cline{1-7}
+
+0001b & 725 & M & 4821 & Three Registers & Byte Vector Or, 256 Bits. &\ref{sec:vi-logic}\tabularnewline\cline{1-7}
+
+0001b & 726 & M & 4822 & Two Registers & Byte Bit Mask, 256 Bits. &\ref{sec:vi-mask}\tabularnewline\cline{1-7}
+
+0001b & 727 & M & 4823 & Three Registers & Byte Swizzle, 256 Bits. &\ref{sec:vi-shuffle}\tabularnewline\cline{1-7}
+
+0001b & 728 & M & 4824 & Three Registers & Byte Shift Left, 256 Bits. &\ref{sec:vi-shift}\tabularnewline\cline{1-7}
+
+0001b & 729 & M & 4825 & Three Registers & Byte Shift Right, Zero Fill, 256 Bits. &\ref{sec:vi-shift}\tabularnewline\cline{1-7}
+
+0001b & 730 & M & 4826 & Three Registers & Byte Shift Right, Sign Fill, 256 Bits. &\ref{sec:vi-shift}\tabularnewline\cline{1-7}
+
+0001b & 731 & M & 4827 & Triple with Wide Constant & Byte Shuffle, 256 Bits. &\ref{sec:vi-shuffle}\tabularnewline\cline{1-7}
+
+0001b & 736 & M & 4832 & Two Registers & Byte Splat, 512 Bits. &\ref{sec:vi-splat}\tabularnewline\cline{1-7}
+
+0001b & 737 & M & 4833 & Offset Load & Byte Vector Load, 512 Bits. &\ref{sec:vi-load}\tabularnewline\cline{1-7}
+
+0001b & 738 & M & 4834 & Offset Store & Byte Vector Store, 512 Bits. &\ref{sec:vi-load}\tabularnewline\cline{1-7}
+
+0001b & 739 & M & 4835 & Three Registers & Set Bytes If Equal, 512 Bits. &\ref{sec:vi-compare}\tabularnewline\cline{1-7}
+
+0001b & 740 & M & 4836 & Three Registers & Byte Vector And, 512 Bits. &\ref{sec:vi-logic}\tabularnewline\cline{1-7}
+
+0001b & 741 & M & 4837 & Three Registers & Byte Vector Or, 512 Bits. &\ref{sec:vi-logic}\tabularnewline\cline{1-7}
+
+0001b & 742 & M & 4838 & Two Registers & Byte Bit Mask, 512 Bits. &\ref{sec:vi-mask}\tabularnewline\cline{1-7}
+
+0001b & 743 & M & 4839 & Three Registers & Byte Swizzle, 512 Bits. &\ref{sec:vi-shuffle}\tabularnewline\cline{1-7}
+
+0001b & 744 & M & 4840 & Three Registers & Byte Shift Left, 512 Bits. &\ref{sec:vi-shift}\tabularnewline\cline{1-7}
+
+0001b & 745 & M & 4841 & Three Registers & Byte Shift Right, Zero Fill, 512 Bits. &\ref{sec:vi-shift}\tabularnewline\cline{1-7}
+
+0001b & 746 & M & 4842 & Three Registers & Byte Shift Right, Sign Fill, 512 Bits. &\ref{sec:vi-shift}\tabularnewline\cline{1-7}
+
+0001b & 747 & M & 4843 & Triple with Wide Constant & Byte Shuffle, 512 Bits. &\ref{sec:vi-shuffle}\tabularnewline\cline{1-7}
+
+0001b & 784 & M & 4880 & Three Registers & Byte Vector Exclusive Or, 128 Bits. &\ref{sec:vi-logic}\tabularnewline\cline{1-7}
+\specnotes{7}{%
+\item O/M definition: O = Optional, M = Required.
+\item The opcode registry assigns each tag of this figure to a vector instruction.
+Tags outside this figure belong to the remaining instruction sets or stay reserved.
+\item Section~\ref{sec:ds-operands} defines the operand bytes of each layout.}
+\end{spectable}}
+
+\section{Vector Constant and Move instructions}\label{sec:vi-constant}
+
+The Vector Constant instruction writes a constant of 128 bits into a vector register.
+The constant travels in the operand bytes of the instruction.
+The Vector Move instruction copies a vector register into another vector register.
+Figure~\ref{fig:vi-constant-wide} defines the operands of the Vector Constant instruction.
+That instruction uses the Wide Constant layout of Figure~\ref{fig:ds-il}.
+
+\begin{specbytes}{Vector Constant – Wide Constant Operands}\label{fig:vi-constant-wide}
+00 & \textbf{Destination Register:} a vector register.
+This register receives the constant.
+\tabularnewline\cline{1-2}
+16:01 & \textbf{Constant:} the 16 bytes of the constant.
+Operand byte 01 holds the least significant byte.
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+Figure~\ref{fig:vi-constant-move} defines the operands of the Vector Move instruction.
+The move uses the Two Registers layout of Figure~\ref{fig:ds-rl}.
+Bits 07:05 of each register byte stay reserved, as Figure~\ref{fig:ds-ro} defines.
+
+\begin{specbytes}{Vector Move – Two Registers Operands}\label{fig:vi-constant-move}
+00 & \textbf{Destination Register:} a vector register.
+This register receives the copy.
+\tabularnewline\cline{1-2}
+01 & \textbf{Source Register:} a vector register.
+The move copies this register.
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+\subsection{Register Width requirements}\label{sec:vi-constant-width}
+
+The Vector Constant instruction writes all 16 bytes of the destination register.
+Each byte of the constant lands in the register byte of the same position.
+Operand byte 01 thus lands in byte 0 of the register, the lowest lane of every lane width.
+The constant reaches the register with every bit as the instruction carries it.
+A guest builds any packed value of 128 bits with a single instruction.
+
+The Vector Move instruction reads the complete source register.
+The move then writes the 16 bytes of that register to the destination register.
+If both fields name the same register, then that register keeps every byte.
+The source register keeps every byte after the move.
+
+The constant and the move read zero bytes of linear memory.
+These rows write zero bytes of linear memory as well.
+A Machine thus emits each of these rows with zero memory accesses.
+The integer file keeps every register across these rows.
+The floating-point file keeps every register as well.
+
+\subsection{Instruction Completion}\label{sec:vi-constant-completion}
+
+Upon completion of a vector constant or move instruction, the Machine writes the destination register.
+The next instruction of the record reads the written bytes from that register.
+Figure~\ref{fig:vi-constant-status} defines the stop reason codes specific to these instructions.
+Figure~\ref{fig:ar-stop-reasons} holds the stop reason codes common to every instruction.
+
+\begin{specvalues}{Vector Constant and Move – Stop Reason Codes}\label{fig:vi-constant-status}
+1 & \textbf{Spelling Gap:} a stop of the guest.
+The Machine holds zero spellings for the instruction and stops the guest at that place.
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+A stop at the instruction writes zero registers.
+The destination register holds the 16 bytes that the instruction writes.
+For the move, those bytes repeat the bytes of the source register.
+Figure~\ref{fig:vi-constant-answer} defines the destination register.
+
+\begin{specbits}{Vector Constant and Move – Destination Register}\label{fig:vi-constant-answer}
+127:64 & \textbf{High Half:} bytes 15 to 8 of the value.
+The value holds the constant of a Vector Constant instruction.
+For a Vector Move instruction, the value holds the source register.
+\tabularnewline\cline{1-2}
+63:00 & \textbf{Low Half:} bytes 7 to 0 of the value.
+\tabularnewline\cline{1-2}
+\end{specbits}
+
+A Machine with vector engines writes the register in the vector engine of the device.
+Every other Machine runs the portable body, and that body writes the 16 bytes of the register.
+Both forms keep the program order, as Section~\ref{sec:ar-ordering} describes.
+
+\section{Vector Load and Store instructions}\label{sec:vi-load}
+
+The vector load and store instructions move the bytes of a vector through linear memory.
+A vector load reads bytes of linear memory into a vector register.
+Each vector store writes the bytes of a vector register into linear memory.
+Figure~\ref{fig:vi-load-rows} lists the vector load and store instructions.
+
+\begin{spectable}{Vector Load and Store Instructions}{|C{50bp}|L{254.88bp}|C{40bp}|C{80bp}|}{\spechd{Combined Tag} & \spechd{Instruction} & \spechd{Bytes} & \spechd{Address Family}}\label{fig:vi-load-rows}
+
+4352 & Vector Load, 32-Bit Offset. & 16 & Offset\tabularnewline\cline{1-4}
+
+4353 & Vector Store, 32-Bit Offset. & 16 & Offset\tabularnewline\cline{1-4}
+
+4354 & Vector Load, Zero Base. & 16 & Zero\tabularnewline\cline{1-4}
+
+4355 & Vector Store, Zero Base. & 16 & Zero\tabularnewline\cline{1-4}
+
+4356 & Vector Load, 32-Bit Guard. & 16 & Guarded\tabularnewline\cline{1-4}
+
+4357 & Vector Store, 32-Bit Guard. & 16 & Guarded\tabularnewline\cline{1-4}
+
+4801 & Byte Vector Load, 128 Bits. & 16 & Offset\tabularnewline\cline{1-4}
+
+4802 & Byte Vector Store, 128 Bits. & 16 & Offset\tabularnewline\cline{1-4}
+
+4817 & Byte Vector Load, 256 Bits. & 32 & Offset\tabularnewline\cline{1-4}
+
+4818 & Byte Vector Store, 256 Bits. & 32 & Offset\tabularnewline\cline{1-4}
+
+4833 & Byte Vector Load, 512 Bits. & 64 & Offset\tabularnewline\cline{1-4}
+
+4834 & Byte Vector Store, 512 Bits. & 64 & Offset\tabularnewline\cline{1-4}
+
+\end{spectable}
+
+The rows of 128 bits with a 32-bit address name the address family in the opcode.
+The byte vector rows name the offset family at 3 widths.
+Each load of the offset family or of the zero family uses the operands of Figure~\ref{fig:vi-load-read}.
+Each store of those families uses the operands of Figure~\ref{fig:vi-load-write}.
+
+\begin{specbytes}{Vector Load – Offset Read Operands}\label{fig:vi-load-read}
+00 & \textbf{Value Register:} a vector register.
+This register receives the loaded bytes.
+\tabularnewline\cline{1-2}
+01 & \textbf{Base Register:} an integer register.
+This register holds the base of the address.
+\tabularnewline\cline{1-2}
+05:02 & \textbf{Displacement:} a signed displacement of 32 bits.
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+\begin{specbytes}{Vector Store – Offset Write Operands}\label{fig:vi-load-write}
+00 & \textbf{Base Register:} an integer register.
+This register holds the base of the address.
+\tabularnewline\cline{1-2}
+04:01 & \textbf{Displacement:} a signed displacement of 32 bits.
+\tabularnewline\cline{1-2}
+05 & \textbf{Value Register:} a vector register.
+This register holds the bytes to store.
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+Each load of the guarded family uses the operands of Figure~\ref{fig:vi-load-guarded-read}.
+Each store of that family uses the operands of Figure~\ref{fig:vi-load-guarded-write}.
+Figure~\ref{fig:ds-gaw} defines the Guarded Address Word of both layouts.
+
+\begin{specbytes}{Vector Load – Guarded Read Operands}\label{fig:vi-load-guarded-read}
+00 & \textbf{Value Register:} a vector register.
+This register receives the loaded bytes.
+\tabularnewline\cline{1-2}
+04:01 & \textbf{Guarded Address Word:} the guard of the access.
+The word packs 3 registers with a displacement.
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+\begin{specbytes}{Vector Store – Guarded Write Operands}\label{fig:vi-load-guarded-write}
+03:00 & \textbf{Guarded Address Word:} the guard of the access.
+The word packs 3 registers with a displacement.
+\tabularnewline\cline{1-2}
+04 & \textbf{Value Register:} a vector register.
+This register holds the bytes to store.
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+\subsection{Access requirements}\label{sec:vi-load-access}
+
+The offset rows add the signed displacement to the base register.
+The low 32 bits of the sum form the guest address of the access.
+Section~\ref{sec:bi-o32-address} defines that address for the base instructions as well.
+The zero base rows build the guest address by the same rule.
+If the base register of a zero base row holds zero, then the access stops the guest.
+A guarded row holds each access to the limit in the Bound Register.
+If the access ends beyond the limit of the Bound Register, then the access stops the guest.
+Section~\ref{sec:bi-g32-guard} defines that guard.
+
+Each access holds the least significant byte of the vector at the lowest address.
+A byte vector row reaches any byte address of linear memory.
+A row of 256 bits moves 32 bytes through 2 adjacent registers from the Value Register upward.
+At 512 bits, the row moves 64 bytes through 4 adjacent registers likewise.
+Each Machine holds every access within the Memory Bytes of the image.
+Section~\ref{sec:ar-linear-memory} describes those bytes.
+The loads and the stores of this group keep the program order.
+
+\subsection{Instruction Completion}\label{sec:vi-load-completion}
+
+Upon completion of a vector load, the Value Register holds the loaded bytes.
+Upon completion of a vector store, the bytes of the access hold the bytes of the Value Register.
+A store writes zero registers.
+Figure~\ref{fig:vi-load-status} defines the stop reason codes specific to these instructions.
+
+\begin{specvalues}{Vector Load and Store – Stop Reason Codes}\label{fig:vi-load-status}
+1 & \textbf{Spelling Gap:} a stop of the guest.
+The Machine holds zero spellings for the instruction and stops the guest at that place.
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+The access that stops the guest writes zero registers and zero bytes of memory.
+Figure~\ref{fig:vi-load-answer} shows the Value Register after a load of 128 bits.
+A load of 256 bits writes bytes 31 to 16 of the access into the next register.
+A load of 512 bits fills 4 adjacent registers likewise.
+
+\begin{specbits}{Vector Load – Value Register of 128 Bits}\label{fig:vi-load-answer}
+127:64 & \textbf{High Half:} bytes 15 to 8 of the access.
+Bits 127:120 hold the byte at the highest address of the access.
+\tabularnewline\cline{1-2}
+63:00 & \textbf{Low Half:} bytes 7 to 0 of the access.
+Bits 07:00 hold the byte at the guest address of the access.
+\tabularnewline\cline{1-2}
+\end{specbits}
+
+A guest reads the loaded bytes with every vector instruction.
+The bytes that a store writes hold those values for each read that follows the store.
+
+\section{Narrow Load and Extend instructions}\label{sec:vi-narrow}
+
+The narrow load and extend instructions read 8 bytes of linear memory into a vector register.
+Each row widens every element of the access to a lane of twice the width of the element.
+Figure~\ref{fig:vi-narrow-rows} lists the narrow load and extend instructions.
+
+\begin{spectable}{Narrow Load and Extend Instructions}{|C{50bp}|L{254.88bp}|C{40bp}|C{80bp}|}{\spechd{Combined Tag} & \spechd{Instruction} & \spechd{Bytes} & \spechd{Lane}}\label{fig:vi-narrow-rows}
+
+4476 & Narrow Load of 8 Bytes to Word Lanes, Sign Fill. & 8 & Word\tabularnewline\cline{1-4}
+
+4477 & Narrow Load of 8 Bytes to Word Lanes, Zero Fill. & 8 & Word\tabularnewline\cline{1-4}
+
+4478 & Narrow Load of 4 Words to Double Word Lanes, Sign Fill. & 8 & Double Word\tabularnewline\cline{1-4}
+
+4479 & Narrow Load of 4 Words to Double Word Lanes, Zero Fill. & 8 & Double Word\tabularnewline\cline{1-4}
+
+4480 & Narrow Load of 2 Double Words to Quadruple Word Lanes, Sign Fill. & 8 & Quadruple Word\tabularnewline\cline{1-4}
+
+4481 & Narrow Load of 2 Double Words to Quadruple Word Lanes, Zero Fill. & 8 & Quadruple Word\tabularnewline\cline{1-4}
+
+\end{spectable}
+
+Each row of this group uses the operands of Figure~\ref{fig:vi-narrow-read}.
+
+\begin{specbytes}{Narrow Load – Offset Read Operands}\label{fig:vi-narrow-read}
+00 & \textbf{Value Register:} a vector register.
+This register receives the widened lanes.
+\tabularnewline\cline{1-2}
+01 & \textbf{Base Register:} an integer register.
+This register holds the base of the address.
+\tabularnewline\cline{1-2}
+05:02 & \textbf{Displacement:} a signed displacement of 32 bits.
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+\subsection{Fill requirements}\label{sec:vi-narrow-fill}
+
+Every row of this group belongs to the zero family of Section~\ref{sec:bi-z}.
+If the base register holds zero, then the row stops the guest.
+Elsewhere, the address follows the rules of Section~\ref{sec:bi-o32-address}.
+Each access reads the 8 bytes with the least significant byte at the lowest address.
+
+Element N of the access lands in lane N of the Value Register.
+A word lane receives an element of a single byte.
+Each double word lane receives an element of 2 bytes.
+A quadruple word lane receives an element of 4 bytes.
+A sign fill copies the top bit of each element to every bit of the high half of the lane.
+With a zero fill, the row writes zeros to the high half of each lane.
+The 8 bytes of the access thus fill the 16 bytes of the Value Register.
+
+For example, a byte holding 255 widens to a lane holding 255 under a zero fill.
+Under a sign fill, the same byte widens to a lane with every bit set to `1'.
+The lanes keep the sequence of the elements in linear memory.
+
+\subsection{Instruction Completion}\label{sec:vi-narrow-completion}
+
+Upon completion of a narrow load, the Value Register holds the widened lanes.
+The access that stops at a zero base writes zero registers.
+Figure~\ref{fig:vi-narrow-status} defines the stop reason codes specific to the narrow loads.
+
+\begin{specvalues}{Narrow Load and Extend – Stop Reason Codes}\label{fig:vi-narrow-status}
+1 & \textbf{Spelling Gap:} a stop of the guest.
+The Machine holds zero spellings for the instruction and stops the guest at that place.
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+Figure~\ref{fig:vi-narrow-answer} shows the Value Register after a load of 8 bytes with a sign fill.
+With a zero fill, the row writes zeros to the high byte of each lane.
+
+\begin{specbits}{Narrow Load – Word Lanes with Sign Fill}\label{fig:vi-narrow-answer}
+127:112 & \textbf{Lane 7:} the last widened element.
+Bits 119:112 hold element 7 of the access.
+Bits 127:120 hold copies of the top bit of that element.
+\tabularnewline\cline{1-2}
+\ldots & \ldots
+\tabularnewline\cline{1-2}
+15:00 & \textbf{Lane 0:} the first widened element.
+Bits 07:00 hold element 0 of the access.
+Bits 15:08 hold copies of the top bit of that element.
+\tabularnewline\cline{1-2}
+\end{specbits}
+
+A load to double word lanes places the fill in bits 31:16 of each lane.
+A guest then computes on the widened lanes with zero separate conversion steps.
+
+\section{Lane Read and Insert instructions}\label{sec:vi-lane}
+
+The instructions of this group move a single lane of a vector register.
+A lane read copies a lane of the source vector into a scalar register.
+Each insert writes a scalar register into a lane of a copy of the source vector.
+The scalar register belongs to the integer file or to the floating-point file.
+Figure~\ref{fig:vi-lane-rows} lists the lane read and insert instructions.
+
+\begin{spectable}{Lane Read and Insert Instructions}{|C{50bp}|L{254.88bp}|C{40bp}|C{80bp}|}{\spechd{Combined Tag} & \spechd{Instruction} & \spechd{Bytes} & \spechd{Register File}}\label{fig:vi-lane-rows}
+
+4544 & Read Byte Lane. & 1 & Integer\tabularnewline\cline{1-4}
+
+4545 & Read Word Lane. & 2 & Integer\tabularnewline\cline{1-4}
+
+4546 & Read Double Word Lane. & 4 & Integer\tabularnewline\cline{1-4}
+
+4547 & Read Quadruple Word Lane. & 8 & Integer\tabularnewline\cline{1-4}
+
+4548 & Read Single Precision Lane. & 4 & Floating-Point\tabularnewline\cline{1-4}
+
+4549 & Read Double Precision Lane. & 8 & Floating-Point\tabularnewline\cline{1-4}
+
+4550 & Insert Byte Lane. & 1 & Integer\tabularnewline\cline{1-4}
+
+4551 & Insert Word Lane. & 2 & Integer\tabularnewline\cline{1-4}
+
+4552 & Insert Double Word Lane. & 4 & Integer\tabularnewline\cline{1-4}
+
+4553 & Insert Quadruple Word Lane. & 8 & Integer\tabularnewline\cline{1-4}
+
+4554 & Insert Single Precision Lane. & 4 & Floating-Point\tabularnewline\cline{1-4}
+
+4555 & Insert Double Precision Lane. & 8 & Floating-Point\tabularnewline\cline{1-4}
+
+\end{spectable}
+
+Each row of the figure names the width of a single lane in bytes.
+The last column names the file of the scalar register.
+Each lane read uses the operands of Figure~\ref{fig:vi-lane-read}.
+
+\begin{specbytes}{Lane Read – Pair with Byte Operands}\label{fig:vi-lane-read}
+00 & \textbf{Destination Register:} a scalar register.
+This register receives the lane.
+\tabularnewline\cline{1-2}
+01 & \textbf{Source Register:} a vector register.
+This register holds the lane.
+\tabularnewline\cline{1-2}
+02 & \textbf{Lane Index:} the lane that the row reads.
+This field holds a Zero-Extended Byte.
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+Each insert uses the operands of Figure~\ref{fig:vi-lane-insert}.
+
+\begin{specbytes}{Lane Insert – Triple with Byte Operands}\label{fig:vi-lane-insert}
+00 & \textbf{Destination Register:} a vector register.
+This register receives the copy.
+\tabularnewline\cline{1-2}
+01 & \textbf{Source Register:} a vector register.
+The insert copies this register.
+\tabularnewline\cline{1-2}
+02 & \textbf{Scalar Register:} a scalar register.
+This register holds the lane value.
+\tabularnewline\cline{1-2}
+03 & \textbf{Lane Index:} the lane that the insert writes.
+This field holds a Zero-Extended Byte.
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+\subsection{Lane Index requirements}\label{sec:vi-lane-index}
+
+The lanes of each row fill the 16 bytes of the vector register.
+The lane count of a row equals 16 bytes over the width of a lane.
+Thus, a byte row holds 16 lanes, and a quadruple word row holds 2 lanes.
+The Lane Index field holds a value below the lane count of the row.
+A Lane Index at the lane count or higher names zero lanes.
+The Machine stops the guest at such an instruction.
+Lane 0 holds the lowest bytes of the register, and each next lane holds the bytes that follow.
+
+A lane read of a byte lane or of a word lane writes zeros to every higher bit of the register.
+The read of a double word lane writes zeros to bits 63:32 of the integer register.
+A read into the floating-point file writes the lane bits with zeros in every higher bit.
+Each insert copies the source register into the destination register.
+The insert then writes the low bytes of the scalar register into the named lane.
+The bytes of every other lane keep the values of the source register.
+
+\subsection{Instruction Completion}\label{sec:vi-lane-completion}
+
+Upon completion of a lane read, the destination register holds the lane.
+Upon completion of an insert, the destination register holds the copy with the written lane.
+Figure~\ref{fig:vi-lane-status} defines the stop reason codes specific to these instructions.
+
+\begin{specvalues}{Lane Read and Insert – Stop Reason Codes}\label{fig:vi-lane-status}
+1 & \textbf{Spelling Gap:} a stop of the guest.
+The Machine holds zero spellings for the instruction and stops the guest at that place.
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+A stop at the instruction writes zero registers.
+Figure~\ref{fig:vi-lane-answer} shows the destination register of a read of a byte lane.
+The read of a word lane moves the boundary of the fill to bit 16 of the register.
+
+\begin{specbits}{Lane Read – Destination Register of a Byte Lane}\label{fig:vi-lane-answer}
+63:08 & \textbf{Fill:} the lane read writes zeros here.
+\tabularnewline\cline{1-2}
+07:00 & \textbf{Lane:} the byte of the named lane.
+\tabularnewline\cline{1-2}
+\end{specbits}
+
+A read of a double word lane moves that boundary to bit 32 of the register.
+An insert writes all 16 bytes of the destination register.
+The source register keeps every bit, as does the scalar register.
+
+\section{Shuffle and Swizzle instructions}\label{sec:vi-shuffle}
+
+The shuffle and swizzle instructions gather the bytes of a vector from the bytes of other vectors.
+A shuffle takes a constant Lane Order from the operand bytes of the instruction.
+Each swizzle takes the order from a vector register.
+Figure~\ref{fig:vi-shuffle-rows} lists the shuffle and swizzle instructions.
+
+\begin{spectable}{Shuffle and Swizzle Instructions}{|C{50bp}|L{254.88bp}|C{40bp}|C{80bp}|}{\spechd{Combined Tag} & \spechd{Instruction} & \spechd{Bytes} & \spechd{Order}}\label{fig:vi-shuffle-rows}
+
+4607 & Vector Shuffle. & 16 & Constant\tabularnewline\cline{1-4}
+
+4807 & Byte Swizzle, 128 Bits. & 16 & Register\tabularnewline\cline{1-4}
+
+4811 & Byte Shuffle, 128 Bits. & 16 & Constant\tabularnewline\cline{1-4}
+
+4823 & Byte Swizzle, 256 Bits. & 32 & Register\tabularnewline\cline{1-4}
+
+4827 & Byte Shuffle, 256 Bits. & 32 & Constant\tabularnewline\cline{1-4}
+
+4839 & Byte Swizzle, 512 Bits. & 64 & Register\tabularnewline\cline{1-4}
+
+4843 & Byte Shuffle, 512 Bits. & 64 & Constant\tabularnewline\cline{1-4}
+
+\end{spectable}
+
+Each shuffle uses the operands of Figure~\ref{fig:vi-shuffle-operands}.
+
+\begin{specbytes}{Shuffle – Triple with Wide Constant Operands}\label{fig:vi-shuffle-operands}
+00 & \textbf{Destination Register:} a vector register.
+This register receives the gathered bytes.
+\tabularnewline\cline{1-2}
+01 & \textbf{First Source Register:} a vector register.
+This register holds the first 16 bytes of the order.
+\tabularnewline\cline{1-2}
+02 & \textbf{Second Source Register:} a vector register.
+This register holds the next 16 bytes of the order.
+\tabularnewline\cline{1-2}
+18:03 & \textbf{Lane Order:} 16 order bytes.
+Each byte of this field names the source byte for the destination byte of the same position.
+\begin{specsubvalues}
+0 to 15 & \textbf{First Source:} the first source byte at that index.
+\tabularnewline\cline{1-2}
+16 to 31 & \textbf{Second Source:} the second source byte that the index minus 16 names.
+\tabularnewline\cline{1-2}
+32 to 255 & \textbf{Zero:} the destination byte receives zero.
+\tabularnewline\cline{1-2}
+\end{specsubvalues}
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+Each swizzle uses the operands of Figure~\ref{fig:vi-shuffle-swizzle}.
+
+\begin{specbytes}{Swizzle – Three Registers Operands}\label{fig:vi-shuffle-swizzle}
+00 & \textbf{Destination Register:} a vector register.
+This register receives the gathered bytes.
+\tabularnewline\cline{1-2}
+01 & \textbf{Table Register:} a vector register.
+The swizzle reads the bytes of this register.
+\tabularnewline\cline{1-2}
+02 & \textbf{Order Register:} a vector register.
+Each byte of this register names a table byte.
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+\subsection{Lane Order requirements}\label{sec:vi-shuffle-order}
+
+Byte N of the Lane Order names the byte that destination byte N receives.
+The order gives the 16 bytes of the first source the indices 0 to 15 of the order.
+The indices 16 to 31 name the 16 bytes of the second source.
+An index of 32 or higher names zero bytes, and the destination byte receives zero.
+A shuffle of 256 bits or of 512 bits applies the Lane Order to each block of 16 bytes.
+Each block of the destination takes the bytes from the matching blocks of the 2 sources.
+The 16 bytes of the order thus serve every block of a wide register alike.
+
+Byte N of the Order Register names the table byte that destination byte N receives.
+An order byte with bit 7 set to `1' names zero table bytes.
+The destination byte then receives zero.
+Bits 03:00 of every other order byte name a byte within the same block of 16 bytes.
+Bits 06:04 of such an order byte take zero part in the index.
+A wide swizzle reads each block of the table with the matching block of the order.
+Thus, a swizzle gathers each destination byte from a single block of 16 bytes.
+
+\subsection{Instruction Completion}\label{sec:vi-shuffle-completion}
+
+Upon completion of a shuffle or a swizzle, the destination register holds the gathered bytes.
+Every source register keeps every byte, as does the table register.
+Figure~\ref{fig:vi-shuffle-status} defines the stop reason codes specific to these instructions.
+
+\begin{specvalues}{Shuffle and Swizzle – Stop Reason Codes}\label{fig:vi-shuffle-status}
+1 & \textbf{Spelling Gap:} a stop of the guest.
+The Machine holds zero spellings for the instruction and stops the guest at that place.
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+A stop at the instruction writes zero registers.
+Figure~\ref{fig:vi-shuffle-answer} shows the destination register of a row of 128 bits.
+
+\begin{specbits}{Shuffle and Swizzle – Destination Register}\label{fig:vi-shuffle-answer}
+127:120 & \textbf{Byte 15:} the byte that the last order byte names.
+\tabularnewline\cline{1-2}
+\ldots & \ldots
+\tabularnewline\cline{1-2}
+07:00 & \textbf{Byte 0:} the byte that the first order byte names.
+\tabularnewline\cline{1-2}
+\end{specbits}
+
+A wide row writes each block of 16 bytes of the destination likewise.
+A Lane Order that names a source byte twice copies that byte into 2 destination bytes.
+An order of descending indices reverses the bytes of a source.
+
+\section{Splat instructions}\label{sec:vi-splat}
+
+The splat instructions fill a vector with copies of a single byte.
+Each splat reads the low byte of a register of the integer file.
+Figure~\ref{fig:vi-splat-rows} lists the splat instructions.
+
+\begin{spectable}{Splat Instructions}{|C{50bp}|L{254.88bp}|C{40bp}|C{80bp}|}{\spechd{Combined Tag} & \spechd{Instruction} & \spechd{Bytes} & \spechd{Register File}}\label{fig:vi-splat-rows}
+
+4800 & Byte Splat, 128 Bits. & 16 & Integer\tabularnewline\cline{1-4}
+
+4816 & Byte Splat, 256 Bits. & 32 & Integer\tabularnewline\cline{1-4}
+
+4832 & Byte Splat, 512 Bits. & 64 & Integer\tabularnewline\cline{1-4}
+
+\end{spectable}
+
+Each splat uses the operands of Figure~\ref{fig:vi-splat-operands}.
+
+\begin{specbytes}{Splat – Two Registers Operands}\label{fig:vi-splat-operands}
+00 & \textbf{Destination Register:} a vector register.
+This register receives the copies.
+\tabularnewline\cline{1-2}
+01 & \textbf{Source Register:} an integer register.
+This register holds the byte.
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+\subsection{Source Byte requirements}\label{sec:vi-splat-byte}
+
+The splat writes bits 07:00 of the source register into every byte of the destination.
+Bits 63:08 of the source register take zero part in the splat.
+A splat of 128 bits writes the 16 bytes of the destination register.
+At 256 bits, the splat writes 32 bytes into 2 adjacent registers from the destination upward.
+A splat of 512 bits writes 64 bytes into 4 adjacent registers likewise.
+The source register keeps every bit after the splat.
+
+A guest uses a splat to spread a byte across every lane before an operation on every lane.
+For example, a search for a byte starts with a splat of that byte.
+The byte comparison rows of Section~\ref{sec:vi-compare} then mark every lane that holds the byte.
+Each splat carries the byte in an integer register, and the operand bytes carry zero constants.
+The splat reads zero bytes of linear memory, and the splat writes zero bytes of linear memory.
+
+\subsection{Instruction Completion}\label{sec:vi-splat-completion}
+
+Upon completion of a splat, every byte of the destination holds the low byte of the source register.
+The next instruction of the record reads the copies from the destination register.
+Figure~\ref{fig:vi-splat-status} defines the stop reason codes specific to the splat instructions.
+
+\begin{specvalues}{Splat – Stop Reason Codes}\label{fig:vi-splat-status}
+1 & \textbf{Spelling Gap:} a stop of the guest.
+The Machine holds zero spellings for the instruction and stops the guest at that place.
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+A stop at the instruction writes zero registers.
+Figure~\ref{fig:vi-splat-answer} shows the destination register of a splat of 128 bits.
+
+\begin{specbits}{Splat – Destination Register of 128 Bits}\label{fig:vi-splat-answer}
+127:120 & \textbf{Byte 15:} the low byte of the source register.
+\tabularnewline\cline{1-2}
+\ldots & \ldots
+\tabularnewline\cline{1-2}
+07:00 & \textbf{Byte 0:} the low byte of the source register.
+\tabularnewline\cline{1-2}
+\end{specbits}
+
+A splat of 256 bits writes the same byte into the 16 bytes of the next register as well.
+A splat of 512 bits extends that pattern to the 4 adjacent registers.
+
+\section{Byte Comparison instructions}\label{sec:vi-compare}
+
+The byte comparison instructions mark each byte lane where a relation of 2 lanes holds.
+Each lane of the destination receives 255 where the relation holds and zero elsewhere.
+Figure~\ref{fig:vi-compare-rows} lists the byte comparison instructions.
+
+\begin{spectable}{Byte Comparison Instructions}{|C{50bp}|L{254.88bp}|C{40bp}|C{80bp}|}{\spechd{Combined Tag} & \spechd{Instruction} & \spechd{Bytes} & \spechd{Lane Reading}}\label{fig:vi-compare-rows}
+
+4803 & Set Bytes If Equal, 128 Bits. & 16 & Bits\tabularnewline\cline{1-4}
+
+4812 & Set Bytes If Signed Lower, 128 Bits. & 16 & Signed\tabularnewline\cline{1-4}
+
+4813 & Set Bytes If Signed Lower or Equal, 128 Bits. & 16 & Signed\tabularnewline\cline{1-4}
+
+4814 & Set Bytes If Natural Lower, 128 Bits. & 16 & Natural\tabularnewline\cline{1-4}
+
+4815 & Set Bytes If Natural Lower or Equal, 128 Bits. & 16 & Natural\tabularnewline\cline{1-4}
+
+4819 & Set Bytes If Equal, 256 Bits. & 32 & Bits\tabularnewline\cline{1-4}
+
+4835 & Set Bytes If Equal, 512 Bits. & 64 & Bits\tabularnewline\cline{1-4}
+
+\end{spectable}
+
+Each byte comparison uses the operands of Figure~\ref{fig:vi-compare-operands}.
+
+\begin{specbytes}{Byte Comparison – Three Registers Operands}\label{fig:vi-compare-operands}
+00 & \textbf{Destination Register:} a vector register.
+This register receives the lane masks.
+\tabularnewline\cline{1-2}
+01 & \textbf{First Source Register:} a vector register.
+This register holds the first lanes.
+\tabularnewline\cline{1-2}
+02 & \textbf{Second Source Register:} a vector register.
+This register holds the second lanes.
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+\subsection{Relation requirements}\label{sec:vi-compare-relation}
+
+The relation pairs each lane of the first source with the same lane of the second source.
+An equal row marks the lanes whose 8 bits match.
+A signed row reads bit 7 of each lane as the sign of the lane.
+Each natural row reads every lane as a value from 0 up to 255 inclusive.
+The Lower relation holds where the first lane falls below the second lane.
+The Lower or Equal relation also holds where the 2 lanes match.
+
+The 2 readings part for lanes with bit 7 set to `1'.
+For example, a lane of 255 falls below a lane holding 1 under the signed reading.
+Under the natural reading, the other lane falls below the lane holding 255.
+The equal relation reads the lanes as bits.
+The 2 readings thus agree for that relation.
+The registry defines the signed rows and the natural rows at the width of 128 bits alone.
+The equal rows cover all 3 widths.
+
+\subsection{Instruction Completion}\label{sec:vi-compare-completion}
+
+Upon completion of a byte comparison, the destination register holds a lane mask for each lane.
+Each lane mask holds 8 bits set to `1' or 8 bits set to `0'.
+Figure~\ref{fig:vi-compare-status} defines the stop reason codes specific to the byte comparisons.
+
+\begin{specvalues}{Byte Comparison – Stop Reason Codes}\label{fig:vi-compare-status}
+1 & \textbf{Spelling Gap:} a stop of the guest.
+The Machine holds zero spellings for the instruction and stops the guest at that place.
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+A stop at the instruction writes zero registers.
+Figure~\ref{fig:vi-compare-answer} shows the destination register of a row of 128 bits.
+
+\begin{specbits}{Byte Comparison – Destination Register}\label{fig:vi-compare-answer}
+127:120 & \textbf{Lane 15:} the mask of the last lane.
+Every bit holds `1' where the relation holds for that lane.
+\tabularnewline\cline{1-2}
+\ldots & \ldots
+\tabularnewline\cline{1-2}
+07:00 & \textbf{Lane 0:} the mask of the first lane.
+Every bit holds `1' where the relation holds for that lane.
+\tabularnewline\cline{1-2}
+\end{specbits}
+
+The vector logic rows of Section~\ref{sec:vi-logic} combine the masks of 2 comparisons.
+The bit mask rows of Section~\ref{sec:vi-mask} gather the masks into an integer register.
+
+\section{Vector Logic instructions}\label{sec:vi-logic}
+
+The vector logic instructions combine the bits of 2 vector registers bit by bit.
+Figure~\ref{fig:vi-logic-rows} lists the vector logic instructions.
+
+\begin{spectable}{Vector Logic Instructions}{|C{50bp}|L{254.88bp}|C{40bp}|C{80bp}|}{\spechd{Combined Tag} & \spechd{Instruction} & \spechd{Bytes} & \spechd{Combination}}\label{fig:vi-logic-rows}
+
+4804 & Byte Vector And, 128 Bits. & 16 & Both Bits\tabularnewline\cline{1-4}
+
+4805 & Byte Vector Or, 128 Bits. & 16 & Either Bit\tabularnewline\cline{1-4}
+
+4820 & Byte Vector And, 256 Bits. & 32 & Both Bits\tabularnewline\cline{1-4}
+
+4821 & Byte Vector Or, 256 Bits. & 32 & Either Bit\tabularnewline\cline{1-4}
+
+4836 & Byte Vector And, 512 Bits. & 64 & Both Bits\tabularnewline\cline{1-4}
+
+4837 & Byte Vector Or, 512 Bits. & 64 & Either Bit\tabularnewline\cline{1-4}
+
+4880 & Byte Vector Exclusive Or, 128 Bits. & 16 & Differing Bits\tabularnewline\cline{1-4}
+
+\end{spectable}
+
+Each vector logic row uses the operands of Figure~\ref{fig:vi-logic-operands}.
+
+\begin{specbytes}{Vector Logic – Three Registers Operands}\label{fig:vi-logic-operands}
+00 & \textbf{Destination Register:} a vector register.
+This register receives the combined bits.
+\tabularnewline\cline{1-2}
+01 & \textbf{First Source Register:} a vector register.
+This register holds the first bits.
+\tabularnewline\cline{1-2}
+02 & \textbf{Second Source Register:} a vector register.
+This register holds the second bits.
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+\subsection{Combination requirements}\label{sec:vi-logic-combination}
+
+An And row sets each destination bit to `1' where both source bits hold `1'.
+An Or row sets each destination bit to `1' where either source bit holds `1'.
+The Exclusive Or row sets each destination bit to `1' where the 2 source bits differ.
+Every other destination bit receives `0'.
+Bit N of the destination depends on bit N of each source alone.
+Thus, the lane width of the data takes zero part in these rows.
+A guest applies these rows to lanes of every width.
+
+The registry defines the And row and the Or row at the 3 widths.
+The Exclusive Or row exists at the width of 128 bits alone.
+A row of 256 bits combines 2 adjacent registers of each source.
+At 512 bits, the row combines 4 adjacent registers of each source likewise.
+With the same register in both source fields, an Exclusive Or clears every destination bit.
+
+\subsection{Instruction Completion}\label{sec:vi-logic-completion}
+
+Upon completion of each vector logic row, the destination register holds the combined bits.
+The source registers keep every bit.
+Figure~\ref{fig:vi-logic-status} defines the stop reason codes specific to the vector logic rows.
+
+\begin{specvalues}{Vector Logic – Stop Reason Codes}\label{fig:vi-logic-status}
+1 & \textbf{Spelling Gap:} a stop of the guest.
+The Machine holds zero spellings for the instruction and stops the guest at that place.
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+A stop at the instruction writes zero registers.
+Figure~\ref{fig:vi-logic-answer} shows the destination register of a row of 128 bits.
+
+\begin{specbits}{Vector Logic – Destination Register}\label{fig:vi-logic-answer}
+127:64 & \textbf{High Half:} the combined high bits.
+This field combines bits 127:64 of the 2 sources.
+\tabularnewline\cline{1-2}
+63:00 & \textbf{Low Half:} the combined low bits.
+This field combines bits 63:00 of the 2 sources.
+\tabularnewline\cline{1-2}
+\end{specbits}
+
+A wide row writes each register of the destination likewise.
+The masks of the byte comparison rows serve as sources of these rows.
+
+\section{Byte Shift instructions}\label{sec:vi-shift}
+
+The byte shift instructions shift each byte lane of a vector register by a count.
+The count comes from a register of the integer file.
+Figure~\ref{fig:vi-shift-rows} lists the byte shift instructions.
+
+\begin{spectable}{Byte Shift Instructions}{|C{50bp}|L{254.88bp}|C{40bp}|C{80bp}|}{\spechd{Combined Tag} & \spechd{Instruction} & \spechd{Bytes} & \spechd{Fill}}\label{fig:vi-shift-rows}
+
+4808 & Byte Shift Left, 128 Bits. & 16 & Zero\tabularnewline\cline{1-4}
+
+4809 & Byte Shift Right, Zero Fill, 128 Bits. & 16 & Zero\tabularnewline\cline{1-4}
+
+4810 & Byte Shift Right, Sign Fill, 128 Bits. & 16 & Sign\tabularnewline\cline{1-4}
+
+4824 & Byte Shift Left, 256 Bits. & 32 & Zero\tabularnewline\cline{1-4}
+
+4825 & Byte Shift Right, Zero Fill, 256 Bits. & 32 & Zero\tabularnewline\cline{1-4}
+
+4826 & Byte Shift Right, Sign Fill, 256 Bits. & 32 & Sign\tabularnewline\cline{1-4}
+
+4840 & Byte Shift Left, 512 Bits. & 64 & Zero\tabularnewline\cline{1-4}
+
+4841 & Byte Shift Right, Zero Fill, 512 Bits. & 64 & Zero\tabularnewline\cline{1-4}
+
+4842 & Byte Shift Right, Sign Fill, 512 Bits. & 64 & Sign\tabularnewline\cline{1-4}
+
+\end{spectable}
+
+Each byte shift uses the operands of Figure~\ref{fig:vi-shift-operands}.
+
+\begin{specbytes}{Byte Shift – Three Registers Operands}\label{fig:vi-shift-operands}
+00 & \textbf{Destination Register:} a vector register.
+This register receives the shifted lanes.
+\tabularnewline\cline{1-2}
+01 & \textbf{Source Register:} a vector register.
+This register holds the lanes to shift.
+\tabularnewline\cline{1-2}
+02 & \textbf{Count Register:} an integer register.
+This register holds the count.
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+\subsection{Shift Count requirements}\label{sec:vi-shift-count}
+
+Every lane shifts by the same count.
+The row reads the complete 64-bit value of the Count Register.
+A left shift moves the bits of each lane toward bit 7.
+The left shift writes zeros into the low bits of each lane.
+A zero fill right shift moves the bits of each lane toward the low end of the lane.
+That shift writes zeros into the high bits of each lane.
+A sign fill right shift copies bit 7 of each lane into the high bits of the lane.
+
+For a count of 8 or more, a left shift and a zero fill shift write zeros to every lane.
+At such a count, a sign fill shift writes the sign of each lane to all 8 bits of the lane.
+The bits of each lane stay within that lane.
+A shift of 256 bits shifts the lanes of 2 adjacent registers.
+At 512 bits, the row shifts the lanes of 4 adjacent registers likewise.
+A count of zero copies the source register to the destination.
+
+\subsection{Instruction Completion}\label{sec:vi-shift-completion}
+
+Upon completion of a byte shift, the destination register holds the shifted lanes.
+The source register keeps every bit, as does the Count Register.
+Figure~\ref{fig:vi-shift-status} defines the stop reason codes specific to the byte shifts.
+
+\begin{specvalues}{Byte Shift – Stop Reason Codes}\label{fig:vi-shift-status}
+1 & \textbf{Spelling Gap:} a stop of the guest.
+The Machine holds zero spellings for the instruction and stops the guest at that place.
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+A stop at the instruction writes zero registers.
+Figure~\ref{fig:vi-shift-answer} shows the destination register of a byte shift of 128 bits.
+
+\begin{specbits}{Byte Shift – Destination Register}\label{fig:vi-shift-answer}
+127:120 & \textbf{Lane 15:} the last lane after the shift.
+This field holds the last byte of the source, shifted by the count.
+\tabularnewline\cline{1-2}
+\ldots & \ldots
+\tabularnewline\cline{1-2}
+07:00 & \textbf{Lane 0:} the first lane after the shift.
+This field holds the first byte of the source, shifted by the count.
+\tabularnewline\cline{1-2}
+\end{specbits}
+
+A wide row writes each register of the destination likewise.
+A shift with a count from a variable takes the count from the integer file at run time.
+
+\section{Bit Mask instructions}\label{sec:vi-mask}
+
+The bit mask instructions gather the top bit of each byte lane into a register of the integer file.
+Figure~\ref{fig:vi-mask-rows} lists the bit mask instructions.
+
+\begin{spectable}{Bit Mask Instructions}{|C{50bp}|L{254.88bp}|C{40bp}|C{80bp}|}{\spechd{Combined Tag} & \spechd{Instruction} & \spechd{Bytes} & \spechd{Register File}}\label{fig:vi-mask-rows}
+
+4806 & Byte Bit Mask, 128 Bits. & 16 & Integer\tabularnewline\cline{1-4}
+
+4822 & Byte Bit Mask, 256 Bits. & 32 & Integer\tabularnewline\cline{1-4}
+
+4838 & Byte Bit Mask, 512 Bits. & 64 & Integer\tabularnewline\cline{1-4}
+
+\end{spectable}
+
+Each bit mask row uses the operands of Figure~\ref{fig:vi-mask-operands}.
+
+\begin{specbytes}{Bit Mask – Two Registers Operands}\label{fig:vi-mask-operands}
+00 & \textbf{Destination Register:} an integer register.
+This register receives the mask.
+\tabularnewline\cline{1-2}
+01 & \textbf{Source Register:} a vector register.
+This register holds the byte lanes.
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+\subsection{Mask Width requirements}\label{sec:vi-mask-width}
+
+Bit N of the destination receives bit 7 of byte lane N of the source.
+Lane 0 thus lands in the lowest bit of the destination register.
+A row of 128 bits gathers 16 bits and writes zeros to bits 63:16 of the destination.
+At 256 bits, the row gathers 32 bits from 2 adjacent registers.
+That row writes zeros to bits 63:32 of the destination.
+A row of 512 bits gathers 64 bits from 4 adjacent registers and fills the destination.
+The source register keeps every bit after the row.
+
+A guest pairs the bit mask rows with the byte comparison rows to find matching bytes.
+For example, the lowest set bit of the mask names the first lane where the relation holds.
+The bit mask reads zero bytes of linear memory.
+The mask travels in the integer file.
+A branch thus reads the mask with zero vector reads.
+
+\subsection{Instruction Completion}\label{sec:vi-mask-completion}
+
+Upon completion of each bit mask row, the destination register holds the gathered top bits.
+Figure~\ref{fig:vi-mask-status} defines the stop reason codes specific to the bit mask rows.
+
+\begin{specvalues}{Bit Mask – Stop Reason Codes}\label{fig:vi-mask-status}
+1 & \textbf{Spelling Gap:} a stop of the guest.
+The Machine holds zero spellings for the instruction and stops the guest at that place.
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+A stop at the instruction writes zero registers.
+Figure~\ref{fig:vi-mask-answer} shows the destination register of a row of 128 bits.
+
+\begin{specbits}{Bit Mask – Destination Register of 128 Bits}\label{fig:vi-mask-answer}
+63:16 & \textbf{Fill:} the row writes zeros here.
+\tabularnewline\cline{1-2}
+15:00 & \textbf{Mask:} the gathered top bits.
+Bit N of this field holds bit 7 of byte lane N of the source.
+\tabularnewline\cline{1-2}
+\end{specbits}
+
+A row of 256 bits moves the boundary of the fill to bit 32 of the register.
+A row of 512 bits writes the mask to all 64 bits of the destination register.

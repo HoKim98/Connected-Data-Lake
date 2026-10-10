@@ -4,20 +4,19 @@
 use std::path::{Path, PathBuf};
 
 use crate::{
-    Layout, Outcome, Refusal, copy_file, make_directory, run, toolchain,
-    write_file,
+    Fault, Layout, Outcome, consts::kbuild::MODULE, copy_file, make_directory,
+    run, toolchain, write_file,
 };
 
-pub const MODULE: &str = "furiosa_rngd";
-
+/// Builds the module and answers its path.
 pub fn build(layout: &Layout) -> Outcome<PathBuf> {
     let module = layout.module();
     make_directory(&module)?;
     let kmod = layout.kmod();
     for entry in std::fs::read_dir(&kmod)
-        .map_err(|error| Refusal::new(format!("{}: {error}", kmod.display())))?
+        .map_err(|error| Fault::new(format!("{}: {error}", kmod.display())))?
     {
-        let entry = entry.map_err(|error| Refusal::new(error.to_string()))?;
+        let entry = entry.map_err(|error| Fault::new(error.to_string()))?;
         if entry
             .path()
             .extension()
@@ -28,13 +27,6 @@ pub fn build(layout: &Layout) -> Outcome<PathBuf> {
     }
     for source in ["bar_dmabuf.c", "pdma_user.c"] {
         copy_file(&kmod.join(source), &module.join(source))?;
-    }
-    let object = layout.archive_object();
-    if !object.is_file() {
-        return Err(Refusal::new(format!(
-            "{}: the freestanding object is absent",
-            object.display()
-        )));
     }
     write_file(&module.join("Makefile"), &makefile(layout))?;
 
@@ -51,17 +43,10 @@ pub fn build(layout: &Layout) -> Outcome<PathBuf> {
         None,
         &toolchain::variables(layout),
     )?;
-    let built = layout.object();
-    if built.is_file() {
-        Ok(built)
-    } else {
-        Err(Refusal::new(format!(
-            "{}: kbuild wrote no module",
-            built.display()
-        )))
-    }
+    Ok(layout.object())
 }
 
+/// The kbuild `Makefile` of the module directory.
 fn makefile(layout: &Layout) -> String {
     format!(
         "obj-m += {MODULE}.o\n\

@@ -20,3 +20,4 @@ workspace = true
 crate-type = ["rlib"]
 
 [dependencies]
+wasm-direct-core = { workspace = true, features = ["alloc"] }

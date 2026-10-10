@@ -18,8 +18,12 @@ workspace = true
 
 [features]
 default = []
-std = ["wasm-direct-core/foreign-lang-items"]
-tracing = ["wasm-direct-core/tracing"]
+# The runners spawn processes, so this crate builds on `std` in every
+# configuration; `std` forwards the choice to the crate below.
+std = ["polytime-core/std"]
 
 [dependencies]
-wasm-direct-core = { workspace = true }
+polytime-core = { workspace = true }
+# `std` owns `panic_impl` and the global allocator in every configuration of
+# this crate, and `foreign-lang-items` hands both over to it.
+wasm-direct-core = { workspace = true, features = ["foreign-lang-items"] }

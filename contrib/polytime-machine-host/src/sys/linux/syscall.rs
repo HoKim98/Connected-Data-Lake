@@ -14,7 +14,7 @@ cfg_select! {
         ///
         /// # Safety
         ///
-        /// The caller must uphold the memory and resource contract of
+        /// The caller must uphold the memory and resource terms of
         /// `number` and every supplied argument.
         pub unsafe fn call(number: usize, arguments: [usize; 6]) -> isize {
             let [arg0, arg1, arg2, arg3, arg4, arg5] = arguments;
@@ -43,7 +43,7 @@ cfg_select! {
         ///
         /// # Safety
         ///
-        /// The caller must uphold the memory and resource contract of
+        /// The caller must uphold the memory and resource terms of
         /// `number` and every supplied argument.
         pub unsafe fn call(number: usize, arguments: [usize; 6]) -> isize {
             use ::wasm_direct_core::primitive::Primitive;
@@ -51,7 +51,7 @@ cfg_select! {
             let [arg0, arg1, arg2, arg3, arg4, arg5] = arguments;
             let number =
                 ::libc::c_long::try_from(number).unwrap_or(::libc::c_long::MAX);
-            // SAFETY: the caller upholds the contract of `number` and every
+            // SAFETY: the caller upholds the terms of `number` and every
             // argument.
             let result = unsafe {
                 ::libc::syscall(number, arg0, arg1, arg2, arg3, arg4, arg5)
@@ -72,7 +72,7 @@ cfg_select! {
         ///
         /// # Safety
         ///
-        /// The caller must uphold the memory and resource contract of
+        /// The caller must uphold the memory and resource terms of
         /// `number` and every supplied argument.
         pub unsafe fn call(number: usize, arguments: [usize; 6]) -> isize {
             let [arg0, arg1, arg2, arg3, arg4, arg5] = arguments;
@@ -101,7 +101,7 @@ cfg_select! {
         ///
         /// # Safety
         ///
-        /// The caller must uphold the memory and resource contract of
+        /// The caller must uphold the memory and resource terms of
         /// `number` and every supplied argument.
         pub unsafe fn call(number: usize, arguments: [usize; 6]) -> isize {
             let [arg0, arg1, arg2, arg3, arg4, arg5] = arguments;

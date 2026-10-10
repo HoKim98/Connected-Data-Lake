@@ -16,12 +16,8 @@
 //!   call completes in place: a call asking for its whole count waits for it on
 //!   a local work of the host.
 
-use alloc::{
-    collections::BTreeMap,
-    string::String,
-    vec::Vec,
-};
-use core::{cell::RefCell, time::Duration};
+use alloc::{boxed::Box, collections::BTreeMap, string::String, vec::Vec};
+use core::{cell::RefCell, future::poll_fn, pin::Pin, time::Duration};
 
 use rustpython_std::{
     host::{Host, PollFd, SockAddr, SocketKind, Stat},
@@ -50,9 +46,11 @@ use rustpython_std::{
 use rustpython_vm::host_env::socket::{MSG_DONTWAIT, MSG_PEEK};
 use wasm_direct_core::{
     builtins,
+    edma::stream::WorkStream,
     error::{Error, ErrorKind},
-    fd::IntoRawFd,
+    fd::{IntoRawFd, OwnedFd},
     future::block_on,
+    futures::Stream,
 };
 use wasm_direct_fs::Filesystem;
 
@@ -125,10 +123,10 @@ fn pause() -> io::Result<()> {
     block_on(builtins::time::sleep(RETRY)).map_err(|error| os(&error))
 }
 
-/// The inode number of a store name: its FNV-1a hash.
+/// The inode number of a store name: its FNV-1a fold.
 fn inode(name: &str) -> u64 {
-    name.bytes().fold(INODE_BASIS, |hash, byte| {
-        (hash ^ u64::from(byte)).wrapping_mul(INODE_PRIME)
+    name.bytes().fold(INODE_BASIS, |state, byte| {
+        (state ^ u64::from(byte)).wrapping_mul(INODE_PRIME)
     })
 }
 
@@ -192,6 +190,8 @@ struct Socket {
     eof: bool,
     blocking: bool,
     listening: bool,
+    /// The connections a listening socket accepts: one multishot eDMA work.
+    incoming: Option<Pin<Box<WorkStream<OwnedFd>>>>,
     local: SockAddr,
     peer: SockAddr,
 }
@@ -529,6 +529,7 @@ impl Guest {
             eof: false,
             blocking: true,
             listening: false,
+            incoming: None,
             local,
             peer,
         })))
@@ -1025,13 +1026,31 @@ impl Host for Guest {
             Ok(socket.fd)
         })?;
         block_on(builtins::socket::listen(host, backlog))
-            .map_err(|error| os(&error))
+            .map_err(|error| os(&error))?;
+        let incoming =
+            block_on(builtins::socket_stream::accept_multishot(host))
+                .map_err(|error| os(&error))?;
+        self.with_socket(fd, |socket| {
+            socket.incoming = Some(Box::pin(incoming));
+            Ok(())
+        })
     }
 
     fn accept(&self, fd: RawFd) -> io::Result<(RawFd, SockAddr)> {
-        let (host, local) = self
-            .with_socket(fd, |socket| Ok((socket.fd, socket.local.clone())))?;
-        let accepted = block_on(builtins::socket::accept(host));
+        let (incoming, local) = self.with_socket(fd, |socket| {
+            Ok((socket.incoming.take(), socket.local.clone()))
+        })?;
+        let Some(mut incoming) = incoming else {
+            return Err(errno(EINVAL));
+        };
+        let accepted = block_on(poll_fn(|cx| incoming.as_mut().poll_next(cx)));
+        self.with_socket(fd, |socket| {
+            socket.incoming = Some(incoming);
+            Ok(())
+        })?;
+        let Some(accepted) = accepted else {
+            return Err(errno(ECONNABORTED));
+        };
         let fd = self.open_socket(accepted, local, UNNAMED)?;
         Ok((fd, UNNAMED))
     }

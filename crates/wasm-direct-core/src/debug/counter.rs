@@ -20,19 +20,17 @@ impl DebugCounter {
     #[inline(always)]
     pub async fn new(name: &'static str) -> Self {
         cfg_select! {
-            feature = "debug-counter" => {
-                Self {
-                    counter: 0,
-                    wakes: 0,
-                    duration: Default::default(),
-                    instant: crate::time::Duration::UNIX_EPOCH.into(),
-                    name,
-                }
+            feature = "debug-counter" => Self {
+                counter: 0,
+                wakes: 0,
+                duration: Default::default(),
+                instant: crate::time::Duration::UNIX_EPOCH.into(),
+                name,
             },
             _ => {
                 let _ = name;
                 Self {}
-            },
+            }
         }
     }
 
@@ -113,7 +111,7 @@ impl DebugCounter {
                     future: f(),
                 };
                 future.await
-            }},
+            }}
             _ => f().await,
         };
         self.stop().await;

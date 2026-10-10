@@ -28,15 +28,9 @@ serde = ["dep:serde"]
 # `std` stays empty: `whisper-rs` links the standard library in every build,
 # so this host runtime always has it.
 std = []
-# Routes whisper's logs into `tracing`.
-tracing = ["whisper-rs/tracing_backend"]
 # Common hardware acceleration.
 vulkan = ["whisper-rs/vulkan"]
 
 [dependencies]
 serde = { workspace = true, optional = true, features = ["derive", "std"] }
 whisper-rs = { workspace = true }
-
-[dev-dependencies]
-clap = { workspace = true, features = ["derive", "error-context", "help", "std", "usage"] }
-hound = { workspace = true }

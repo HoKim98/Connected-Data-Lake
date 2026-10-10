@@ -10,34 +10,35 @@
 //! # Every instruction is re-read through the format before it is written
 //!
 //! The machine answers a [`crate::machine::Frame`] per instruction rather
-//! than a framed byte string, because framing owns a `Vec` and a machine may
-//! be hardware. So the frames arrive here and each one is rebuilt through
-//! [`InstructionRecord::new`], which stops at an operand string the opcode's
-//! own schema has no room for. That check is not decoration: it is the check
-//! that has caught operand-layout mistakes in this tree twice, and running it
-//! at the boundary where the bytes are produced means every `.poly` this
-//! crate emits is validated against the instruction set, instruction by
+//! than a framed byte string, because framing owns a `Vec` and a machine is
+//! hardware as often as software. So the frames arrive here and each one is
+//! rebuilt through [`InstructionRecord::new`], which stops at an operand string
+//! the opcode's own schema has no room for. That check is load-bearing: it is
+//! the check that has caught operand-layout mistakes in this tree twice, and
+//! running it at the boundary where the bytes are produced means every `.poly`
+//! this crate emits is checked against the instruction set, instruction by
 //! instruction, before anything is asked to decode it.
 //!
-//! # Every ordinal gets a function, opened or not
+//! # Every ordinal gets a function, opened or unopened
 //!
 //! A call names a record by ordinal, a relocation resolves by index, and the
 //! linker stops at a relocation naming an index with no defined body. So every
 //! ordinal up to the highest anything named gets a function, and one that is
-//! never opened is a body of [`Opcode::Trap`]. That is the honest answer (the
-//! record exists and this image cannot run it), and it is what makes a
-//! partially placed program a file the linker accepts.
+//! left unopened is a body of [`Opcode::Trap`]. That is the honest answer (the
+//! record exists and this image holds no body to run for it), and it is what
+//! makes a partially placed program a file the linker accepts.
 //!
 //! # Every host call the image reaches is imported
 //!
 //! A `CallIndirectHost` carries a syscall id and nothing else, and the loader
-//! stops at a program naming a host call the image did not import. The
+//! stops at a program naming a host call outside the image's imports. The
 //! imports are therefore derived from the instructions rather than declared
 //! beside them: the frames are scanned, each id is resolved through
 //! `polyasm-format`'s own descriptor table, and the descriptor's name and ABI
 //! are what the import carries. Nothing here spells a signature.
 //!
-//! Names ascend. The format stops at an image whose function names do not, so
+//! Names ascend. The format stops at an image whose function names fall out
+//! of that order, so
 //! the records take the low indices under a fixed-width upper-case name and
 //! the imports follow in name order, which is why [`record_name`] pads.
 //!
@@ -66,7 +67,7 @@ use ::polyasm_format::{
     },
     syscall::{self, Descriptor},
 };
-use ::polytime_core::{Result, capability::Capabilities};
+use ::polytime_core::{Result, environment::Environment};
 use ::wasm_direct_core::error::bail;
 
 use crate::{
@@ -82,11 +83,11 @@ use crate::{
 /// Writes one record's linker name and answers it.
 ///
 /// Fixed width and zero padded, because the format stops at an image whose
-/// function names do not ascend strictly and only a fixed width makes decimal
-/// order and lexicographic order the same order. The caller lends the buffer so
-/// that naming a record allocates nothing, which is what lets the name be read
-/// at the two places that must agree on it, the function that defines a record
-/// and the relocation that calls one.
+/// function names fall out of strict ascent and only a fixed width makes
+/// decimal order and lexicographic order the same order. The caller lends the
+/// buffer so that naming a record allocates nothing, which is what lets the
+/// name be read at the two places that must agree on it, the function that
+/// defines a record and the relocation that calls one.
 pub fn record_name(
     ordinal: u32,
     into: &mut [u8; RECORD_NAME_BYTES],
@@ -101,7 +102,7 @@ pub fn record_name(
         value /= DECIMAL_RADIX;
     }
     match ::core::str::from_utf8(into) {
-        Err(_) => bail!(InvalidData, "a record name is not one the wire holds"),
+        Err(_) => bail!(InvalidData, "a record name holds bytes outside UTF-8"),
         Ok(name) => Ok(name),
     }
 }
@@ -141,8 +142,8 @@ pub fn container<
 
 /// Answers the `.poly` container bytes every opened record spells.
 ///
-/// Separate from [`container`] because the bytes are what a caller that can
-/// allocate actually wants, and copying them into a slice only to copy them
+/// Separate from [`container`] because the bytes are what a caller holding a
+/// heap actually wants, and copying them into a slice only to copy them
 /// out again would be the cost of a signature rather than of the work.
 pub fn encode<const REGISTERS: usize, const CODE: usize, const STEPS: usize>(
     machine: &PolyasmMachine<REGISTERS, CODE, STEPS>,
@@ -154,9 +155,9 @@ pub fn encode<const REGISTERS: usize, const CODE: usize, const STEPS: usize>(
 ///
 /// Taken by reference to an [`Image`] rather than driven from a machine,
 /// because a frontend that lowered through [`crate::body`] has records with
-/// real names, a real ABI and read-only data beside them, and only it can say
-/// what those are. What it should not have to say a second time is the
-/// envelope, so this is the half it borrows.
+/// real names, a real ABI and read-only data beside them, and only it says
+/// what those are. What it says once and borrows is the envelope, so this is
+/// the half it borrows.
 pub fn envelope(built: &Image, memory_bytes: u64) -> Result<Vec<u8>> {
     sealed(built, &[executable(built)?], memory_bytes)
 }
@@ -168,7 +169,7 @@ pub fn envelope(built: &Image, memory_bytes: u64) -> Result<Vec<u8>> {
 pub fn executable(built: &Image) -> Result<Section> {
     match executable::encode(built) {
         Err(error) => {
-            bail!(InvalidData, "the emitted image does not verify: {error}")
+            bail!(InvalidData, "the emitted image fails its check: {error}")
         }
         Ok(section) => Ok(section),
     }
@@ -180,10 +181,10 @@ pub fn executable(built: &Image) -> Result<Section> {
 /// and every section the program carries beside it follows in the order
 /// given.
 ///
-/// The entry and the function count are read off the image and never taken as
-/// arguments. The linker stops at a header that disagrees with the section it
-/// wraps, and the way to be unable to write a disagreement is to have nowhere
-/// to write one.
+/// The entry and the function count are read off the image rather than taken
+/// as arguments. The linker stops at a header that disagrees with the section
+/// it wraps, and the way to keep a disagreement out is to have nowhere to
+/// write one.
 pub fn sealed(
     built: &Image,
     sections: &[Section],
@@ -208,7 +209,7 @@ pub fn sealed(
     };
     match encode_container(container) {
         Err(error) => {
-            bail!(InvalidData, "the container does not encode: {error}")
+            bail!(InvalidData, "the container encoding stops: {error}")
         }
         Ok(bytes) => Ok(bytes),
     }
@@ -223,7 +224,7 @@ pub fn sealed(
 pub fn module(module: &::polyasm::Module) -> Result<Vec<u8>> {
     match ::polyasm::Encoder.encode_structural(module) {
         Err(error) => {
-            bail!(InvalidData, "the container does not encode: {error}")
+            bail!(InvalidData, "the container encoding stops: {error}")
         }
         Ok(bytes) => Ok(bytes),
     }
@@ -233,8 +234,8 @@ pub fn module(module: &::polyasm::Module) -> Result<Vec<u8>> {
 ///
 /// Exposed rather than kept private because it is what a caller assembling a
 /// container with sections of its own (a work lifecycle table, say) has to
-/// have: the section this crate produces is one of several such a container may
-/// carry, and only the caller knows the rest.
+/// have: the section this crate produces is one of several such a container
+/// carries, and only the caller knows the rest.
 pub fn image<const REGISTERS: usize, const CODE: usize, const STEPS: usize>(
     machine: &PolyasmMachine<REGISTERS, CODE, STEPS>,
 ) -> Result<Image> {
@@ -247,11 +248,14 @@ pub fn image<const REGISTERS: usize, const CODE: usize, const STEPS: usize>(
             options.entry
         )
     }
-    let mut built = Image::empty(Some(options.entry));
+    // The machine's own pointer width stands in the section header, so the
+    // container carries the width it was spelled at whatever its imports
+    // settle.
+    let width = machine.capabilities().pointer_width;
+    let mut built = Image::empty_at(Some(options.entry), width);
     for ordinal in 0..declared {
         built.push_function(record(machine, options, ordinal)?);
     }
-    let width = Capabilities::POLYASM64.pointer_width;
     for descriptor in hosts(machine)? {
         built.push_function(Function::syscall(SyscallFunction {
             call_conv: CallingConvention::Fast,
@@ -274,9 +278,9 @@ pub fn image<const REGISTERS: usize, const CODE: usize, const STEPS: usize>(
 
 /// Answers how many records the image has to define.
 ///
-/// One past the highest ordinal anything named, which is not the same as how
-/// many are opened: a call may name a record this machine never wrote, and
-/// the image still has to carry a defined body at that index for the
+/// One past the highest ordinal anything named, which differs from how
+/// many are opened: a call names a record this machine left unwritten at times,
+/// and the image still has to carry a defined body at that index for the
 /// relocation to resolve.
 fn declared<const REGISTERS: usize, const CODE: usize, const STEPS: usize>(
     machine: &PolyasmMachine<REGISTERS, CODE, STEPS>,
@@ -303,7 +307,7 @@ fn declared<const REGISTERS: usize, const CODE: usize, const STEPS: usize>(
         declared = declared.max(past);
     }
     if declared == 0 {
-        bail!(InvalidInput, "an image with no record cannot be entered")
+        bail!(InvalidInput, "an image needs a record to enter")
     }
     Ok(declared)
 }
@@ -340,7 +344,7 @@ fn record<const REGISTERS: usize, const CODE: usize, const STEPS: usize>(
     }
     let stream = match InstructionStream::try_encoded(&records) {
         Err(error) => {
-            bail!(InvalidData, "record {ordinal} does not frame: {error}")
+            bail!(InvalidData, "record {ordinal} framing stops: {error}")
         }
         Ok(stream) => stream,
     };
@@ -357,8 +361,8 @@ fn record<const REGISTERS: usize, const CODE: usize, const STEPS: usize>(
     });
     if let Some(marker) = machine.marker_for(ordinal) {
         function.request(marker.requested);
-        if let Some(contract) = marker.approximate_dot {
-            function = function.with_approximate_dot(contract);
+        if let Some(dot) = marker.approximate_dot {
+            function = function.with_approximate_dot(dot);
         }
     }
     Ok(function)
@@ -377,7 +381,7 @@ fn trap_stream() -> Result<InstructionStream> {
         operands: Vec::new(),
     };
     match InstructionStream::try_encoded(&[record]) {
-        Err(error) => bail!(InvalidData, "a lone trap does not frame: {error}"),
+        Err(error) => bail!(InvalidData, "a lone trap framing stops: {error}"),
         Ok(stream) => Ok(stream),
     }
 }
@@ -386,13 +390,13 @@ fn trap_stream() -> Result<InstructionStream> {
 ///
 /// Derived by walking the record's own frames rather than by collecting notes
 /// as they are made, because the format demands that a function's
-/// relocations ascend by offset and never overlap: a walk in instruction
+/// relocations ascend by offset and stay disjoint: a walk in instruction
 /// order gives that ordering for free, where a note list would have to be
 /// sorted and then checked.
 ///
-/// A relocation is placed against the instruction it belongs to and not against
-/// the byte its operand occupies, because that is what a pc-relative distance
-/// is resolved against, the decoder adds what the linker wrote to the
+/// A relocation is placed against the instruction it belongs to rather than
+/// against the byte its operand occupies, because that is what a pc-relative
+/// distance is resolved against, the decoder adds what the linker wrote to the
 /// instruction's own program counter, so naming the operand would land every
 /// call short by the width of a tag.
 fn relocations<
@@ -487,11 +491,11 @@ fn relocations<
 /// Answers how many register bytes stand before one call's distance, or
 /// [`None`] where the instruction is no direct call.
 ///
-/// The five rows are named because the registry does not separate them from
+/// The five rows are named because the registry groups them with
 /// `Jump`, which carries the same `Target` schema and reaches a step of this
 /// very record rather than another record. That is the one thing a name has
 /// to say here. How many registers stand before the distance is read off the
-/// schema and not off the opcode, so a call row that changes how many
+/// schema rather than off the opcode, so a call row that changes how many
 /// arguments it passes moves this with it. The four record schemas are named
 /// one by one because the format names them one by one: the arity was a
 /// payload byte once and is a variant now, so a schema this leaves out fails
@@ -517,9 +521,9 @@ fn called_registers(opcode: Opcode) -> Option<usize> {
 
 /// Answers every host call the written instructions reach, in name order.
 ///
-/// In name order because the format stops at an image whose function names do
-/// not ascend, and the imports follow the records, whose names are written to
-/// sort below every registered host call's.
+/// In name order because the format stops at an image whose function names
+/// fall out of ascent, and the imports follow the records, whose names are
+/// written to sort below every registered host call's.
 fn hosts<const REGISTERS: usize, const CODE: usize, const STEPS: usize>(
     machine: &PolyasmMachine<REGISTERS, CODE, STEPS>,
 ) -> Result<Vec<&'static Descriptor>> {

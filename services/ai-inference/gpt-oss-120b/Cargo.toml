@@ -17,28 +17,12 @@ crate-type = ["cdylib", "rlib"]
 
 [features]
 default = ["export", "unwind"]
-# Publishes the HTTP record and its route manifest.
+# Publishes the HTTP record `serve!` registers and its route manifest.
 export = []
 std = ["wasm-direct-core/std"]
-tracing = [
-    "cdl-model-ai-inference/tracing",
-    "wasm-direct-core/tracing",
-    "wasm-direct-http/tracing",
-]
 unwind = ["wasm-direct-core/unwind"]
 
 [dependencies]
 cdl-model-ai-inference = { workspace = true }
-regex = { workspace = true, features = ["unicode"] }
-serde = { workspace = true, features = ["alloc", "derive"] }
-serde-json = { workspace = true, features = ["alloc"] }
-# `macros` publishes the record and the route manifest, `alloc` carries the
-# borrowed checkpoint's scratch, and `builtins-clock` answers the wall clock
-# and the identifier entropy one completion reports.
-wasm-direct-core = { workspace = true, features = [
-    "alloc",
-    "builtins-clock",
-    "builtins-fs",
-    "macros",
-] }
-wasm-direct-http = { workspace = true, features = ["macros"] }
+# `alloc` holds every operator's output.
+wasm-direct-core = { workspace = true, features = ["alloc"] }

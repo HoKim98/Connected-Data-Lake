@@ -265,7 +265,7 @@ pub(super) fn decode(image: &[u8]) -> Result<Program> {
     if program.encode() != image {
         bail!(
             InvalidData,
-            "ELF artifact does not match the Linux data-object profile"
+            "ELF artifact departs from the Linux data-object profile"
         )
     }
     Ok(program)

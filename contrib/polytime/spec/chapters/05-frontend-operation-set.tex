@@ -1,0 +1,750 @@
+\chapter{Frontend Operation Set}\label{ch:frontend-operation-set}
+
+This section defines the operations the Runtime submits to a Frontend.
+Section~\ref{sec:fos-common} describes the operations common to all Frontends.
+Section~\ref{sec:fos-llvm} describes the operations specific to the Low Level Virtual Machine Frontend.
+The operations specific to the Cranelift Frontend follow in Section~\ref{sec:fos-cranelift}.
+Section~\ref{sec:fos-c} describes the operations specific to the C Frontend.
+The operations specific to the PolyASM Frontend follow in Section~\ref{sec:fos-polyasm}.
+
+Section~\ref{sec:ds-step} defines the step entry, with the fields common to every step of PolyASM IR\@.
+The record entry and the parts of a program follow in Section~\ref{sec:ds-rec}.
+This section defines the parameters, the answer, and the status values of each operation.
+
+The Language operation and the Translate operation answer alike for every condition of the Machines.
+For example, the program of a source unit stays the same during the run of a record on a Machine.
+
+\newenvironment{fosletters}{\enumerate}{\endenumerate}%
+\newenvironment{fosbullets}{\itemize}{\enditemize}%
+\newcommand{\fosnote}[1]{\textsuperscript{#1}}%
+This specification defines four Frontends with different source languages:
+
+\begin{fosletters}
+\item The Low Level Virtual Machine Frontend.
+\item The Cranelift Frontend.
+\item The C Frontend.
+\item The PolyASM Frontend.
+\end{fosletters}
+
+Every Frontend serves as both a source and a target.
+Section~\ref{sec:arch-type-frontend} describes the Frontend role.
+
+Figure~\ref{fig:fos-operations} defines all Frontend operations.
+Figure~\ref{fig:arch-support} defines the required and optional operations of every component role.
+
+{\setlength{\LTleft}{-13.92bp}%
+\begin{spectable}{Frontend Operations}{|C{44.78bp}|C{45.60bp}|C{44.07bp}|C{51.24bp}|C{201.41bp}|C{42.48bp}|}{\spechd{Direction} & \spechd{Data Transfer}\fosnote{3} & \spechd{Inputs}\fosnote{1} & \spechd{Answer}\fosnote{2} & \spechd{Operation} & \spechd{Reference}\fosnote{4}}
+\multicolumn{6}{|c|}{\textbf{Common Frontend Operations}\label{fig:fos-operations}}\tabularnewline\cline{1-6}
+
+Source and Target & Frontend to Runtime & 0 & Language Name & Language: names the language the Frontend reads. &\ref{sec:fos-language}\tabularnewline\cline{1-6}
+
+Source & Both Directions & 1 & Program & Translate: reads a source unit into PolyASM IR\@. &\ref{sec:fos-translate}\tabularnewline\cline{1-6}
+
+Target & Both Directions & 3 & Target in the Backend Form & Target: carries PolyASM IR to the target. &\ref{sec:fos-target}\tabularnewline\cline{1-6}
+\multicolumn{6}{|c|}{\textbf{Low Level Virtual Machine Frontend Operations}}\tabularnewline\cline{1-6}
+
+Source & Both Directions & 1 & Program & Translate: reads compiler IR into PolyASM IR\@. &\ref{sec:fos-llvm-translate}\tabularnewline\cline{1-6}
+
+Target & Both Directions & 3 & Target in the Backend Form & Target: carries PolyASM IR through the compiler to the target. &\ref{sec:fos-llvm-target}\tabularnewline\cline{1-6}
+\multicolumn{6}{|c|}{\textbf{Cranelift Frontend Operations}}\tabularnewline\cline{1-6}
+
+Source & Both Directions & 1 & Program & Translate: reads Cranelift IR into PolyASM IR\@. &\ref{sec:fos-cranelift-translate}\tabularnewline\cline{1-6}
+
+Target & Both Directions & 3 & Target in the Backend Form & Target: carries PolyASM IR through Cranelift to the target. &\ref{sec:fos-cranelift-target}\tabularnewline\cline{1-6}
+\multicolumn{6}{|c|}{\textbf{C Frontend Operations}}\tabularnewline\cline{1-6}
+
+Source & Both Directions & 1 & Program & Translate: reads C and C++ into PolyASM IR\@. &\ref{sec:fos-c-translate}\tabularnewline\cline{1-6}
+
+Target & Both Directions & 3 & C Code in the Backend Form & Target: carries PolyASM IR into C code. &\ref{sec:fos-c-target}\tabularnewline\cline{1-6}
+\multicolumn{6}{|c|}{\textbf{PolyASM Frontend Operations}}\tabularnewline\cline{1-6}
+
+Source & Both Directions & 1 & Program & Translate: reads PolyASM bytecode into PolyASM IR\@. &\ref{sec:fos-polyasm-translate}\tabularnewline\cline{1-6}
+
+Target & Both Directions & 3 & PolyASM bytecode in the Backend Form & Target: carries PolyASM IR into PolyASM bytecode. &\ref{sec:fos-polyasm-target}\tabularnewline\cline{1-6}
+
+\specnotes{6}{\item Inputs: the count of parameters of each operation.
+\item Answer: the part the answer of each operation holds upon completion.
+\item Frontend to Runtime: the Frontend moves data to the Runtime.
+Both Directions: the Runtime moves data to the Frontend, and the Frontend moves data back.
+\item Section~\ref{sec:fos-common} holds the operations common to all Frontends.
+Sections~\ref{sec:fos-llvm} to~\ref{sec:fos-polyasm} hold the operations specific to each Frontend.}
+\end{spectable}}
+
+\section{Common Frontend Operations}\label{sec:fos-common}
+
+This section describes the operations common to all Frontends.
+
+A Frontend governs everything from source to target.
+As a source, a Frontend reads the language of the Frontend into PolyASM IR\@.
+As a target, a Frontend carries PolyASM IR all the way to the target.
+The Frontend carries PolyASM IR in the form the Backend defines, for the Machine.
+The Backend defines the form the target takes, and the Machine stands as the target.
+Both directions run through the implementation of the Frontend role.
+
+Each Frontend holds the following properties:
+
+\begin{fosletters}
+\item The Frontend presents a single entity to callers: the implementation of the Frontend role.
+\item The fields of that implementation hold the settings of the Frontend.
+\item The caller builds the implementation from the default value or from the command line structure.
+\item The settings of each Frontend carry names distinct from the names of every other Frontend.
+\item A runner composing two or more Frontends reads their settings together.
+\item The Frontend does the work of the Frontend role alone.
+\item The work of every other role resides in the component of that role.
+\item Every component needing the work of a Frontend calls that Frontend.
+\end{fosletters}
+
+A caller reaches a Frontend through the implementation, the Frontend role, and the Runtime.
+For example, the offloading library, the runners, and the compiler each reach a Frontend this way.
+The compiler reaches a Frontend within the compiler process, as a library.
+The components of every role carry zero executable programs.
+
+A borrow of a Frontend answers every operation as the Frontend answers it.
+A stored Frontend answers every operation as the held Frontend answers it.
+A Runtime holds two or more different Frontends together in storage.
+The Runtime hands each stored Frontend on through the Frontend role.
+
+\subsection{Language operation}\label{sec:fos-language}
+
+The Language operation requests the name of the language of a Frontend.
+That language names the input the Frontend reads into PolyASM IR as a source.
+The Frontend answers the Language operation from the implementation, with zero reads of a source unit.
+
+The Language operation takes zero parameters.
+
+\subsubsection{Language Routing requirements}\label{sec:fos-language-routing}
+
+The set of languages stays open.
+A Frontend outside this specification names a language through the Language operation.
+The Runtime routes source units to that Frontend through the same name.
+The Frontend role takes zero changes for such a Frontend.
+Two Frontends of the same language differ in implementation alone.
+A caller holds either Frontend, and every operation answers through the same Frontend role.
+
+The Runtime routes a source unit by language in these steps:
+
+\begin{steps}
+\item The Runtime issues the Language operation to each Frontend of the composition.
+\item If a Frontend names the language of the source unit, then the Runtime routes the unit to that Frontend.
+\item If two Frontends name that language, then the Runtime routes the unit to either Frontend.
+\item A Frontend naming zero languages receives zero source units.
+\item With zero Frontends named, the Runtime binds the identity Frontend.
+\end{steps}
+
+At the end of these steps, each source unit reaches a Frontend reading the language of the unit.
+
+\subsubsection{Operation Completion}\label{sec:fos-language-completion}
+
+Upon completion of the Language operation, the Frontend posts an answer to the Runtime.
+The answer indicates the status for the Language operation.
+The answer indicates the language of the Frontend as Figure~\ref{fig:fos-language-answer} defines.
+
+\begin{spectable}{Language Operation \textendash{} Answer}{|C{50bp}|D{396.48bp}|}{\spechd{Part} & \spechd{Description}}\label{fig:fos-language-answer}
+
+1 & \textbf{Language Named:} this flag indicates if the Frontend names a language.
+If the Frontend sets this flag, then the Language Name part holds the name of that language.
+If the Frontend clears this flag, then the Frontend names zero languages.
+The Language Name part then holds zero bytes.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Language Name:} this part holds the name of the language the Frontend reads.
+The name takes the form of a string of text.
+The name stays the same for every Language operation of a Frontend.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+If the Frontend clears the Language Named flag, then the Runtime routes zero source units to that Frontend.
+The identity Frontend clears that flag and reads zero languages.
+A borrow of a Frontend answers the flag and the name of the borrowed Frontend.
+A stored Frontend answers the flag and the name of the held Frontend.
+The Language operation carries zero operation specific status values.
+
+\subsection{Translate operation}\label{sec:fos-translate}
+
+In the Translate operation, the Frontend reads a single source unit into PolyASM IR\@.
+The source unit carries the language of the Frontend.
+The answer holds the program the source unit means.
+This operation stands for the source direction of the Frontend.
+
+Each Translate operation takes the Source Unit parameter that Figure~\ref{fig:fos-translate-par} defines.
+
+\begin{spectable}{Translate \textendash{} Parameters}{|C{50bp}|D{396.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:fos-translate-par}
+
+1 & \textbf{Source Unit:} this parameter specifies the bytes of a single source unit.
+The Frontend role carries the source as bytes alone.
+The Language operation of the Frontend names the language of those bytes.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsubsection{Program Representation requirements}\label{sec:fos-translate-representation}
+
+The Frontend chooses the representation holding the program the Frontend answers.
+The Frontend alone knows the representation holding the program at the least cost.
+For example, a Frontend reading a PolyASM bytecode image answers a representation wrapping the bytes.
+A Frontend building a graph answers the graph.
+Every representation provides the program interface of PolyASM IR\@.
+Every role reads the program through that interface.
+Figure~\ref{fig:ds-pp} defines the parts of a program.
+
+The answer holds a program, and Section~\ref{ch:data-structures} defines the encoding of that program.
+That encoding holds the operand layout of every opcode, the framing of a step, and the layout of a container.
+A Plugin rewrites the steps of the program, and a Backend walks the records.
+A Machine reads the program a step at a time.
+Each role works on the program through the program interface, with zero decoding of bytes.
+A program read from an image hands the encoded bytes to the role taking bytes.
+Every other role reads the program at zero cost for those bytes.
+
+The Plugin guards and rewrites the program of the Translate operation.
+Upon the rewrite, the Target operation carries the program to the target.
+Section~\ref{ch:plugin-operation-set} defines the Plugin operations.
+
+The identity Frontend answers the program of zero records for every source unit.
+A Runtime composed with the identity Frontend thus stops where the program runs.
+The Backend reaching zero records makes the same choice.
+
+\subsubsection{Operation Completion}\label{sec:fos-translate-completion}
+
+Upon completion of the Translate operation, the Frontend posts an answer to the Runtime.
+The answer indicates the status for the Translate operation.
+Figure~\ref{fig:fos-translate-answer} defines the parts of the answer.
+
+\begin{spectable}{Translate Operation \textendash{} Answer}{|C{50bp}|D{396.48bp}|}{\spechd{Part} & \spechd{Description}}\label{fig:fos-translate-answer}
+
+1 & \textbf{Program:} this part holds the program the source unit means.
+The program takes the representation the Frontend chooses.
+Figure~\ref{fig:ds-pp} defines the parts of a program.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Encoded Bytes:} this part holds the container bytes of the program as written.
+A program read from an image holds the container bytes of the image.
+A program built from a syntax tree holds zero encoded bytes.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Figure~\ref{fig:fos-translate-status} defines the operation specific status values of the Translate operation.
+
+\begin{spectable}{Translate \textendash{} Operation Specific Status Values}{|L{110bp}|D{336.48bp}|}{\spechd{Status} & \spechd{Description}}\label{fig:fos-translate-status}
+
+Source Syntax Error & The bytes of the source unit break the grammar of the language of the Frontend.
+\tabularnewline\cline{1-2}
+
+Construct Outside PolyASM IR & The source unit carries a construct with zero spelling in PolyASM IR for the Frontend.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+With either status, the answer holds zero programs, and the run of that source unit stops.
+
+\subsection{Target operation}\label{sec:fos-target}
+
+In the Target operation, the Frontend carries a program all the way to the target.
+The Frontend carries the program in the form the Backend defines, for the Machine.
+This operation stands for the target direction of the Frontend.
+
+The work of the Target operation ends at the target itself.
+Every form on the way from PolyASM IR to the target stands as a step within the Frontend.
+For example, the IR of a compiler stands as a step within the Frontend carrying that compiler.
+The target stands as the answer.
+
+Each Target operation takes the parameters that Figure~\ref{fig:fos-target-par} defines.
+
+\begin{spectable}{Target \textendash{} Parameters}{|C{50bp}|D{396.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:fos-target-par}
+
+1 & \textbf{Program:} this parameter specifies the program the Frontend carries to the target.
+The program carries the rewrites of the Plugin.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Backend Form:} this parameter specifies the form the Backend defines for the target.
+Section~\ref{ch:backend-operation-set} defines each form.
+\begin{specsubtable}{|C{56.04bp}|D{318.36bp}|}{\spechd{Form} & \spechd{Definition}}
+
+Ahead-of-Time & The Ahead-of-Time Backend defines this form and compiles every record before entry.
+\tabularnewline\cline{1-2}
+
+Upon Entry & The Backend of this form compiles each record upon entry into that record.
+\tabularnewline\cline{1-2}
+
+Stepping & The Interpret Backend defines this form and steps through PolyASM IR with zero emission.
+\tabularnewline\cline{1-2}
+
+Pulley & The Pulley Backend defines this form, and the target takes the form of Pulley bytecode.
+\tabularnewline\cline{1-2}
+
+\end{specsubtable}
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Machine Set:} this parameter specifies the Machines the caller hands to the Runtime.
+Each Machine stands as a target, and the Placement picks the Machine for each record.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsubsection{Target Form requirements}\label{sec:fos-target-form}
+
+For each record of the program, the Placement chooses the Machine.
+The Frontend carries that record to the target of that Machine, in the form the Backend defines.
+Section~\ref{ch:placement-operation-set} defines the Placement operations.
+
+Every combination of a Frontend, a Backend form, and a Machine target composes a Runtime.
+Section~\ref{ch:runtime-operation-set} defines the composition of a Runtime.
+
+Polytime carries every program to the target through the Frontends of Polytime.
+The compilers and the model optimizers of a device vendor stand outside every route of the Target operation.
+The compiler libraries and the runtime libraries of a device vendor stand outside every route too.
+For the Neural Processing Unit Machine, the target holds the model binary of the device.
+The Target operation compiles an AI model in PolyASM bytecode directly into that model binary.
+The device driver loads that model binary the way the driver loads an official model.
+A model written in Rust for the PolyASM target compiles into the program of that device.
+
+The Plugin first establishes the fit of a marked function for the target the offload hint names.
+The compiler of Polytime then compiles that function for that target.
+
+\subsubsection{Device Optimization requirements}\label{sec:fos-target-optimization}
+
+Polytime finds the computational patterns of the program.
+The Target operation carries each pattern to the native engines of the device.
+The Target operation tiles each pattern, fuses the patterns, and partitions the work.
+The patterns include the contractions, the matrix products, the attention, and the normalization.
+The patterns hold the normalized exponential functions, the rotary embeddings, and the gated activations.
+The gathers, the scatters, the cache writes, and the routing belong to the patterns as well.
+The expansion of quantized values belongs to the patterns too.
+
+The following properties hold for every optimization of the Target operation:
+
+\begin{fosletters}
+\item Every optimization applies to all models alike.
+\item Each optimization attaches to the general operations, data types, and shapes of the model graph.
+\item Polytime optimizes common functions and operations for each device.
+\item Rectified linear units and convolutions belong to those common operations.
+\item The model, the structure of the model, and the guest source stay as translated.
+\item Polytime optimizes the translated model for each device.
+\item A single general compilation serves every model.
+\end{fosletters}
+
+\subsubsection{Operation Completion}\label{sec:fos-target-completion}
+
+Upon completion of the Target operation, the Frontend posts an answer to the Runtime.
+The answer indicates the status for the Target operation.
+The answer holds the target in the form the Backend Form parameter specifies.
+Figure~\ref{fig:fos-target-answer} defines the target for each form.
+
+\begin{spectable}{Target Operation \textendash{} Answer}{|L{110bp}|D{336.48bp}|}{\spechd{Form} & \spechd{Target}}\label{fig:fos-target-answer}
+
+Ahead-of-Time & An object the Machine loads ahead of time.
+The Backend compiles every record of the object before entry.
+\tabularnewline\cline{1-2}
+
+Upon Entry & The place where the Machine enters each record.
+The Backend compiles each record upon entry into that record.
+\tabularnewline\cline{1-2}
+
+Stepping & Zero bytes, because stepping writes zero bytes.
+The Machine steps through each record in place.
+\tabularnewline\cline{1-2}
+
+Pulley & The bytecode of Pulley, for a Machine running Pulley programs.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+A record taken by zero Machines goes to the stepping form, and the Runtime steps that record in place.
+The Backend and the Machine post the status for each record of the Target operation.
+Section~\ref{ch:backend-operation-set} defines the Backend operations.
+Section~\ref{ch:machine-operation-set} defines the Machine operations.
+
+\section{Low Level Virtual Machine Frontend Operations}\label{sec:fos-llvm}
+
+This section describes the operations specific to the Low Level Virtual Machine Frontend.
+
+The Low Level Virtual Machine Frontend carries the compiler of the Low Level Virtual Machine.
+That Frontend serves as both a source and a target.
+As a source, the Frontend reads the IR of that compiler into PolyASM IR\@.
+The compiler of Polytime uses this source direction.
+As a target, the Frontend carries PolyASM IR through that compiler all the way to the target.
+The target takes the form the Backend defines, for the Machine.
+
+The Low Level Virtual Machine Frontend uses the layering of Figure~\ref{fig:fos-llvm-layering}.
+This specification defines the parts of that Frontend common to every Backend and Machine.
+Section~\ref{ch:backend-operation-set} defines the Backend forms of the lower layers.
+Section~\ref{ch:machine-operation-set} defines the Machines of those layers.
+
+\def\fosdrawllvm{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0,0) rectangle (468,381.43);
+  \filldraw[specstack, fill=speclayerA] (166.87,15.10) rectangle (412.74,69.74);
+  \filldraw[specstack, fill=speclayerB] (166.87,69.74) rectangle (412.74,124.37);
+  \filldraw[specstack, fill=speclayerC] (166.87,124.37) rectangle (412.74,179.01);
+  \filldraw[specstack, fill=speclayerD] (166.87,179.01) rectangle (412.74,233.65);
+  \filldraw[specstack, fill=speclayerE] (165.73,234.48) rectangle (411.60,289.12);
+  \filldraw[specstack, fill=speclayerF] (165.73,315.97) rectangle (411.60,370.60);
+  \begin{scope}[nodes={anchor=base, inner sep=0pt, font=\fontsize{10.83bp}{13bp}\selectfont}]
+    \begin{scope}[nodes={text=white}]
+      \node at (289.81,32.64) {Frontend Role, Frontend Settings,};
+      \node at (289.81,45.40) {Language, Translate \& Target Operations,};
+      \node at (289.81,58.17) {PolyASM IR};
+      \node at (289.81,93.74) {Compiler IR into PolyASM IR,};
+      \node at (289.81,106.51) {PolyASM IR through the Compiler to the Target};
+      \node at (289.81,154.85) {Compiler of the Low Level Virtual Machine};
+    \end{scope}
+    \begin{scope}[nodes={text=specdark}]
+      \node at (289.81,209.56) {Backend Form};
+      \node at (288.67,258.71) {Target};
+      \node at (288.67,271.48) {(in the form the Backend defines)};
+      \node at (288.67,340.32) {Machine};
+      \node at (288.67,353.09) {(each device of the Machine set)};
+    \end{scope}
+    \node at (109.68,32.64) {Polytime Frontend};
+    \node at (109.68,45.40) {(Source and};
+    \node at (109.68,58.17) {Target Role)};
+    \node at (109.68,121.10) {Low Level Virtual};
+    \node at (109.68,133.87) {Machine Frontend};
+    \node at (109.68,209.56) {Backend};
+    \node at (109.68,305.67) {Machine};
+  \end{scope}
+  \foreach \y in {15.10, 69.74, 179.01, 233.65} \draw[draw=speclayerrule, line width=0.57bp] (68.70,\y) -- (150.66,\y);
+  \draw[draw=speclayerrule, line width=0.57bp] (69.15,371.74) -- (151.10,371.74);
+  \foreach \x in {279.54, 288.66, 297.78} \fill (\x,303.76) circle[radius=1.8bp];
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Low Level Virtual Machine Frontend Layering\label{fig:fos-llvm-layering}}
+\fosdrawllvm%
+\end{specdrawing}
+
+The compiler of the Low Level Virtual Machine resides within the Low Level Virtual Machine Frontend alone.
+A caller reaches that compiler through the Frontend role of that Frontend alone.
+That Frontend presents the implementation of the Frontend role to callers.
+That Frontend presents zero modules, zero features, and zero functions beside the implementation.
+The Backends and the Machines hold zero parts of that compiler.
+
+The Low Level Virtual Machine Frontend serves as the default Frontend for PolyASM guest bytecode.
+Every guest compiled into PolyASM guest bytecode takes that default, an interpreter included.
+The Python interpreter and every Python guest build through that Frontend by default.
+The Cranelift Frontend stands as the second route for those guests.
+Section~\ref{sec:fos-cranelift} describes the Cranelift Frontend.
+
+\subsection{Translate operation}\label{sec:fos-llvm-translate}
+
+In this Translate operation, the Frontend reads a unit of the IR of that compiler into PolyASM IR\@.
+The operation takes the Source Unit parameter that Figure~\ref{fig:fos-translate-par} defines.
+
+The Frontend finds the bodies and the operations of the unit by a search.
+The search runs over the graph of calls and over the program structure alone.
+The search matches zero exported names and zero mangled names.
+The search reads zero markers on the expansion of calls and zero entry tables.
+A compiler hint marks a function or a closure, and the search reads the hint from that function or closure.
+
+If the operation completes, then the Frontend posts an answer to the Runtime.
+The answer indicates the status for the operation.
+Figure~\ref{fig:fos-translate-answer} defines the answer.
+Figure~\ref{fig:fos-translate-status} defines the operation specific status values.
+
+\subsection{Target operation}\label{sec:fos-llvm-target}
+
+In this Target operation, the Frontend carries PolyASM IR through that compiler to the target.
+The target takes the form the Backend defines, for the Machine.
+The IR of that compiler stands as a step within the Frontend, and the target stands as the answer.
+The operation takes the parameters that Figure~\ref{fig:fos-target-par} defines.
+
+The route to central processor code ahead of time forms a Runtime of three components.
+Figure~\ref{fig:fos-llvm-native} defines those components.
+
+\begin{spectable}{Ahead-of-Time Composition for the Central Processor}{|L{70bp}|L{110bp}|D{255.68bp}|}{\spechd{Role} & \spechd{Component} & \spechd{Part in the Composition}}\label{fig:fos-llvm-native}
+
+Frontend Role & Low Level Virtual Machine Frontend & Carries PolyASM IR through the compiler to the code of the processor.
+\tabularnewline\cline{1-3}
+
+Backend Role & Ahead-of-Time Backend & Defines the ahead-of-time form the target takes.
+\tabularnewline\cline{1-3}
+
+Machine Role & Machine of the Central Processor & Stands as the target of the central processor.
+\tabularnewline\cline{1-3}
+
+\end{spectable}
+
+PolyASM IR in the ahead-of-time form runs at the performance of native code on the central processor.
+The Ahead-of-Time Backend defines the ahead-of-time form alone and holds zero parts of the compiler.
+The Machine of the central processor stands as the target alone and holds zero parts of the compiler.
+Every other combination of the Frontend, a Backend form, and a Machine composes a Runtime as well.
+
+If the operation completes, then the Frontend posts an answer to the Runtime.
+The answer indicates the status for the operation.
+Figure~\ref{fig:fos-target-answer} defines the target for each Backend form.
+
+\section{Cranelift Frontend Operations}\label{sec:fos-cranelift}
+
+This section describes the operations specific to the Cranelift Frontend.
+
+The Cranelift Frontend serves as both a source and a target.
+As a source, the Cranelift Frontend reads Cranelift IR into PolyASM IR\@.
+As a target, the Cranelift Frontend carries PolyASM IR through Cranelift all the way to the target.
+The target takes the form the Backend defines, for the Machine.
+The Cranelift Frontend uses the layering of Figure~\ref{fig:fos-cranelift-layering}.
+
+\def\fosdrawcranelift{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0,0) rectangle (468,381.43);
+  \filldraw[specstack, fill=speclayerA] (166.87,15.10) rectangle (412.74,69.74);
+  \filldraw[specstack, fill=speclayerB] (166.87,69.74) rectangle (412.74,124.37);
+  \filldraw[specstack, fill=speclayerC] (166.87,124.37) rectangle (412.74,179.01);
+  \filldraw[specstack, fill=speclayerD] (166.87,179.01) rectangle (412.74,233.65);
+  \filldraw[specstack, fill=speclayerE] (165.73,234.48) rectangle (411.60,289.12);
+  \filldraw[specstack, fill=speclayerF] (165.73,315.97) rectangle (411.60,370.60);
+  \begin{scope}[nodes={anchor=base, inner sep=0pt, font=\fontsize{10.83bp}{13bp}\selectfont}]
+    \begin{scope}[nodes={text=white}]
+      \node at (289.81,32.64) {Frontend Role, Frontend Settings,};
+      \node at (289.81,45.40) {Language, Translate \& Target Operations,};
+      \node at (289.81,58.17) {PolyASM IR};
+      \node at (289.81,93.74) {Cranelift IR into PolyASM IR,};
+      \node at (289.81,106.51) {PolyASM IR through Cranelift to the Target};
+      \node at (289.81,154.85) {Cranelift};
+    \end{scope}
+    \begin{scope}[nodes={text=specdark}]
+      \node at (289.81,209.56) {Backend Form};
+      \node at (288.67,258.71) {Target};
+      \node at (288.67,271.48) {(in the form the Backend defines)};
+      \node at (288.67,340.32) {Machine};
+      \node at (288.67,353.09) {(each device of the Machine set)};
+    \end{scope}
+    \node at (109.68,32.64) {Polytime Frontend};
+    \node at (109.68,45.40) {(Source and};
+    \node at (109.68,58.17) {Target Role)};
+    \node at (109.68,121.10) {Cranelift};
+    \node at (109.68,133.87) {Frontend};
+    \node at (109.68,209.56) {Backend};
+    \node at (109.68,305.67) {Machine};
+  \end{scope}
+  \foreach \y in {15.10, 69.74, 179.01, 233.65} \draw[draw=speclayerrule, line width=0.57bp] (68.70,\y) -- (150.66,\y);
+  \draw[draw=speclayerrule, line width=0.57bp] (69.15,371.74) -- (151.10,371.74);
+  \foreach \x in {279.54, 288.66, 297.78} \fill (\x,303.76) circle[radius=1.8bp];
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Cranelift Frontend Layering\label{fig:fos-cranelift-layering}}
+\fosdrawcranelift%
+\end{specdrawing}
+
+Cranelift resides within the Cranelift Frontend alone.
+A caller reaches Cranelift through the Frontend role of the Cranelift Frontend alone.
+The compiler of Polytime reaches the Cranelift Frontend through the implementation and the Frontend role.
+The Cranelift Frontend stays a member of the Frontends of Polytime.
+For every guest compiled into PolyASM guest bytecode, the Cranelift Frontend stands as the second route.
+
+\subsection{Translate operation}\label{sec:fos-cranelift-translate}
+
+In this Translate operation, the Cranelift Frontend reads a unit of Cranelift IR into PolyASM IR\@.
+The operation takes the Source Unit parameter that Figure~\ref{fig:fos-translate-par} defines.
+
+If the operation completes, then the Cranelift Frontend posts an answer to the Runtime.
+The answer indicates the status for the operation.
+Figure~\ref{fig:fos-translate-answer} defines the answer.
+Figure~\ref{fig:fos-translate-status} defines the operation specific status values.
+
+\subsection{Target operation}\label{sec:fos-cranelift-target}
+
+In this Target operation, the Cranelift Frontend carries PolyASM IR through Cranelift to the target.
+The target takes the form the Backend defines, for the Machine.
+Cranelift IR stands as a step within the Cranelift Frontend, and the target stands as the answer.
+The operation takes the parameters that Figure~\ref{fig:fos-target-par} defines.
+
+The interchange work of Cranelift holds the following parts, each with a single owner:
+
+\begin{fosletters}
+\item The framing of records.
+\item The closing of domains and of work.
+\item The link of the program.
+\item The object model of PolyASM\@.
+\end{fosletters}
+
+Every component needing a part of that work calls the owner of that part.
+The compiler of Polytime depends on those owners and holds zero copies of that work.
+Every combination of the Cranelift Frontend, a Backend form, and a Machine composes a Runtime.
+
+If the operation completes, then the Cranelift Frontend posts an answer to the Runtime.
+The answer indicates the status for the operation.
+Figure~\ref{fig:fos-target-answer} defines the target for each Backend form.
+
+\section{C Frontend Operations}\label{sec:fos-c}
+
+This section describes the operations specific to the C Frontend.
+
+The C Frontend serves as both a source and a target.
+As a source, the C Frontend reads C and C++ into PolyASM IR\@.
+As a target, the C Frontend carries PolyASM IR into C code.
+The C code takes the form the Backend defines, for the Machine.
+The C Frontend uses the layering of Figure~\ref{fig:fos-c-layering}.
+
+\def\fosdrawc{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0,0) rectangle (468,381.43);
+  \filldraw[specstack, fill=speclayerA] (166.87,15.10) rectangle (412.74,69.74);
+  \filldraw[specstack, fill=speclayerB] (166.87,69.74) rectangle (412.74,124.37);
+  \filldraw[specstack, fill=speclayerC] (166.87,124.37) rectangle (412.74,179.01);
+  \filldraw[specstack, fill=speclayerD] (166.87,179.01) rectangle (412.74,233.65);
+  \filldraw[specstack, fill=speclayerE] (165.73,234.48) rectangle (411.60,289.12);
+  \filldraw[specstack, fill=speclayerF] (165.73,315.97) rectangle (411.60,370.60);
+  \begin{scope}[nodes={anchor=base, inner sep=0pt, font=\fontsize{10.83bp}{13bp}\selectfont}]
+    \begin{scope}[nodes={text=white}]
+      \node at (289.81,32.64) {Frontend Role, Frontend Settings,};
+      \node at (289.81,45.40) {Language, Translate \& Target Operations,};
+      \node at (289.81,58.17) {PolyASM IR};
+      \node at (289.81,93.74) {C and C++ into PolyASM IR,};
+      \node at (289.81,106.51) {PolyASM IR into C Code};
+      \node at (289.81,154.85) {Clang, for the Source Direction};
+    \end{scope}
+    \begin{scope}[nodes={text=specdark}]
+      \node at (289.81,209.56) {Backend Form};
+      \node at (288.67,258.71) {C Code};
+      \node at (288.67,271.48) {(in the form the Backend defines)};
+      \node at (288.67,340.32) {Machine};
+      \node at (288.67,353.09) {(each device of the Machine set)};
+    \end{scope}
+    \node at (109.68,32.64) {Polytime Frontend};
+    \node at (109.68,45.40) {(Source and};
+    \node at (109.68,58.17) {Target Role)};
+    \node at (109.68,121.10) {C Frontend};
+    \node at (109.68,133.87) {Operations};
+    \node at (109.68,209.56) {Backend};
+    \node at (109.68,305.67) {Machine};
+  \end{scope}
+  \foreach \y in {15.10, 69.74, 179.01, 233.65} \draw[draw=speclayerrule, line width=0.57bp] (68.70,\y) -- (150.66,\y);
+  \draw[draw=speclayerrule, line width=0.57bp] (69.15,371.74) -- (151.10,371.74);
+  \foreach \x in {279.54, 288.66, 297.78} \fill (\x,303.76) circle[radius=1.8bp];
+\end{tikzpicture}%
+}
+\begin{specdrawing}{C Frontend Layering\label{fig:fos-c-layering}}
+\fosdrawc%
+\end{specdrawing}
+
+The function of the C Frontend consists of the compilation of the C language.
+A route within the C Frontend compiling C in full carries that function in full.
+That route carries the function for every form of the output.
+The C Frontend stays a member of the Frontends of Polytime.
+
+\subsection{Translate operation}\label{sec:fos-c-translate}
+
+In this Translate operation, the C Frontend reads a unit of C or C++ into PolyASM IR\@.
+The operation takes the Source Unit parameter that Figure~\ref{fig:fos-translate-par} defines.
+
+Clang compiles the unit of C or C++ into the IR of the Low Level Virtual Machine.
+Then the Low Level Virtual Machine Frontend reads that IR into PolyASM IR\@.
+Section~\ref{sec:fos-llvm-translate} describes that reading.
+
+In a Runtime composition, the C Frontend over a set of C kernels answers records and directives.
+The Low Level Virtual Machine Frontend over the IR of the same kernels answers the same records.
+Both answers carry the same directives as well.
+Each difference of the two answers marks a defect of the Frontend.
+The Frontend repairs that defect at the source.
+
+If the operation completes, then the C Frontend posts an answer to the Runtime.
+The answer indicates the status for the operation.
+Figure~\ref{fig:fos-translate-answer} defines the answer.
+Figure~\ref{fig:fos-translate-status} defines the operation specific status values.
+
+\subsection{Target operation}\label{sec:fos-c-target}
+
+In this Target operation, the C Frontend carries PolyASM IR into C code.
+The C code takes the form the Backend defines, for the Machine.
+The operation takes the parameters that Figure~\ref{fig:fos-target-par} defines.
+
+The target direction of the C Frontend differs from the other Frontends in the following points:
+
+\begin{fosbullets}
+\item The target of the C Frontend holds C code.
+\item The C Frontend writes that C code from PolyASM IR with zero use of the compiler of another Frontend.
+\item Every Machine or Backend printing C from PolyASM IR reaches the C Frontend for that C code.
+\end{fosbullets}
+
+C code from PolyASM IR resides in the C Frontend alone.
+Every combination of the C Frontend, a Backend form, and a Machine composes a Runtime.
+
+If the operation completes, then the C Frontend posts an answer to the Runtime.
+The answer indicates the status for the operation.
+The answer holds C code in the form the Backend Form parameter specifies.
+
+\section{PolyASM Frontend Operations}\label{sec:fos-polyasm}
+
+This section describes the operations specific to the PolyASM Frontend.
+
+The PolyASM Frontend serves as both a source and a target.
+As a source, the PolyASM Frontend reads PolyASM bytecode into PolyASM IR\@.
+As a target, the PolyASM Frontend carries PolyASM IR into PolyASM bytecode.
+The bytecode takes the form the Backend defines, for the Machine.
+The PolyASM Frontend uses the layering of Figure~\ref{fig:fos-polyasm-layering}.
+
+\def\fosdrawpolyasm{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0,0) rectangle (468,381.43);
+  \filldraw[specstack, fill=speclayerA] (166.87,15.10) rectangle (412.74,69.74);
+  \filldraw[specstack, fill=speclayerB] (166.87,69.74) rectangle (412.74,124.37);
+  \filldraw[specstack, fill=speclayerC] (166.87,124.37) rectangle (412.74,179.01);
+  \filldraw[specstack, fill=speclayerD] (166.87,179.01) rectangle (412.74,233.65);
+  \filldraw[specstack, fill=speclayerE] (165.73,234.48) rectangle (411.60,289.12);
+  \filldraw[specstack, fill=speclayerF] (165.73,315.97) rectangle (411.60,370.60);
+  \begin{scope}[nodes={anchor=base, inner sep=0pt, font=\fontsize{10.83bp}{13bp}\selectfont}]
+    \begin{scope}[nodes={text=white}]
+      \node at (289.81,32.64) {Frontend Role, Frontend Settings,};
+      \node at (289.81,45.40) {Language, Translate \& Target Operations,};
+      \node at (289.81,58.17) {PolyASM IR};
+      \node at (289.81,93.74) {PolyASM Bytecode into PolyASM IR,};
+      \node at (289.81,106.51) {PolyASM IR into PolyASM Bytecode};
+      \node at (289.81,154.85) {Encoded Bytes of the Image};
+    \end{scope}
+    \begin{scope}[nodes={text=specdark}]
+      \node at (289.81,209.56) {Backend Form};
+      \node at (288.67,258.71) {PolyASM Bytecode};
+      \node at (288.67,271.48) {(in the form the Backend defines)};
+      \node at (288.67,340.32) {Machine};
+      \node at (288.67,353.09) {(each device of the Machine set)};
+    \end{scope}
+    \node at (109.68,32.64) {Polytime Frontend};
+    \node at (109.68,45.40) {(Source and};
+    \node at (109.68,58.17) {Target Role)};
+    \node at (109.68,121.10) {PolyASM Frontend};
+    \node at (109.68,133.87) {Operations};
+    \node at (109.68,209.56) {Backend};
+    \node at (109.68,305.67) {Machine};
+  \end{scope}
+  \foreach \y in {15.10, 69.74, 179.01, 233.65} \draw[draw=speclayerrule, line width=0.57bp] (68.70,\y) -- (150.66,\y);
+  \draw[draw=speclayerrule, line width=0.57bp] (69.15,371.74) -- (151.10,371.74);
+  \foreach \x in {279.54, 288.66, 297.78} \fill (\x,303.76) circle[radius=1.8bp];
+\end{tikzpicture}%
+}
+\begin{specdrawing}{PolyASM Frontend Layering\label{fig:fos-polyasm-layering}}
+\fosdrawpolyasm%
+\end{specdrawing}
+
+PolyASM bytecode serves as the bytecode of Polytime.
+A PolyASM image expresses a hardware dependency through the offload hint of a called function alone.
+A compiler hint marks a function or a closure, and the Placement reads the hint as a marker.
+The PolyASM Frontend stays a member of the Frontends of Polytime.
+
+\subsection{Translate operation}\label{sec:fos-polyasm-translate}
+
+In this Translate operation, the PolyASM Frontend reads a PolyASM bytecode image into PolyASM IR\@.
+The operation takes the Source Unit parameter that Figure~\ref{fig:fos-translate-par} defines.
+The program keeps the bytes of the image as the encoded bytes of the program.
+A Machine of the PolyASM target takes those encoded bytes and walks zero steps.
+
+If the operation completes, then the PolyASM Frontend posts an answer to the Runtime.
+The answer indicates the status for the operation.
+Figure~\ref{fig:fos-translate-answer} defines the answer.
+Figure~\ref{fig:fos-translate-status} defines the operation specific status values.
+
+\subsection{Target operation}\label{sec:fos-polyasm-target}
+
+In this Target operation, the PolyASM Frontend carries PolyASM IR into PolyASM bytecode.
+The bytecode takes the form the Backend defines, for the Machine.
+The operation takes the parameters that Figure~\ref{fig:fos-target-par} defines.
+
+The name PolyASM covers the 32-bit target, the 64-bit target, and the target of open width.
+A guest compiled for the target of open width ports in full to the 32-bit and the 64-bit target.
+Within the bounds of memory, every guest instantiates on all three targets.
+The PolyASM Frontend writes each image at the width of the target the Frontend compiles for.
+A Frontend leaving the width open writes the narrower width every import admits.
+Section~\ref{sec:ds-pw} defines the pointer width of each target.
+
+If the operation completes, then the PolyASM Frontend posts an answer to the Runtime.
+The answer indicates the status for the operation.
+The answer holds PolyASM bytecode in the form the Backend Form parameter specifies.

@@ -2,7 +2,7 @@
 
 #![no_std]
 
-pub use ::polytime_machine_shader::{FragmentShader, engine::Engine};
+pub use ::polytime::machine_shader::{FragmentShader, engine::Engine};
 pub use ::wgpu;
 
 /// Device ownership and the color format of a compiled fragment program.
@@ -31,10 +31,10 @@ impl Renderer {
     #[inline]
     pub async fn prepare(
         prepare: Prepare,
-    ) -> Result<Self, ::polytime_machine_shader::engine::Error> {
+    ) -> Result<Self, ::polytime::machine_shader::engine::Error> {
         let pipeline = prepare
             .engine
-            .render(::polytime_machine_shader::engine::Render {
+            .render(::polytime::machine_shader::engine::Render {
                 shader: &prepare.shader,
                 format: prepare.format,
             })

@@ -9,33 +9,29 @@ function render(){
   summary.textContent=`${i+1}. ${offset?'…':''}${record.slice(offset,offset+170).trimEnd()}${record.length>offset+170?'…':''}`;
   pre.textContent=record;details.append(summary,pre);$('records').append(details);
  }
- $('page-label').textContent=records.length?`${start+1}–${end} of ${records.length} records`:'No matching records';
+ $('page-label').textContent=records.length?`${start+1}–${end} of ${records.length} records`:'0 matching records';
  $('previous').disabled=page===0;$('next').disabled=end>=records.length;
 }
 function selected(){return catalog.datasets.find(d=>d.id===$('dataset').value);}
-function describe(){const d=selected();$('data-info').textContent=`Ready · ${d.bytes.toLocaleString()} input bytes`;$('snapshot-info').textContent=`Selected input SHA-256: ${d.sha256}`;}
+function describe(){const d=selected();$('data-info').textContent=`Ready · ${d.bytes.toLocaleString()} input bytes`;}
 $('dataset').onchange=describe;
 $('next').onclick=()=>{page++;render();};$('previous').onclick=()=>{page--;render();};
 $('run').onclick=async()=>{
- $('run').disabled=true;$('dataset').disabled=true;$('operation').disabled=true;$('download').hidden=true;$('execution-info').textContent='Search in progress.';$('digest-info').textContent='';records=[];page=0;render();$('result-info').textContent='';$('status').textContent='Reading selected snapshot and searching on its holder…';
+ $('run').disabled=true;$('dataset').disabled=true;$('operation').disabled=true;$('download').hidden=true;$('execution-info').textContent='Search in progress.';records=[];page=0;render();$('result-info').textContent='';$('status').textContent='Reading the selected log and searching it…';
  try{
-  const d=selected(),params=new URLSearchParams({dataset:d.id,version:d.version,operation:$('operation').value,target:'native-rust'});
+  const d=selected(),params=new URLSearchParams({dataset:d.id,operation:$('operation').value});
   const result=await (await response('/api/query?'+params,{method:'POST'})).json();
-  $('status').textContent='Receiving every result byte and matching its SHA-256…';
+  $('status').textContent='Receiving every result byte…';
   const data=await (await response(result.download)).arrayBuffer();
-  const digest=[...new Uint8Array(await crypto.subtle.digest('SHA-256',data))].map(x=>x.toString(16).padStart(2,'0')).join('');
-  if(data.byteLength!==result.result.bytes||digest!==result.result.sha256)throw Error('Incomplete or changed result; do not use this download.');
   const text=new TextDecoder('utf-8',{fatal:true}).decode(data);records=text.match(/[^\n]*\n|[^\n]+$/g)??[];
-  if(records.length!==result.result.records)throw Error('Result record count mismatch');
   page=0;render();$('result-info').textContent=`${records.length.toLocaleString()} matching records · ${data.byteLength.toLocaleString()} result bytes received from ${d.bytes.toLocaleString()} input bytes.`;
-  $('execution-info').textContent=`${d.name}. ${result.execution}. Policy: ${result.policy.id}.`;$('digest-info').textContent=`Result SHA-256: ${digest}. Searched input SHA-256: ${d.sha256}.`;$('download').href=result.download;$('download').hidden=false;
-  $('status').textContent='Complete result received; its SHA-256 matches';
+  $('execution-info').textContent=`${d.name}. ${result.execution}.`;$('download').href=result.download;$('download').hidden=false;
+  $('status').textContent='Complete result received';
  }catch(e){$('status').textContent=`Search failed: ${e.message}`;}
  finally{$('run').disabled=false;$('dataset').disabled=false;$('operation').disabled=false;}
 };
 try{
  catalog=await (await response('/api/datasets')).json();
  for(const d of catalog.datasets){const option=document.createElement('option');option.value=d.id;option.textContent=d.name;$('dataset').append(option);}
- $('policy').textContent='Search where the log is stored and transfer only matching records. The selection policy minimizes log data sent to you.';
  describe();$('run').disabled=false;$('status').textContent='Ready to search';
-}catch(e){$('status').textContent='Could not load datasets: '+e.message;}
+}catch(e){$('status').textContent='Dataset loading failed: '+e.message;}

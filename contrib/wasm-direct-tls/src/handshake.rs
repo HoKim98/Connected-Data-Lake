@@ -1,6 +1,6 @@
 //! The TLS 1.2 and 1.3 client handshakes.
 
-use alloc::{sync::Arc, vec, vec::Vec};
+use alloc::{vec, vec::Vec};
 
 use p256::{
     PublicKey, ecdh::EphemeralSecret, elliptic_curve::sec1::ToEncodedPoint,
@@ -16,16 +16,21 @@ use wasm_direct_core::{
 
 use crate::consts::handshake::{
     AES_128_GCM, CERTIFICATE, CERTIFICATE_REQUEST, CERTIFICATE_SIGNATURE,
-    CHACHA20_POLY1305, CLIENT_HELLO, CLIENT_SIGNATURE_CONTEXT,
+    CHACHA20_POLY1305, CLIENT_HELLO, CLIENT_SIGNATURE_CONTEXT, DOWNGRADES,
     ECDHE_ECDSA_AES_128_GCM, ECDHE_RSA_AES_128_GCM, ENCRYPTED_EXTENSIONS,
     FINISHED, KEY_UPDATE, RETRY_REQUEST, SECP256R1, SERVER_HELLO,
     SIGNATURE_CONTEXT, TRUST_BUNDLE, X25519,
 };
+use crate::consts::scheme::{
+    ECDSA_P256_SHA256, ECDSA_P384_SHA384, OFFERED, RSA_PKCS1_SHA256,
+    RSA_PKCS1_SHA384, RSA_PKCS1_SHA512, RSA_PSS_RSAE_SHA256,
+    RSA_PSS_RSAE_SHA384, RSA_PSS_RSAE_SHA512,
+};
 use crate::{
-    client::Credentials,
+    client::{Credentials, answered},
     identity::Identity,
     record::{self, Protection},
-    schedule::{self, CipherSuite, Sum, ZERO},
+    schedule::{self, CipherSuite, Sum, Transcript, ZERO},
     x509::{self, SignatureKind},
     x25519,
 };
@@ -120,20 +125,20 @@ fn client_hello(
     host: &str,
     cookie: Option<&[u8]>,
 ) -> Result<Vec<u8>> {
-    let mut body = Vec::with_capacity(512);
-    body.extend_from_slice(&[3, 3]);
-    body.extend_from_slice(random);
-    body.push(32);
-    body.extend_from_slice(session);
-    body.extend_from_slice(&8_u16.to_be_bytes());
-    body.extend_from_slice(&AES_128_GCM.to_be_bytes());
-    body.extend_from_slice(&CHACHA20_POLY1305.to_be_bytes());
-    body.extend_from_slice(&ECDHE_ECDSA_AES_128_GCM.to_be_bytes());
-    body.extend_from_slice(&ECDHE_RSA_AES_128_GCM.to_be_bytes());
-    body.extend_from_slice(&[1, 0]);
+    let mut message = Vec::with_capacity(512);
+    message.extend_from_slice(&[CLIENT_HELLO, 0, 0, 0, 3, 3]);
+    message.extend_from_slice(random);
+    message.push(32);
+    message.extend_from_slice(session);
+    message.extend_from_slice(&8_u16.to_be_bytes());
+    message.extend_from_slice(&AES_128_GCM.to_be_bytes());
+    message.extend_from_slice(&CHACHA20_POLY1305.to_be_bytes());
+    message.extend_from_slice(&ECDHE_ECDSA_AES_128_GCM.to_be_bytes());
+    message.extend_from_slice(&ECDHE_RSA_AES_128_GCM.to_be_bytes());
+    message.extend_from_slice(&[1, 0]);
 
-    let extensions_start = body.len();
-    block16(&mut body, |extensions| {
+    let extensions_start = message.len();
+    block16(&mut message, |extensions| {
         // server_name
         extension(extensions, 0, |value| {
             block16(value, |list| {
@@ -155,10 +160,7 @@ fn client_hello(
         // signature_algorithms
         extension(extensions, 13, |value| {
             block16(value, |list| {
-                for scheme in [
-                    0x0403_u16, 0x0503, 0x0804, 0x0805, 0x0806, 0x0401, 0x0501,
-                    0x0601,
-                ] {
+                for scheme in OFFERED {
                     list.extend_from_slice(&scheme.to_be_bytes());
                 }
             });
@@ -187,23 +189,14 @@ fn client_hello(
             extension(extensions, 44, |value| value.extend_from_slice(cookie));
         }
     });
-    if body.len() - extensions_start - 2 > usize::from(u16::MAX) {
+    if message.len() - extensions_start - 2 > usize::from(u16::MAX) {
         bail!(
             InvalidData,
             "the ClientHello extensions exceed their length field"
         );
     }
-
-    let mut message = Vec::with_capacity(body.len() + 4);
-    message.push(CLIENT_HELLO);
-    let length = u32::try_from(body.len())
-        .ok()
-        .filter(|length| *length < 1 << 24)
-        .ok_or_else(|| {
-            error!(InvalidData, "the ClientHello exceeds its length field")
-        })?;
-    message.extend_from_slice(&length.to_be_bytes()[1..]);
-    message.extend_from_slice(&body);
+    let length = record::be24_bytes(message.len() - 4)?;
+    message[1..4].copy_from_slice(&length);
     Ok(message)
 }
 
@@ -224,6 +217,12 @@ enum ServerHello<'a> {
         group: u16,
         share: &'a [u8],
     },
+}
+
+/// Answers whether the last eight bytes of a server random carry a
+/// downgrade sentinel.
+fn downgraded(tail: &[u8]) -> bool {
+    DOWNGRADES.contains(&tail)
 }
 
 /// Reads the parameters carried by a ServerHello or HelloRetryRequest.
@@ -255,10 +254,7 @@ fn server_hello<'a>(
         bail!(InvalidData, "the ServerHello has trailing data");
     }
     if matches!(wire_suite, ECDHE_ECDSA_AES_128_GCM | ECDHE_RSA_AES_128_GCM) {
-        if retry
-            || &random[24..] == b"DOWNGRD\x00"
-            || &random[24..] == b"DOWNGRD\x01"
-        {
+        if retry || downgraded(&random[24..]) {
             bail!(InvalidData, "the server changed its supported TLS version");
         }
         let mut reader = Reader::new(extensions);
@@ -311,7 +307,7 @@ fn server_hello<'a>(
         });
     }
     if returned_session != session {
-        bail!(InvalidData, "the server did not echo the session");
+        bail!(InvalidData, "the server echoes another session");
     }
     let suite = CipherSuite::from_wire(wire_suite)?;
     let mut extensions = Reader::new(extensions);
@@ -362,7 +358,10 @@ fn server_hello<'a>(
         }
     }
     if version != Some(0x0304) {
-        bail!(Unsupported, "the server did not choose TLS 1.3");
+        bail!(
+            Unsupported,
+            "the handshake requires TLS 1.3 from the server"
+        );
     }
     if retry {
         if group.is_none() && cookie.is_none() {
@@ -381,10 +380,10 @@ fn server_hello<'a>(
         })
     } else {
         let group = group.ok_or_else(|| {
-            error!(InvalidData, "the server sent no key group")
+            error!(InvalidData, "the ServerHello requires a key group")
         })?;
         let share = share.ok_or_else(|| {
-            error!(InvalidData, "the server sent no key share")
+            error!(InvalidData, "the ServerHello requires a key share")
         })?;
         Ok(ServerHello::Ready {
             suite,
@@ -398,7 +397,7 @@ fn server_hello<'a>(
 async fn read_server_hello(fd: RawFd) -> Result<(Vec<u8>, Vec<u8>)> {
     let mut message = Vec::new();
     loop {
-        let (kind, body) = record::read_record(fd).await?;
+        let (kind, body) = answered(record::read_record(fd, None).await?)?;
         if kind == record::CHANGE_CIPHER_SPEC && body == [1] {
             continue;
         }
@@ -440,31 +439,51 @@ fn certificate_chain(body: &[u8]) -> Result<Vec<Vec<u8>>> {
 /// Maps a TLS signature scheme to the algorithm it names.
 fn scheme(value: u16) -> Result<SignatureKind> {
     Ok(match value {
-        0x0403 => SignatureKind::EcdsaSha256,
-        0x0503 => SignatureKind::EcdsaSha384,
-        0x0804 => SignatureKind::RsaPssSha256,
-        0x0805 => SignatureKind::RsaPssSha384,
-        0x0806 => SignatureKind::RsaPssSha512,
+        ECDSA_P256_SHA256 => SignatureKind::EcdsaSha256,
+        ECDSA_P384_SHA384 => SignatureKind::EcdsaSha384,
+        RSA_PSS_RSAE_SHA256 => SignatureKind::RsaPssSha256,
+        RSA_PSS_RSAE_SHA384 => SignatureKind::RsaPssSha384,
+        RSA_PSS_RSAE_SHA512 => SignatureKind::RsaPssSha512,
         _ => bail!(Unsupported, "the server signed with scheme {value:#06x}"),
     })
 }
 
-/// Builds the message a `CertificateSignature` signature covers.
-fn signature_message(transcript: &Sum) -> Vec<u8> {
+/// Builds the message a TLS 1.3 `CertificateSignature` signature covers
+/// under the server or client `context`.
+fn signature_message(context: &[u8], transcript: &Sum) -> Vec<u8> {
     let mut message = vec![0x20; 64];
-    message.extend_from_slice(SIGNATURE_CONTEXT);
+    message.extend_from_slice(context);
     message.push(0);
     message.extend_from_slice(transcript);
     message
 }
 
-/// Builds the message a client `CertificateSignature` signature covers.
-fn client_signature_message(transcript: &Sum) -> Vec<u8> {
-    let mut message = vec![0x20; 64];
-    message.extend_from_slice(CLIENT_SIGNATURE_CONTEXT);
-    message.push(0);
-    message.extend_from_slice(transcript);
-    message
+/// Builds a `CertificateSignature` handshake message carrying `signature`
+/// under the signature `scheme`.
+fn certificate_signature(scheme: u16, signature: &[u8]) -> Result<Vec<u8>> {
+    let length = u16::try_from(signature.len()).map_err(|_| {
+        error!(InvalidData, "the client signature is too large")
+    })?;
+    let mut message = Vec::with_capacity(8 + signature.len());
+    message.push(CERTIFICATE_SIGNATURE);
+    message.extend_from_slice(&record::be24_bytes(4 + signature.len())?);
+    message.extend_from_slice(&scheme.to_be_bytes());
+    message.extend_from_slice(&length.to_be_bytes());
+    message.extend_from_slice(signature);
+    Ok(message)
+}
+
+/// A fresh P-256 key exchange secret drawn from `seed` and its uncompressed
+/// public point.
+fn p256_share(seed: [u8; 32]) -> (EphemeralSecret, Vec<u8>) {
+    let mut rng = ChaCha20Rng::from_seed(seed);
+    let secret = EphemeralSecret::random(&mut rng);
+    let public = secret
+        .public_key()
+        .to_encoded_point(false)
+        .as_bytes()
+        .to_vec();
+    (secret, public)
 }
 
 /// Reads whether an initial CertificateRequest accepts the client identity.
@@ -515,25 +534,20 @@ pub(crate) fn certificate_request(
     })
 }
 
-/// Sends a whole handshake message across bounded encrypted TLS records.
-async fn send_handshake(
-    fd: RawFd,
-    client: &mut Protection,
-    message: &[u8],
-) -> Result<()> {
-    for fragment in message.chunks(record::PLAINTEXT_MAX - 256) {
-        client.send(fd, record::HANDSHAKE, fragment).await?;
+/// The trust anchors of a handshake: the authorities of `credentials` when
+/// it carries them, the host trust bundle otherwise.
+async fn anchors(
+    credentials: Option<&Credentials<'_>>,
+) -> Result<Vec<Vec<u8>>> {
+    match credentials {
+        Some(credentials) if !credentials.ca_pem.is_empty() => {
+            x509::read_pem(credentials.ca_pem)
+        }
+        _ => x509::read_pem(&crate::host::read(TRUST_BUNDLE).await?),
     }
-    Ok(())
 }
 
-/// Reads the trust bundle's certificates from the host.
-async fn trust_roots() -> Result<Arc<Vec<Vec<u8>>>> {
-    let bundle = crate::host::read(TRUST_BUNDLE).await?;
-    Ok(Arc::new(x509::read_pem(&bundle)?))
-}
-
-/// Collects handshake messages out of protected records.
+/// Collects handshake messages out of plaintext or protected records.
 struct Flight {
     buffer: Vec<u8>,
     offset: usize,
@@ -565,35 +579,27 @@ impl Flight {
         self.buffer.extend_from_slice(body);
     }
 
-    /// Reads a whole TLS 1.2 message before ChangeCipherSpec.
-    async fn plain_next(&mut self, fd: RawFd) -> Result<(u8, Vec<u8>)> {
-        loop {
-            if let Some(message) = self.take() {
-                return Ok(message);
-            }
-            let (kind, body) = record::read_record(fd).await?;
-            if kind != record::HANDSHAKE || body.len() > record::PLAINTEXT_MAX {
-                bail!(InvalidData, "a record interrupts the TLS 1.2 handshake");
-            }
-            self.push(&body);
-        }
-    }
-
-    /// Reads the next whole handshake message.
+    /// Reads the next whole handshake message: off plaintext records before
+    /// the server's keys take effect (`server` absent), off the records
+    /// `server` protects after.
     async fn next(
         &mut self,
         fd: RawFd,
-        server: &mut Protection,
+        mut server: Option<&mut Protection>,
     ) -> Result<(u8, Vec<u8>)> {
         loop {
             if let Some(message) = self.take() {
                 return Ok(message);
             }
-            let (kind, plaintext) = server.recv(fd).await?;
-            if kind != record::HANDSHAKE {
+            let frame = match server.as_deref_mut() {
+                Some(server) => server.recv(fd, None).await?,
+                None => record::read_record(fd, None).await?,
+            };
+            let (kind, body) = answered(frame)?;
+            if kind != record::HANDSHAKE || body.len() > record::PLAINTEXT_MAX {
                 bail!(InvalidData, "a record interrupts the handshake");
             }
-            self.push(&plaintext);
+            self.push(&body);
         }
     }
 }
@@ -605,7 +611,10 @@ fn x25519_shared(private: &[u8; 32], peer: &[u8]) -> Result<[u8; 32]> {
     })?;
     let shared = x25519::scalar_mul(private, peer);
     if x25519::is_zero(&shared) {
-        bail!(PermissionDenied, "the key exchange produced no secret");
+        bail!(
+            PermissionDenied,
+            "the key exchange produced the all-zero secret"
+        );
     }
     Ok(shared)
 }
@@ -627,10 +636,16 @@ fn p256_shared(private: &EphemeralSecret, peer: &[u8]) -> Result<[u8; 32]> {
     Ok(shared)
 }
 
-/// Sends a complete TLS 1.2 message before its cipher state takes effect.
-async fn send_plain(fd: RawFd, message: &[u8]) -> Result<()> {
-    for fragment in message.chunks(record::PLAINTEXT_MAX) {
-        record::write_record(fd, record::HANDSHAKE, fragment, false).await?;
+/// Sends a complete handshake message before a cipher state takes effect;
+/// `initial_hello` marks the first record of the initial `ClientHello`.
+async fn send_plain(
+    fd: RawFd,
+    message: &[u8],
+    initial_hello: bool,
+) -> Result<()> {
+    for (index, fragment) in message.chunks(record::PLAINTEXT_MAX).enumerate() {
+        let initial = initial_hello && index == 0;
+        record::write_record(fd, record::HANDSHAKE, fragment, initial).await?;
     }
     Ok(())
 }
@@ -652,12 +667,7 @@ async fn connect12(
     mut transcript: Vec<u8>,
     pending: Vec<u8>,
 ) -> Result<Session> {
-    let roots = match credentials {
-        Some(credentials) if !credentials.ca_pem.is_empty() => {
-            Arc::new(x509::read_pem(credentials.ca_pem)?)
-        }
-        _ => trust_roots().await?,
-    };
+    let roots = anchors(credentials).await?;
     let now = builtins::clock::wall_clock_now().await?.as_second();
     let mut flight = Flight {
         buffer: pending,
@@ -668,7 +678,7 @@ async fn connect12(
     let mut requested_identity = false;
     let mut client_scheme = None;
     loop {
-        let (kind, message) = flight.plain_next(fd).await?;
+        let (kind, message) = flight.next(fd, None).await?;
         let body = &message[4..];
         match kind {
             0 if body.is_empty() => continue,
@@ -730,19 +740,23 @@ async fn connect12(
                     );
                 }
                 let kind = match (suite, signature_scheme) {
-                    (ECDHE_RSA_AES_128_GCM, 0x0401) => {
+                    (ECDHE_RSA_AES_128_GCM, RSA_PKCS1_SHA256) => {
                         SignatureKind::RsaPkcs1Sha256
                     }
-                    (ECDHE_RSA_AES_128_GCM, 0x0501) => {
+                    (ECDHE_RSA_AES_128_GCM, RSA_PKCS1_SHA384) => {
                         SignatureKind::RsaPkcs1Sha384
                     }
-                    (ECDHE_RSA_AES_128_GCM, 0x0601) => {
+                    (ECDHE_RSA_AES_128_GCM, RSA_PKCS1_SHA512) => {
                         SignatureKind::RsaPkcs1Sha512
                     }
-                    (ECDHE_RSA_AES_128_GCM, 0x0804..=0x0806)
-                    | (ECDHE_ECDSA_AES_128_GCM, 0x0403 | 0x0503) => {
-                        scheme(signature_scheme)?
-                    }
+                    (
+                        ECDHE_RSA_AES_128_GCM,
+                        RSA_PSS_RSAE_SHA256..=RSA_PSS_RSAE_SHA512,
+                    )
+                    | (
+                        ECDHE_ECDSA_AES_128_GCM,
+                        ECDSA_P256_SHA256 | ECDSA_P384_SHA384,
+                    ) => scheme(signature_scheme)?,
                     _ => bail!(
                         Unsupported,
                         "the server signature differs from its TLS 1.2 suite"
@@ -761,13 +775,7 @@ async fn connect12(
                         x25519_shared(&seed, peer)?,
                     ),
                     SECP256R1 => {
-                        let mut rng = ChaCha20Rng::from_seed(seed);
-                        let private = EphemeralSecret::random(&mut rng);
-                        let public = private
-                            .public_key()
-                            .to_encoded_point(false)
-                            .as_bytes()
-                            .to_vec();
+                        let (private, public) = p256_share(seed);
                         (public, p256_shared(&private, peer)?)
                     }
                     _ => bail!(
@@ -833,10 +841,10 @@ async fn connect12(
     }
     if requested_identity {
         let certificate = match identity.filter(|_| client_scheme.is_some()) {
-            Some(identity) => identity.certificate_message12()?,
+            Some(identity) => identity.certificate_message(false)?,
             None => vec![CERTIFICATE, 0, 0, 3, 0, 0, 0],
         };
-        send_plain(fd, &certificate).await?;
+        send_plain(fd, &certificate, false).await?;
         transcript.extend_from_slice(&certificate);
     }
     let (public, shared) = exchange.ok_or_else(|| {
@@ -850,7 +858,7 @@ async fn connect12(
         })?;
     let mut message = vec![16, 0, 0, length + 1, length];
     message.extend_from_slice(&public);
-    send_plain(fd, &message).await?;
+    send_plain(fd, &message, false).await?;
     transcript.extend_from_slice(&message);
 
     let mut master = [0; 48];
@@ -871,15 +879,8 @@ async fn connect12(
         let mut seed = [0; 32];
         builtins::clock::fill_random(&mut seed).await?;
         let signature = identity.sign12(&transcript, seed, selected)?;
-        let length = u16::try_from(signature.len()).map_err(|_| {
-            error!(InvalidData, "the client signature is too large")
-        })?;
-        let mut message = vec![CERTIFICATE_SIGNATURE];
-        message.extend_from_slice(&(u32::from(length) + 4).to_be_bytes()[1..]);
-        message.extend_from_slice(&selected.to_be_bytes());
-        message.extend_from_slice(&length.to_be_bytes());
-        message.extend_from_slice(&signature);
-        send_plain(fd, &message).await?;
+        let message = certificate_signature(selected, &signature)?;
+        send_plain(fd, &message, false).await?;
         transcript.extend_from_slice(&message);
     }
     let mut seed = Vec::with_capacity(64);
@@ -902,7 +903,7 @@ async fn connect12(
     client.send(fd, record::HANDSHAKE, &message).await?;
     transcript.extend_from_slice(&message);
 
-    let (kind, body) = record::read_record(fd).await?;
+    let (kind, body) = answered(record::read_record(fd, None).await?)?;
     if kind != record::CHANGE_CIPHER_SPEC || body != [1] {
         bail!(
             InvalidData,
@@ -910,7 +911,7 @@ async fn connect12(
         );
     }
     let mut flight = Flight::new();
-    let (kind, message) = match flight.next(fd, &mut server).await {
+    let (kind, message) = match flight.next(fd, Some(&mut server)).await {
         Ok(message) => message,
         Err(error) => {
             if *error.kind() == ErrorKind::PermissionDenied {
@@ -1003,11 +1004,9 @@ pub async fn connect(
         }
         None => None,
     };
-    let mut seed = [0; 96];
-    builtins::clock::fill_random(&mut seed).await?;
-    let random: [u8; 32] = seed[..32].try_into().unwrap_or([0; 32]);
-    let session: [u8; 32] = seed[32..64].try_into().unwrap_or([0; 32]);
-    let private: [u8; 32] = seed[64..].try_into().unwrap_or([0; 32]);
+    let mut seed = [[0; 32]; 3];
+    builtins::clock::fill_random(seed.as_flattened_mut()).await?;
+    let [random, session, private] = seed;
     let mut share = x25519::public_key(&private).to_vec();
     let mut group = X25519;
     let mut p256_private = None;
@@ -1015,21 +1014,14 @@ pub async fn connect(
 
     let mut transcript =
         client_hello(&random, &session, group, &share, host, None)?;
-    for (index, fragment) in
-        transcript.chunks(record::PLAINTEXT_MAX).enumerate()
-    {
-        record::write_record(fd, record::HANDSHAKE, fragment, index == 0)
-            .await?;
-    }
+    send_plain(fd, &transcript, true).await?;
 
     let (suite, shared) = loop {
         let (body, pending) = read_server_hello(fd).await?;
         let hello = match server_hello(&body[4..], &session) {
             Ok(hello) => hello,
             Err(error) => {
-                if body.get(30..38).is_some_and(|suffix| {
-                    suffix == b"DOWNGRD\x00" || suffix == b"DOWNGRD\x01"
-                }) {
+                if body.get(30..38).is_some_and(downgraded) {
                     let _ = record::write_record(
                         fd,
                         record::ALERT,
@@ -1086,13 +1078,8 @@ pub async fn connect(
                 if let Some(selected) = selected {
                     let mut seed = [0; 32];
                     builtins::clock::fill_random(&mut seed).await?;
-                    let mut rng = ChaCha20Rng::from_seed(seed);
-                    let secret = EphemeralSecret::random(&mut rng);
-                    share = secret
-                        .public_key()
-                        .to_encoded_point(false)
-                        .as_bytes()
-                        .to_vec();
+                    let (secret, public) = p256_share(seed);
+                    share = public;
                     p256_private = Some(secret);
                     group = selected;
                 }
@@ -1112,15 +1099,7 @@ pub async fn connect(
                     false,
                 )
                 .await?;
-                for fragment in next.chunks(record::PLAINTEXT_MAX) {
-                    record::write_record(
-                        fd,
-                        record::HANDSHAKE,
-                        fragment,
-                        false,
-                    )
-                    .await?;
-                }
+                send_plain(fd, &next, false).await?;
             }
             ServerHello::Ready {
                 suite,
@@ -1155,11 +1134,12 @@ pub async fn connect(
         }
     };
 
+    let mut transcript = Transcript::new(&transcript);
+    let empty = schedule::sum(&[]);
     let early = schedule::extract(&ZERO, &ZERO);
-    let derived =
-        schedule::derive_secret(&early, "derived", &schedule::sum(&[]));
+    let derived = schedule::derive_secret(&early, "derived", &empty);
     let handshake = schedule::extract(&derived, &shared);
-    let hello = schedule::sum(&transcript);
+    let hello = transcript.sum();
     let client_secret =
         schedule::derive_secret(&handshake, "c hs traffic", &hello);
     let server_secret =
@@ -1172,12 +1152,7 @@ pub async fn connect(
             .await?;
     }
 
-    let roots = match credentials {
-        Some(credentials) if !credentials.ca_pem.is_empty() => {
-            Arc::new(x509::read_pem(credentials.ca_pem)?)
-        }
-        _ => trust_roots().await?,
-    };
+    let roots = anchors(credentials).await?;
     let now = builtins::clock::wall_clock_now().await?.as_second();
     let mut flight = Flight::new();
     let mut chain = Vec::new();
@@ -1186,7 +1161,7 @@ pub async fn connect(
     let mut requested_identity = false;
     let mut send_identity = false;
     loop {
-        let (kind, message) = flight.next(fd, &mut server).await?;
+        let (kind, message) = flight.next(fd, Some(&mut server)).await?;
         match kind {
             ENCRYPTED_EXTENSIONS => {
                 if encrypted_extensions {
@@ -1196,7 +1171,7 @@ pub async fn connect(
                     );
                 }
                 encrypted_extensions = true;
-                transcript.extend_from_slice(&message);
+                transcript.push(&message);
             }
             CERTIFICATE_REQUEST => {
                 if !encrypted_extensions
@@ -1213,7 +1188,7 @@ pub async fn connect(
                     identity.as_ref().map(Identity::signature_scheme),
                 )?;
                 requested_identity = true;
-                transcript.extend_from_slice(&message);
+                transcript.push(&message);
             }
             CERTIFICATE => {
                 if !encrypted_extensions || !chain.is_empty() {
@@ -1223,73 +1198,72 @@ pub async fn connect(
                     );
                 }
                 chain = certificate_chain(&message[4..])?;
-                transcript.extend_from_slice(&message);
+                transcript.push(&message);
             }
             CERTIFICATE_SIGNATURE => {
                 if chain.is_empty() || authenticated {
                     bail!(
                         InvalidData,
-                        "the server CertificateVerify is out of order"
+                        "the server certificate signature is out of order"
                     );
                 }
                 let leaf = x509::check_chain(&chain, &roots, host, now)?;
                 let mut reader = Reader::new(&message[4..]);
                 let kind = scheme(reader.short()?)?;
                 let signature = reader.block16()?;
-                let covered = signature_message(&schedule::sum(&transcript));
+                let covered =
+                    signature_message(SIGNATURE_CONTEXT, &transcript.sum());
                 leaf.check_signature(kind, &covered, signature)?;
                 authenticated = true;
-                transcript.extend_from_slice(&message);
+                transcript.push(&message);
             }
             FINISHED => {
                 if !authenticated {
-                    bail!(PermissionDenied, "the server never authenticated");
+                    bail!(
+                        PermissionDenied,
+                        "the server reached Finished before its authentication"
+                    );
                 }
-                let expected = schedule::finished_data(
-                    &server_secret,
-                    &schedule::sum(&transcript),
-                );
+                let expected =
+                    schedule::finished_data(&server_secret, &transcript.sum());
                 if message.get(4..) != Some(expected.as_slice()) {
                     bail!(PermissionDenied, "the server Finished is wrong");
                 }
-                transcript.extend_from_slice(&message);
+                transcript.push(&message);
                 break;
             }
             kind => bail!(InvalidData, "the server sent message type {kind}"),
         }
     }
 
-    let closing = schedule::sum(&transcript);
+    let closing = transcript.sum();
     if requested_identity {
         if let Some(identity) = identity.as_ref().filter(|_| send_identity) {
-            let certificate = identity.certificate_message()?;
-            send_handshake(fd, &mut client, &certificate).await?;
-            transcript.extend_from_slice(&certificate);
+            let certificate = identity.certificate_message(true)?;
+            client
+                .send_message(fd, record::HANDSHAKE, &certificate)
+                .await?;
+            transcript.push(&certificate);
 
-            let covered = client_signature_message(&schedule::sum(&transcript));
+            let covered =
+                signature_message(CLIENT_SIGNATURE_CONTEXT, &transcript.sum());
             let mut seed = [0; 32];
             builtins::clock::fill_random(&mut seed).await?;
             let signature = identity.sign(&covered, seed)?;
-            let length = u16::try_from(signature.len()).map_err(|_| {
-                error!(InvalidData, "the client signature is too large")
-            })?;
-            let body_length = 4_u32 + u32::from(length);
-            let mut inspection = vec![CERTIFICATE_SIGNATURE];
-            inspection.extend_from_slice(&body_length.to_be_bytes()[1..]);
-            inspection
-                .extend_from_slice(&identity.signature_scheme().to_be_bytes());
-            inspection.extend_from_slice(&length.to_be_bytes());
-            inspection.extend_from_slice(&signature);
-            send_handshake(fd, &mut client, &inspection).await?;
-            transcript.extend_from_slice(&inspection);
+            let message =
+                certificate_signature(identity.signature_scheme(), &signature)?;
+            client.send_message(fd, record::HANDSHAKE, &message).await?;
+            transcript.push(&message);
         } else {
             let certificate = [CERTIFICATE, 0, 0, 4, 0, 0, 0, 0];
-            send_handshake(fd, &mut client, &certificate).await?;
-            transcript.extend_from_slice(&certificate);
+            client
+                .send_message(fd, record::HANDSHAKE, &certificate)
+                .await?;
+            transcript.push(&certificate);
         }
     }
     let client_finished =
-        schedule::finished_data(&client_secret, &schedule::sum(&transcript));
+        schedule::finished_data(&client_secret, &transcript.sum());
     let mut finished = Vec::with_capacity(4 + client_finished.len());
     finished.push(FINISHED);
     let length = u8::try_from(client_finished.len()).map_err(|_| {
@@ -1299,8 +1273,7 @@ pub async fn connect(
     finished.extend_from_slice(&client_finished);
     client.send(fd, record::HANDSHAKE, &finished).await?;
 
-    let derived =
-        schedule::derive_secret(&handshake, "derived", &schedule::sum(&[]));
+    let derived = schedule::derive_secret(&handshake, "derived", &empty);
     let master = schedule::extract(&derived, &ZERO);
     let client = Protection::new(
         &schedule::derive_secret(&master, "c ap traffic", &closing),

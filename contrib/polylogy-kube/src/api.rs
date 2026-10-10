@@ -434,7 +434,7 @@ fn target(
             404,
             "NotFound",
             format!(
-                "the server could not find the requested resource {plural:?} in {}",
+                "the server lacks the requested resource {plural:?} in {}",
                 if group.is_empty() {
                     version.to_owned()
                 } else {
@@ -1196,7 +1196,7 @@ pub async fn create(
         match (path.is_empty(), body_namespace.is_empty()) {
             (false, false) if path != body_namespace => {
                 return Err(ApiError::bad_request(
-                    "the namespace of the provided object does not match the namespace sent on the request",
+                    "the namespace of the provided object differs from the namespace sent on the request",
                 ));
             }
             (false, _) => Some(path.to_owned()),
@@ -1378,7 +1378,7 @@ fn update(
     let body_name = json::name(&object);
     if !body_name.is_empty() && body_name != name {
         return Err(ApiError::bad_request(format!(
-            "the name of the object ({body_name}) does not match the name on the URL ({name})"
+            "the name of the object ({body_name}) differs from the name on the URL ({name})"
         )));
     }
     let namespace = if resource.namespaced {
@@ -1586,7 +1586,7 @@ pub fn delete(
             ctx.settings.kube.node_grace_secs,
         );
     if json::deleting(&current) {
-        // a second delete may shorten a pod's grace period down to a force
+        // a second delete shortens a pod's grace period down to a force
         // delete
         if is_pod && options.grace == Some(0) && finalizers.is_empty() {
             return Ok(store.delete(key).unwrap_or(current));

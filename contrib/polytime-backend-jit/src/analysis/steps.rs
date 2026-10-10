@@ -47,7 +47,7 @@ pub(crate) fn carries_mask(opcode: Opcode) -> bool {
 /// position in the body, apart from an operand of the row, and every pass that
 /// rewrites a step sets it separately, so one place says where a branch goes.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub struct Rewritten {
+pub(crate) struct Rewritten {
     /// The registry row this step becomes.
     pub opcode: Opcode,
     /// The registers that row names, in schema order.
@@ -168,7 +168,7 @@ pub struct Step {
 impl Step {
     /// Answers whether this step ends the run it sits in.
     #[inline]
-    pub const fn closes(&self) -> bool {
+    pub(crate) const fn closes(&self) -> bool {
         matches!(self.opcode, Opcode::Ret | Opcode::Jump | Opcode::Trap)
     }
 
@@ -195,7 +195,7 @@ impl Step {
     /// a bound tied to its original pointers, so it also separates the runs
     /// while both outcomes continue. Each continues at the next step, with zero
     /// local landings.
-    pub const fn transfers(&self) -> bool {
+    pub(crate) const fn transfers(&self) -> bool {
         ::polyasm_format::packet::effects(self.opcode).is_some()
             || ::polyasm_format::spill::effect(self.opcode).is_some()
             || matches!(
@@ -235,7 +235,7 @@ impl Step {
     /// The bank is read off the registry beside the register, because the
     /// stack pointer is a number in the integer file and the same number in
     /// the floating-point or vector file names something else entirely.
-    pub fn reads_frame(&self) -> bool {
+    pub(crate) fn reads_frame(&self) -> bool {
         matches!(
             self.opcode,
             Opcode::XmovFp
@@ -287,7 +287,7 @@ impl Step {
     ///
     /// Zero for every step apart from an entry, which is what makes it safe to
     /// ask of any step: zero registers named is zero moves to lose.
-    pub const fn call_arguments(&self) -> usize {
+    pub(crate) const fn call_arguments(&self) -> usize {
         if !crate::schema::schema(self.opcode).enters_a_record {
             return 0;
         }
@@ -295,7 +295,7 @@ impl Step {
     }
 
     /// Answers whether this step's transfer reads a relative target.
-    pub const fn reads_target(&self) -> bool {
+    pub(crate) const fn reads_target(&self) -> bool {
         ::polyasm_format::packet::effects(self.opcode).is_none()
             && ::polyasm_format::spill::effect(self.opcode).is_none()
             && self.transfers()
@@ -443,7 +443,10 @@ impl Bodies {
             match container::decode(program) {
                 Ok(opened) => opened,
                 Err(stopped) => {
-                    bail!(InvalidData, "not a polyasm container: {stopped}")
+                    bail!(
+                        InvalidData,
+                        "the bytes hold no polyasm container: {stopped}"
+                    )
                 }
             };
         let section = sections
@@ -474,7 +477,7 @@ impl Bodies {
         }) {
             Ok(linked) => linked,
             Err(stopped) => {
-                bail!(InvalidData, "the image will not link: {stopped}")
+                bail!(InvalidData, "the image fails to link: {stopped}")
             }
         };
         let decoded = match decode::decode(&linked.functions) {
@@ -482,7 +485,7 @@ impl Bodies {
             Err(stopped) => {
                 bail!(
                     InvalidData,
-                    "the linked bodies will not decode: {stopped}"
+                    "the linked bodies fail to decode: {stopped}"
                 )
             }
         };
@@ -493,7 +496,7 @@ impl Bodies {
         };
         for raw in &linked.functions {
             let Some(function) = decoded.function_by_record(raw.record) else {
-                bail!(InvalidData, "linked body the decoder never named")
+                bail!(InvalidData, "linked body the decoder left unnamed")
             };
             let source = original
                 .functions()
@@ -522,7 +525,7 @@ impl Bodies {
                     bail!(
                         OutOfMemory,
                         "a jump table carries more arms than the numbering \
-                         can name"
+                         names"
                     )
                 };
                 let table = opened.push_table(arms)?;
@@ -670,7 +673,7 @@ impl Bodies {
     #[inline]
     pub(crate) fn step_count(&self) -> Result<u32> {
         let Some(count) = u32::try_from_usize(self.steps.len()) else {
-            bail!(OutOfMemory, "more steps than the numbering can name")
+            bail!(OutOfMemory, "more steps than the numbering names")
         };
         Ok(count)
     }
@@ -691,7 +694,7 @@ impl Bodies {
     #[inline]
     pub(crate) fn push_body(&mut self, body: Body) -> Result<()> {
         if u32::try_from_usize(self.bodies.len() + 1).is_none() {
-            bail!(OutOfMemory, "more records than the numbering can name")
+            bail!(OutOfMemory, "more records than the numbering names")
         }
         if self
             .bodies
@@ -710,7 +713,7 @@ impl Bodies {
     /// Adds one body's name and answers where it went.
     pub(crate) fn push_name(&mut self, name: &str) -> Result<u32> {
         let Some(at) = u32::try_from_usize(self.names.len()) else {
-            bail!(OutOfMemory, "more name bytes than the numbering can name")
+            bail!(OutOfMemory, "more name bytes than the numbering names")
         };
         self.names.extend_from_slice(name.as_bytes());
         Ok(at)
@@ -720,7 +723,7 @@ impl Bodies {
     #[inline]
     pub(crate) fn push_step(&mut self, step: Step) -> Result<()> {
         if u32::try_from_usize(self.steps.len() + 1).is_none() {
-            bail!(OutOfMemory, "more steps than the numbering can name")
+            bail!(OutOfMemory, "more steps than the numbering names")
         }
         self.steps.push(step);
         Ok(())
@@ -729,7 +732,7 @@ impl Bodies {
     /// Adds one step's jump table and answers where it went.
     pub(crate) fn push_table(&mut self, arms: &[Option<u32>]) -> Result<u32> {
         let Some(at) = u32::try_from_usize(self.tables.len()) else {
-            bail!(OutOfMemory, "more table arms than the numbering can name")
+            bail!(OutOfMemory, "more table arms than the numbering names")
         };
         self.tables.extend_from_slice(arms);
         Ok(at)
@@ -745,7 +748,7 @@ impl Bodies {
     pub(crate) fn push_mask(&mut self, named: &Masking) -> Result<u32> {
         let &Masking { opcode, value } = named;
         let Some(at) = u32::try_from_usize(self.masks.len()) else {
-            bail!(OutOfMemory, "more wide immediates than one can name")
+            bail!(OutOfMemory, "more wide immediates than the numbering names")
         };
         if carries_mask(opcode) {
             self.masks.push(value);
@@ -774,7 +777,7 @@ impl Bodies {
 
     /// Answers every body, in table order, for a pass that rewrites one.
     #[inline]
-    pub fn bodies_mut(&mut self) -> &mut [Body] {
+    pub(crate) fn bodies_mut(&mut self) -> &mut [Body] {
         &mut self.bodies
     }
 
@@ -786,7 +789,7 @@ impl Bodies {
 
     /// Answers every step, in program counter order, for a pass.
     #[inline]
-    pub fn steps_mut(&mut self) -> &mut [Step] {
+    pub(crate) fn steps_mut(&mut self) -> &mut [Step] {
         &mut self.steps
     }
 
@@ -885,7 +888,7 @@ impl Bodies {
     /// only candidate; whether the index is inside its extent is a second
     /// question, and a record whose extent ended earlier holds nothing here.
     #[inline]
-    pub fn owning(&self, index: u32) -> Option<Window> {
+    pub(crate) fn owning(&self, index: u32) -> Option<Window> {
         let at = index.to_usize();
         let after = self.bodies.partition_point(|body| body.first <= index);
         let body = self.bodies.get(after.checked_sub(1)?)?;
@@ -931,7 +934,7 @@ impl Bodies {
     /// row being overwritten had put there would make a step claim to be one
     /// row while carrying another's comparand. A row is its operands; handing
     /// over half of them is handing over a different row.
-    pub fn rewrite(&mut self, named: &Rewriting) {
+    pub(crate) fn rewrite(&mut self, named: &Rewriting) {
         let &Rewriting { index, into } = named;
         let Some(step) = self.steps.get_mut(index) else {
             return;
@@ -1168,7 +1171,7 @@ struct Relocated {
 /// A whole row, apart from an opcode beside some registers, for the reason
 /// [`Rewritten`] states: half a row handed over is a different row.
 #[derive(Copy, Clone, Debug)]
-pub struct Rewriting {
+pub(crate) struct Rewriting {
     /// Which step of the arena is rewritten.
     pub index: usize,
     /// The row it becomes.

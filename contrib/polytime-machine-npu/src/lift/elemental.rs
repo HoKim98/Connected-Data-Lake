@@ -30,7 +30,7 @@ pub struct Elemental {
 }
 
 /// Every elemental record of a lift.
-pub(crate) fn elementals(
+pub fn elementals(
     regions: &BTreeMap<u32, Region>,
     effects: &BTreeMap<u32, Effect>,
     parameters: &BTreeMap<u32, Vec<bool>>,

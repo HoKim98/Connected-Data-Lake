@@ -2,10 +2,10 @@
 //!
 //! A compiled lane (x86-64, AArch64 and RISC-V machine-host) answers an
 //! operator row by entering its host entry
-//! `wasm-direct::polytime::operator::<Row>`, and the host entry answers here:
-//! [`execute`] reads the descriptor and runs the row on blocked, vectorised
-//! and threaded kernels. Every output bit equals the reference body in
-//! `wasm_direct_core::math::kernel`, the record the guest itself carries:
+//! `wasm-direct::runtime::polytime::operator::<Row>`, and the host entry
+//! answers here: [`execute`] reads the descriptor and runs the row on blocked,
+//! vectorised and threaded kernels. Every output bit equals the reference body
+//! in `wasm_direct_core::math::kernel`, the record the guest itself carries:
 //! each output element meets the same operations in the same order, every
 //! binary32 sum stays one chain in ascending index order with each product
 //! rounded once, and the parallelism splits independent output elements
@@ -35,7 +35,7 @@
 )]
 #![allow(
     clippy::missing_safety_doc,
-    reason = "every unsafe kernel entry states its contract on the operand \
+    reason = "every unsafe kernel entry states its safety terms on the operand \
               bases the descriptor names, beside the entry that resolves them"
 )]
 #![allow(
@@ -95,6 +95,15 @@ pub unsafe fn execute(words: &[u64], bases: &[*mut u8; OPERANDS]) -> u64 {
 /// As [`execute`].
 pub unsafe fn reference(words: &[u64], bases: &[*mut u8; OPERANDS]) -> u64 {
     unsafe { ::wasm_direct_core::math::kernel::execute(words, bases) }
+}
+
+/// Fixes how many threads one row spreads over, ahead of the first row.
+///
+/// The runner's clap struct holds the count and hands it here; without it,
+/// every row spreads over every hardware thread of the host. Answers whether
+/// the count took hold.
+pub fn set_threads(count: ::core::num::NonZeroUsize) -> bool {
+    pool::set_threads(count)
 }
 
 /// How many threads one row spreads over.

@@ -11,19 +11,8 @@
 //! compare the discount and quantity ranges and add the exact `i128` product.
 //! The total's granules enter the page log.
 
-use polytime_machine_host::raw::PAGE_LOG_REGISTER;
-
-use crate::compiler::{
-    device::NativeDeviceTask,
-    isa::{Condition, Label, RngdAssembler, Width},
-    native_core::three,
-};
-pub use crate::consts::compiler::native_scan::STACK_BYTES;
-use crate::consts::compiler::native_scan::{
-    AHEAD, DATES, DAY_LANES, DAYS, DISCOUNT_LOW, DISCOUNTS, FRAME, LIMIT, MASK,
-    OVERFLOW, PREFETCH_ROWS, PRICES, QUANTITIES, REVENUE_HIGH, REVENUE_LOW,
-    ROW, ROW_BITS, ROWS, SPAN, START, START_LANES, TOTAL,
-};
+#[cfg(all(feature = "linux", target_os = "linux"))]
+use crate::compiler::device::NativeDeviceTask;
 
 /// The scan's semantics, its interpreter probes and its argument layout.
 pub mod q6 {
@@ -36,10 +25,8 @@ pub mod q6 {
     /// The guest ranges `(offset, bytes)` one call reads (the four columns
     /// over the shortest column's rows, the bounds) and the range it writes
     /// (the total), from its argument words in their low `mask` bits.
-    pub fn ranges(
-        words: &[u64],
-        mask: u64,
-    ) -> Option<([(u64, u64); 5], (u64, u64))> {
+    #[cfg(all(feature = "linux", target_os = "linux"))]
+    pub(crate) fn ranges(words: &[u64], mask: u64) -> Option<super::Ranges> {
         let word = |index: usize| words.get(index).map(|word| word & mask);
         let rows = word(1)?.min(word(3)?).min(word(5)?).min(word(7)?);
         Some((
@@ -65,30 +52,7 @@ pub mod q6 {
     }
 
     impl Bounds {
-        pub fn decode(bytes: &[u8; BOUNDS_BYTES]) -> Self {
-            let i32_at = |at: usize| {
-                i32::from_le_bytes([
-                    bytes[at],
-                    bytes[at + 1],
-                    bytes[at + 2],
-                    bytes[at + 3],
-                ])
-            };
-            let i64_at = |at: usize| {
-                i64::from_le_bytes(core::array::from_fn(|index| {
-                    bytes[at + index]
-                }))
-            };
-            Self {
-                start_day: i32_at(0),
-                end_day: i32_at(4),
-                discount_low: i64_at(8),
-                discount_high: i64_at(16),
-                quantity_limit: i64_at(24),
-            }
-        }
-
-        pub fn encode(self) -> [u8; BOUNDS_BYTES] {
+        pub(crate) fn encode(self) -> [u8; BOUNDS_BYTES] {
             let mut bytes = [0u8; BOUNDS_BYTES];
             bytes[0..4].copy_from_slice(&self.start_day.to_le_bytes());
             bytes[4..8].copy_from_slice(&self.end_day.to_le_bytes());
@@ -106,7 +70,8 @@ pub mod q6 {
     /// limit, each range one unsigned compare of wrapped differences; the
     /// shortest column decides the rows. Answers the sum and whether it left
     /// the `i128` range.
-    pub fn scan(
+    #[cfg(all(feature = "linux", target_os = "linux"))]
+    pub(crate) fn scan(
         dates: &[u8],
         discounts: &[u8],
         quantities: &[u8],
@@ -326,163 +291,10 @@ pub mod q6 {
     }
 }
 
-/// The rows the body takes after the ship date passes: X1 holds the row.
-/// Discount in `[low, low + span]`, quantity below the limit, then the
-/// signed `i128` product joins the sum and its overflow. Uses X2..X4.
-fn row(a: &mut RngdAssembler, skip: Label) -> Result<(), String> {
-    a.emit_word(three(0xf860_7800, 2, DISCOUNTS, 1)); // ldr x2, [discounts, x1, lsl #3]
-    a.emit_word(three(0xcb00_0000, 3, 2, DISCOUNT_LOW)); // sub x3, x2, low
-    a.emit_word(three(0xeb00_001f, 0, 3, SPAN)); // cmp x3, span
-    a.b_cond(Condition::Hi, skip)?;
-    a.emit_word(three(0xf860_7800, 3, QUANTITIES, 1)); // ldr x3, [quantities, x1, lsl #3]
-    a.emit_word(three(0xeb00_001f, 0, 3, LIMIT)); // cmp x3, limit
-    a.b_cond(Condition::Ge, skip)?;
-    a.emit_word(three(0xf860_7800, 3, PRICES, 1)); // ldr x3, [prices, x1, lsl #3]
-    a.emit_word(three(0x9b00_7c00, 4, 3, 2)); // mul x4, x3, x2
-    a.emit_word(three(0x9b40_7c00, 3, 3, 2)); // smulh x3, x3, x2
-    a.emit_word(three(0xab00_0000, REVENUE_LOW, REVENUE_LOW, 4)); // adds low, low, x4
-    a.emit_word(three(0xba00_0000, REVENUE_HIGH, REVENUE_HIGH, 3)); // adcs high, high, x3
-    a.emit_word(0x9a9f_77e0 | 4); // cset x4, vs
-    a.orr_reg64(OVERFLOW, OVERFLOW, 4)
-}
-
-/// The scan body over guest memory at X20, its argument words in the guest
-/// registers R0..R9 at X19 (32-bit guest addresses and counts in their low
-/// halves), the page log at X23.
-pub fn emit() -> Result<NativeDeviceTask, String> {
-    let mut a = RngdAssembler::new();
-    a.reserve_stack(FRAME)?;
-    for register in 19..=30_u8 {
-        a.store(Width::Dword, register, 31, u32::from(register - 19) * 8)?;
-    }
-    // Column bases and the shortest column's rows.
-    for (slot, register) in
-        [(0_u32, DATES), (2, DISCOUNTS), (4, QUANTITIES), (6, PRICES)]
-    {
-        a.load(Width::Word, register, 19, slot * 8)?;
-        a.add_reg64(register, 20, register)?;
-    }
-    a.load(Width::Word, ROWS, 19, 8)?;
-    for slot in [3_u32, 5, 7] {
-        a.load(Width::Word, 1, 19, slot * 8)?;
-        a.cmp_reg64(1, ROWS)?;
-        a.csel64(ROWS, 1, ROWS, Condition::Cc)?;
-    }
-    // Bounds and the total.
-    a.load(Width::Word, 1, 19, 8 * 8)?;
-    a.add_reg64(1, 20, 1)?;
-    a.load(Width::Word, START, 1, 0)?;
-    a.load(Width::Word, DAYS, 1, 4)?;
-    a.emit_word(three(0x4b00_0000, DAYS, DAYS, START)); // sub w_days, w_end, w_start
-    a.load(Width::Dword, DISCOUNT_LOW, 1, 8)?;
-    a.load(Width::Dword, SPAN, 1, 16)?;
-    a.sub_reg64(SPAN, SPAN, DISCOUNT_LOW)?;
-    a.load(Width::Dword, LIMIT, 1, 24)?;
-    a.load(Width::Word, TOTAL, 19, 9 * 8)?;
-    a.mov_imm64(REVENUE_LOW, 0)?;
-    a.mov_imm64(REVENUE_HIGH, 0)?;
-    a.mov_imm64(OVERFLOW, 0)?;
-    a.mov_imm64(MASK, ROW_BITS)?;
-    a.mov_imm64(ROW, 0)?;
-    a.emit_word(three(0x4e04_0c00, START_LANES, START, 0)); // dup v28.4s, w_start
-    a.emit_word(three(0x4e04_0c00, DAY_LANES, DAYS, 0)); // dup v29.4s, w_days
-
-    // Sixteen rows a step: one bit per ship date inside the range.
-    let group = a.label();
-    let rows = a.label();
-    let row_skip = a.label();
-    let next = a.label();
-    let tail = a.label();
-    let tail_next = a.label();
-    let tail_skip = a.label();
-    let done = a.label();
-    a.bind(group)?;
-    a.sub_reg64(0, ROWS, ROW)?;
-    a.cmp_imm64(0, 16)?;
-    a.b_cond(Condition::Cc, tail)?;
-    a.emit_word(
-        0x8b00_0800 | (u32::from(ROW) << 16) | (u32::from(DATES) << 5) | 1,
-    ); // add x1, dates, row, lsl #2
-    // Lines PREFETCH_ROWS rows ahead: the ship dates, and both lines of
-    // the step's rows in each of the other columns.
-    a.emit_word(0xf980_0000 | ((PREFETCH_ROWS * 4 / 8) << 10) | (1 << 5)); // prfm pldl1keep, [x1, #ahead]
-    a.add_imm64(AHEAD, ROW, PREFETCH_ROWS as u16)?;
-    for column in [DISCOUNTS, QUANTITIES, PRICES] {
-        a.emit_word(three(0xf8a0_7800, 0, column, AHEAD)); // prfm pldl1keep, [column, ahead, lsl #3]
-    }
-    a.add_imm64(AHEAD, AHEAD, 8)?;
-    for column in [DISCOUNTS, QUANTITIES, PRICES] {
-        a.emit_word(three(0xf8a0_7800, 0, column, AHEAD)); // prfm pldl1keep, [column, ahead + 8, lsl #3]
-    }
-    a.emit_word(0x4c40_2800 | (1 << 5)); // ld1 {v0.4s-v3.4s}, [x1]
-    for lane in 0..4_u8 {
-        a.emit_word(three(0x6ea0_8400, lane, lane, START_LANES)); // sub vN.4s, vN.4s, v28.4s
-        a.emit_word(three(0x6ea0_3400, lane, DAY_LANES, lane)); // cmhi vN.4s, v29.4s, vN.4s
-    }
-    a.emit_word(three(0x4e40_1800, 0, 0, 1)); // uzp1 v0.8h, v0.8h, v1.8h
-    a.emit_word(three(0x4e40_1800, 2, 2, 3)); // uzp1 v2.8h, v2.8h, v3.8h
-    a.emit_word(three(0x4e00_1800, 0, 0, 2)); // uzp1 v0.16b, v0.16b, v2.16b
-    a.emit_word(0x0f0c_8400); // shrn v0.8b, v0.8h, #4
-    a.emit_word(0x9e66_0000); // fmov x0, d0
-    a.and_reg64(0, 0, MASK)?;
-    a.cmp_imm64(0, 0)?;
-    a.b_cond(Condition::Eq, next)?;
-    a.bind(rows)?;
-    a.emit_word(0xdac0_0001); // rbit x1, x0
-    a.emit_word(0xdac0_1021); // clz x1, x1
-    a.emit_word(0x8b40_0800 | (1 << 16) | (u32::from(ROW) << 5) | 1); // add x1, row, x1, lsr #2
-    a.sub_imm64(2, 0, 1)?;
-    a.and_reg64(0, 0, 2)?;
-    row(&mut a, row_skip)?;
-    a.bind(row_skip)?;
-    a.cmp_imm64(0, 0)?;
-    a.b_cond(Condition::Ne, rows)?;
-    a.bind(next)?;
-    a.add_imm64(ROW, ROW, 16)?;
-    a.b(group)?;
-
-    // The rows past the last whole step, one at a time.
-    a.bind(tail)?;
-    a.cmp_reg64(ROW, ROWS)?;
-    a.b_cond(Condition::Cs, done)?;
-    a.emit_word(three(0xb860_7800, 0, DATES, ROW)); // ldr w0, [dates, row, lsl #2]
-    a.emit_word(three(0x4b00_0000, 0, 0, START)); // sub w0, w0, w_start
-    a.emit_word(three(0x6b00_001f, 0, 0, DAYS)); // cmp w0, w_days
-    a.b_cond(Condition::Cs, tail_next)?;
-    a.mov_reg64(1, ROW)?;
-    row(&mut a, tail_skip)?;
-    a.bind(tail_skip)?;
-    a.bind(tail_next)?;
-    a.add_imm64(ROW, ROW, 1)?;
-    a.b(tail)?;
-
-    // The total, and its granules in the page log.
-    a.bind(done)?;
-    a.add_reg64(1, 20, TOTAL)?;
-    a.store(Width::Dword, REVENUE_LOW, 1, 0)?;
-    a.store(Width::Dword, REVENUE_HIGH, 1, 8)?;
-    a.store(Width::Byte, OVERFLOW, 1, 16)?;
-    for offset in [0_u16, 16] {
-        a.add_imm64(2, TOTAL, offset)?;
-        a.emit_word(0x53107c42); // lsr w2, w2, #16
-        a.emit_word(three(0x3820_6800, 31, PAGE_LOG_REGISTER, 2)); // strb wzr, [x23, x2]
-    }
-    a.dsb_sy();
-    a.mov_imm64(0, 0)?;
-    for register in 19..=30_u8 {
-        a.load(Width::Dword, register, 31, u32::from(register - 19) * 8)?;
-    }
-    a.release_stack(FRAME)?;
-    a.ret(30)?;
-    Ok(NativeDeviceTask {
-        bytes: a.finish()?,
-        required_load_alignment: 64,
-    })
-}
-
 /// The linear records of one image that agree with the scan on the
 /// interpreter's probes, each with its body.
-pub fn linear_leaves(
+#[cfg(all(feature = "linux", target_os = "linux"))]
+pub(crate) fn linear_leaves(
     poly_bytes: &[u8],
     records: &[u32],
 ) -> Result<Vec<(u32, NativeDeviceTask)>, String> {
@@ -525,3 +337,7 @@ pub fn linear_leaves(
     }
     Ok(leaves)
 }
+
+/// The ranges one call reads (four columns and the bounds) and writes.
+#[cfg(all(feature = "linux", target_os = "linux"))]
+type Ranges = ([(u64, u64); 5], (u64, u64));

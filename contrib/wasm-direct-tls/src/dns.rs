@@ -4,16 +4,14 @@
 //! TCP with the two byte length prefix of RFC 7766.
 
 use alloc::{string::String, vec::Vec};
-use core::net::{Ipv4Addr, SocketAddr};
+use core::net::Ipv4Addr;
 
 use wasm_direct_core::{
     builtins,
     error::{bail, error},
-    fd::AsRawFd,
     result::Result,
 };
 
-use crate::client::{recv_exact, send_all};
 pub(crate) use crate::consts::dns::PORT;
 use crate::consts::dns::RESOLV_CONF;
 
@@ -25,7 +23,12 @@ pub(crate) async fn nameserver() -> Result<Ipv4Addr> {
         .filter_map(|line| line.split_once("nameserver"))
         .filter(|(prefix, _)| prefix.trim().is_empty())
         .find_map(|(_, value)| value.trim().parse::<Ipv4Addr>().ok())
-        .ok_or_else(|| error!(NotFound, "no IPv4 nameserver is configured"))
+        .ok_or_else(|| {
+            error!(
+                NotFound,
+                "the resolver configuration requires an IPv4 nameserver"
+            )
+        })
 }
 
 /// Appends a name in the label form a question takes.
@@ -68,15 +71,18 @@ fn u16_at(message: &[u8], offset: usize) -> Result<u16> {
 /// Reads the first A record of an answer.
 pub(crate) fn first_address(message: &[u8], id: u16) -> Result<Ipv4Addr> {
     if u16_at(message, 0)? != id {
-        bail!(InvalidData, "the answer does not match the question");
+        bail!(InvalidData, "the answer carries another question id");
     }
     let flags = u16_at(message, 2)?;
     if flags & 0x8000 == 0 {
-        bail!(InvalidData, "the resolver did not answer");
+        bail!(
+            InvalidData,
+            "the resolver sent a query in place of an answer"
+        );
     }
     match flags & 0x000f {
         0 => (),
-        3 => bail!(NotFound, "the resolver does not know the name"),
+        3 => bail!(NotFound, "the resolver answers NXDOMAIN for the name"),
         code => bail!(HostUnreachable, "the resolver answers code {code}"),
     }
     let questions = u16_at(message, 4)?;
@@ -99,7 +105,7 @@ pub(crate) fn first_address(message: &[u8], id: u16) -> Result<Ipv4Addr> {
         }
         offset += 10 + length;
     }
-    bail!(NotFound, "the answer carries no address")
+    bail!(NotFound, "the answer holds zero A records")
 }
 
 /// The resolver's answer length a reply prefix announces, inside
@@ -132,38 +138,4 @@ pub(crate) async fn question(host: &str) -> Result<(u16, Vec<u8>)> {
         .map_err(|_| error!(InvalidInput, "the question is too long"))?;
     message[..2].copy_from_slice(&length.to_be_bytes());
     Ok((id, message))
-}
-
-/// Asks the resolver for the addresses of a name.
-async fn query(resolver: Ipv4Addr, host: &str) -> Result<Ipv4Addr> {
-    let (id, message) = question(host).await?;
-    let socket =
-        builtins::socket::connect_tcp(SocketAddr::from((resolver, PORT)))
-            .await?;
-    let fd = socket.as_raw_fd();
-    let answer = async {
-        send_all(fd, &message).await?;
-        let mut header = Vec::with_capacity(2);
-        recv_exact(fd, &mut header, 2).await?;
-        let length = answer_length(&header)?;
-        let mut body = Vec::with_capacity(length);
-        recv_exact(fd, &mut body, length).await?;
-        first_address(&body, id)
-    }
-    .await;
-    let closed = socket.close().await;
-    let answer = answer?;
-    closed?;
-    Ok(answer)
-}
-
-/// Resolves a name to one IPv4 address.
-pub async fn resolve(host: &str) -> Result<Ipv4Addr> {
-    if let Ok(address) = host.parse::<Ipv4Addr>() {
-        return Ok(address);
-    }
-    if host.is_empty() || host.len() > 253 {
-        bail!(InvalidInput, "the host name has an unusable length");
-    }
-    query(nameserver().await?, host).await
 }

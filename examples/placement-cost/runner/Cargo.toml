@@ -16,18 +16,10 @@ version = { workspace = true }
 [lints]
 workspace = true
 
-[features]
-default = []
-tracing = [
-    "wasm-direct-core/clap",
-    "wasm-direct-core/edma-blocking",
-    "wasm-direct-core/opentelemetry",
-    "wasm-direct-core/tracing",
-    "wasm-direct-example-placement-cost-guest/tracing",
-]
-
 [dependencies]
 clap = { workspace = true, features = ["derive", "env", "error-context", "help", "std", "usage"] }
+serde = { workspace = true, features = ["derive", "std"] }
 serde-json = { workspace = true, features = ["std"] }
-wasm-direct-core = { workspace = true, features = ["std"] }
-wasm-direct-example-placement-cost-guest = { workspace = true, features = ["std"] }
+wasm-direct-core = { workspace = true, features = ["clap", "edma-blocking", "opentelemetry", "serde-json", "std", "tracing"] }
+wasm-direct-example-base = { workspace = true }
+wasm-direct-example-placement-cost-guest = { workspace = true, features = ["clap"] }

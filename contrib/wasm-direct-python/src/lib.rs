@@ -19,6 +19,8 @@ extern crate alloc;
 #[cfg(feature = "std")]
 extern crate std;
 
+use wasm_direct_core as _;
+
 #[cfg(target_abi = "polyasm")]
 mod consts;
 #[cfg(target_abi = "polyasm")]

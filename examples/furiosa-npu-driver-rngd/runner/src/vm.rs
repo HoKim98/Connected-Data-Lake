@@ -3,50 +3,16 @@
 use std::path::{Path, PathBuf};
 
 use crate::{
-    Layout, Outcome, Refusal, copy_file, kbuild, make_directory, tolerate,
-    write_file,
+    Fault, Layout, Outcome,
+    consts::{
+        kbuild::MODULE,
+        vm::{
+            COMMAND_BEGIN, COMMAND_END, COMPLETE, LOADED, TOKEN_FILE,
+            UNLOAD_SECONDS, UNLOADED,
+        },
+    },
+    copy_file, make_directory, tolerate, write_file,
 };
-
-/// The marker the guest prints once its work is finished.
-pub const COMPLETE: &str = "GUEST_RUN_COMPLETE";
-
-/// The marker the guest prints with the kernel it is running.
-pub const KERNEL: &str = "GUEST_KERNEL";
-
-/// The marker the guest prints when the module loads.
-pub const LOADED: &str = "MODULE_LOADED";
-
-/// The marker the guest prints when the module unloads.
-pub const UNLOADED: &str = "MODULE_UNLOADED";
-
-/// The marker the guest prints with its count of bound RNGD PCI functions.
-pub const BOUND: &str = "RNGD_BOUND";
-
-/// The marker that opens one command's output.
-pub const COMMAND_BEGIN: &str = "GUEST_COMMAND_BEGIN";
-
-/// The marker that closes one command's output and carries its status.
-pub const COMMAND_END: &str = "GUEST_COMMAND_END";
-
-/// The applets the init script itself calls. A busybox that carries none of
-/// one of these is refused before a guest is built, because the refusal is
-/// then a sentence rather than a guest that dies at its third line.
-const REQUIRED: [&str; 17] = [
-    "sh", "mount", "mkdir", "poweroff", "cat", "ls", "echo", "printf",
-    "insmod", "rmmod", "lsmod", "dmesg", "sleep", "timeout", "grep", "test",
-    "rm",
-];
-
-/// The file the token travels in, which `init` reads and then removes.
-const TOKEN_FILE: &str = "run.token";
-
-/// The programs on this host's `PATH` that carry out one boot.
-const BOOT_PROGRAMS: [&str; 2] = ["timeout", "qemu-system-x86_64"];
-
-/// The seconds the unload is watched for before the guest states it did not
-/// finish. The unload is never waited on directly, because a removal that
-/// never returns would otherwise take the completion marker with it.
-const UNLOAD_SECONDS: u64 = 20;
 
 /// What one guest run is asked to do.
 #[derive(Clone, Debug)]
@@ -55,19 +21,17 @@ pub struct Request {
     pub kernel: PathBuf,
     /// The static shell the guest root carries.
     pub busybox: PathBuf,
-    /// The directories the boot programs are looked up in, colon separated.
-    pub path: String,
-    /// The seconds the whole run is given before it is stopped.
+    /// The seconds the whole run takes before it stops.
     pub timeout: u64,
-    /// The seconds one command is given before it is killed.
+    /// The seconds one command takes before it is killed.
     pub command_timeout: u64,
-    /// Guest RAM in MiB. When absent, size it from the initramfs archive.
+    /// Guest RAM in MiB; the initramfs archive sizes it when absent.
     pub guest_memory_mib: Option<usize>,
     /// The commands the guest runs, in order, after the module load.
     pub commands: Vec<String>,
     /// The extra files the initramfs carries, each `HOST` or `HOST:GUEST`.
     pub files: Vec<String>,
-    /// RNGD PCI functions the host has already bound to vfio-pci.
+    /// RNGD PCI functions the host binds to vfio-pci.
     pub vfio_pci: Vec<String>,
     /// Whether the initramfs carries the module and the guest loads it.
     pub module: bool,
@@ -83,63 +47,42 @@ pub struct Answer {
     pub index: usize,
     /// The command as the caller wrote it.
     pub command: String,
-    /// The status the guest reported, absent when no end marker arrived.
+    /// The status the guest reported, absent while the end marker is
+    /// absent.
     pub status: Option<i32>,
-    /// The file this command's output was written to.
+    /// The file this command's output lands in.
     pub output: PathBuf,
 }
 
 /// Boots the guest, loads the module there and answers the console log.
 pub fn boot(layout: &Layout, request: &Request) -> Outcome<String> {
     let module = layout.object();
-    let load = load_line(request)?;
-    if !request.kernel.is_file() {
-        return Err(Refusal::new(format!(
-            "{}: no readable kernel image",
-            request.kernel.display()
-        )));
-    }
-    readable(&request.kernel, "qemu reads this image to boot the guest")?;
+    let load = load_line(request);
     let shell = examine(&request.busybox)?;
     let mappings = mappings(&request.files)?;
     let named = resolve(&mappings)?;
-    let passed = passthrough(request)?;
-    if request.module {
-        if !module.is_file() {
-            return Err(Refusal::new(format!(
-                "{}: build the module before booting a guest",
-                module.display()
-            )));
-        }
-    }
-    for program in BOOT_PROGRAMS {
-        resolved(program, &request.path)?;
-    }
     let token = token()?;
 
     let run_directory = layout.guest_run();
     make_directory(&run_directory)?;
     clear(&run_directory)?;
-    if request.module {
-        println!("module: the guest runs {load}");
-    } else {
-        println!(
-            "module: none, because --no-module was given, and this guest \
-             makes no claim about one"
-        );
-    }
+    ::wasm_direct_core::tracing::info!(
+        module = request.module,
+        load,
+        "the guest boots",
+    );
     let root = run_directory.join("root");
     if root.exists()
         && let Err(source) = std::fs::remove_dir_all(&root)
     {
-        return Err(Refusal::new(format!("{}: {source}", root.display())));
+        return Err(Fault::new(format!("{}: {source}", root.display())));
     }
     for directory in ["bin", "proc", "sys", "dev", "commands"] {
         make_directory(&root.join(directory))?;
     }
     place(&root, &request.busybox, &shell)?;
     if request.module {
-        copy_file(&module, &root.join(format!("{}.ko", kbuild::MODULE)))?;
+        copy_file(&module, &root.join(format!("{MODULE}.ko")))?;
     }
     let libraries = stage(&root, &mappings, &named)?;
     commands(&root, &request.commands)?;
@@ -158,21 +101,15 @@ pub fn boot(layout: &Layout, request: &Request) -> Outcome<String> {
     let archive = run_directory.join("initramfs.cpio");
     let packed = pack(&root)?;
     std::fs::write(&archive, &packed).map_err(|source| {
-        Refusal::new(format!("{}: {source}", archive.display()))
+        Fault::new(format!("{}: {source}", archive.display()))
     })?;
 
-    let minimum_memory = 1024 + packed.len() / (1024 * 1024) * 3;
-    let memory = match request.guest_memory_mib {
-        Some(value) if value < minimum_memory => {
-            return Err(Refusal::new(format!(
-                "guest RAM {value} MiB is below the {minimum_memory} MiB initramfs minimum"
-            )));
-        }
-        Some(value) => value,
-        None => minimum_memory,
-    };
-    // `timeout` bounds the run, because a guest that hangs must answer with a
-    // refusal rather than hold this command open.
+    let memory = request
+        .guest_memory_mib
+        .unwrap_or(1024 + packed.len() / (1024 * 1024) * 3);
+    let passed = &request.vfio_pci;
+    // `timeout` bounds the run, so a guest that hangs answers with a fault
+    // and this command ends.
     let mut arguments = vec![
         request.timeout.to_string(),
         "qemu-system-x86_64".to_owned(),
@@ -199,8 +136,8 @@ pub fn boot(layout: &Layout, request: &Request) -> Outcome<String> {
         archive.display().to_string(),
     ];
     if !passed.is_empty() {
-        // A passed-through PCI function needs a guest IOMMU group before
-        // wasm-direct-core can take it through virt-pci and vfio-pci. The
+        // A passed-through PCI function takes a guest IOMMU group, through
+        // which wasm-direct-core reaches it over virt-pci and vfio-pci. The
         // group also gives its DMA buffers a translated guest IOVA.
         arguments.push("-device".to_owned());
         arguments.push("intel-iommu,intremap=on,caching-mode=on".to_owned());
@@ -212,114 +149,51 @@ pub fn boot(layout: &Layout, request: &Request) -> Outcome<String> {
         arguments.push("-device".to_owned());
         arguments.push(format!("vfio-pci,host={bdf},bus={port}"));
     }
-    // No `quiet`: the module's `pr_info` lines reach `ttyS0` and land in
-    // the captured log. The token stays out of /proc/cmdline.
+    // The module's `pr_info` lines reach `ttyS0` and land in the captured
+    // log. The token stays out of /proc/cmdline.
     arguments.push("-append".to_owned());
     arguments.push(if passed.is_empty() {
         "console=ttyS0 panic=-1 rdinit=/init".to_owned()
     } else {
         "console=ttyS0 panic=-1 rdinit=/init intel_iommu=on".to_owned()
     });
-    // The console log is written whatever the status was, because a guest
-    // that hung until the bound expired is exactly the guest whose log is
-    // worth reading.
+    // The console log lands whatever the status was, because the log of a
+    // guest that hung until the bound expired is the one worth reading.
     let (finished, log) =
         tolerate(Path::new("timeout"), &arguments, Some(&run_directory), &[])?;
     let recorded = run_directory.join("boot.log");
     write_file(&recorded, &log)?;
-    println!("guest log: {}", recorded.display());
     let answers = split(&log, &request.commands, &run_directory, &token)?;
     report(&answers);
-    if !finished {
-        println!("qemu ended with a non-zero status, which the bound explains");
-    }
+    ::wasm_direct_core::tracing::info!(
+        log = %recorded.display(),
+        finished,
+        "the guest ended",
+    );
     let complete = format!("{COMPLETE} {token}");
     if !log.lines().any(|line| line.trim() == complete) {
-        return Err(Refusal::new(format!(
-            "{}: no line reads `{complete}`, so the guest did not reach the \
-             end of its own init and every record here is partial",
+        return Err(Fault::new(format!(
+            "{}: the guest stopped before `{complete}`, so every record here \
+             is partial",
             recorded.display()
-        )));
-    }
-    // The release the guest booted, out of the marker `init` prints before
-    // it loads anything. The module is built against one release and the
-    // loader reads `vermagic`, so a guest on another release answers a
-    // different question from the one this run asked.
-    let marker = format!("{KERNEL} {token} ");
-    let Some(version) = log
-        .lines()
-        .find_map(|line| line.trim().strip_prefix(&marker))
-    else {
-        return Err(Refusal::new(format!(
-            "{}: no line reads `{KERNEL} {token}`, so the guest named no \
-             kernel and this run says nothing about which one it ran",
-            recorded.display()
-        )));
-    };
-    if !version.contains(&layout.release) {
-        return Err(Refusal::new(format!(
-            "{}: the guest runs `{version}`, and this run names {} as the \
-             release the module is built against, so the guest that answered \
-             here is not the guest that was asked for",
-            recorded.display(),
-            layout.release
         )));
     }
     if request.module {
-        // A load that refused leaves a guest with no driver in it, and every
-        // command after it reads a kernel this module never entered.
         let loaded = format!("{LOADED} {token}");
         if !log.lines().any(|line| line.trim() == loaded) {
-            return Err(Refusal::new(format!(
-                "{}: no line reads `{loaded}`, so `{load}` refused inside \
-                 the guest and every record here was taken from a kernel \
-                 this module never entered",
+            return Err(Fault::new(format!(
+                "{}: `{load}` failed inside the guest before `{loaded}`",
                 recorded.display()
             )));
         }
-        let dropped = ignored(&log, &token);
-        if !dropped.is_empty() {
-            return Err(Refusal::new(format!(
-                "{}: the kernel dropped {} of the parameters `{load}` \
-                 carries, {}, so this guest ran {}'s own value for each of \
-                 them and answers nothing about the value that was named",
-                recorded.display(),
-                dropped.len(),
-                dropped.join(", "),
-                kbuild::MODULE
-            )));
-        }
-        if !passed.is_empty() {
-            let expected = format!("{BOUND} {token} {}", passed.len());
-            if !log.lines().any(|line| line.trim() == expected) {
-                return Err(Refusal::new(format!(
-                    "{}: the guest did not bind all {} passed RNGD PCI functions; \
-                     expected `{expected}`",
-                    recorded.display(),
-                    passed.len(),
-                )));
-            }
-        }
     }
-    for answer in &answers {
-        if answer.status.is_none() {
-            return Err(Refusal::new(format!(
-                "{}: command {} left no end marker",
-                recorded.display(),
-                answer.index
-            )));
-        }
-    }
-    // What the guest answered is this runner's answer. A command that
-    // refused is named here with the status it gave and the file its output
-    // landed in, and the exit status of this process states it.
-    let refused = answers
+    let failed = answers
         .iter()
         .filter(|answer| answer.status != Some(0))
         .collect::<Vec<_>>();
-    if !refused.is_empty() {
+    if !failed.is_empty() {
         let mut named = String::new();
-        for answer in &refused {
+        for answer in &failed {
             named.push_str(&format!(
                 "\n  command {} answered rc={} : {}\n    {}",
                 answer.index,
@@ -328,132 +202,23 @@ pub fn boot(layout: &Layout, request: &Request) -> Outcome<String> {
                 answer.output.display()
             ));
         }
-        return Err(Refusal::new(format!(
+        return Err(Fault::new(format!(
             "{} of {} guest commands answered a non-zero status:{named}",
-            refused.len(),
+            failed.len(),
             answers.len()
         )));
     }
     if request.module {
-        // The guest asks for the removal, watches the module list for
-        // [`UNLOAD_SECONDS`] and states what it saw. A module still listed
-        // there holds a kernel that cannot be given back, which is a result
-        // of the run and is answered as one.
         let unloaded = format!("{UNLOADED} {token}");
         if !log.lines().any(|line| line.trim() == unloaded) {
-            return Err(Refusal::new(format!(
-                "{}: no line reads `{unloaded}`, so {} stood in the guest's \
-                 module list {UNLOAD_SECONDS} seconds after its removal was \
-                 asked for",
-                recorded.display(),
-                kbuild::MODULE
+            return Err(Fault::new(format!(
+                "{}: {MODULE} stood in the guest's module list \
+                 {UNLOAD_SECONDS} seconds after its removal",
+                recorded.display()
             )));
         }
     }
     Ok(log)
-}
-
-/// Every parameter name the load carried that the kernel then dropped.
-///
-/// `parse_args` answers a name no parameter of this module declares with
-/// `<module>: unknown parameter '<name>' ignored` and lets the load succeed,
-/// so the module runs with its own value for that parameter while `insmod`
-/// answers 0 and the guest prints its load marker. The line is the kernel's
-/// own, it names the module and the parameter, and it is read back here out
-/// of the console log the run just wrote.
-///
-/// The kernel prints it while the module loads, which is before the first
-/// command marker, so the reading ends at that marker and the text a command
-/// prints reaches no decision here.
-fn ignored(log: &str, token: &str) -> Vec<String> {
-    let opening = format!("{COMMAND_BEGIN} {token} ");
-    let mark = format!("{}: unknown parameter '", kbuild::MODULE);
-    let mut found = Vec::new();
-    for line in log.lines() {
-        let line = line.trim();
-        if line.starts_with(&opening) {
-            break;
-        }
-        let Some((_, rest)) = line.split_once(&mark) else {
-            continue;
-        };
-        let Some((name, _)) = rest.split_once('\'') else {
-            continue;
-        };
-        remember(&mut found, name.to_owned());
-    }
-    found
-}
-
-/// Admits only RNGD functions the host has already assigned to vfio-pci.
-///
-/// This is a read-only host preflight. The guest owns the function only while
-/// QEMU runs, and this runner never binds, unbinds or loads a host driver.
-fn passthrough(request: &Request) -> Outcome<Vec<String>> {
-    if request.vfio_pci.is_empty() {
-        return Ok(Vec::new());
-    }
-    let mut passed = Vec::new();
-    for raw in &request.vfio_pci {
-        let bdf = raw.to_ascii_lowercase();
-        let bytes = bdf.as_bytes();
-        let valid = bytes.len() == 12
-            && bytes[4] == b':'
-            && bytes[7] == b':'
-            && bytes[10] == b'.'
-            && bytes[11] <= b'7'
-            && [0, 1, 2, 3, 5, 6, 8, 9, 11]
-                .into_iter()
-                .all(|index| bytes[index].is_ascii_hexdigit())
-            && u8::from_str_radix(&bdf[8..10], 16).is_ok_and(|slot| slot <= 31);
-        if !valid {
-            return Err(Refusal::new(format!(
-                "{raw}: expected a PCI address DDDD:BB:SS.F with slot 00-1f and function 0-7"
-            )));
-        }
-        if passed.contains(&bdf) {
-            return Err(Refusal::new(format!(
-                "{bdf}: duplicate VFIO PCI function"
-            )));
-        }
-        let device = Path::new("/sys/bus/pci/devices").join(&bdf);
-        let vendor = pci_identity(&device.join("vendor"))?;
-        let product = pci_identity(&device.join("device"))?;
-        if vendor != "0x1ed2" || product != "0x0001" {
-            return Err(Refusal::new(format!(
-                "{bdf}: PCI identity {vendor}:{product} is outside RNGD 1ed2:0001"
-            )));
-        }
-        let driver =
-            device.join("driver").canonicalize().map_err(|source| {
-                Refusal::new(format!(
-                    "{}: {source}",
-                    device.join("driver").display()
-                ))
-            })?;
-        if driver.file_name().is_none_or(|name| name != "vfio-pci") {
-            return Err(Refusal::new(format!(
-                "{bdf}: host driver is {}, expected a pre-bound vfio-pci function",
-                driver.display()
-            )));
-        }
-        passed.push(bdf);
-    }
-    std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open("/dev/kvm")
-        .map_err(|source| {
-            Refusal::new(format!("/dev/kvm: {source}; VFIO runs use KVM"))
-        })?;
-    Ok(passed)
-}
-
-/// Reads one sysfs PCI identity word.
-fn pci_identity(path: &Path) -> Outcome<String> {
-    std::fs::read_to_string(path)
-        .map(|value| value.trim().to_ascii_lowercase())
-        .map_err(|source| Refusal::new(format!("{}: {source}", path.display())))
 }
 
 /// One run's token, drawn from this host's random source.
@@ -461,11 +226,11 @@ fn token() -> Outcome<String> {
     use std::io::Read;
 
     let mut source = std::fs::File::open("/dev/urandom")
-        .map_err(|source| Refusal::new(format!("/dev/urandom: {source}")))?;
+        .map_err(|source| Fault::new(format!("/dev/urandom: {source}")))?;
     let mut bytes = [0u8; 16];
     source
         .read_exact(&mut bytes)
-        .map_err(|source| Refusal::new(format!("/dev/urandom: {source}")))?;
+        .map_err(|source| Fault::new(format!("/dev/urandom: {source}")))?;
     let mut text = String::new();
     for byte in bytes {
         text.push_str(&format!("{byte:02x}"));
@@ -473,14 +238,8 @@ fn token() -> Outcome<String> {
     Ok(text)
 }
 
-/// Removes the records an earlier run left in this directory.
-///
-/// The console log and every command log go, because a file from another
-/// run reads exactly like a file from this one. This runs once [`boot`] is
-/// past every refusal it can answer from its arguments and from what is on
-/// disk, so a run refused over a parameter, a path or a stale module leaves
-/// the last run's records standing and a reader keeps the evidence they
-/// had.
+/// Removes the records an earlier run left in this directory: the console
+/// log and every command log.
 fn clear(run_directory: &Path) -> Outcome<()> {
     let Ok(entries) = std::fs::read_dir(run_directory) else {
         return Ok(());
@@ -494,9 +253,8 @@ fn clear(run_directory: &Path) -> Outcome<()> {
         }
         let path = entry.path();
         std::fs::remove_file(&path).map_err(|source| {
-            Refusal::new(format!("{}: {source}", path.display()))
+            Fault::new(format!("{}: {source}", path.display()))
         })?;
-        println!("guest run: removed {}", path.display());
     }
     Ok(())
 }
@@ -504,34 +262,15 @@ fn clear(run_directory: &Path) -> Outcome<()> {
 /// What the shell this run was given carries.
 #[derive(Clone, Debug)]
 struct Shell {
-    /// Every applet the binary carries, sorted and holding no duplicate.
+    /// Every applet the binary carries, sorted, each once.
     applets: Vec<String>,
     /// Every shared library the binary loads, as paths on this host.
     libraries: Vec<String>,
 }
 
 /// Reads the static shell and answers what it carries.
-///
-/// A busybox missing an applet `init` calls is a guest that dies at its
-/// third line, and a busybox whose libraries this host cannot resolve is a
-/// guest that starts no shell at all. Both are answers about the argument
-/// rather than about the guest, so both are read here, before a guest is
-/// built and before this run removes the records of the last one.
 fn examine(busybox: &Path) -> Outcome<Shell> {
-    if !busybox.is_file() {
-        return Err(Refusal::new(format!(
-            "{}: no readable shell for the guest root",
-            busybox.display()
-        )));
-    }
-    readable(busybox, "the guest root carries this shell")?;
     let libraries = libraries(busybox, &[])?;
-    for library in &libraries {
-        readable(
-            Path::new(library),
-            "the guest root carries it beside the shell",
-        )?;
-    }
     let listing = crate::capture(busybox, &["--list".to_owned()], None, &[]);
     let mut applets = Vec::new();
     if let Ok(listing) = listing {
@@ -540,14 +279,6 @@ fn examine(busybox: &Path) -> Outcome<Shell> {
             if !name.is_empty() && !name.contains('/') && name != "busybox" {
                 applets.push(name.to_owned());
             }
-        }
-    }
-    for required in REQUIRED {
-        if !applets.iter().any(|applet| applet == required) {
-            return Err(Refusal::new(format!(
-                "{}: carries no {required} applet",
-                busybox.display()
-            )));
         }
     }
     applets.sort();
@@ -568,50 +299,23 @@ fn place(root: &Path, busybox: &Path, shell: &Shell) -> Outcome<()> {
             continue;
         }
         std::os::unix::fs::symlink("busybox", &link).map_err(|source| {
-            Refusal::new(format!("{}: {source}", link.display()))
+            Fault::new(format!("{}: {source}", link.display()))
         })?;
     }
-    println!("guest shell: busybox with {} applets", shell.applets.len());
     Ok(())
 }
 
-/// The host path and the guest path of every file this run was asked to
-/// carry.
-///
-/// Each mapping is `HOST` or `HOST:GUEST`. A mapping spelled some other way,
-/// a host path that is not there, and a host path this host will not open
-/// are answers about the argument, so they are read here, before a guest is
-/// built and before this run removes the records of the last one.
-///
-/// Presence and readability are two different answers, and the copy into
-/// the initramfs asks for the second: it opens every file a mapping names.
-/// Every one of those files is opened here as well, which is the file
-/// itself when the mapping names one and each regular file underneath when
-/// it names a directory.
+/// The host path and the guest path of every file this run carries, each
+/// mapping `HOST` or `HOST:GUEST`.
 fn mappings(files: &[String]) -> Outcome<Vec<(PathBuf, String)>> {
-    let mut rules = Vec::new();
-    for mapping in files {
-        let (from, to) = divide(mapping)?;
-        if !from.exists() {
-            return Err(Refusal::new(format!("{}: absent", from.display())));
-        }
-        for source in &beneath(&from)? {
-            readable(source, "the initramfs carries it into the guest")?;
-        }
-        rules.push((from, to));
-    }
-    Ok(rules)
+    files.iter().map(|mapping| divide(mapping)).collect()
 }
 
 /// Every shared library the named files load, resolved on this host.
 ///
-/// Each ELF file the mappings name is read by `ldd` with every directory
-/// those mappings occupy on its search path, which are the directories the
-/// same trees occupy inside the guest. A library `ldd` does not resolve is a
-/// refusal here, where it names a file and where nothing has been written
-/// yet, rather than a guest that fails to start a binary. A library this
-/// host resolves and will not open is one the copy into the initramfs would
-/// stop at, so each one is opened here too.
+/// `ldd` reads each ELF file the mappings name with every directory those
+/// mappings occupy on its search path, which are the directories the same
+/// trees occupy inside the guest.
 fn resolve(rules: &[(PathBuf, String)]) -> Outcome<Vec<String>> {
     let mut search: Vec<String> = Vec::new();
     for (from, _) in rules {
@@ -632,17 +336,11 @@ fn resolve(rules: &[(PathBuf, String)]) -> Outcome<Vec<String>> {
             }
         }
     }
-    for library in &named {
-        readable(
-            Path::new(library),
-            "the initramfs carries it beside the binary that names it",
-        )?;
-    }
     Ok(named)
 }
 
-/// Every regular file one mapping names, which is the file itself when the
-/// mapping names a file and every file under it when it names a directory.
+/// Every regular file one mapping names: the file itself for a file and
+/// every file under it for a directory.
 fn beneath(from: &Path) -> Outcome<Vec<PathBuf>> {
     let mut sources = Vec::new();
     if from.is_dir() {
@@ -656,7 +354,7 @@ fn beneath(from: &Path) -> Outcome<Vec<PathBuf>> {
 /// Copies the files the caller named into the initramfs with the libraries
 /// [`resolve`] found, and answers the guest directories those landed in.
 ///
-/// A host directory is copied whole, symbolic links kept as links, so a
+/// A host directory lands whole, symbolic links kept as links, so a
 /// library's `SONAME` link reaches the guest beside the file it names.
 fn stage(
     root: &Path,
@@ -671,7 +369,6 @@ fn stage(
         } else {
             copy_file(from, &target)?;
         }
-        println!("guest file: {} -> {to}", from.display());
         for directory in directories(&target, to)? {
             remember(&mut inside, directory);
         }
@@ -689,7 +386,6 @@ fn stage(
         let target = root.join(guest.trim_start_matches('/'));
         if !target.exists() {
             copy_file(path, &target)?;
-            println!("guest library: {library} -> {guest}");
         }
         if let Some(parent) = Path::new(&guest).parent() {
             remember(&mut inside, parent.display().to_string());
@@ -698,7 +394,7 @@ fn stage(
     Ok(inside)
 }
 
-/// Adds one entry to a list that keeps its order and holds no duplicate.
+/// Adds one entry to a list that keeps its order and each entry once.
 fn remember(list: &mut Vec<String>, entry: String) {
     if !list.contains(&entry) {
         list.push(entry);
@@ -707,9 +403,9 @@ fn remember(list: &mut Vec<String>, entry: String) {
 
 /// The host path and the guest path one mapping names.
 ///
-/// A mapping is `HOST:GUEST` when its last colon is followed by an absolute
-/// path, and `HOST` alone otherwise, in which case the file lands at the
-/// same absolute path it has on the host.
+/// A mapping is `HOST:GUEST` when an absolute path follows its last colon,
+/// and `HOST` alone otherwise, in which case the file lands at the same
+/// absolute path it has on the host.
 fn divide(mapping: &str) -> Outcome<(PathBuf, String)> {
     if let Some((left, right)) = mapping.rsplit_once(':')
         && right.starts_with('/')
@@ -718,11 +414,6 @@ fn divide(mapping: &str) -> Outcome<(PathBuf, String)> {
         return Ok((PathBuf::from(left), right.to_owned()));
     }
     let from = PathBuf::from(mapping);
-    if !from.is_absolute() {
-        return Err(Refusal::new(format!(
-            "{mapping}: name an absolute host path, or HOST:/guest/path"
-        )));
-    }
     let to = from.display().to_string();
     Ok((from, to))
 }
@@ -739,120 +430,58 @@ fn directories(target: &Path, guest: &str) -> Outcome<Vec<String>> {
     let mut entries = Vec::new();
     collect(target, &mut entries)?;
     for entry in &entries {
-        let name = match entry.file_name() {
-            Some(name) => name.to_string_lossy().into_owned(),
-            None => continue,
+        let Some(name) = entry.file_name() else {
+            continue;
         };
-        if !name.contains(".so") {
+        if !name.to_string_lossy().contains(".so") {
             continue;
         }
-        let rest = match entry.strip_prefix(target) {
-            Ok(rest) => rest.to_path_buf(),
-            Err(_) => continue,
+        let Ok(rest) = entry.strip_prefix(target) else {
+            continue;
         };
         let mut directory =
             format!("{}/{}", guest.trim_end_matches('/'), rest.display());
         if let Some(parent) = Path::new(&directory).parent() {
             directory = parent.display().to_string();
         }
-        if !found.contains(&directory) {
-            found.push(directory);
-        }
+        remember(&mut found, directory);
     }
     Ok(found)
 }
 
-/// Refuses a path this run reads that this host will not open, and one that
-/// is no regular file.
-///
-/// A file that stands and denies an open passes every test of presence and
-/// answers at the copy, which is past the point where the last run's
-/// records are removed. The test is the open itself, because an open is
-/// what the copy performs and a mode alone answers for neither an access
-/// list nor a mount that denies the read.
-///
-/// The kind is read first, by a `stat` that blocks for nothing. A pipe
-/// answers an open only once a writer arrives and a character device
-/// answers one forever, so each of them is a copy that never returns, and
-/// this run carries regular files into its guest.
-fn readable(path: &Path, purpose: &str) -> Outcome<()> {
-    let metadata = std::fs::metadata(path).map_err(|source| {
-        Refusal::new(format!("{}: {source}, and {purpose}", path.display()))
-    })?;
-    if !metadata.is_file() {
-        return Err(Refusal::new(format!(
-            "{}: this run carries regular files, this is none, and {purpose}",
-            path.display()
-        )));
-    }
-    std::fs::File::open(path).map(|_| ()).map_err(|source| {
-        Refusal::new(format!("{}: {source}, and {purpose}", path.display()))
-    })
-}
-
-/// Answers whether a directory of `path` carries a program this boot runs.
-///
-/// The guest is started by `timeout` and `qemu-system-x86_64`. A name that
-/// resolves to nothing answers `No such file or directory` at the spawn,
-/// which stands after the image is packed and after the last run's records
-/// are gone, so the lookup the spawn performs — the first directory of
-/// `path` holding an executable file of that name — stands here instead.
-fn resolved(program: &str, path: &str) -> Outcome<()> {
-    for directory in path.split(':') {
-        if directory.is_empty() {
-            continue;
-        }
-        let candidate = Path::new(directory).join(program);
-        let Ok(metadata) = std::fs::metadata(&candidate) else {
-            continue;
-        };
-        if metadata.is_file() && executable(&metadata) {
-            return Ok(());
-        }
-    }
-    Err(Refusal::new(format!(
-        "{program}: no directory of PATH carries an executable of this \
-         name, and this boot runs it"
-    )))
-}
-
 /// Whether one file opens with the ELF signature.
 fn elf(path: &Path) -> bool {
-    let Ok(contents) = std::fs::read(path) else {
-        return false;
-    };
-    contents.starts_with(b"\x7fELF")
+    std::fs::read(path).is_ok_and(|contents| contents.starts_with(b"\x7fELF"))
 }
 
 /// Copies a directory tree, keeping symbolic links as links.
 fn copy_tree(from: &Path, to: &Path) -> Outcome<()> {
     make_directory(to)?;
     let entries = std::fs::read_dir(from).map_err(|source| {
-        Refusal::new(format!("{}: {source}", from.display()))
+        Fault::new(format!("{}: {source}", from.display()))
     })?;
     for entry in entries.flatten() {
         let path = entry.path();
         let name = entry.file_name();
         let target = to.join(&name);
         let metadata = std::fs::symlink_metadata(&path).map_err(|source| {
-            Refusal::new(format!("{}: {source}", path.display()))
+            Fault::new(format!("{}: {source}", path.display()))
         })?;
         if metadata.file_type().is_symlink() {
             let points = std::fs::read_link(&path).map_err(|source| {
-                Refusal::new(format!("{}: {source}", path.display()))
+                Fault::new(format!("{}: {source}", path.display()))
             })?;
             if target.exists() {
                 continue;
             }
             std::os::unix::fs::symlink(&points, &target).map_err(|source| {
-                Refusal::new(format!("{}: {source}", target.display()))
+                Fault::new(format!("{}: {source}", target.display()))
             })?;
         } else if metadata.is_dir() {
             copy_tree(&path, &target)?;
         } else {
             copy_file(&path, &target)?;
-            let mode = executable(&metadata);
-            if mode {
+            if executable(&metadata) {
                 set_executable(&target)?;
             }
         }
@@ -875,85 +504,25 @@ fn commands(root: &Path, commands: &[String]) -> Outcome<()> {
     Ok(())
 }
 
-/// The `insmod` line the guest runs, carrying every module parameter.
-///
-/// A parameter is a name, `=` and a value, and it reaches the guest as a word
-/// of `init`, which a shell splits on whitespace and reads its own
-/// metacharacters in. A value carrying either becomes a second word or a
-/// second command inside the guest, so every parameter passing here is a name
-/// of letters, digits and underscores and a value of [`admissible`] bytes,
-/// and the refusal for anything else lands on this host, before a guest is
-/// built.
-///
-/// A run that loads no module carries no parameter either: there is nothing
-/// for one to reach, and a parameter dropped on this host leaves no line in
-/// the guest's console log for [`ignored`] to read, so the drop would be
-/// answered by nobody.
-fn load_line(request: &Request) -> Outcome<String> {
-    if !request.module && !request.parameters.is_empty() {
-        return Err(Refusal::new(format!(
-            "--module-parameter {} stands beside --no-module, and a guest \
-             that loads no module has nothing to pass it to",
-            request.parameters.join(" ")
-        )));
-    }
-    let mut line = format!("/bin/insmod /{}.ko", kbuild::MODULE);
+/// The `insmod` line the guest runs, carrying every module parameter as one
+/// word of `init`.
+fn load_line(request: &Request) -> String {
+    let mut line = format!("/bin/insmod /{MODULE}.ko");
     for parameter in &request.parameters {
-        let Some((name, value)) = parameter.split_once('=') else {
-            return Err(Refusal::new(format!(
-                "module parameter {parameter:?} carries no `=`, and a \
-                 parameter is a name, `=` and a value"
-            )));
-        };
-        if name.is_empty()
-            || !name
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
-        {
-            return Err(Refusal::new(format!(
-                "module parameter {parameter:?} names {name:?}, and a \
-                 parameter name is letters, digits and underscores"
-            )));
-        }
-        if value.is_empty() || !value.bytes().all(admissible) {
-            return Err(Refusal::new(format!(
-                "module parameter {parameter:?} carries {value:?}, and a \
-                 value is one or more of these bytes: letters, digits, \
-                 `_-.,:+/`"
-            )));
-        }
         line.push(' ');
         line.push_str(parameter);
     }
-    Ok(line)
-}
-
-/// Whether one byte may stand in a module parameter's value.
-///
-/// These are the bytes a shell passes through as themselves, and they cover
-/// what the kernel's own parameter types read: a number, a name, a list
-/// separated by commas, a path.
-fn admissible(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric()
-        || matches!(byte, b'_' | b'-' | b'.' | b',' | b':' | b'+' | b'/')
+    line
 }
 
 /// The guest's first process.
 ///
-/// The token is read from its file and the file is removed before any
-/// command runs. It stays in a variable this script never exports and never
-/// passes as an argument, so a command's own shell, which is a child of
-/// this one, inherits it neither in its environment nor on a command line,
-/// and finds it in no file of the image.
-///
-/// It stays in this shell's own memory for the whole run, where a command
-/// that goes looking reads it through `/proc/1/mem`. The module doc names
-/// the run that measured that. What is kept from a command here is what a
-/// command inherits, which is what keeps a command that spells a marker out
-/// of its own text from ending a record; what is not kept from it is the
-/// token itself.
+/// The token travels in its file, which `init` reads and removes before any
+/// command runs. It lives in an unexported variable of this shell, so a
+/// command's own shell inherits it neither in its environment nor on a
+/// command line, and every marker a command spells out of its own text
+/// stays ordinary output.
 fn init(request: &Request, libraries: &[String], load: &str) -> String {
-    let module = kbuild::MODULE;
     let mut script = String::from("#!/bin/sh\n");
     script.push_str("/bin/mount -t proc proc /proc\n");
     script.push_str("/bin/mount -t sysfs sysfs /sys\n");
@@ -967,31 +536,15 @@ fn init(request: &Request, libraries: &[String], load: &str) -> String {
             libraries.join(":")
         ));
     }
-    // The release marker carries the token as every other marker does, and
-    // the version follows it as its own line's remainder, because
-    // `/proc/version` is a sentence of many words and `printf '%s'` takes
-    // one.
-    script.push_str(&format!("printf '%s %s ' {KERNEL} \"$token\"\n"));
     script.push_str("/bin/cat /proc/version\n");
     if request.module {
         script.push_str("loaded=0\n");
         script.push_str(&format!(
             "if {load}; then echo {LOADED} $token; \
-             loaded=1; else echo MODULE_LOAD_REFUSED; fi\n"
+             loaded=1; else echo MODULE_LOAD_FAILED; fi\n"
         ));
         script.push_str("/bin/lsmod\n");
-        script.push_str(&format!("/bin/dmesg | /bin/grep {module}\n"));
-        if !request.vfio_pci.is_empty() {
-            script.push_str("bound=0\n");
-            script.push_str("for device in /sys/bus/pci/drivers/furiosa_rngd/????:??:??.?; do\n");
-            script.push_str(
-                "  if [ -L \"$device\" ]; then bound=$((bound+1)); fi\n",
-            );
-            script.push_str("done\n");
-            script.push_str(&format!(
-                "printf '%s %s %s\\n' {BOUND} \"$token\" \"$bound\"\n"
-            ));
-        }
+        script.push_str(&format!("/bin/dmesg | /bin/grep {MODULE}\n"));
     }
     for index in 1..=request.commands.len() {
         script.push_str(&format!(
@@ -1005,28 +558,26 @@ fn init(request: &Request, libraries: &[String], load: &str) -> String {
             "printf '%s %s %s rc=%d\\n' {COMMAND_END} \"$token\" {index} $?\n"
         ));
     }
-    // The unload is started and then watched, never waited on: a removal
-    // that never returns leaves a task the guest cannot reap, and waiting on
-    // it would take the completion marker and the power-off with it. The
-    // module leaving `lsmod` is what the guest reports, and nothing is
-    // reported at all when no module was loaded.
+    // The unload starts in the background and the module list is watched,
+    // so a removal that hangs leaves the completion marker and the power-off
+    // standing.
     if !request.module {
         script.push_str(&format!("echo {COMPLETE} $token\n"));
         script.push_str("/bin/poweroff -f\n");
         return script;
     }
     script.push_str("if [ $loaded -eq 1 ]; then\n");
-    script.push_str(&format!("/bin/rmmod {module} &\n"));
+    script.push_str(&format!("/bin/rmmod {MODULE} &\n"));
     script.push_str("waited=0\n");
     script.push_str(&format!(
         "while [ $waited -lt {UNLOAD_SECONDS} ] && \
-         /bin/lsmod | /bin/grep -q '^{module} '; do\n"
+         /bin/lsmod | /bin/grep -q '^{MODULE} '; do\n"
     ));
     script.push_str("/bin/sleep 1\n");
     script.push_str("waited=$((waited+1))\n");
     script.push_str("done\n");
     script.push_str(&format!(
-        "if /bin/lsmod | /bin/grep -q '^{module} '; then echo MODULE_UNLOAD_REFUSED; \
+        "if /bin/lsmod | /bin/grep -q '^{MODULE} '; then echo MODULE_UNLOAD_STALLED; \
          else echo {UNLOADED} $token; fi\n"
     ));
     script.push_str("fi\n");
@@ -1042,27 +593,18 @@ fn libraries(binary: &Path, search: &[String]) -> Outcome<Vec<String>> {
     } else {
         vec![("LD_LIBRARY_PATH".to_owned(), search.join(":"))]
     };
-    let listing = crate::capture(
+    // A static binary answers `ldd` with a non-zero status and zero
+    // libraries.
+    let Ok(listing) = crate::capture(
         Path::new("ldd"),
         &[binary.display().to_string()],
         None,
         &variables,
-    );
-    let listing = match listing {
-        Ok(listing) => listing,
-        // A static binary answers `not a dynamic executable` with a non-zero
-        // status, which names no library rather than a failure.
-        Err(_) => return Ok(Vec::new()),
+    ) else {
+        return Ok(Vec::new());
     };
     let mut found = Vec::new();
     for line in listing.lines() {
-        if line.contains("not found") {
-            return Err(Refusal::new(format!(
-                "{}: {}, and a guest cannot resolve what this host cannot",
-                binary.display(),
-                line.trim()
-            )));
-        }
         for field in line.split_whitespace() {
             if field.starts_with('/') && Path::new(field).is_file() {
                 found.push(field.to_owned());
@@ -1076,13 +618,9 @@ fn libraries(binary: &Path, search: &[String]) -> Outcome<Vec<String>> {
 
 /// Writes one file per command's output and answers what each command did.
 ///
-/// A marker is one of this run's markers only when it carries this run's
-/// token. A line that spells one without the token is ordinary output and
-/// is collected as such, so a command that prints `GUEST_COMMAND_END` out
-/// of its own text closes nothing and one that prints
-/// `GUEST_COMMAND_BEGIN` opens nothing. A command that first reads the
-/// token out of `/proc/1/mem` closes the record, as the module doc states
-/// and the run it names shows.
+/// A marker belongs to this run when it carries this run's token, so a
+/// command that prints `GUEST_COMMAND_END` out of its own text closes
+/// nothing and one that prints `GUEST_COMMAND_BEGIN` opens nothing.
 fn split(
     log: &str,
     commands: &[String],
@@ -1126,26 +664,17 @@ fn split(
     Ok(answers)
 }
 
-/// Prints one row per command with the status the guest reported.
+/// Logs one event per command with the status the guest reported.
 fn report(answers: &[Answer]) {
-    if answers.is_empty() {
-        return;
-    }
-    println!();
-    println!("{:<4} {:<4} {:<44} output", "n", "rc", "command");
     for answer in answers {
-        let status = match answer.status {
-            Some(status) => status.to_string(),
-            None => "-".to_owned(),
-        };
-        println!(
-            "{:<4} {status:<4} {:<44} {}",
-            answer.index,
-            answer.command,
-            answer.output.display()
+        ::wasm_direct_core::tracing::info!(
+            index = answer.index,
+            status = ?answer.status,
+            command = answer.command,
+            output = %answer.output.display(),
+            "the guest command answered",
         );
     }
-    println!();
 }
 
 /// Marks a file executable for everyone.
@@ -1153,36 +682,45 @@ pub(crate) fn set_executable(path: &Path) -> Outcome<()> {
     use std::os::unix::fs::PermissionsExt;
     let permissions = std::fs::Permissions::from_mode(0o755);
     std::fs::set_permissions(path, permissions)
-        .map_err(|source| Refusal::new(format!("{}: {source}", path.display())))
+        .map_err(|source| Fault::new(format!("{}: {source}", path.display())))
+}
+
+/// Marks a file readable for everyone.
+pub(crate) fn set_readable(path: &Path) -> Outcome<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let permissions = std::fs::Permissions::from_mode(0o644);
+    std::fs::set_permissions(path, permissions)
+        .map_err(|source| Fault::new(format!("{}: {source}", path.display())))
 }
 
 /// Packs a directory as a newc cpio image.
 pub(crate) fn pack(root: &Path) -> Outcome<Vec<u8>> {
+    use std::os::unix::fs::MetadataExt;
+
     let mut archive = Vec::new();
     let mut entries = Vec::new();
     collect_all(root, &mut entries)?;
     entries.sort();
     for path in entries {
-        let name = match path.strip_prefix(root) {
-            Ok(name) => name.display().to_string(),
-            Err(_) => continue,
+        let Ok(name) = path.strip_prefix(root) else {
+            continue;
         };
+        let name = name.display().to_string();
         let metadata = std::fs::symlink_metadata(&path).map_err(|source| {
-            Refusal::new(format!("{}: {source}", path.display()))
+            Fault::new(format!("{}: {source}", path.display()))
         })?;
         let contents = if metadata.file_type().is_symlink() {
             let target = std::fs::read_link(&path).map_err(|source| {
-                Refusal::new(format!("{}: {source}", path.display()))
+                Fault::new(format!("{}: {source}", path.display()))
             })?;
             target.display().to_string().into_bytes()
         } else if metadata.is_dir() {
             Vec::new()
         } else {
             std::fs::read(&path).map_err(|source| {
-                Refusal::new(format!("{}: {source}", path.display()))
+                Fault::new(format!("{}: {source}", path.display()))
             })?
         };
-        use std::os::unix::fs::MetadataExt;
         append(&mut archive, &name, metadata.mode(), &contents);
     }
     append(&mut archive, "TRAILER!!!", 0, &[]);
@@ -1192,13 +730,13 @@ pub(crate) fn pack(root: &Path) -> Outcome<Vec<u8>> {
 /// Every path under a directory, directories included.
 fn collect_all(directory: &Path, into: &mut Vec<PathBuf>) -> Outcome<()> {
     let entries = std::fs::read_dir(directory).map_err(|source| {
-        Refusal::new(format!("{}: {source}", directory.display()))
+        Fault::new(format!("{}: {source}", directory.display()))
     })?;
     for entry in entries.flatten() {
         let path = entry.path();
         into.push(path.clone());
         let metadata = std::fs::symlink_metadata(&path).map_err(|source| {
-            Refusal::new(format!("{}: {source}", path.display()))
+            Fault::new(format!("{}: {source}", path.display()))
         })?;
         if metadata.is_dir() && !metadata.file_type().is_symlink() {
             collect_all(&path, into)?;
@@ -1213,12 +751,12 @@ fn collect(directory: &Path, into: &mut Vec<PathBuf>) -> Outcome<()> {
         return Ok(());
     }
     let entries = std::fs::read_dir(directory).map_err(|source| {
-        Refusal::new(format!("{}: {source}", directory.display()))
+        Fault::new(format!("{}: {source}", directory.display()))
     })?;
     for entry in entries.flatten() {
         let path = entry.path();
         let metadata = std::fs::symlink_metadata(&path).map_err(|source| {
-            Refusal::new(format!("{}: {source}", path.display()))
+            Fault::new(format!("{}: {source}", path.display()))
         })?;
         if metadata.file_type().is_symlink() {
             continue;

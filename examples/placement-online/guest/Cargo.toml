@@ -21,36 +21,18 @@ crate-type = ["cdylib", "rlib"]
 
 [features]
 default = []
-std = [
-    "dep:polylogy-graph",
-    "dep:polytime",
-    "dep:serde-json",
-    "polylogy-graph/std",
-    "polytime/std",
-    "serde/std",
-    "serde-json/std",
-    "wasm-direct-core/serde-json",
-    "wasm-direct-core/std",
-    "wasm-direct-example-placement-cost-guest/std",
-]
-tracing = [
-    "polylogy-graph?/tracing",
-    "polytime?/tracing",
-    "wasm-direct-core/tracing",
-    "wasm-direct-example-placement-cost-guest/tracing",
-]
 unwind = ["wasm-direct-core/unwind"]
-# The work this guest publishes. A host that links the library alone leaves
-# it out, so its binary links zero guest imports.
+# The work this guest publishes, which reads standard input and writes
+# standard output. A host that links the library for its types builds it
+# without the work.
 works = [
-    "std",
+    "dep:serde-json",
     "wasm-direct-core/macros",
+    "wasm-direct-core/serde-json",
     "wasm-direct-example-placement-cost-guest/stdio",
 ]
 
 [dependencies]
-polylogy-graph = { workspace = true, optional = true }
-polytime = { workspace = true, optional = true }
 serde = { workspace = true, features = ["alloc", "derive"] }
 serde-json = { workspace = true, optional = true, features = ["alloc"] }
 wasm-direct-core = { workspace = true, features = ["alloc"] }

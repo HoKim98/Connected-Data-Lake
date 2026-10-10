@@ -1,247 +1,273 @@
-//! The summary of observation lines: per medium, stream and policy, the
-//! seconds, the encoded bytes the placements moved beside the offline
-//! minimum, and the wire bytes.
+//! Every policy replayed over the observed bytes of one stream.
 //!
-//! The offline minimum knows every query of a session in advance. A dynamic
-//! program walks the queries over the replica states: empty, or the
-//! sequence the replica holds. Each query either runs at the data, which
-//! costs its result bytes and keeps the state, or refreshes the replica to
-//! the committed sequence, which costs the snapshot bytes from the empty state
-//! or from a cursor the source journal has folded past, and otherwise the
-//! smaller of the snapshot and the deltas after the cursor. The minimum over
-//! the final states is the fewest encoded bytes any placement of the session
-//! moves.
+//! A query answers at the data and moves its result bytes (`remote`), or
+//! answers at a copy after the bytes that bring the copy to the committed
+//! sequence (`replica`): the deltas after the copy's cursor while the source
+//! journal keeps them (the last `retain` sequences), the snapshot otherwise.
+//! `pull` refreshes a fresh copy with the snapshot every query, `offload`
+//! answers every query at the data, and `sync` refreshes its copy every
+//! query. `myopic` and `credit` ask the `Rent` placement of a
+//! `polytime::Runtime` composed with it, the predicted result bytes being
+//! those of the last query of the same minimum, zero for a new minimum. The
+//! offline minimum knows every query in advance: a dynamic program over the
+//! cursor of the copy, each refresh paying the smaller of the snapshot and
+//! the retained deltas.
 
-use std::{
-    collections::BTreeMap,
-    fs::File,
-    io::{self, BufRead, BufReader, Write},
-    path::PathBuf,
+use std::collections::BTreeMap;
+
+use clap::ValueEnum;
+use polytime::{
+    Runtime,
+    placement::placement::{Horizon, Rent, Site},
 };
-
-use clap::Args;
-use polylogy_graph::placement::Site;
 use serde::Serialize;
-use wasm_direct_core::{
-    primitive::{Primitive, U64Primitive},
-    result::Result,
-};
-use wasm_direct_example_placement_cost_guest::{files, medium::Kind};
 use wasm_direct_example_placement_online_guest::{
-    online::{Observation, Policy},
-    scenario::Scenario,
+    online::Observation, scenario::Scenario,
 };
 
-use crate::consts::NANOSECONDS;
+use crate::consts::{HIGH_WORD, QUERY, SUMMARY};
 
-/// The options of `analyze`.
-#[derive(Clone, Debug, Args)]
-pub(crate) struct Analyze {
-    /// Observation file; its absence reads standard input.
-    #[arg(long)]
-    input: Option<PathBuf>,
-
-    /// Summary file; its absence writes to the report.
-    #[arg(long)]
-    output: Option<PathBuf>,
+/// One placement policy.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, ValueEnum)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Policy {
+    /// A fresh copy receives the snapshot before every query.
+    Pull,
+    /// Every query answers at the data.
+    Offload,
+    /// One copy receives what brings it current before every query.
+    Sync,
+    /// `Rent` weighing the query at hand alone.
+    Myopic,
+    /// `Rent` weighing the rent of every remote answer since the last
+    /// refresh.
+    Credit,
 }
 
-/// The totals of one session.
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
-struct Session {
-    queries: u64,
-    nanoseconds: u64,
-    moved_bytes: u64,
-    offline_bytes: u64,
-    wire_bytes: u64,
-    replica_queries: u64,
-    full_transfers: u64,
+/// Answers the scenario `name` spells.
+pub(crate) fn scenario(name: &str) -> Result<Scenario, String> {
+    Scenario::ALL
+        .into_iter()
+        .find(|scenario| scenario.name() == name)
+        .ok_or_else(|| {
+            format!("{name}: one of sparse, dense, alternating, burst, churn")
+        })
 }
 
-/// One summary line: one medium, stream and policy over its repetitions.
-#[derive(Copy, Clone, Debug, Default, PartialEq, Serialize)]
-struct Report {
-    /// The medium both ends keep.
-    medium: Kind,
-    /// The query stream.
+/// One query under one policy.
+#[derive(Clone, Debug, Serialize)]
+pub(crate) struct Step {
+    /// The line kind.
+    kind: &'static str,
+    /// The stream.
     scenario: Scenario,
     /// The policy.
     policy: Policy,
-    /// Sessions folded into this line.
-    repetitions: u64,
-    /// Queries of one session.
-    queries: u64,
-    /// Mean seconds of one session.
-    mean_seconds: f64,
-    /// Sample standard deviation of the session seconds.
-    sd_seconds: f64,
-    /// Mean encoded bytes the placements moved.
-    moved_bytes: f64,
-    /// Mean offline minimum of the encoded bytes.
-    offline_bytes: f64,
-    /// Moved bytes over the offline minimum.
-    ratio: f64,
-    /// Mean bytes both directions carried, length prefixes included.
-    wire_bytes: f64,
-    /// Mean queries that ran at the replica.
-    replica_queries: f64,
-    /// Mean full snapshot transfers.
-    full_transfers: f64,
+    /// The query within the stream.
+    query: u64,
+    /// The minimum the query reads.
+    minimum: i64,
+    /// Where the query answers.
+    site: Site,
+    /// Whether the copy received the whole snapshot.
+    full: bool,
+    /// The sequence the copy held before the query; `None` for an empty
+    /// copy.
+    cursor: Option<u64>,
+    /// The result bytes the policy predicts.
+    predicted_remote: u64,
+    /// The bytes that bring the copy current.
+    refresh_bytes: u64,
+    /// The rent the policy weighs before the query.
+    saved: u64,
+    /// The bytes the placement moves.
+    moved_bytes: u64,
+    /// The joined rows.
+    result_rows: u64,
+    /// The sum of their values.
+    result_sum: i128,
 }
 
-impl Analyze {
-    /// Reads every observation line and writes one summary line per medium,
-    /// stream and policy.
-    pub(crate) fn run(&self, report: &mut dyn Write) -> Result<()> {
-        let input: Box<dyn BufRead> = match &self.input {
-            Some(path) => Box::new(BufReader::new(File::open(path)?)),
-            None => Box::new(BufReader::new(io::stdin())),
-        };
-        let mut runs =
-            BTreeMap::<(Kind, Scenario, Policy, u64), Vec<Observation>>::new();
-        for line in input.lines() {
-            let line = line?;
-            if line.trim().is_empty() {
-                continue;
-            }
-            let observation: Observation = ::serde_json::from_str(&line)?;
-            runs.entry((
-                observation.medium,
-                observation.scenario,
-                observation.policy,
-                observation.repetition,
-            ))
-            .or_default()
-            .push(observation);
-        }
-        let mut groups =
-            BTreeMap::<(Kind, Scenario, Policy), Vec<Session>>::new();
-        for ((medium, scenario, policy, _), mut queries) in runs {
-            queries.sort_by_key(|observation| observation.query);
-            groups
-                .entry((medium, scenario, policy))
-                .or_default()
-                .push(session(&queries));
-        }
-        let mut sink = files::observations(self.output.as_deref(), report)?;
-        for ((medium, scenario, policy), sessions) in groups {
-            let summary = summary(medium, scenario, policy, &sessions);
-            ::serde_json::to_writer(&mut sink, &summary)?;
-            sink.write_all(b"\n")?;
-        }
-        sink.flush()?;
-        Ok(())
-    }
-}
-
-/// Answers the totals of one session, its queries in order.
-fn session(queries: &[Observation]) -> Session {
-    let mut session = Session {
-        offline_bytes: offline(queries),
-        ..Session::default()
-    };
-    for observation in queries {
-        let wire = [observation.mutation_traffic, observation.query_traffic]
-            .into_iter()
-            .map(|traffic| traffic.sent.saturating_add(traffic.received))
-            .fold(0_u64, u64::saturating_add);
-        session.queries = session.queries.saturating_add(1);
-        session.nanoseconds =
-            session.nanoseconds.saturating_add(observation.total_ns);
-        session.moved_bytes =
-            session.moved_bytes.saturating_add(observation.moved_bytes);
-        session.wire_bytes = session.wire_bytes.saturating_add(wire);
-        if observation.site == Site::Replica {
-            session.replica_queries = session.replica_queries.saturating_add(1);
-        }
-        if observation.full {
-            session.full_transfers = session.full_transfers.saturating_add(1);
-        }
-    }
-    session
-}
-
-/// Answers the fewest encoded bytes any placement of the session moves.
-fn offline(queries: &[Observation]) -> u64 {
-    let mut through = BTreeMap::<u64, u64>::new();
-    let mut total = 0_u64;
-    for observation in queries {
-        total = total.saturating_add(observation.delta_bytes);
-        through.insert(observation.sequence, total);
-    }
-    let mut states = BTreeMap::<Option<u64>, u64>::from([(None, 0)]);
-    for observation in queries {
-        let mut next = BTreeMap::<Option<u64>, u64>::new();
-        let mut keep = |state: Option<u64>, cost: u64| {
-            next.entry(state)
-                .and_modify(|held| *held = (*held).min(cost))
-                .or_insert(cost);
-        };
-        for (&state, &cost) in &states {
-            keep(state, cost.saturating_add(observation.result_bytes));
-            let refresh = match state {
-                Some(cursor) if cursor >= observation.oldest => {
-                    let after = through.get(&cursor).copied().unwrap_or(0);
-                    let deltas = through
-                        .get(&observation.sequence)
-                        .copied()
-                        .unwrap_or(after)
-                        .saturating_sub(after);
-                    deltas.min(observation.snapshot_bytes)
-                }
-                _ => observation.snapshot_bytes,
-            };
-            keep(Some(observation.sequence), cost.saturating_add(refresh));
-        }
-        states = next;
-    }
-    states.into_values().min().unwrap_or(0)
-}
-
-/// Answers the summary line of the sessions of one medium, stream and
-/// policy.
-fn summary(
-    medium: Kind,
+/// One stream under one policy.
+#[derive(Clone, Debug, Serialize)]
+pub(crate) struct Total {
+    /// The line kind.
+    kind: &'static str,
+    /// The stream.
     scenario: Scenario,
+    /// The policy.
     policy: Policy,
-    sessions: &[Session],
-) -> Report {
-    let count = sessions.len().to_f64_rounded().max(1.0);
-    let mean = |field: fn(&Session) -> u64| {
-        sessions
-            .iter()
-            .map(|session| field(session).to_f64_rounded())
-            .sum::<f64>()
-            / count
-    };
-    let seconds =
-        |session: &Session| session.nanoseconds.to_f64_rounded() / NANOSECONDS;
-    let mean_seconds = sessions.iter().map(seconds).sum::<f64>() / count;
-    let sd_seconds = if sessions.len() > 1 {
-        (sessions
-            .iter()
-            .map(|session| (seconds(session) - mean_seconds).powi(2))
-            .sum::<f64>()
-            / (count - 1.0))
-            .sqrt()
-    } else {
-        0.0
-    };
-    let moved_bytes = mean(|session| session.moved_bytes);
-    let offline_bytes = mean(|session| session.offline_bytes);
-    Report {
-        medium,
-        scenario,
-        policy,
-        repetitions: sessions.len().to_u64(),
-        queries: sessions.first().map_or(0, |session| session.queries),
-        mean_seconds,
-        sd_seconds,
-        moved_bytes,
-        offline_bytes,
-        ratio: moved_bytes / offline_bytes,
-        wire_bytes: mean(|session| session.wire_bytes),
-        replica_queries: mean(|session| session.replica_queries),
-        full_transfers: mean(|session| session.full_transfers),
+    /// The queries of the stream.
+    queries: u64,
+    /// The bytes every placement of the policy moves.
+    moved_bytes: u64,
+    /// The bytes the offline minimum moves.
+    offline_bytes: u64,
+    /// `moved_bytes / offline_bytes`.
+    ratio: f64,
+    /// The queries that answer at a copy.
+    replica_queries: u64,
+    /// The refreshes that receive the whole snapshot.
+    full_transfers: u64,
+}
+
+/// Answers `value` as a float.
+fn float(value: u64) -> f64 {
+    let [high, low] = [value >> u32::BITS, value & u64::from(u32::MAX)]
+        .map(|half| u32::try_from(half).map_or(f64::MAX, f64::from));
+    high * HIGH_WORD + low
+}
+
+/// Answers the bytes that bring a copy at `cursor` current for query
+/// `query`, and whether they are the snapshot.
+fn refresh(
+    stream: &[Observation],
+    cursor: Option<usize>,
+    query: usize,
+    retain: u64,
+) -> (u64, bool) {
+    let snapshot = stream
+        .get(query)
+        .map_or(0, |observation| observation.snapshot_bytes);
+    match cursor {
+        Some(cursor)
+            if u64::try_from(query.saturating_sub(cursor))
+                .is_ok_and(|behind| behind <= retain) =>
+        {
+            let deltas = stream
+                .get(cursor + 1..=query)
+                .unwrap_or_default()
+                .iter()
+                .map(|observation| observation.delta_bytes)
+                .sum();
+            (deltas, false)
+        }
+        _ => (snapshot, true),
     }
+}
+
+/// Replays `policy` over `stream` and answers every step and the total
+/// beside the offline minimum `offline`.
+pub(crate) fn replay(
+    stream: &[Observation],
+    policy: Policy,
+    retain: u64,
+    offline: u64,
+) -> (Vec<Step>, Total) {
+    let horizon = match policy {
+        Policy::Myopic => Horizon::Myopic,
+        _ => Horizon::Credit,
+    };
+    let runtime = Runtime::new((), (), (), Rent::new(horizon));
+    let rent = runtime.placement();
+    let mut last = BTreeMap::new();
+    let mut cursor = None;
+    let mut steps = Vec::with_capacity(stream.len());
+    for (query, observation) in stream.iter().enumerate() {
+        let (refresh_bytes, full) = match policy {
+            Policy::Pull => (observation.snapshot_bytes, true),
+            _ => refresh(stream, cursor, query, retain),
+        };
+        let predicted_remote =
+            last.get(&observation.minimum).copied().unwrap_or_default();
+        let (site, saved) = match policy {
+            Policy::Pull | Policy::Sync => (Site::Replica, 0),
+            Policy::Offload => (Site::Remote, 0),
+            Policy::Myopic | Policy::Credit => {
+                let saved = rent.saved();
+                let site = rent.choose(
+                    predicted_remote,
+                    refresh_bytes,
+                    cursor.is_some(),
+                );
+                rent.observe(
+                    site,
+                    observation.result_bytes,
+                    observation.delta_bytes,
+                );
+                (site, saved)
+            }
+        };
+        steps.push(Step {
+            kind: QUERY,
+            scenario: observation.scenario,
+            policy,
+            query: observation.query,
+            minimum: observation.minimum,
+            site,
+            full: site == Site::Replica && full,
+            cursor: cursor
+                .and_then(|cursor: usize| stream.get(cursor))
+                .map(|held| held.sequence),
+            predicted_remote,
+            refresh_bytes,
+            saved,
+            moved_bytes: match site {
+                Site::Remote => observation.result_bytes,
+                Site::Replica => refresh_bytes,
+            },
+            result_rows: observation.summary.rows,
+            result_sum: observation.summary.sum,
+        });
+        if site == Site::Replica {
+            cursor = Some(query);
+        }
+        last.insert(observation.minimum, observation.result_bytes);
+    }
+    let moved_bytes = steps.iter().map(|step| step.moved_bytes).sum();
+    let count = |kept: fn(&Step) -> bool| {
+        u64::try_from(steps.iter().filter(|step| kept(step)).count())
+            .unwrap_or(u64::MAX)
+    };
+    let total = Total {
+        kind: SUMMARY,
+        scenario: stream
+            .first()
+            .map(|observation| observation.scenario)
+            .unwrap_or_default(),
+        policy,
+        queries: u64::try_from(steps.len()).unwrap_or(u64::MAX),
+        moved_bytes,
+        offline_bytes: offline,
+        ratio: if offline == 0 {
+            1.0
+        } else {
+            float(moved_bytes) / float(offline)
+        },
+        replica_queries: count(|step| step.site == Site::Replica),
+        full_transfers: count(|step| step.full),
+    };
+    (steps, total)
+}
+
+/// Answers the fewest bytes any placement of `stream` moves, every query
+/// known in advance.
+pub(crate) fn offline(stream: &[Observation], retain: u64) -> u64 {
+    let keep = |costs: &mut BTreeMap<Option<usize>, u64>,
+                cursor: Option<usize>,
+                cost: u64| {
+        costs
+            .entry(cursor)
+            .and_modify(|best| *best = (*best).min(cost))
+            .or_insert(cost);
+    };
+    let mut costs = BTreeMap::from([(None, 0_u64)]);
+    for (query, observation) in stream.iter().enumerate() {
+        let mut next = BTreeMap::new();
+        for (&cursor, &cost) in &costs {
+            keep(
+                &mut next,
+                cursor,
+                cost.saturating_add(observation.result_bytes),
+            );
+            let (bytes, full) = refresh(stream, cursor, query, retain);
+            let bytes = match full {
+                true => bytes,
+                false => bytes.min(observation.snapshot_bytes),
+            };
+            keep(&mut next, Some(query), cost.saturating_add(bytes));
+        }
+        costs = next;
+    }
+    costs.into_values().min().unwrap_or_default()
 }

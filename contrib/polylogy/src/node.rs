@@ -8,12 +8,7 @@
 //! - every hardware change through polylogy-control: leases, actions, VMs and
 //!   launches, forwarded to the peer whose machine a placement names.
 
-use alloc::{
-    collections::BTreeMap,
-    format,
-    string::{String, ToString},
-    vec::Vec,
-};
+use alloc::{collections::BTreeMap, format, string::String, vec::Vec};
 
 use polylogy_control::{
     Action, Ledger, Outcome, Report, Request, VmSpec, attr,
@@ -34,7 +29,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use wasm_direct_core::error::ErrorKind;
 
-use crate::{Fault, Result, peers::Peer, settings::Settings};
+use crate::{
+    Fault, Result,
+    api::PREFIX,
+    peers::Peer,
+    settings::{CONFIG_PATH, Settings},
+};
 
 /// Which graph a call reads.
 #[derive(
@@ -202,11 +202,9 @@ fn names_machine(name: &str, vertex_id: &str) -> bool {
 }
 
 impl Node {
+    /// The node over [`CONFIG_PATH`].
     pub async fn load() -> Result<Self> {
-        Ok(Self {
-            settings: Settings::load().await?,
-            extra_classes: Vec::new(),
-        })
+        Self::load_from(CONFIG_PATH).await
     }
 
     /// The node over one configuration file.
@@ -298,10 +296,8 @@ impl Node {
 
     /// The SNMP crawl from this machine and its fragment.
     pub async fn network(&self) -> Result<(crawl::Crawl, Graph)> {
-        let config: crawl::Config = match self.settings.raw.get("snmp") {
-            Some(snmp) => ::serde_json::from_value(snmp.clone())?,
-            None => crawl::Config::default(),
-        };
+        let config: crawl::Config =
+            self.settings.section("snmp")?.unwrap_or_default();
         let machine = ledger::machine_id().await?;
         let local = net::discover().await;
         let found = crawl::crawl(&config, &local).await;
@@ -333,28 +329,18 @@ impl Node {
         network: bool,
         open_probe: bool,
     ) -> Result<(Graph, discover::Report)> {
-        let raw = &self.settings.raw;
-        let section = |name: &str| -> Option<Value> {
-            raw.get(name).filter(|value| !value.is_null()).cloned()
-        };
-        let control = &self.settings.control;
+        let settings = &self.settings;
+        let control = &settings.control;
         let reach = discover::Reach {
             tools: polylogy_probe::tool::Tools {
                 dirs: control.tool_dirs.clone(),
-                scratch: self.settings.state_path("proc"),
+                scratch: settings.state_path("proc"),
                 poll_ms: control.poll_ms,
             },
-            kubernetes: section("kubernetes")
-                .map(::serde_json::from_value)
-                .transpose()?,
-            paths: section("paths")
-                .map(::serde_json::from_value)
-                .transpose()?,
+            kubernetes: settings.section("kubernetes")?,
+            paths: settings.section("paths")?,
             network: if network {
-                Some(match section("snmp") {
-                    Some(snmp) => ::serde_json::from_value(snmp)?,
-                    None => crawl::Config::default(),
-                })
+                Some(settings.section("snmp")?.unwrap_or_default())
             } else {
                 None
             },
@@ -393,7 +379,7 @@ impl Node {
         let mut peers = Vec::new();
         if query.scope == Scope::Cluster {
             let path = format!(
-                "/polylogy/v1/graph?scope=local&network={}&openProbe={}",
+                "{PREFIX}/graph?scope=local&network={}&openProbe={}",
                 u8::from(query.network),
                 u8::from(query.open_probe)
             );
@@ -450,19 +436,21 @@ impl Node {
         let mut out =
             alloc::vec![json!({ "peer": "", "status": local.status })];
         if scope == Scope::Cluster {
+            let path = format!(
+                "{PREFIX}/devices?scope=local&openProbe={}",
+                u8::from(open_probe)
+            );
             for peer in Peer::all(&self.settings.own.peers)? {
-                let path = format!(
-                    "/polylogy/v1/devices?scope=local&openProbe={}",
-                    u8::from(open_probe)
-                );
                 let answer = match peer.get::<Value>(&path).await {
-                    Ok(Value::Array(mut list)) if !list.is_empty() => {
-                        json!({ "peer": peer.name, "status": list.swap_remove(0).get("status").cloned() })
-                    }
+                    Ok(Value::Array(mut list)) if !list.is_empty() => json!({
+                        "peer": peer.name,
+                        "status": list.swap_remove(0).get("status").cloned(),
+                    }),
                     Ok(other) => json!({ "peer": peer.name, "status": other }),
-                    Err(fault) => {
-                        json!({ "peer": peer.name, "error": crate::io::error(&fault) })
-                    }
+                    Err(fault) => json!({
+                        "peer": peer.name,
+                        "error": crate::io::error(&fault),
+                    }),
                 };
                 out.push(answer);
             }
@@ -526,21 +514,23 @@ impl Node {
             &class,
             u32::try_from(free.len()).unwrap_or(u32::MAX),
         );
-        let placement = place(&graph, &class, &request.demand, &calibration).map_err(|error| {
-            Fault::new(
-                *error.kind(),
-                format!(
-                    "{}: {} free, {} held, k {}..={} for request {} limit {}: {error}",
-                    class.name,
-                    free.len(),
-                    held.len(),
-                    range.k_min,
-                    range.k_max,
-                    request.demand.request,
-                    request.demand.limit.unwrap_or(request.demand.request),
-                ),
-            )
-        })?;
+        let placement = place(&graph, &class, &request.demand, &calibration)
+            .map_err(|error| {
+                Fault::new(
+                    *error.kind(),
+                    format!(
+                        "{}: {} free, {} held, k {}..={} for request {} \
+                         limit {}: {error}",
+                        class.name,
+                        free.len(),
+                        held.len(),
+                        range.k_min,
+                        range.k_max,
+                        request.demand.request,
+                        request.demand.limit.unwrap_or(request.demand.request),
+                    ),
+                )
+            })?;
         let peer = cluster
             .machines
             .iter()
@@ -573,7 +563,7 @@ impl Node {
                 let peer = Peer::parse(&answer.peer)?;
                 request.scope = Scope::Local;
                 request.request.placement = Some(answer.placement);
-                return peer.post("/polylogy/v1/leases", &request).await;
+                return peer.post(&format!("{PREFIX}/leases"), &request).await;
             }
             request.request.placement = Some(answer.placement);
         }
@@ -607,7 +597,10 @@ impl Node {
                     outcomes.push(::serde_json::to_value::<&Outcome>(&outcome)?)
                 }
                 Err(fault) => {
-                    outcomes.push(json!({ "action": action, "error": crate::io::error(&fault) }));
+                    outcomes.push(json!({
+                        "action": action,
+                        "error": crate::io::error(&fault),
+                    }));
                     break;
                 }
             }
@@ -660,7 +653,12 @@ impl Node {
                     taken += 1;
                 }
             }
-            runs.push(json!({ "tool": exit.program, "args": exit.args, "millis": exit.millis, "samples": taken }));
+            runs.push(json!({
+                "tool": exit.program,
+                "args": exit.args,
+                "millis": exit.millis,
+                "samples": taken,
+            }));
         }
         for sample in &samples {
             calibration.observe(
@@ -692,9 +690,11 @@ impl Node {
         let bytes = ::serde_json::to_vec_pretty(&calibration)?;
         attr::replace(&self.settings.state_path("calibration.json"), &bytes)
             .await?;
-        Ok(
-            json!({ "calibration": calibration, "samples": samples.len(), "runs": runs }),
-        )
+        Ok(json!({
+            "calibration": calibration,
+            "samples": samples.len(),
+            "runs": runs,
+        }))
     }
 
     fn work_path(&self, name: &str) -> String {
@@ -722,7 +722,7 @@ impl Node {
                 let mut forwarded = request.clone();
                 forwarded.machine = None;
                 let answer: Value = Peer::parse(&peer)?
-                    .post("/polylogy/v1/works", &forwarded)
+                    .post(&format!("{PREFIX}/works"), &forwarded)
                     .await?;
                 return Ok(json!({ "peer": peer, "work": answer }));
             }
@@ -785,7 +785,12 @@ impl Node {
             "hostname": identity.hostname,
             "state": self.settings.state(),
             "peers": self.settings.own.peers,
-            "classes": self.classes().await.iter().map(|class| class.name.to_string()).collect::<Vec<_>>(),
+            "classes": self
+                .classes()
+                .await
+                .into_iter()
+                .map(|class| class.name)
+                .collect::<Vec<_>>(),
         }))
     }
 }

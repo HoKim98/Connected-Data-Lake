@@ -1,6 +1,7 @@
 //! Row files: what a runtime records beside the stats of the filesystem
 //! (`telemetry/`, `usage/`), one immutable Parquet file per publish under
-//! `<area>/date=YYYY-MM-DD/<HHMMSS>-<micros>-<token>.parquet`.
+//! `<area>/date=YYYY-MM-DD/<HHMMSS>-<micros>-<token>.parquet`, and the same
+//! Parquet layout for a caller that stores the file under its own name.
 
 use alloc::{format, string::String, vec::Vec};
 
@@ -20,6 +21,15 @@ pub enum Values {
     Integer(Vec<i64>),
     /// Instants in microseconds since the epoch (UTC).
     Micros(Vec<i64>),
+    /// Days since the epoch (UTC), a `DATE` column.
+    Date(Vec<i32>),
+    /// Fixed-point numbers of `precision` digits, `scale` of them
+    /// fractional, a `DECIMAL` column of unscaled values.
+    Decimal {
+        values: Vec<i64>,
+        scale: i32,
+        precision: i32,
+    },
 }
 
 impl Values {
@@ -27,7 +37,10 @@ impl Values {
     pub fn len(&self) -> usize {
         match self {
             Self::Text(values) => values.len(),
-            Self::Integer(values) | Self::Micros(values) => values.len(),
+            Self::Integer(values)
+            | Self::Micros(values)
+            | Self::Decimal { values, .. } => values.len(),
+            Self::Date(values) => values.len(),
         }
     }
 
@@ -41,17 +54,39 @@ impl Values {
             Self::Text(_) => Kind::Text,
             Self::Integer(_) => Kind::Integer,
             Self::Micros(_) => Kind::Micros,
+            Self::Date(_) => Kind::Date,
+            &Self::Decimal {
+                scale, precision, ..
+            } => Kind::Decimal { scale, precision },
         }
     }
 
     fn column(&self) -> Column<'_> {
         match self {
-            Self::Text(values) => Column::Text(values.clone()),
-            Self::Integer(values) | Self::Micros(values) => {
-                Column::Numbers(values)
-            }
+            Self::Text(values) => Column::Text(values),
+            Self::Integer(values)
+            | Self::Micros(values)
+            | Self::Decimal { values, .. } => Column::Numbers(values),
+            Self::Date(values) => Column::Words(values),
         }
     }
+}
+
+/// Encodes `columns` as one Parquet file: one row group, required columns,
+/// PLAIN pages and the UNCOMPRESSED codec, the layout `columns` and
+/// `read_column` serve. Every column holds the same nonzero number of rows.
+pub fn encode_rows(columns: &[(impl AsRef<str>, Values)]) -> Result<Vec<u8>> {
+    let rows = columns.first().map_or(0, |(_, values)| values.len());
+    if rows == 0 || columns.iter().any(|(_, values)| values.len() != rows) {
+        bail!(InvalidInput, "row columns of unequal or zero length");
+    }
+    let schema: Vec<(&str, Kind)> = columns
+        .iter()
+        .map(|(column, values)| (column.as_ref(), values.kind()))
+        .collect();
+    let encoded: Vec<Column<'_>> =
+        columns.iter().map(|(_, values)| values.column()).collect();
+    Ok(parquet::encode(&schema, &encoded, rows))
 }
 
 impl Filesystem {
@@ -61,12 +96,9 @@ impl Filesystem {
     pub async fn publish_rows(
         &self,
         area: &str,
-        columns: &[(&str, Values)],
+        columns: &[(impl AsRef<str>, Values)],
     ) -> Result<String> {
-        let rows = columns.first().map_or(0, |(_, values)| values.len());
-        if rows == 0 || columns.iter().any(|(_, values)| values.len() != rows) {
-            bail!(InvalidInput, "row columns of unequal or zero length");
-        }
+        let bytes = encode_rows(columns)?;
         let at = clock::micros().await?;
         let (date, time) = clock::civil(at);
         let token = clock::token().await?;
@@ -74,13 +106,6 @@ impl Filesystem {
             "{area}/date={date}/{time}-{:06}-{token}.parquet",
             at.rem_euclid(1_000_000)
         );
-        let schema: Vec<(&str, Kind)> = columns
-            .iter()
-            .map(|(column, values)| (*column, values.kind()))
-            .collect();
-        let encoded: Vec<Column<'_>> =
-            columns.iter().map(|(_, values)| values.column()).collect();
-        let bytes = parquet::encode(&schema, &encoded, rows);
         self.write_if(&name, &bytes, None).await?;
         Ok(name)
     }

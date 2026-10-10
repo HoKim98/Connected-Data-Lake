@@ -3,9 +3,6 @@ use crate::game_state::GameState;
 use crate::genmidi::GenMidi;
 use crate::i_video::IVideoState;
 use crate::index::ToIndex;
-use crate::m_config::MConfigState;
-use crate::m_config::bind_variable_int;
-use crate::m_config::bind_variable_string;
 use crate::opl_music::MusicPlayer;
 use crate::options::Options;
 use crate::platform::{DoomPlatform, MusicCommand};
@@ -26,7 +23,7 @@ use alloc::string::String;
     dead_code,
     reason = "the variants carry every `snd_musicdevice` / `snd_sfxdevice` config value"
 )]
-#[derive(Clone, Copy, Eq, PartialEq)]
+#[derive(Copy, Clone, PartialEq, Eq)]
 pub enum SndDevice {
     SnddeviceNone,
     Pcspeaker,
@@ -55,14 +52,29 @@ pub struct ISoundState {
     platform_music: bool,
     pub snd_musicdevice: i32,
     pub snd_sfxdevice: i32,
+    #[expect(
+        dead_code,
+        reason = "the `snd_sbport` config variable at its built-in default"
+    )]
     snd_sbport: i32,
+    #[expect(
+        dead_code,
+        reason = "the `snd_sbirq` config variable at its built-in default"
+    )]
     snd_sbirq: i32,
+    #[expect(
+        dead_code,
+        reason = "the `snd_sbdma` config variable at its built-in default"
+    )]
     snd_sbdma: i32,
+    #[expect(
+        dead_code,
+        reason = "the `snd_mport` config variable at its built-in default"
+    )]
     snd_mport: i32,
-    // Unused in this port: libsamplerate is not supported (the mixer does its
-    // own nearest-neighbour rate conversion, as the SDL_mixer backend does
-    // without it). Kept as GameState fields (rather than deleted) so the names
-    // survive.
+    // Unused in this port: the mixer does its own nearest-neighbour rate
+    // conversion in place of libsamplerate, as the SDL_mixer backend does
+    // without it. Kept as GameState fields so the names survive.
     pub use_libsamplerate: i32,
     pub libsamplerate_scale: f32,
 }
@@ -205,7 +217,7 @@ pub fn update_sound_params(
     }
 }
 /// Starts `sfx` on `channel`. Returns the channel as the sound's handle, or -1
-/// if it could not be played. Without an audio device it returns 0.
+/// when the sound fails to start. Without an audio device it returns 0.
 pub fn i_start_sound(
     state: &mut GameState,
     sfx: SfxId,
@@ -307,36 +319,4 @@ pub fn play_song(
 }
 pub fn stop_song(state: &mut ISoundState, platform: &mut dyn DoomPlatform) {
     music_command(state, platform, MusicCommand::Stop);
-}
-pub fn bind_sound_variables(m_config: &mut MConfigState) {
-    bind_variable_int(m_config, "snd_musicdevice", |s| {
-        &mut s.audio.i_sound.snd_musicdevice
-    });
-    bind_variable_int(m_config, "snd_sfxdevice", |s| {
-        &mut s.audio.i_sound.snd_sfxdevice
-    });
-    bind_variable_int(m_config, "snd_sbport", |s| {
-        &mut s.audio.i_sound.snd_sbport
-    });
-    bind_variable_int(m_config, "snd_sbirq", |s| {
-        &mut s.audio.i_sound.snd_sbirq
-    });
-    bind_variable_int(m_config, "snd_sbdma", |s| {
-        &mut s.audio.i_sound.snd_sbdma
-    });
-    bind_variable_int(m_config, "snd_mport", |s| {
-        &mut s.audio.i_sound.snd_mport
-    });
-    bind_variable_int(m_config, "snd_maxslicetime_ms", |s| {
-        &mut s.audio.i_sound.snd_maxslicetime_ms
-    });
-    bind_variable_string(m_config, "snd_musiccmd", |s| {
-        &mut s.audio.i_sound.snd_musiccmd
-    });
-    bind_variable_int(m_config, "snd_samplerate", |s| {
-        &mut s.audio.i_sound.snd_samplerate
-    });
-    bind_variable_int(m_config, "snd_cachesize", |s| {
-        &mut s.audio.i_sound.snd_cachesize
-    });
 }

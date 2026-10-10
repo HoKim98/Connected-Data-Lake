@@ -1,6 +1,6 @@
 //! Linux process transport. Everything after `clone` in the child is a raw
-//! system call or stack-only arithmetic, so another thread's allocator lock
-//! cannot survive the fork and deadlock an emulator launch.
+//! system call or stack-only arithmetic, so the fork leaves every other
+//! thread's allocator lock behind and an emulator launch stays deadlock-free.
 
 use ::alloc::{vec, vec::Vec};
 use ::core::{ffi::c_char, ptr, time::Duration};
@@ -16,15 +16,15 @@ cfg_select! {
     target_arch = "aarch64" => {
         mod aarch64;
         use self::aarch64::{Number, call};
-    },
+    }
     target_arch = "riscv64" => {
         mod riscv64;
         use self::riscv64::{Number, call};
-    },
+    }
     target_arch = "x86_64" => {
         mod x86_64;
         use self::x86_64::{Number, call};
-    },
+    }
 }
 
 /// The six word slots specified by the Linux system-call ABI.
@@ -72,7 +72,7 @@ impl Descriptor {
         let mut offset = 0;
         while offset < bytes.len() {
             // SAFETY: The output is writable for the supplied length and
-            // pread's explicit offset does not change the child's cursor.
+            // pread's explicit offset leaves the child's cursor in place.
             let answer = unsafe {
                 call(Invocation {
                     number: Number::Pread,
@@ -139,7 +139,8 @@ impl Descriptor {
 impl Drop for Descriptor {
     fn drop(&mut self) {
         // SAFETY: This value exclusively owns the descriptor. Linux closes it
-        // even if interrupted; retrying could close another thread's new fd.
+        // even when interrupted, so one call closes it; a retry would close
+        // another thread's new fd.
         unsafe {
             call(Invocation {
                 number: Number::Close,
@@ -161,7 +162,7 @@ impl Child {
             return;
         }
         // SAFETY: The child enters its own process group before executing.
-        // Kill the individual pid too, in case it has not reached setpgid yet.
+        // Kill the individual pid too, for a child still short of setpgid.
         unsafe {
             call(Invocation {
                 number: Number::Kill,
@@ -179,8 +180,8 @@ impl Child {
         loop {
             // SAFETY: P_PID selects this child and the 128-byte, eight-byte
             // aligned siginfo buffer is the Linux ABI layout. WNOWAIT keeps
-            // the child allocated, so its process-group identifier cannot be
-            // reused before all remaining group members are stopped.
+            // the child allocated, so its process-group identifier stays its
+            // own until every remaining group member stops.
             let answer = unsafe {
                 call(Invocation {
                     number: Number::WaitId,

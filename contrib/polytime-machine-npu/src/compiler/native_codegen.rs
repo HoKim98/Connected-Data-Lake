@@ -6,89 +6,82 @@ use polyasm_format::{
     operands::OpCode,
     register::Register,
 };
-use polytime::RuntimeImage;
-use polytime_machine_host::{
-    file::Region,
-    raw::{self, Aarch64Image, Aarch64Replacement},
-};
+use polytime_core::ir::Image;
+use polytime_machine_host::{file::Region, raw::Aarch64Image};
 
-use crate::compiler::{
-    native_vector::{UnaryArguments, UnaryOperation, VectorArguments},
-    source::SourcePlan,
+use crate::compiler::native_vector::{
+    UnaryArguments, UnaryOperation, VectorArguments,
 };
 
 mod kernel;
 mod structure;
-pub use kernel::{Kernel, kernels};
+pub(crate) use kernel::{Kernel, kernels};
 mod array;
-pub use array::find_array_functions;
+pub(crate) use array::find_array_functions;
 mod binary;
-pub use binary::find_binary_functions;
+pub(crate) use binary::find_binary_functions;
 mod silu;
-pub use silu::find_silu_functions;
+pub(crate) use silu::find_silu_functions;
 mod scalar;
-pub use scalar::find_scalar_array_functions;
+pub(crate) use scalar::find_scalar_array_functions;
 mod scalar_expression;
-pub use scalar_expression::{
-    ScalarExpressionCallable, find_scalar_expression_functions,
-};
+pub(crate) use scalar_expression::find_scalar_expression_functions;
 mod pairwise;
-pub use pairwise::{PairwiseCallable, find_pairwise_functions};
+pub(crate) use pairwise::find_pairwise_functions;
 mod argmax;
-pub use argmax::{ArgmaxCallable, find_argmax_functions};
+pub(crate) use argmax::find_argmax_functions;
 mod greater;
-pub use greater::{
-    ArrayComparisonCallable, ScalarComparisonCallable,
+pub(crate) use greater::{
     find_array_comparison_functions, find_scalar_comparison_functions,
 };
 mod reduction;
-pub use reduction::{ReductionCallable, find_reduction_functions};
+pub(crate) use reduction::{ReductionCallable, find_reduction_functions};
 mod square_sum;
-pub use square_sum::find_square_sum_functions;
+pub(crate) use square_sum::find_square_sum_functions;
 mod matmul;
-pub use matmul::{MatmulCallable, find_matmul_functions};
+pub(crate) use matmul::{MatmulCallable, find_matmul_functions};
 mod composite;
-pub use composite::{Composite, composite};
+pub(crate) use composite::{Composite, composite};
 
 /// One whole marked callable, emitted as freestanding device instructions.
-pub struct NativeCallable {
-    pub root_record: u32,
-    pub image: Aarch64Image,
+pub(crate) struct NativeCallable {
+    pub(crate) root_record: u32,
+    pub(crate) image: Aarch64Image,
 }
 
 /// A scalar floating callable selected from its instruction dataflow.
 #[derive(Copy, Clone, Debug)]
-pub struct UnaryCallable {
-    pub record: u32,
-    pub operation: UnaryOperation,
-    pub arguments: UnaryArguments,
+pub(crate) struct UnaryCallable {
+    pub(crate) record: u32,
+    pub(crate) operation: UnaryOperation,
+    pub(crate) arguments: UnaryArguments,
 }
 
 /// An in-place contiguous FP32 array operation selected from a source loop.
 #[derive(Copy, Clone, Debug)]
-pub struct ArrayCallable {
-    pub record: u32,
-    pub operation: UnaryOperation,
-    pub arguments: VectorArguments,
+pub(crate) struct ArrayCallable {
+    pub(crate) record: u32,
+    pub(crate) operation: UnaryOperation,
+    pub(crate) arguments: VectorArguments,
 }
 
 /// A contiguous array operation with captured input, output and count slots.
 #[derive(Copy, Clone, Debug)]
-pub struct BinaryCallable {
-    pub record: u32,
-    pub operation: crate::compiler::native_binary::BinaryOperation,
-    pub arguments: crate::compiler::native_binary::BinaryArguments,
-    pub format: crate::compiler::native_binary::BinaryFormat,
+pub(crate) struct BinaryCallable {
+    pub(crate) record: u32,
+    pub(crate) operation: crate::compiler::native_binary::BinaryOperation,
+    pub(crate) arguments: crate::compiler::native_binary::BinaryArguments,
+    pub(crate) format: crate::compiler::native_binary::BinaryFormat,
 }
 
 /// A contiguous array operation with one scalar from the floating register
 /// file.
 #[derive(Copy, Clone, Debug)]
-pub struct ScalarArrayCallable {
-    pub record: u32,
-    pub arguments: crate::compiler::native_binary::ScalarArguments,
-    pub operation: crate::compiler::native_binary::BinaryOperation,
-    pub format: crate::compiler::native_binary::BinaryFormat,
+pub(crate) struct ScalarArrayCallable {
+    pub(crate) record: u32,
+    pub(crate) arguments: crate::compiler::native_binary::ScalarArguments,
+    pub(crate) operation: crate::compiler::native_binary::BinaryOperation,
+    pub(crate) format: crate::compiler::native_binary::BinaryFormat,
 }
 
 /// Byte offset of one floating argument register in the guest register file.
@@ -105,7 +98,7 @@ enum UnaryValue {
 }
 
 /// Select scalar unary leaves through their typed floating operations.
-pub fn find_unary_functions(image: &RuntimeImage) -> Vec<UnaryCallable> {
+pub(crate) fn find_unary_functions(image: &Image) -> Vec<UnaryCallable> {
     let program = image.program();
     program
         .records()
@@ -171,49 +164,6 @@ pub fn find_unary_functions(image: &RuntimeImage) -> Vec<UnaryCallable> {
                     input_float: Region::Floating.offset() as u32,
                     output_float: Region::Floating.offset() as u32,
                 },
-            })
-        })
-        .collect()
-}
-
-/// Lowers source-derived NPU roots through Polytime's AArch64 emitter. The
-/// device caller supplies the register file, linear-memory allocation and
-/// stack, and the stage set linker assigns the final text address via
-/// relocation.
-pub(crate) fn compile_marked(
-    image: &RuntimeImage,
-    polyasm_bytes: &[u8],
-) -> Result<Vec<NativeCallable>, String> {
-    compile_marked_with_replacements(image, polyasm_bytes, &[])
-}
-
-/// Routes incoming calls to target-generated implementations selected from
-/// the source instruction stream.
-pub(crate) fn compile_marked_with_replacements(
-    image: &RuntimeImage,
-    polyasm_bytes: &[u8],
-    replacements: &[Aarch64Replacement<'_>],
-) -> Result<Vec<NativeCallable>, String> {
-    let source = SourcePlan::discover(image)?;
-    source
-        .roots()
-        .iter()
-        .map(|root| {
-            let native = raw::aarch64_with_replacements(
-                polyasm_bytes,
-                root.root_record,
-                replacements,
-                raw::Aarch64GuestStack::Caller,
-            )
-            .map_err(|error| {
-                format!(
-                    "device callable {} emission: {error:?}",
-                    root.root_record
-                )
-            })?;
-            Ok(NativeCallable {
-                root_record: root.root_record,
-                image: native,
             })
         })
         .collect()

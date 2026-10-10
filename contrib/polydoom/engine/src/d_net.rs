@@ -1,3 +1,4 @@
+use crate::console::{doom_print, doom_println};
 use crate::d_loop::init_net_game;
 use crate::d_loop::register_loop_callbacks;
 use crate::d_loop::start_net_game;

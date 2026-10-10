@@ -9,17 +9,19 @@
 
 use std::collections::BTreeMap;
 
-use polyasm_format::executable::{AtomicOperation, Opcode};
+use polyasm_format::executable::AtomicOperation;
 
-use crate::consts::lift::eval::{DEPTH, NARROW_SIGN, WIDE_SIGN};
-use crate::lift::ir::{
-    Bin, Callee, Element, FILE, Kind, Loop, Mem, Node, Region, Stmt, Un, V,
-    Wide,
-};
+#[cfg(all(feature = "linux", target_os = "linux"))]
+use crate::consts::lift::eval::DEPTH;
+use crate::consts::lift::eval::{NARROW_SIGN, WIDE_SIGN};
+use crate::lift::ir::{Bin, Element, Mem, Node, Un, V, Wide};
+#[cfg(all(feature = "linux", target_os = "linux"))]
+use crate::lift::ir::{Callee, FILE, Kind, Loop, Region, Stmt};
 
 /// Why an evaluation stops short of an answer.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Fault {
+#[cfg(all(feature = "linux", target_os = "linux"))]
+pub(crate) enum Fault {
     /// A trap statement ran.
     Trap { at: u32 },
     /// A host call or a runtime row ran: its answer is the host's.
@@ -39,7 +41,8 @@ pub enum Fault {
 }
 
 /// The guest memory an evaluation reads and writes.
-pub trait Memory {
+#[cfg(all(feature = "linux", target_os = "linux"))]
+pub(crate) trait Memory {
     fn read(&mut self, at: u64, into: &mut [u8]) -> Result<(), Fault>;
     fn write(&mut self, at: u64, bytes: &[u8]);
 }
@@ -105,10 +108,9 @@ fn traps(value: f64, wide_destination: bool, signed: bool) -> bool {
     match (wide_destination, signed) {
         (false, true) => !(-2_147_483_648.0..=2_147_483_647.0).contains(&whole),
         (false, false) => !(whole > -1.0 && whole <= 4_294_967_295.0),
-        (true, true) => {
-            !(whole >= -9_223_372_036_854_775_808.0
-                && whole < 9_223_372_036_854_775_808.0)
-        }
+        (true, true) => !(-9_223_372_036_854_775_808.0
+            ..9_223_372_036_854_775_808.0)
+            .contains(&whole),
         (true, false) => {
             !(whole > -1.0 && whole < 18_446_744_073_709_551_616.0)
         }
@@ -116,7 +118,7 @@ fn traps(value: f64, wide_destination: bool, signed: bool) -> bool {
 }
 
 /// One single-operand operation over a word.
-pub fn unary(op: Un, value: u128) -> Option<u128> {
+pub(crate) fn unary(op: Un, value: u128) -> Option<u128> {
     let narrow = low(value);
     let whole = word(value);
     Some(match op {
@@ -256,7 +258,7 @@ pub fn unary(op: Un, value: u128) -> Option<u128> {
 }
 
 /// One two-operand operation over two words.
-pub fn binary(op: Bin, left: u128, right: u128) -> Option<u128> {
+pub(crate) fn binary(op: Bin, left: u128, right: u128) -> Option<u128> {
     let (narrow, other) = (low(left), low(right));
     let (a, b) = (word(left), word(right));
     let (sa, sb) = (narrow as i32, other as i32);
@@ -316,10 +318,8 @@ pub fn binary(op: Bin, left: u128, right: u128) -> Option<u128> {
         Bin::MinS64 => u128::from(if wa < wb { a } else { b }),
         Bin::MaxS32 => wide(if sa > sb { narrow } else { other }),
         Bin::MaxS64 => u128::from(if wa > wb { a } else { b }),
-        Bin::Eq16 => held(a as u16 == b as u16),
         Bin::Eq32 => held(narrow == other),
         Bin::Eq64 => held(a == b),
-        Bin::Ne16 => held(a as u16 != b as u16),
         Bin::Ne32 => held(narrow != other),
         Bin::Ne64 => held(a != b),
         Bin::Ult32 => held(narrow < other),
@@ -456,7 +456,7 @@ fn joined(low: u128, high: u128) -> u128 {
 }
 
 /// One node over the values computed so far.
-pub fn computed(node: Node, values: &[u128]) -> u128 {
+pub(crate) fn computed(node: Node, values: &[u128]) -> u128 {
     let at = |value: V| values[value as usize];
     match node {
         Node::Un(op, a) => unary(op, at(a)).unwrap_or(0),
@@ -523,7 +523,7 @@ pub fn computed(node: Node, values: &[u128]) -> u128 {
 }
 
 /// The value one load answers from its bytes.
-pub fn loaded(mem: Mem, bytes: &[u8]) -> u128 {
+pub(crate) fn loaded(mem: Mem, bytes: &[u8]) -> u128 {
     let mut full = [0_u8; 16];
     full[..bytes.len()].copy_from_slice(bytes);
     let value = u128::from_le_bytes(full);
@@ -536,7 +536,7 @@ pub fn loaded(mem: Mem, bytes: &[u8]) -> u128 {
 }
 
 /// The value one atomic read-modify-write leaves.
-pub fn folded(
+pub(crate) fn folded(
     op: AtomicOperation,
     bytes: u8,
     observed: u64,
@@ -583,22 +583,25 @@ pub fn folded(
 }
 
 /// Runs lifted regions against one memory.
-pub struct Evaluator<'a> {
-    pub regions: &'a BTreeMap<u32, Region>,
+#[cfg(all(feature = "linux", target_os = "linux"))]
+pub(crate) struct Evaluator<'a> {
+    pub(crate) regions: &'a BTreeMap<u32, Region>,
     /// The record each program counter begins.
-    pub entries: &'a BTreeMap<u32, u32>,
-    pub memory: &'a mut dyn Memory,
+    pub(crate) entries: &'a BTreeMap<u32, u32>,
+    pub(crate) memory: &'a mut dyn Memory,
     /// Statements left before the run stops.
-    pub budget: u64,
-    pub depth: u32,
+    pub(crate) budget: u64,
+    pub(crate) depth: u32,
     /// Statements run per program index of their step.
-    pub counted: Option<&'a mut BTreeMap<u32, u64>>,
+    pub(crate) counted: Option<&'a mut BTreeMap<u32, u64>>,
 }
 
+#[cfg(all(feature = "linux", target_os = "linux"))]
 impl Evaluator<'_> {
     /// Runs `record` with every register of [`FILE`] and answers every
     /// register of [`FILE`] as it returns.
-    pub fn call(
+    #[cfg(all(feature = "linux", target_os = "linux"))]
+    pub(crate) fn call(
         &mut self,
         record: u32,
         arguments: &[u128],
@@ -632,6 +635,7 @@ impl Evaluator<'_> {
             .collect())
     }
 
+    #[cfg(all(feature = "linux", target_os = "linux"))]
     fn run(
         &mut self,
         region: &Region,
@@ -829,6 +833,7 @@ impl Evaluator<'_> {
         Ok(())
     }
 
+    #[cfg(all(feature = "linux", target_os = "linux"))]
     fn looped(
         &mut self,
         region: &Region,
@@ -873,7 +878,7 @@ impl Evaluator<'_> {
 }
 
 /// The record each program counter of a program begins.
-pub fn entries(
+pub(crate) fn entries(
     program: &polytime_core::portable::decode::Program,
 ) -> BTreeMap<u32, u32> {
     let mut found = BTreeMap::new();
@@ -886,259 +891,4 @@ pub fn entries(
         }
     }
     found
-}
-
-/// Whether an opcode is one of the elementary rows.
-pub fn elementary(opcode: Opcode) -> bool {
-    polytime_core::elementary::arity(opcode).is_some()
-}
-
-/// The memory of one captured call: the bytes it read first, and every
-/// byte an evaluation writes after.
-pub struct CapturedMemory {
-    pages: BTreeMap<u64, (Box<[u8; 4096]>, [u64; 64], [u64; 64])>,
-}
-
-impl CapturedMemory {
-    pub fn new(read: &[(u64, Vec<u8>)]) -> Self {
-        let mut memory = Self {
-            pages: BTreeMap::new(),
-        };
-        for (at, bytes) in read {
-            for (offset, &byte) in bytes.iter().enumerate() {
-                let address = at + offset as u64;
-                let page = memory.page(address);
-                let within = (address % 4096) as usize;
-                page.0[within] = byte;
-                page.1[within / 64] |= 1 << (within % 64);
-            }
-        }
-        memory
-    }
-
-    fn page(
-        &mut self,
-        address: u64,
-    ) -> &mut (Box<[u8; 4096]>, [u64; 64], [u64; 64]) {
-        self.pages
-            .entry(address / 4096)
-            .or_insert_with(|| (Box::new([0; 4096]), [0; 64], [0; 64]))
-    }
-
-    /// Every byte written, as runs, with its final value.
-    pub fn written(&self) -> Vec<(u64, Vec<u8>)> {
-        let mut runs: Vec<(u64, Vec<u8>)> = Vec::new();
-        for (&page, (bytes, _, written)) in &self.pages {
-            for within in 0..4096_usize {
-                if written[within / 64] >> (within % 64) & 1 == 0 {
-                    continue;
-                }
-                let address = page * 4096 + within as u64;
-                match runs.last_mut() {
-                    Some((start, run))
-                        if *start + run.len() as u64 == address =>
-                    {
-                        run.push(bytes[within])
-                    }
-                    _ => runs.push((address, vec![bytes[within]])),
-                }
-            }
-        }
-        runs
-    }
-}
-
-impl Memory for CapturedMemory {
-    fn read(&mut self, at: u64, into: &mut [u8]) -> Result<(), Fault> {
-        for (offset, slot) in into.iter_mut().enumerate() {
-            let address = at.wrapping_add(offset as u64);
-            let Some((bytes, known, _)) = self.pages.get(&(address / 4096))
-            else {
-                return Err(Fault::Unknown { address });
-            };
-            let within = (address % 4096) as usize;
-            if known[within / 64] >> (within % 64) & 1 == 0 {
-                return Err(Fault::Unknown { address });
-            }
-            *slot = bytes[within];
-        }
-        Ok(())
-    }
-
-    fn write(&mut self, at: u64, bytes: &[u8]) {
-        for (offset, &byte) in bytes.iter().enumerate() {
-            let address = at.wrapping_add(offset as u64);
-            let page = self.page(address);
-            let within = (address % 4096) as usize;
-            page.0[within] = byte;
-            page.1[within / 64] |= 1 << (within % 64);
-            page.2[within / 64] |= 1 << (within % 64);
-        }
-    }
-}
-
-/// What one lift admission found.
-#[derive(Clone, Debug)]
-pub enum Admitted {
-    /// Registers and written bytes equal the CPU body's, bit for bit.
-    Equal { statements: u64 },
-    /// The evaluation stopped short.
-    Faulted(Fault),
-    /// Some register differs: its [`FILE`] position, the CPU's value and the
-    /// lifted value.
-    Register {
-        slot: usize,
-        cpu: u128,
-        lifted: u128,
-    },
-    /// Some written byte differs or one side wrote a byte the other left.
-    Bytes {
-        address: u64,
-        cpu: Option<u8>,
-        lifted: Option<u8>,
-    },
-}
-
-/// The register files of a capture as [`FILE`] values.
-pub(crate) fn file_of(
-    registers: &crate::lift::observe::Registers,
-) -> Vec<u128> {
-    let mut values = vec![0_u128; FILE];
-    for (index, &value) in registers
-        .ints
-        .iter()
-        .take(crate::lift::ir::REGISTERS)
-        .enumerate()
-    {
-        values[index] = u128::from(value);
-    }
-    for (index, &value) in registers
-        .floats
-        .iter()
-        .take(crate::lift::ir::REGISTERS)
-        .enumerate()
-    {
-        values[crate::lift::ir::REGISTERS + index] = u128::from(value);
-    }
-    for (index, chunk) in registers
-        .vectors
-        .chunks(16)
-        .take(crate::lift::ir::REGISTERS)
-        .enumerate()
-    {
-        let mut bytes = [0_u8; 16];
-        bytes[..chunk.len()].copy_from_slice(chunk);
-        values[2 * crate::lift::ir::REGISTERS + index] =
-            u128::from_le_bytes(bytes);
-    }
-    values
-}
-
-/// Holds the lifted record of one captured call to the CPU body's answer.
-pub fn admit(
-    capture: &crate::lift::observe::Capture,
-    regions: &BTreeMap<u32, Region>,
-    entries: &BTreeMap<u32, u32>,
-    budget: u64,
-) -> Admitted {
-    let mut memory = CapturedMemory::new(&capture.read);
-    let arguments = file_of(&capture.entry);
-    let mut evaluator = Evaluator {
-        regions,
-        entries,
-        memory: &mut memory,
-        budget,
-        depth: 0,
-        counted: None,
-    };
-    let answered = match evaluator.call(capture.record, &arguments) {
-        Ok(answered) => answered,
-        Err(fault) => return Admitted::Faulted(fault),
-    };
-    let statements = budget - evaluator.budget;
-    let expected = file_of(&capture.exit);
-    for (slot, (&lifted, &cpu)) in answered.iter().zip(&expected).enumerate() {
-        let vector = slot >= 2 * crate::lift::ir::REGISTERS;
-        if vector && capture.exit.vectors.is_empty() {
-            continue;
-        }
-        if lifted != cpu {
-            return Admitted::Register { slot, cpu, lifted };
-        }
-    }
-    // Bytes below the entry stack pointer are the callee's own frame, dead
-    // once it returns.
-    let entry_stack = capture
-        .entry
-        .ints
-        .get(usize::from(crate::lift::ir::STACK))
-        .copied()
-        .unwrap_or(0);
-    let dead =
-        |address: u64| address >= capture.stack_base && address < entry_stack;
-    let mut cpu: BTreeMap<u64, u8> = BTreeMap::new();
-    for (at, bytes) in &capture.written {
-        for (offset, &byte) in bytes.iter().enumerate() {
-            let address = at + offset as u64;
-            if !dead(address) {
-                cpu.insert(address, byte);
-            }
-        }
-    }
-    let mut lifted: BTreeMap<u64, u8> = BTreeMap::new();
-    for (at, bytes) in memory.written() {
-        for (offset, &byte) in bytes.iter().enumerate() {
-            let address = at + offset as u64;
-            if !dead(address) {
-                lifted.insert(address, byte);
-            }
-        }
-    }
-    let mut left = cpu.iter().peekable();
-    let mut right = lifted.iter().peekable();
-    loop {
-        match (left.peek(), right.peek()) {
-            (None, None) => break,
-            (Some(&(&a, &x)), Some(&(&b, &y))) if a == b => {
-                if x != y {
-                    return Admitted::Bytes {
-                        address: a,
-                        cpu: Some(x),
-                        lifted: Some(y),
-                    };
-                }
-                left.next();
-                right.next();
-            }
-            (Some(&(&a, &x)), Some(&(&b, _))) if a < b => {
-                return Admitted::Bytes {
-                    address: a,
-                    cpu: Some(x),
-                    lifted: None,
-                };
-            }
-            (Some(_), Some(&(&b, &y))) => {
-                return Admitted::Bytes {
-                    address: b,
-                    cpu: None,
-                    lifted: Some(y),
-                };
-            }
-            (Some(&(&a, &x)), None) => {
-                return Admitted::Bytes {
-                    address: a,
-                    cpu: Some(x),
-                    lifted: None,
-                };
-            }
-            (None, Some(&(&b, &y))) => {
-                return Admitted::Bytes {
-                    address: b,
-                    cpu: None,
-                    lifted: Some(y),
-                };
-            }
-        }
-    }
-    Admitted::Equal { statements }
 }

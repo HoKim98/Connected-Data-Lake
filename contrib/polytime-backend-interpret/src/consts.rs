@@ -14,7 +14,7 @@
 /// A guarded access names its bound and its guest address in the two slots
 /// after this one; the base stays here, so a reader finds it here whichever
 /// family it holds.
-pub const ADDRESS_SLOT: usize = 1;
+pub(crate) const ADDRESS_SLOT: usize = 1;
 
 /// How many registers the widest call that carries its own arguments names.
 ///
@@ -22,7 +22,7 @@ pub const ADDRESS_SLOT: usize = 1;
 /// is the length of a fixed array: how many registers one call names is read
 /// off that call's own operand schema, and this says how many the array holding
 /// them has room for.
-pub const ARGUMENT_WINDOW: usize = 4;
+pub(crate) const ARGUMENT_WINDOW: usize = 4;
 
 /// Which slot of an atomic access names the value it folds into memory.
 ///
@@ -33,7 +33,7 @@ pub const ARGUMENT_WINDOW: usize = 4;
 /// registry's own layout read off, and the two slots before it are already
 /// named by [`VALUE_SLOT`] and [`ADDRESS_SLOT`], which an atomic shares with
 /// every plain access.
-pub const ATOMIC_SOURCE_SLOT: usize = 2;
+pub(crate) const ATOMIC_SOURCE_SLOT: usize = 2;
 
 /// How many registers one host call is handed by default.
 ///
@@ -41,7 +41,7 @@ pub const ATOMIC_SOURCE_SLOT: usize = 2;
 /// arguments in. A host call reads that many of the lowest registers and
 /// writes its answers back over them, which is the convention spelled rather
 /// than a marshalling this crate invented.
-pub const HOST_ARGUMENTS: u32 = 8;
+pub(crate) const HOST_ARGUMENTS: u32 = 8;
 
 /// Which slot of a memory access names the value it moves.
 ///
@@ -52,21 +52,21 @@ pub const HOST_ARGUMENTS: u32 = 8;
 /// file unconditionally is what made every floating load write a whole number
 /// into the register beside the one the guest meant, so the slot is named here
 /// and the bank is asked of the registry.
-pub const VALUE_SLOT: usize = 0;
+pub(crate) const VALUE_SLOT: usize = 0;
 
 /// How this backend names the way it reaches a body.
 ///
 /// It steps one, which is the whole of the difference between it and every
 /// other backend: nothing is opened, nothing is emitted, and the body is
 /// performed where it stands.
-pub const NAME: &str = "stepped";
+pub(crate) const NAME: &str = "stepped";
 
 /// The most arguments one host call carries at once.
 ///
 /// Sixteen, which is past what any calling convention in this tree passes in
 /// registers. It bounds a buffer on the stack so that a host call allocates
 /// nothing, and a request past it is stopped rather than truncated.
-pub const WIDEST_HOST_CALL: usize = 16;
+pub(crate) const WIDEST_HOST_CALL: usize = 16;
 
 /// Where a thirty-two bit float keeps its sign.
 ///
@@ -74,9 +74,9 @@ pub const WIDEST_HOST_CALL: usize = 16;
 /// spelled as a mask because a sign is one bit: flipping it is exact for every
 /// value a register holds, and a subtraction from zero answers the wrong thing
 /// at a negative zero and at every NaN.
-pub const NARROW_FLOAT_SIGN: u64 = 0x8000_0000;
+pub(crate) const NARROW_FLOAT_SIGN: u64 = 0x8000_0000;
 
 /// Where a sixty-four bit float keeps its sign.
 ///
 /// The wide counterpart of [`NARROW_FLOAT_SIGN`], for the same reason.
-pub const WIDE_FLOAT_SIGN: u64 = 0x8000_0000_0000_0000;
+pub(crate) const WIDE_FLOAT_SIGN: u64 = 0x8000_0000_0000_0000;

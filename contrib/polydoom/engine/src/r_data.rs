@@ -1,3 +1,4 @@
+use crate::console::{doom_print, doom_println};
 use crate::filesystem::DoomFileSystem;
 use crate::fixed_cstr::FixedCStr;
 use crate::game_state::GameState;
@@ -85,7 +86,7 @@ impl Default for RDataState {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct TextureId(pub u32);
 
 // No longer Copy/Clone: `patches` owns a Vec instead of being a C flexible
@@ -101,7 +102,7 @@ pub struct Texture {
     pub patchcount: i16,
     pub patches: Vec<TexPatch>,
 }
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 pub struct TexPatch {
     pub originx: i16,
     pub originy: i16,
@@ -153,10 +154,10 @@ pub fn generate_composite(
     //
     // Padded by 128 bytes past the exact composite size for the same reason
     // as lump_bytes's cache buffer: r_draw.rs's column readers mask with
-    // `& 127` (matching vanilla's draw_column verbatim), which can read up
-    // to 127 bytes past a short column's real data when that column sits
-    // near the end of the buffer. Vanilla's zone allocator happened to leave
-    // slack there; an exactly-sized Vec doesn't, so it panics instead.
+    // `& 127` (matching vanilla's draw_column verbatim), which reads up to
+    // 127 bytes past a short column's real data when that column sits near
+    // the end of the buffer. Vanilla's zone allocator happened to leave slack
+    // there; an exactly-sized Vec lacks that slack and panics.
     let mut block: Vec<u8> =
         vec![0u8; r_data.texturecompositesize[texnum.idx()].idx() + 128];
     let texture_patchcount =
@@ -411,8 +412,8 @@ fn allocate_texture_tables(state: &mut GameState) {
 }
 
 pub fn init_textures(state: &mut GameState) {
-    // PNAMES/TEXTURE1/TEXTURE2 are on-disk WAD lumps (raw bytes, not typed
-    // Rust structs), so each is captured as a plain byte buffer once here
+    // PNAMES/TEXTURE1/TEXTURE2 are on-disk WAD lumps (raw bytes in place of
+    // typed Rust structs), so each is captured as a plain byte buffer once here
     // and decoded field-by-field with explicit little-endian reads below --
     // strictly more correct than the old pointer-cast version, which only
     // produced right answers on a little-endian host, and confines the two
@@ -545,7 +546,7 @@ pub fn init_sprite_lumps(state: &mut GameState) {
         // Only the fixed 8-byte patch_t header (width/height/leftoffset/
         // topoffset) is needed here -- decode those fields explicitly from
         // the raw lump bytes instead of reinterpreting via pointer cast, so
-        // this loop body doesn't need to know the lump's true length (the
+        // this loop body works without the lump's true length (the
         // header is always present regardless of `width`, unlike
         // `columnofs`, which is a true flexible-array tail elsewhere).
         let lump = lump_bytes(

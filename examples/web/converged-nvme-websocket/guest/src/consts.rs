@@ -1,5 +1,9 @@
 //! Every constant this crate defines.
 
+/// The GUID RFC 6455 appends to a WebSocket handshake key.
+pub(crate) const WEBSOCKET_GUID: &[u8] =
+    b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+
 /// Constants of the CNV1 protocol.
 pub(crate) mod protocol {
     /// Status of a request whose identifier repeats or goes backwards.

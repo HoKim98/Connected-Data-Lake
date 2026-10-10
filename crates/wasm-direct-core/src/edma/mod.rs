@@ -87,7 +87,7 @@ impl TryDefault for EDMAKind {
         cfg_select! {
             all(feature = "edma-io-uring", target_os = "linux", not(miri)) => {
                 Ok(Self::IoUring)
-            },
+            }
             feature = "edma-tokio" => Ok(Self::Tokio),
             all(feature = "edma-blocking", unix) => Ok(Self::Blocking),
             _ => bail!(Unsupported, "none of eDMAs are available"),

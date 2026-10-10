@@ -31,9 +31,9 @@ pub enum Boot<'a> {
 /// A complete emulated board, including bare-metal and Linux kernel boot.
 ///
 /// Device models and passthrough are explicitly supplied as QEMU `-device`
-/// arguments. A device target still needs its own driver, firmware and runtime
-/// inside the guest; a CPU emulator does not supply CUDA, DPA, P4 or FPGA
-/// hardware merely because it can boot their host operating system.
+/// arguments. A device target brings its own driver, firmware and runtime
+/// inside the guest; a CPU emulator supplies the host operating system alone,
+/// and CUDA, DPA, P4 or FPGA hardware comes from the device itself.
 #[derive(Clone, Debug)]
 pub struct System<'a> {
     pub architecture: Architecture,

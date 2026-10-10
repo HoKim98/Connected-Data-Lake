@@ -27,7 +27,7 @@ use ::polyasm_format::{
     fault::Fault,
     frame::{self, Frame},
     immediate::{self, Immediate},
-    ir::{Attributes, Program},
+    ir::Attributes,
     place::Placement,
     register::Register,
     saved,
@@ -37,8 +37,8 @@ use ::polytime_core::{
     capability::{Capabilities, Instructions},
     environment::Environment,
     machine::{
-        Called, Emitter, Forwarded, Forwarding, Labeled, Machine, Promoted,
-        Residence, Seat, Standing, Trapped,
+        Called, Emitter, Forwarded, Forwarding, Labeled, Promoted, Residence,
+        Seat, Standing, Trapped,
     },
     placement::{Demands, Needs, Placed},
     plugin::{
@@ -55,22 +55,11 @@ use ::wasm_direct_core::{
 };
 
 use crate::consts::walk::{EVERY_REGISTER, LIVENESS_ROUNDS};
-/// The rows this walk directs that no step of a body spells.
-///
-/// Five, and they are the whole of what [`direct`] hands a machine beyond
-/// the body's own steps: a constant it materialised, the two halves of a
-/// frame it folded, and the comparison and the transfer a jump table
-/// becomes. Re-exported here for a caller to read, because the choice is
-/// this walk's and the module that owns a subject is where its constant is
-/// read from.
-pub use crate::consts::{
-    FRAME_CLOSED, FRAME_OPENED, MATERIALISED_CONSTANT, TABLE_ARM_COMPARE,
-    TABLE_DEFAULT,
-};
 use crate::{
     consts::{
-        ARGUMENT_WINDOW, NO_FRAME_BYTES, RESIDENT_BANK, SAVES_NOTHING,
-        VECTOR_OPERANDS,
+        ARGUMENT_WINDOW, FRAME_CLOSED, FRAME_OPENED, MATERIALISED_CONSTANT,
+        NO_FRAME_BYTES, RESIDENT_BANK, SAVES_NOTHING, TABLE_ARM_COMPARE,
+        TABLE_DEFAULT, VECTOR_OPERANDS,
     },
     rows::{self, Issue, counted_rows},
 };
@@ -692,7 +681,7 @@ const fn constant(opcode: Opcode) -> bool {
 /// check's and the machine's answer; the one thing a policy decides here is the
 /// code a stopped site is closed with, and that is read where the stop is
 /// issued. Every parameter this takes is one the function reads.
-pub fn plan<G>(named: Planning<'_, '_, G>) -> Result<()>
+pub(crate) fn plan<G>(named: Planning<'_, '_, G>) -> Result<()>
 where
     G: Guard + ?Sized,
 {
@@ -843,7 +832,7 @@ fn spread_again(named: Spreading<'_, '_>) -> Result<()> {
 ///
 /// One named field per thing the walk is handed, so the plan and the
 /// capabilities each arrive at their own name.
-pub struct Planning<'a, 'p, G>
+pub(crate) struct Planning<'a, 'p, G>
 where
     G: Guard + ?Sized,
 {
@@ -929,7 +918,7 @@ pub fn framed(step: &Step) -> Result<Option<Moves>> {
         bail!(
             InvalidData,
             "{:?} promises to preserve {:#x}, which names a register no body \
-             may keep a value in across a call",
+             keeps a value in across a call",
             step.opcode,
             step.aux
         )
@@ -1213,7 +1202,7 @@ where
             let Some(moves) = framed(step)? else {
                 bail!(
                     InvalidData,
-                    "{:?} is a frame row the registry does not call one",
+                    "{:?} is a frame row by shape and another row by the registry",
                     step.opcode
                 )
             };
@@ -1958,7 +1947,7 @@ where
 }
 
 /// Everything [`demands`] reads about one body.
-pub struct Demanding<'a, G>
+pub(crate) struct Demanding<'a, G>
 where
     G: Guard + ?Sized,
 {
@@ -2689,7 +2678,7 @@ struct Settling<'a, 'p> {
 /// Every shape is named and there is no `_` arm. A catch-all here answered
 /// `(EVERY_REGISTER, 0)`, and the half of that which is safe is the reading
 /// half: surrendering the reads costs an optimisation, while **claiming a
-/// shape writes nothing costs correctness** — a shape added tomorrow that
+/// shape writes nothing costs correctness** — a shape added beside these that
 /// writes a register would have every later reader believe the old value
 /// survived it, and the catch-all would have said so without anybody writing
 /// it down. Named, the shape that joins is a compile error here.
@@ -2997,7 +2986,8 @@ fn liveness(named: Liveness<'_, '_>) -> Result<()> {
 /// The machine chose a host register for that write and stored it into the
 /// file; the read that follows is a load of an address whose contents stand
 /// in that register. Naming the cell is a permission to skip the load. The
-/// store stays, which is [`Machine::live`]'s question.
+/// store stays, which is [`::polytime_core::machine::Machine::live`]'s
+/// question.
 ///
 /// # Every position is answered
 ///
@@ -3502,21 +3492,21 @@ fn exchanged(
     ) else {
         bail!(
             InvalidData,
-            "a turned row names a source its operand schema does not"
+            "a turned row names a source outside its operand schema"
         )
     };
     let mut registers = step.regs;
     let Some(slot) = registers.get_mut(first) else {
         bail!(
             InvalidData,
-            "a turned row names a source its operand schema does not"
+            "a turned row names a source outside its operand schema"
         )
     };
     *slot = tail;
     let Some(slot) = registers.get_mut(second) else {
         bail!(
             InvalidData,
-            "a turned row names a source its operand schema does not"
+            "a turned row names a source outside its operand schema"
         )
     };
     *slot = head;
@@ -3941,7 +3931,7 @@ fn chained(named: Chaining<'_, '_>) -> Result<()> {
 /// to a machine that spells no divide, because nothing held this list to that
 /// one. The format's judge already states the family is exactly these eight,
 /// so the read is the declaration and the copy is gone.
-pub fn demands<G>(named: &Demanding<'_, G>) -> Demands
+pub(crate) fn demands<G>(named: &Demanding<'_, G>) -> Demands
 where
     G: Guard + ?Sized,
 {
@@ -4285,9 +4275,9 @@ impl Environment for Counting {
 impl Emitter for Counting {
     /// The unit, because this machine holds its selection empty.
     ///
-    /// The unit type is the truthful answer while [`Machine::select`] and
-    /// [`Machine::finish`] are the stopping defaults: naming a real
-    /// instruction here would say bytes come out of that pair, and none do.
+    /// The unit type is the truthful answer while [`Emitter::select`] and
+    /// [`Emitter::finish`] are the stopping defaults: a real instruction
+    /// here would say bytes come out of that pair, and the pair writes zero.
     /// It becomes this target's own instruction when the lowering below moves
     /// into a selection.
     type Emit = ();
@@ -5754,11 +5744,11 @@ fn residents(named: Residing<'_, '_>) -> Result<(Vec<Seat>, Vec<Seat>)> {
     // A static census otherwise spends the bank on entrance constants and
     // short-lived temporaries while a loop's counter, accumulator and base
     // addresses are reloaded on every turn. Rank the values that actually
-    // cross a back edge with a modest bonus. Short-lived values can still
+    // cross a back edge with a modest bonus. Short-lived values still
     // cost more when they are used repeatedly along a dependency chain.
     // The liveness sets include alternate entries
-    // and exits; the span is only a frequency estimate, never a permission
-    // to omit a load or a store.
+    // and exits; the span is only a frequency estimate and grants no
+    // permission to omit a load or a store.
     let indices: Vec<u32> = plan.iter().map(|(index, _)| *index).collect();
     let mut loop_live = ::alloc::vec![0_u32; plan.len()];
     let mut repeated = ::alloc::vec![false; plan.len()];
@@ -5849,8 +5839,8 @@ fn residents(named: Residing<'_, '_>) -> Result<(Vec<Seat>, Vec<Seat>)> {
             directed: Directed { shape, step },
             width,
         });
-        // An immediately bitcast load result does not deserve a fixed
-        // integer seat: the pair can read directly into the floating bank,
+        // An immediately bitcast load result goes without a fixed
+        // integer seat: the pair reads directly into the floating bank,
         // or forward its short-lived integer temporary through scratch.
         // Retain all real address reads, including destination/index aliases.
         let transient_write = floating_indexed_adjacent(bodies, plan, position)
@@ -6303,8 +6293,8 @@ fn promotable(named: Promoting<'_, '_>) -> Result<Option<Promoted>> {
             valued,
             kept,
             diverged,
-            "no cell promoted: a frame address escaped and an access could \
-             not be placed",
+            "no cell promoted: a frame address escaped and an access stayed \
+             unplaced",
         );
         return Ok(None);
     }
@@ -6468,21 +6458,4 @@ fn promotable(named: Promoting<'_, '_>) -> Result<Option<Promoted>> {
         frame: frame_width,
         saved: preserved,
     }))
-}
-
-/// This machine walks the program it is handed, and nothing else here reads
-/// one.
-impl<P: Program + ?Sized> Machine<P> for Counting {
-    /// No emits, which is what a machine that selects nothing produces.
-    ///
-    /// A caller sizing a buffer from this lends nothing, which is exactly
-    /// right until [`Machine::select`] answers instructions rather than
-    /// stopping.
-    #[inline]
-    fn upper_bound(
-        &self,
-        _bounding: ::polytime_core::machine::Bounding<'_, P>,
-    ) -> usize {
-        0
-    }
 }

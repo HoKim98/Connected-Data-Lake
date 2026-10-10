@@ -1,214 +1,97 @@
 //! Every choice one C or C++ translation is made under, named once.
 //!
-//! Nothing in the lowering spells a path, a register number, a width or a
-//! limit as a literal, and nothing here spells one either: every default is
-//! a `crate::consts` name, because a tuning value is a constant and a
-//! constant lives in one file. What this struct adds is the long flag and
-//! the environment variable that let one be overridden without a rebuild.
+//! Nothing here spells a path, a standard or a target as a literal: every
+//! default is a `crate::consts` name, because a tuning value is a constant and
+//! a constant lives in one file. What these structs add is the long flag and
+//! the environment variable that let one be overridden without a rebuild, and
+//! both are fields of [`crate::CFrontend`] and [`crate::CxxFrontend`].
 
-use ::alloc::{string::String, vec::Vec};
-use ::clap::Parser;
-use ::polyasm_format::register::Register;
+use ::alloc::{format, string::String, vec::Vec};
+use ::clap::Args;
+use ::polytime_frontend_llvm::LlvmFrontend;
 
 use crate::consts::{
-    ADDRESS_REGISTER, CONSTANTS_BASE, CXX_STANDARD, ENTRY_NAME, ENTRY_RECORD,
-    FIRST_TEMPORARY, FRAME_ALIGNMENT, INLINE_COPY_BYTES, JUMP_TABLE_LIMIT,
-    LIBCLANG_SEARCH, REGISTER_LOCALS, REGISTER_OBJECT_BYTES, RESULT_REGISTER,
-    STANDARD, TEMPORARY_REGISTERS, TRIPLE, UNIT_NAME,
+    CLANG, CLANG_STREAM, CODEGEN_FLAGS, CXX_STANDARD, STANDARD, TRIPLE,
+    UNIT_NAME,
 };
 
-fn parse_register(value: &str) -> Result<Register, String> {
-    value
-        .parse::<u8>()
-        .ok()
-        .and_then(Register::named)
-        .ok_or_else(|| String::from("the register is outside the PolyASM file"))
-}
-
 /// The choices one translation is made under.
-#[derive(Clone, Debug, Parser)]
-#[command(name = "polytime-frontend-c")]
-pub struct Options {
-    /// The shared objects the clang index API is looked for in, in order.
+#[derive(Clone, Debug, Args)]
+#[group(id = "polytime-frontend-c")]
+pub(crate) struct Options {
+    /// The clang program that writes a unit's LLVM bitcode.
     #[arg(
-        long = "c-libclang",
-        env = "POLYTIME_C_LIBCLANG",
-        default_value = LIBCLANG_SEARCH
+        id = "c-clang",
+        long = "c-clang",
+        env = "POLYTIME_C_CLANG",
+        default_value = CLANG
     )]
-    pub libclang: String,
+    pub(crate) clang: String,
+
+    /// The LLVM frontend that lowers the bitcode clang writes.
+    ///
+    /// Left off this command line: the LLVM frontend's own defaults lower
+    /// the bitcode clang writes, so one flag names one choice.
+    #[arg(skip)]
+    pub(crate) llvm: LlvmFrontend,
 
     /// The C standard a `.c` unit is read under.
     #[arg(
+        id = "c-standard",
         long = "c-standard",
         env = "POLYTIME_C_STANDARD",
         default_value = STANDARD
     )]
-    pub standard: String,
+    pub(crate) standard: String,
 
     /// The C++ standard a `.cpp` unit is read under.
     #[arg(
+        id = "c-cxx-standard",
         long = "c-cxx-standard",
         env = "POLYTIME_C_CXX_STANDARD",
         default_value = CXX_STANDARD
     )]
-    pub cxx_standard: String,
+    pub(crate) cxx_standard: String,
 
     /// The target triple clang lays types out for.
     #[arg(
+        id = "c-triple",
         long = "c-triple",
         env = "POLYTIME_C_TRIPLE",
         default_value = TRIPLE
     )]
-    pub triple: String,
+    pub(crate) triple: String,
 
     /// One further argument handed to clang, repeatable.
     ///
     /// This is where an include path or a macro definition goes, so a unit
     /// that needs one leaves this file as it is.
-    #[arg(long = "c-argument", env = "POLYTIME_C_ARGUMENT")]
-    pub arguments: Vec<String>,
+    #[arg(id = "c-argument", long = "c-argument", env = "POLYTIME_C_ARGUMENT")]
+    pub(crate) arguments: Vec<String>,
 
-    /// The name the parser gives a unit that arrived as bytes.
+    /// The name a unit that arrived as bytes carries in every stop.
     #[arg(
+        id = "c-unit-name",
         long = "c-unit-name",
         env = "POLYTIME_C_UNIT_NAME",
         default_value = UNIT_NAME
     )]
-    pub unit_name: String,
-
-    /// The record a run of the built program is entered at.
-    #[arg(
-        long = "c-entry-record",
-        env = "POLYTIME_C_ENTRY_RECORD",
-        default_value_t = ENTRY_RECORD
-    )]
-    pub entry_record: u32,
-
-    /// The name of the function a run is entered at, where the unit defines
-    /// one.
-    ///
-    /// Looked up by name after the whole unit is lowered, so the entry stays
-    /// the same whatever order the definitions are written in.
-    #[arg(
-        long = "c-entry-name",
-        env = "POLYTIME_C_ENTRY_NAME",
-        default_value = ENTRY_NAME
-    )]
-    pub entry_name: String,
-
-    /// The guest address the program's read-only data is placed at.
-    #[arg(
-        long = "c-constants-base",
-        env = "POLYTIME_C_CONSTANTS_BASE",
-        default_value_t = CONSTANTS_BASE
-    )]
-    pub constants_base: u64,
-
-    /// The register a record answers its result in.
-    #[arg(
-        long = "c-result-register",
-        env = "POLYTIME_C_RESULT_REGISTER",
-        value_parser = parse_register,
-        default_value_t = RESULT_REGISTER
-    )]
-    pub result_register: Register,
-
-    /// The lowest register a temporary is taken from.
-    #[arg(
-        long = "c-first-temporary",
-        env = "POLYTIME_C_FIRST_TEMPORARY",
-        value_parser = parse_register,
-        default_value_t = FIRST_TEMPORARY
-    )]
-    pub first_temporary: Register,
-
-    /// How many registers above [`Options::first_temporary`] temporaries
-    /// use.
-    #[arg(
-        long = "c-temporary-registers",
-        env = "POLYTIME_C_TEMPORARY_REGISTERS",
-        default_value_t = TEMPORARY_REGISTERS
-    )]
-    pub temporary_registers: u8,
-
-    /// The register an address is computed in when a spelling needs one.
-    #[arg(
-        long = "c-address-register",
-        env = "POLYTIME_C_ADDRESS_REGISTER",
-        value_parser = parse_register,
-        default_value_t = ADDRESS_REGISTER
-    )]
-    pub address_register: Register,
-
-    /// How many locals a record keeps in registers.
-    #[arg(
-        long = "c-register-locals",
-        env = "POLYTIME_C_REGISTER_LOCALS",
-        default_value_t = REGISTER_LOCALS
-    )]
-    pub register_locals: u8,
-
-    /// The largest object still placed in a register when it is eligible.
-    #[arg(
-        long = "c-register-object-bytes",
-        env = "POLYTIME_C_REGISTER_OBJECT_BYTES",
-        default_value_t = REGISTER_OBJECT_BYTES
-    )]
-    pub register_object_bytes: u32,
-
-    /// The alignment a record's frame is rounded up to.
-    #[arg(
-        long = "c-frame-alignment",
-        env = "POLYTIME_C_FRAME_ALIGNMENT",
-        default_value_t = FRAME_ALIGNMENT
-    )]
-    pub frame_alignment: u32,
-
-    /// The most arms one `switch` lowers into a jump table.
-    ///
-    /// Above this the arms are lowered as a chain of comparisons instead, so
-    /// a sparse `switch` over a wide range builds no table the size of that
-    /// range.
-    #[arg(
-        long = "c-jump-table-limit",
-        env = "POLYTIME_C_JUMP_TABLE_LIMIT",
-        default_value_t = JUMP_TABLE_LIMIT
-    )]
-    pub jump_table_limit: u32,
-
-    /// The largest aggregate copied inline by one store per word.
-    #[arg(
-        long = "c-inline-copy-bytes",
-        env = "POLYTIME_C_INLINE_COPY_BYTES",
-        default_value_t = INLINE_COPY_BYTES
-    )]
-    pub inline_copy_bytes: u32,
+    pub(crate) unit_name: String,
 }
 
 impl Default for Options {
     /// Answers the compiled-in choice every flag defaults to.
     ///
     /// A runner's command line fills the deployed choices through its own
-    /// `clap` struct, which flattens this one, and hands them down.
+    /// `clap` struct, which flattens the frontend, and hands them down.
     #[inline]
     fn default() -> Self {
         Self {
-            address_register: ADDRESS_REGISTER,
             arguments: Vec::new(),
-            constants_base: CONSTANTS_BASE,
+            clang: String::from(CLANG),
             cxx_standard: String::from(CXX_STANDARD),
-            entry_name: String::from(ENTRY_NAME),
-            entry_record: ENTRY_RECORD,
-            first_temporary: FIRST_TEMPORARY,
-            frame_alignment: FRAME_ALIGNMENT,
-            inline_copy_bytes: INLINE_COPY_BYTES,
-            jump_table_limit: JUMP_TABLE_LIMIT,
-            libclang: String::from(LIBCLANG_SEARCH),
-            register_locals: REGISTER_LOCALS,
-            register_object_bytes: REGISTER_OBJECT_BYTES,
-            result_register: RESULT_REGISTER,
+            llvm: LlvmFrontend::default(),
             standard: String::from(STANDARD),
-            temporary_registers: TEMPORARY_REGISTERS,
             triple: String::from(TRIPLE),
             unit_name: String::from(UNIT_NAME),
         }
@@ -218,15 +101,18 @@ impl Default for Options {
 impl Options {
     /// Answers the clang command line one unit of `language` is read under.
     #[must_use]
-    pub fn clang_arguments(&self, language: crate::Language) -> Vec<String> {
+    pub(crate) fn clang_arguments(
+        &self,
+        language: crate::frontend::Language,
+    ) -> Vec<String> {
         let mut arguments = Vec::with_capacity(self.arguments.len() + 6);
         arguments.push(String::from("-x"));
         arguments.push(String::from(language.clang_name()));
-        arguments.push(::alloc::format!(
+        arguments.push(format!(
             "-std={}",
             match language {
-                crate::Language::C => self.standard.as_str(),
-                crate::Language::Cxx => self.cxx_standard.as_str(),
+                crate::frontend::Language::C => self.standard.as_str(),
+                crate::frontend::Language::Cxx => self.cxx_standard.as_str(),
             }
         ));
         arguments.push(String::from("-target"));
@@ -235,4 +121,39 @@ impl Options {
         arguments.extend(self.arguments.iter().cloned());
         arguments
     }
+
+    /// Answers the clang command line that writes one unit of `language`,
+    /// read from standard input, as LLVM bitcode on standard output.
+    ///
+    /// The unit's own reading ([`Self::clang_arguments`]) and then the
+    /// bitcode flags; the language that reading names at its head applies to
+    /// the one input, standard input, that closes the line.
+    #[must_use]
+    pub(crate) fn codegen_arguments(
+        &self,
+        language: crate::frontend::Language,
+    ) -> Vec<String> {
+        let mut arguments = self.clang_arguments(language);
+        arguments.extend(CODEGEN_FLAGS.iter().copied().map(String::from));
+        arguments.push(String::from("-o"));
+        arguments.push(String::from(CLANG_STREAM));
+        arguments.push(String::from(CLANG_STREAM));
+        arguments
+    }
+}
+
+/// How PolyASM IR is carried on into C code: the last arrow of
+/// `source -> PolyASM IR -> target`.
+#[derive(Clone, Debug, Default, Args)]
+#[group(id = "polytime-frontend-c-target")]
+pub(crate) struct TargetOptions {
+    /// Whether PolyASM IR is carried on into C code, which the answer then
+    /// holds beside the PolyASM IR as its C section.
+    #[arg(
+        id = "c-target",
+        long = "c-target",
+        env = "POLYTIME_C_TARGET",
+        value_parser = ::clap::builder::FalseyValueParser::new(),
+    )]
+    pub(crate) target: bool,
 }

@@ -7,15 +7,46 @@ use ::std::{
     vec::Vec,
 };
 
+use ::polytime_core::{capability::Capabilities, environment::Environment};
+
 use crate::{
     Artifact, ExternalCommand, ProcessOutput,
     artifact::{destination, input},
+    environment::{Launching, Runner},
     error::{Error, Result, Tool},
     target::{
         ComputeCapability, CudaDevice, ExpectedExit, Identifier,
         PtxOptimization,
     },
 };
+
+/// Answers one offer per CUDA device the driver lists: what the machine
+/// that writes the kernel says of itself, launched through a [`Runner`]
+/// onto that device and keyed by the device's ordinal.
+///
+/// A runner names the device-launched GPU machine among the machines a
+/// deployment makes available, and a placement weighs these offers beside
+/// every other one; a host whose driver lists no device answers the stop
+/// the driver query raises.
+pub fn launched(
+    capabilities: Capabilities,
+) -> Result<Vec<(u32, Capabilities)>> {
+    let launch = ExternalCommand::default();
+    Ok(CudaTools::default()
+        .devices()?
+        .into_iter()
+        .map(|device| {
+            let runner = Runner::open(Launching {
+                command: &launch,
+                tool: Tool::CudaLauncher,
+                expected: ExpectedExit::Success,
+                capabilities,
+                entry: 0,
+            });
+            (device.ordinal(), runner.capabilities())
+        })
+        .collect())
+}
 
 /// Marker for a PTXAS-produced CUDA binary.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -65,7 +96,7 @@ pub struct PtxAssemble<'a> {
 ///
 /// The launcher receives `--device N --module FILE --entry NAME --` followed
 /// by `arguments`.  It owns CUDA Driver API setup and kernel parameter ABI;
-/// this crate never reports CPU execution as a CUDA launch.
+/// this crate reports a CUDA launch from the CUDA device alone.
 pub struct CudaRun<'a> {
     pub launcher: &'a ExternalCommand,
     pub module: &'a CudaModule,
@@ -142,7 +173,7 @@ impl CudaTools {
 pub fn run_cuda(request: CudaRun<'_>) -> Result<CudaRunOutput> {
     if request.module.relocatable {
         return Err(Error::InvalidRequest {
-            detail: "a relocatable PTX object cannot be launched directly",
+            detail: "a launch takes a linked PTX module; a relocatable object stays unlaunched",
         });
     }
     if request.device.capability < request.module.capability {

@@ -49,15 +49,13 @@ pub fn qwen3<
     for (slot, message) in
         messages.iter_mut().zip(request.messages.iter().flatten())
     {
-        let bytes = message.content.chars().map(char::len_utf8).sum();
-        let (content, tail) = remaining.split_at_mut(bytes);
-        remaining = tail;
         let mut offset = ZERO;
         for character in message.content.chars() {
-            let end = offset + character.len_utf8();
-            character.encode_utf8(&mut content[offset..end]);
-            offset = end;
+            offset += character.encode_utf8(&mut remaining[offset..]).len();
         }
+        let (content, tail) =
+            core::mem::take(&mut remaining).split_at_mut(offset);
+        remaining = tail;
         *slot = Some(Message {
             role: role(message.role)?,
             content: core::str::from_utf8(content).ok()?,

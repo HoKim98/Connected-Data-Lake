@@ -1,13 +1,13 @@
 //! Select elementwise array arithmetic from record dataflow.
 
-use polytime::RuntimeImage;
+use polytime_core::ir::Image;
 
 use super::{BinaryCallable, Kernel, kernels};
 use crate::compiler::native_binary::{BinaryArguments, BinaryOperation};
 
 /// Select `out[i] = a[i] op b[i]` records with FP32 or BF16 operands, FP32 or
 /// BF16 round-to-nearest-even results and one length argument.
-pub fn find_binary_functions(image: &RuntimeImage) -> Vec<BinaryCallable> {
+pub(crate) fn find_binary_functions(image: &Image) -> Vec<BinaryCallable> {
     kernels(image)
         .into_iter()
         .filter_map(|(record, kernel)| match kernel {

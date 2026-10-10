@@ -30,6 +30,7 @@ full = [
     "bench",
     "builtins-extra",
     "dylib-full",
+    "machine-sources",
     "opentelemetry-otlp",
     "wasmer-full",
 ]
@@ -37,8 +38,8 @@ full = [
 # Benchmarks
 #
 # Relative evaluation is the whole point of this subcommand, so both engines
-# come in by default: one binary that cannot run both sides of a
-# `polytime`-versus-`wasmtime` comparison is not a benchmarker.
+# come in by default: a benchmarker is one binary that runs both sides of a
+# `polytime`-versus-`wasmtime` comparison.
 bench = [
     "dep:criterion",
     "dep:jiff",
@@ -53,10 +54,16 @@ bench-http = ["dep:dynstat", "dep:httparse", "dep:jiff", "dep:wasm-direct-s3v4"]
 builtins-extra = ["wasm-direct-core/builtins-extra"]
 
 # Compatibility / Polytime
+machine-sources = [
+    "machine-targets",
+    "polytime/frontend-c",
+    "polytime/frontend-cranelift",
+    "polytime/frontend-llvm",
+]
 machine-targets = [
     "dep:naga",
     "dep:polyasm-format",
-    "dep:polytime-backend-jit",
+    "dep:polytime",
     "dep:polytime-core",
     "dep:polytime-machine-device",
     "dep:polytime-machine-dpu",
@@ -69,6 +76,12 @@ machine-targets = [
     "dep:polytime-machine-ubpf",
     "dep:polytime-machine-verilog",
     "dep:wgpu",
+    "polytime/backend-aot",
+    "polytime/frontend-polyasm",
+    "polytime/plugin-bounds",
+    "polytime/plugin-cost",
+    "polytime/plugin-fuel",
+    "polytime/plugin-loops",
 ]
 npu = ["dylib-polytime", "wasm-direct-dylib-polytime/npu"]
 polyverse = ["dep:polyverse", "machine-targets", "polyverse/window"]
@@ -120,12 +133,6 @@ tracing = [
     "wasm-direct-core/tracing",
     "wasm-direct-dylib-polytime?/tracing",
     "wasm-direct-http/tracing",
-]
-
-# severe performance regression!
-tracing-debug = [
-    "wasm-direct-core/tracing-debug",
-    "wasm-direct-dylib-polytime?/tracing-debug",
 ]
 
 [dependencies]
@@ -190,10 +197,14 @@ jiff = { workspace = true, optional = true, features = ["std"] }
 regex = { workspace = true, optional = true, features = ["std"] }
 tempfile = { workspace = true }
 
+# Deployments
+serde-json = { workspace = true, features = ["std"] }
+wasm-direct-fs = { workspace = true, features = ["clap", "std", "store"] }
+
 # Polytime
 naga = { workspace = true, optional = true, features = ["wgsl-in"] }
 polyasm-format = { workspace = true, optional = true }
-polytime-backend-jit = { workspace = true, optional = true }
+polytime = { workspace = true, optional = true, features = ["std"] }
 polytime-core = { workspace = true, optional = true }
 polytime-machine-device = { workspace = true, optional = true, features = [
     "std",
@@ -219,10 +230,6 @@ wgpu = { workspace = true, optional = true, features = ["std", "wgsl"] }
 
 # Watcher
 notify = { workspace = true }
-
-# Deployments
-serde-json = { workspace = true, features = ["std"] }
-wasm-direct-fs = { workspace = true, features = ["clap", "std", "store"] }
 
 [target.'cfg(not(target_arch = "arm"))'.dependencies]
 wasm-direct-core = { workspace = true, features = [

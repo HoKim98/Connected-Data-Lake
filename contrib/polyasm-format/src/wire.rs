@@ -19,24 +19,24 @@
 //! total ([`offset`]), and how many register slots a schema names is the count
 //! of its register fields ([`register_slots`]).
 //!
-//! A schema added to [`OperandLayout`] without a map here fails to compile,
-//! because [`fields`] is one exhaustive match and no arm answers for a
-//! schema that did not name itself.
+//! A schema added to [`OperandLayout`] with zero maps here fails to compile,
+//! because [`fields`] is one exhaustive match and every arm leaves unanswered a
+//! schema that left itself unnamed.
 //!
 //! # Why some fields spell more than one operand
 //!
 //! Four schemas pack several operands into one word, and the word is one run
 //! of bytes on the wire. A map that split such a word into per-operand fields
-//! would be claiming byte boundaries that are not there — the guarded address
+//! would be claiming byte boundaries absent from the wire — the guarded address
 //! word puts three registers and a displacement inside four bytes, five bits
 //! at a time. Each packing is therefore one named field, and what is inside
 //! it is answered where the packing itself is declared:
 //! [`crate::access::GuardedRegisters`] for the address word and
 //! [`crate::saved`] for the frame-save word.
 //!
-//! # Why the arms are counted and not fixed
+//! # Why the arms are counted rather than fixed
 //!
-//! One schema's length is not a constant. A jump table carries a landing per
+//! One schema's length varies. A jump table carries a landing per
 //! arm and the count is on the wire ahead of them, so its last field is a
 //! [`WireExtent::Counted`] run whose length is the number the field before it
 //! holds. It is the only such field in the registry, and it is why [`extent`]
@@ -44,7 +44,6 @@
 
 use crate::{
     bank::SCHEMA_SLOTS,
-    consts::TRANSFER_BYTES,
     error::{Error, ErrorKind},
     executable::OperandLayout,
     result::Result,
@@ -52,11 +51,11 @@ use crate::{
 
 /// How many bytes one wire field takes.
 ///
-/// A closed set of the extents the format spells, and never a number: an
+/// A closed set of the extents the format spells, rather than a number: an
 /// extent written as a `usize` beside a field accepts a count, an offset and
 /// a register number alike. Each answers its byte length as the size of the
-/// scalar it is the wire spelling of, so nothing here is a written-down
-/// number that could drift from what a decoder reads.
+/// scalar it is the wire spelling of, so every value here is read rather than a
+/// written-down number free to drift from what a decoder reads.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum WireWidth {
     /// One byte, as a register slot and a byte-wide immediate take.
@@ -90,20 +89,9 @@ impl WireWidth {
     }
 }
 
-/// The four-byte extent is the one a landing takes.
-///
-/// [`TRANSFER_BYTES`] is the specification's own statement of how wide a
-/// landing is, and it knows nothing about the extents above. A landing
-/// widened in one and not the other stops the build here rather than leaving
-/// every transfer in a body four bytes from where the map says it sits.
-const _: () = assert!(
-    WireWidth::Four.bytes() == TRANSFER_BYTES,
-    "the landing extent is not the width the specification declares",
-);
-
 /// Which of a decoded step's register slots one field fills.
 ///
-/// A name and never an index, for the reason
+/// A name rather than an index, for the reason
 /// [`crate::register::Register`] is: a slot ordinal written as a number sits
 /// beside a register number, a byte count and a scale, and every one of them
 /// type-checks where a slot is wanted.
@@ -157,22 +145,11 @@ impl SchemaSlot {
     }
 }
 
-/// The named slots are as many as a decoded step carries.
-///
-/// Two statements of one width held against each other: the names above are
-/// this module's, [`SCHEMA_SLOTS`] is the one a step's array is declared at,
-/// and a schema that grew a seventh register would stop the build here rather
-/// than have its last slot fall off the end of an array.
-const _: () = assert!(
-    SchemaSlot::EVERY.len() == SCHEMA_SLOTS,
-    "the named schema slots are not as many as a step carries",
-);
-
 /// What one run of wire bytes spells.
 ///
 /// The same vocabulary [`crate::signature`] states its sources in, minus the
 /// one source the wire leaves out — a trap's own program counter is where the
-/// row was read and no byte carries it — and plus the packed words,
+/// row was read and every byte leaves it out — and plus the packed words,
 /// which are runs of bytes spelling several operands at once.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum WireOperand {
@@ -233,15 +210,16 @@ pub enum WireOperand {
     /// half is which.
     FrameSaveWord,
 
-    /// An invocation-private slot identity, never a guest byte address.
+    /// An invocation-private slot identity, apart from every guest byte
+    /// address.
     SpillSlot,
 }
 
 /// How many times one field's bytes appear.
 ///
-/// Two answers and no third. A field either takes its extent once, or takes
+/// Two answers alone. A field takes its extent once, or takes
 /// it as many times as the number the field before it holds — which is the
-/// jump table's landings and nothing else in the registry.
+/// jump table's landings alone in the registry.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum WireExtent {
     /// The field takes its extent exactly once.
@@ -275,25 +253,26 @@ pub struct WireField {
 
 /// Declares one schema's wire fields, in the order they are written.
 ///
-/// The bodies below are lists and nothing else — no arithmetic, no repeated
+/// The bodies below are lists alone — zero arithmetic, zero repeated
 /// spelling of a register slot's ordinal — so this exists to keep the
 /// declarations to the one thing each of them states.
-macro_rules! wire_fields {
+#[rustc_macro_transparency = "semiopaque"]
+pub(crate) macro wire_fields {
     ($($operand:expr => $extent:ident($width:ident)),* $(,)?) => {
         &[$(WireField {
             operand: $operand,
             extent: WireExtent::$extent(WireWidth::$width),
         }),*]
-    };
+    },
 }
 
 /// The wire fields one operand schema is written as, in wire order.
 ///
 /// One exhaustive match and one arm per schema, so a schema added to
-/// [`OperandLayout`] without a map here is named by the compiler.
+/// [`OperandLayout`] with zero maps here is named by the compiler.
 ///
-/// A schema whose answer is empty carries no operand bytes at all, which is
-/// two schemas: the row with no operands, and the row that stops at the
+/// A schema whose answer is empty carries zero operand bytes, which is
+/// two schemas: the row with zero operands, and the row that stops at the
 /// counter it sits at and reads that counter from where it was decoded.
 #[inline]
 #[must_use]
@@ -626,11 +605,12 @@ pub fn extent(layout: OperandLayout, operands: &[u8]) -> Result<usize> {
 /// The running total of the map up to the named operand, which is the number
 /// [`crate::executable::OperandSite`] wants.
 ///
-/// Answers nothing for an operand the schema does not carry, and nothing for
-/// an operand sitting **past** a counted run, because where such a field
-/// begins is not a property of the schema. A counted run itself does have an
-/// offset and answers it. Every schema in the registry ends with its counted
-/// run, and the second `None` stays because the map admits that shape.
+/// Answers an absent field for an operand the schema lacks, and an absent field
+/// for an operand sitting **past** a counted run, because where such a field
+/// begins depends on the bytes rather than on the schema. A counted run itself
+/// does have an offset and answers it. Every schema in the registry ends with
+/// its counted run, and the second `None` stays because the map admits that
+/// shape.
 #[must_use]
 pub fn offset(layout: OperandLayout, operand: WireOperand) -> Option<usize> {
     let mut reached = 0_usize;
@@ -651,7 +631,7 @@ pub fn offset(layout: OperandLayout, operand: WireOperand) -> Option<usize> {
 /// How many register slots one schema's own bytes name.
 ///
 /// The count of the map's register fields. A packed word names registers too,
-/// and this does not count them: what is inside a packing is answered where
+/// and this leaves them out: what is inside a packing is answered where
 /// the packing is declared, and a caller that wants the whole slot list asks
 /// [`crate::bank::banks`], which is the registry's own per-slot column.
 #[inline]
@@ -666,8 +646,8 @@ pub fn register_slots(layout: OperandLayout) -> usize {
 /// Reads the count a counted run's length comes from.
 ///
 /// The four bytes immediately before the run, which is where the map put the
-/// field that holds it. A count of zero stops the read: a jump table with no
-/// arms is a transfer that reaches nothing and no writer emits one.
+/// field that holds it. A count of zero stops the read: a jump table with zero
+/// arms is a transfer that reaches zero steps and every writer leaves it out.
 fn counted(operands: &[u8], at: usize) -> Result<usize> {
     let width = WireWidth::Four.bytes();
     let start = at

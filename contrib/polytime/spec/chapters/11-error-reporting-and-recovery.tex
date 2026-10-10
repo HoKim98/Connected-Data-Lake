@@ -1,0 +1,659 @@
+\chapter{Error Reporting and Recovery}\label{ch:error-reporting-and-recovery}
+
+This section describes the stop reporting and recovery mechanism of Polytime.
+It also describes how each role reports a stop and how a composition recovers from that stop.
+
+Polytime forms a composition of roles, and the Runtime binds those roles as types.
+Each role reports the stops of that role, and the Runtime hands each stop to the caller.
+A stop arises at four points of a composition:
+
+\newenvironment{errbullets}{\itemize}{\enditemize}%
+\newenvironment{errletters}{\enumerate}{\endenumerate}%
+\begin{errbullets}
+\item Translation, where the Frontend reads a source unit into PolyASM IR\@.
+\item Compilation, where the Plugin rewrites PolyASM IR and the Backend directs a Machine.
+\item A guarded place, where a guard of the Plugin closes a place within a record.
+\item The run, where a record stops on the Machine entering the record.
+\end{errbullets}
+
+Section~\ref{sec:err-operation} describes the handling of stops at operations and records.
+The status values of every role follow in the subsections of that section.
+Section~\ref{sec:err-source} describes the handling of stops at the source and at the target.
+The handling of memory stops follows in Section~\ref{sec:err-memory}.
+Section~\ref{sec:err-internal} describes the handling of internal Machine stops.
+The Machine fatal status condition follows in Section~\ref{sec:err-fatal}.
+Section~\ref{sec:err-loss} describes the handling of a lost Machine.
+
+\section{Operation and Record Error Handling}\label{sec:err-operation}
+
+For serious stop conditions, such as Storage Full at a Compile operation, the directed Machine holds partial records.
+For such a stop, the caller discards the associated Machine.
+The discard of a Machine ends every entered record of the Machine.
+The discard also returns every buffer associated with that Machine to the caller.
+The caller then builds the Machine a second time to continue with operation.
+
+For serious stop conditions of the Transform operation, the caller discards the whole program.
+That program holds the rewrites of each Plugin ahead of the stop.
+The caller then issues a second Translate operation for the source unit.
+After a stop of the Require operation, the caller binds a Plugin chain holding the role the stop names.
+That binding takes a Role Level Reset, as Section~\ref{sec:arch-role-reset} describes.
+
+Every other stop leaves the Machine and the composition intact.
+The caller and the Runtime thus continue to process operations.
+The caller decides on a retry of the stopped operation.
+The Interrupted status value marks a stop that a retry of the operation clears.
+
+The Machine For operation of the Placement completes for every record.
+The stepping form serves every record outside every offer, and the placement thus stays total.
+Section~\ref{sec:plo-total} describes the total placement.
+
+Figure~\ref{fig:err-interactions} describes the handling of a stop at each stop point of a composition.
+The figure names the role raising the stop, the status kind, and the condition of the Machine after the stop.
+
+\begin{spectable}{Stop Handling Interactions}{|L{62bp}|L{56bp}|L{62bp}|L{52bp}|D{127.2bp}|C{44.08bp}|}{\spechd{Stop Point} & \spechd{Role} & \spechd{Status Kind} & \spechd{Machine After the Stop} & \spechd{Recovery} & \spechd{Reference}}\label{fig:err-interactions}
+
+Translation. & Frontend. & Operation Status. & Intact. & The caller holds zero PolyASM IR and hands a second source unit.
+&\ref{sec:err-source}\tabularnewline\cline{1-6}
+
+Rewrite. & Plugin. & Operation Status. & Intact. & The caller discards the program and issues a second Translate operation.
+&\ref{sec:err-operation}\tabularnewline\cline{1-6}
+
+Plugin role match. & Runtime. & Operation Status. & Intact. & A Role Level Reset binds a chain holding the named Plugin role.
+&\ref{sec:err-operation}\tabularnewline\cline{1-6}
+
+Directing. & Backend, Machine. & Operation Status. & Rebuilt. & The caller discards the Machine and builds the Machine a second time.
+&\ref{sec:err-operation}\tabularnewline\cline{1-6}
+
+Guarded place. & Plugin. & Guard Stop. & Intact. & The Plugin owning the question answers the stop with a status value.
+&\ref{sec:err-guard}\tabularnewline\cline{1-6}
+
+Guest stop. & Machine. & Guest Stop Reason. & Intact. & The guest stops at the step, and the caller of the record stays at the call.
+&\ref{sec:err-reason}\tabularnewline\cline{1-6}
+
+Device record. & Machine. & Record Status. & Intact. & The stepping run performs the call through the central processor body.
+&\ref{sec:err-fatal}\tabularnewline\cline{1-6}
+
+Lane run. & Runtime. & Run Status. & Intact. & The caller decides on a retry under the status value of the run stop.
+&\ref{sec:err-run}\tabularnewline\cline{1-6}
+
+Lost Machine. & Machine. & Operation Status, Record Status. & Lost. & The Runtime retries each entered record under the category of the record.
+&\ref{sec:err-loss}\tabularnewline\cline{1-6}
+
+\end{spectable}
+
+\subsection{Status Field Definition}\label{sec:err-status}
+
+The answer of an operation carries the status for the operation, as Figure~\ref{fig:err-report} defines.
+An answer holding the program, the extent, or the count the operation names marks a successful completion.
+Such an answer carries zero stop conditions.
+If an operation stops for two or more reasons, then the role raising the stop selects the status value.
+
+\begin{spectable}{Stop Report \textendash{} Fields}{|C{35.4bp}|D{411.08bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:err-report}
+
+1 & \textbf{Status Value:} this field holds the status value of the stop, as a single byte.
+Figure~\ref{fig:err-operation-values} defines each status value.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Message:} this field holds the words of the stop, together with the place raising the stop.
+The tracing layer of the core library writes the message at the place raising the stop.
+The answer of the operation carries the status value, and the message travels to the log.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Every role writes each message of a stop through the single tracing layer of the core library.
+Every message a role prints goes through that layer, under the tracing setting of the build.
+With tracing turned on, the layer writes each message with the place raising the stop.
+With tracing turned off, the layer writes zero messages.
+The status value then reaches the caller as raised.
+Each role holds zero copies of that layer.
+
+The role where a stop arises owns the repair of that stop.
+Every other role hands the status value to the caller as raised.
+Those roles hold zero copies of that repair and zero code hiding the stop.
+
+Stop reports carry a status kind naming the completion each report carries.
+Figure~\ref{fig:err-kinds} specifies the status kinds and the descriptions of those kinds.
+
+\begin{spectable}{Status Kinds}{|L{90bp}|D{301.48bp}|C{44.08bp}|}{\spechd{Kind} & \spechd{Description} & \spechd{Reference}}\label{fig:err-kinds}
+
+Operation Status & The operation the caller issues completes with a stop.
+These status values hold across every role and every operation.
+Such conditions include a construct outside the supported set and a parameter outside the range of the parameter.
+&\ref{sec:err-operation-status}\tabularnewline\cline{1-3}
+
+Guard Stop & The stop value names a guard question of a Plugin.
+The stop names the place within the record together with the question.
+&\ref{sec:err-guard}\tabularnewline\cline{1-3}
+
+Guest Stop Reason & The reason names why a Machine stops the guest at a step.
+Every Machine hands the guest the same reason for the same stop.
+&\ref{sec:err-reason}\tabularnewline\cline{1-3}
+
+Record Status & The status names the answer of a record body on the Machine running the record.
+These status values carry a status specific to the device running the record.
+Each status value also names the hand back of the call to the stepping run.
+&\ref{sec:err-record}\tabularnewline\cline{1-3}
+
+Run Status & The status value names a stop of a run on the stepping lane or on the work lane.
+These status values name the record and the step of the stop.
+&\ref{sec:err-run}\tabularnewline\cline{1-3}
+
+\end{spectable}
+
+\subsection{Operation Status Definition}\label{sec:err-operation-status}
+
+A stop report of the Operation Status kind carries a status value associated with the operation.
+That status value holds across every role and every operation.
+Each value takes a single byte, and the core library numbers every value.
+Figure~\ref{fig:err-operation-values} defines the status values the roles of Polytime return.
+
+\begin{spectable}{Status Value \textendash{} Operation Status Values}{|C{35.4bp}|D{301.48bp}|L{88.68bp}|}{\spechd{Value} & \spechd{Description} & \spechd{Roles}}\label{fig:err-operation-values}
+
+4 & \textbf{Pipe Closed:} a pipe to a process serving the role closes during the operation.
+& Frontend.\tabularnewline\cline{1-3}
+
+14 & \textbf{Interrupted:} an interrupt from a signal or from a stop of the run ends the operation.
+A retry of the operation clears this stop.
+& Frontend, Backend, Machine, Runtime.\tabularnewline\cline{1-3}
+
+15 & \textbf{Data Outside Layout:} the bytes the operation reads break the layout the role reads.
+Syntax errors of a source unit take this value, as images outside the image format do.
+& Frontend, Backend, Machine, Runtime.\tabularnewline\cline{1-3}
+
+17 & \textbf{Input Outside Range:} a parameter of the operation holds a value outside the range of the role.
+& Frontend, Backend, Machine, Plugin.\tabularnewline\cline{1-3}
+
+23 & \textbf{Lookup Miss:} the role finds zero entities under the name the operation looks up.
+& Frontend, Backend, Machine, Placement.\tabularnewline\cline{1-3}
+
+25 & \textbf{Other Stop:} the stop sits outside every named status value.
+& Frontend, Machine, Runtime.\tabularnewline\cline{1-3}
+
+26 & \textbf{Memory Exhausted:} the role runs out of memory or out of budget.
+& Frontend, Backend, Machine, Runtime.\tabularnewline\cline{1-3}
+
+27 & \textbf{Privilege Required:} the operation asks for access outside the grant of the caller.
+& Backend, Machine, Runtime.\tabularnewline\cline{1-3}
+
+28 & \textbf{Quota Exceeded:} a record spends beyond the budget the Plugin prices the record under.
+& Plugin.\tabularnewline\cline{1-3}
+
+30 & \textbf{Resource Busy:} a device, a region, or a lease serves another holder.
+& Backend, Machine, Placement, Runtime.\tabularnewline\cline{1-3}
+
+32 & \textbf{Storage Full:} the operation fills the range the caller lends with directives or objects.
+& Backend, Machine.\tabularnewline\cline{1-3}
+
+33 & \textbf{Timed Out:} the device answers zero completions within the completion limit of the Machine.
+& Machine.\tabularnewline\cline{1-3}
+
+35 & \textbf{Short Read:} the bytes end ahead of the length the operation reads.
+& Machine.\tabularnewline\cline{1-3}
+
+36 & \textbf{Outside Supported Set:} the construct, the step, or the operation sits outside the spelled set of the role.
+& Frontend, Backend, Machine, Runtime.\tabularnewline\cline{1-3}
+
+37 & \textbf{Wait Required:} the device holds the request, and a second call completes the operation.
+& Machine.\tabularnewline\cline{1-3}
+
+38 & \textbf{Zero Bytes Written:} the operation writes zero bytes.
+& Machine.\tabularnewline\cline{1-3}
+
+All Others & Reserved
+& \tabularnewline\cline{1-3}
+
+\end{spectable}
+
+A syntax error in the source unit stops the Translate operation with the Data Outside Layout status value.
+A construct outside PolyASM IR stops that operation with the Outside Supported Set status value.
+Figure~\ref{fig:fos-translate-status} defines both stops of the Translate operation.
+
+Each operation set defines the operation specific status values of each operation.
+Each operation specific status value takes a status value of Figure~\ref{fig:err-operation-values}.
+Figure~\ref{fig:bos-compile-status} defines such values for the Compile operation of the Backend.
+Figure~\ref{fig:mos-enter-status} defines such values for the Enter operation of the Machine.
+
+\subsection{Guard Stop Definition}\label{sec:err-guard}
+
+A stop report of the Guard Stop kind carries a stop value specific to a guard question of a Plugin.
+The guard stop values stay within Polytime and stay hidden from every guest.
+Figure~\ref{fig:pos-stop-values} defines each guard stop value.
+
+A guard stop names the record, the program counter, and the question the guard answers with a stop.
+A chain of Plugins hears the stop in chain order.
+The first Plugin answering with an error ends the chain.
+The Plugin owning the question answers the stop with an operation status value.
+Figure~\ref{fig:err-guard-answers} defines the operation status value each Plugin answers for each guard stop.
+
+\begin{spectable}{Guard Stop \textendash{} Plugin Answers}{|L{90bp}|D{230.88bp}|L{114.68bp}|}{\spechd{Plugin} & \spechd{Guard Stop Values} & \spechd{Status Value}}\label{fig:err-guard-answers}
+
+Bounds Plugin & The Access and Write stop values.
+& Input Outside Range.\tabularnewline\cline{1-3}
+
+Fuel Plugin & The Free Turn stop value, the Depth stop value, and the Steps stop value.
+& Input Outside Range.\tabularnewline\cline{1-3}
+
+Cost Plugin & The first cause of the stopped body, where the body names a record outside every image.
+& Input Outside Range.\tabularnewline\cline{1-3}
+
+Cost Plugin & The first cause of the stopped body, where the body spends beyond the budget of the body.
+& Quota Exceeded.\tabularnewline\cline{1-3}
+
+Admission Plugin & Every guard stop value.
+& Success.\tabularnewline\cline{1-3}
+
+Loops Plugin & Every guard stop value.
+& Success.\tabularnewline\cline{1-3}
+
+\end{spectable}
+
+The Ahead-of-Time Backend sets the scope the first stop of a walk ends.
+Figure~\ref{fig:bos-aot-stop} defines the stop policy values of that scope.
+Under the Per Record value, the stopped record stays out of the image.
+The compilation then lays every other record.
+Under the Whole Compilation value, the first stop ends the compilation.
+
+\subsection{Guest Stop Reason Definition}\label{sec:err-reason}
+
+A stop report of the Guest Stop Reason kind names why a Machine stops the guest at a step.
+A Machine writes the reason into the guest stop, and the guest reads the reason as a code.
+Every Machine takes that code from the same set.
+A guest thus reads the same meaning on every Machine.
+Figure~\ref{fig:err-reason-values} defines the guest stop reason values.
+
+\begin{specvalues}{Status Value \textendash{} Guest Stop Reason Values}\label{fig:err-reason-values}
+
+0 & \textbf{Stop Row:} the guest runs the Guest Stop opcode, and the whole meaning of that opcode stops the guest.
+\tabularnewline\cline{1-2}
+
+1 & \textbf{Zero Spelling:} the Machine holds zero spellings for the place and stops the guest at that place.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Overflow:} a sum leaves the width the step writes.
+The add steps with an overflow stop carry this reason.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Zero Divisor:} a division names a zero divisor.
+Each divide step carries this reason, as each modulo step does.
+\tabularnewline\cline{1-2}
+
+All Others & Reserved
+\tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+A guest stop ends the guest at the step, and every caller within the guest stays at the call.
+A record hands back answers alone, and a guest stop reaches the caller of the record as a stop.
+The Guard Stop operation of a Machine carries the reason of a closed place together with that place.
+Section~\ref{sec:mos-guard} defines the Guard Stop operation.
+
+\subsection{Record Status Definition}\label{sec:err-record}
+
+A stop report of the Record Status kind carries the status a record body answers on a Machine.
+The Enter operation answers that status as a 32-bit value.
+Figure~\ref{fig:err-record-values} defines the record status values.
+
+\begin{specvalues}{Status Value \textendash{} Record Status Values}\label{fig:err-record-values}
+
+0 & \textbf{Returned:} the record body runs to the end of the body and answers the call.
+\tabularnewline\cline{1-2}
+
+1 & \textbf{Trapped:} the record body reaches a stop, and the call belongs to the stepping run.
+\tabularnewline\cline{1-2}
+
+37 & \textbf{Stalled:} the command queue of the device stops advancing within the poll limit.
+The call belongs to the stepping run.
+\tabularnewline\cline{1-2}
+
+All Others & Reserved
+\tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+A stalled record body writes a stall record on the device.
+The stall record holds the stall count together with the head and the tail of the command queue.
+The stepping run performs the call of a record holding the Trapped or the Stalled record status.
+Section~\ref{sec:err-fatal} describes the recovery from the Trapped and the Stalled record status.
+
+\subsection{Run Status Definition}\label{sec:err-run}
+
+A stop report of the Run Status kind names a stop of a run on the stepping lane or on the work lane.
+Each run status value takes a single byte, and the position of the value fixes the number.
+The compiled lane carries a stop back as that single byte.
+Figure~\ref{fig:err-run-fields} defines the fields of a run stop.
+
+\begin{spectable}{Run Stop \textendash{} Fields}{|C{35.4bp}|D{411.08bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:err-run-fields}
+
+1 & \textbf{Run Status Value:} this field holds the category of the stop.
+Figure~\ref{fig:err-run-values} defines each run status value.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Record:} this field holds the ordinal of the record the stop belongs to.
+A stop belonging to the module holds zero records in this field.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Program Counter:} this field holds the step the stop belongs to.
+A stop belonging to a record holds zero steps in this field.
+\tabularnewline\cline{1-2}
+
+4 & \textbf{Container Reason:} this field holds the stop of the container pass, together with the bytes of that pass.
+A stop of every other pass holds zero container reasons in this field.
+\tabularnewline\cline{1-2}
+
+5 & \textbf{Origin:} this field holds the place in Polytime raising the stop.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+A run stop reaches the caller of an operation as the status value of Figure~\ref{fig:err-run-values}.
+The message of that status value carries every field of the run stop.
+
+\begin{spectable}{Status Value \textendash{} Run Status Values}{|C{35.4bp}|D{301.48bp}|L{88.68bp}|}{\spechd{Value} & \spechd{Description} & \spechd{Operation Status}}\label{fig:err-run-values}
+
+0 & \textbf{Call Depth Exceeded:} the call depth of the run exceeds the depth budget of the run.
+& Memory Exhausted.\tabularnewline\cline{1-3}
+
+1 & \textbf{Division by Zero:} a step of the run divides by a zero divisor.
+& Input Outside Range.\tabularnewline\cline{1-3}
+
+2 & \textbf{Argument Outside Range:} a value the run receives sits outside the range of the parameter.
+& Input Outside Range.\tabularnewline\cline{1-3}
+
+3 & \textbf{Module Outside Layout:} the image of the run breaks the image format.
+& Data Outside Layout.\tabularnewline\cline{1-3}
+
+4 & \textbf{WebAssembly Outside Layout:} a WebAssembly module of the run breaks the WebAssembly format.
+& Data Outside Layout.\tabularnewline\cline{1-3}
+
+5 & \textbf{Loader Stop:} the loader serving the image of the run stops.
+& Other Stop.\tabularnewline\cline{1-3}
+
+6 & \textbf{Kernel Stop:} the kernel answers the load of a kernel program with a stop.
+& Privilege Required.\tabularnewline\cline{1-3}
+
+7 & \textbf{Lane Outside Binding:} the stepping lane leaves a record of the module to a device class.
+& Outside Supported Set.\tabularnewline\cline{1-3}
+
+8 & \textbf{Memory Outside Bounds:} a step reads or writes guest memory outside every extent.
+& Input Outside Range.\tabularnewline\cline{1-3}
+
+9 & \textbf{Write Outside Grant:} a step writes a cell the run holds for reading alone.
+& Privilege Required.\tabularnewline\cline{1-3}
+
+10 & \textbf{Memory Reservation Stop:} the run finds zero memory for a reservation of the run.
+& Memory Exhausted.\tabularnewline\cline{1-3}
+
+11 & \textbf{Demand Bounds Required:} a record asks for the bounds of a demand and carries zero bounds.
+& Input Outside Range.\tabularnewline\cline{1-3}
+
+12 & \textbf{Numeric Overflow:} a count or an address of the run leaves the width of the field.
+& Input Outside Range.\tabularnewline\cline{1-3}
+
+13 & \textbf{Open eBPF Region:} an eBPF region of the run stays open at the call.
+& Resource Busy.\tabularnewline\cline{1-3}
+
+14 & \textbf{Authority Held:} the provider of the work holds authority over guest memory at the end of the work.
+& Interrupted.\tabularnewline\cline{1-3}
+
+15 & \textbf{Guest Stop:} the guest stops at a step of the run.
+& Interrupted.\tabularnewline\cline{1-3}
+
+16 & \textbf{eBPF Kind Outside Set:} an eBPF call names a value kind outside the kinds the kernel takes.
+& Outside Supported Set.\tabularnewline\cline{1-3}
+
+17 & \textbf{eBPF Argument Count Outside Set:} an eBPF call names an argument count outside the counts the kernel takes.
+& Outside Supported Set.\tabularnewline\cline{1-3}
+
+18 & \textbf{Instruction Outside Set:} a step names an opcode outside the opcodes the run spells.
+& Outside Supported Set.\tabularnewline\cline{1-3}
+
+19 & \textbf{Import Outside Set:} the image imports a call outside the calls the provider serves.
+& Outside Supported Set.\tabularnewline\cline{1-3}
+
+20 & \textbf{Publication Outside Owners:} the image publishes a record under a guest name outside every owner.
+The owners of the guest names cover the work table of the image together with the core library.
+& Privilege Required.\tabularnewline\cline{1-3}
+
+All Others & Reserved
+& \tabularnewline\cline{1-3}
+
+\end{spectable}
+
+\section{Source and Target Error Handling}\label{sec:err-source}
+
+If a Frontend reads a source unit outside the language of the Frontend, then the Translate operation stops.
+The status value of the stop names the cause of the stop.
+
+If a stop arises during the processing of a Translate operation, then the Frontend hands zero programs to the caller.
+The caller holds zero PolyASM IR from an operation completing with such a stop.
+
+If a stop arises as the Frontend carries PolyASM IR to the target, then the Machine holds partial directives.
+The caller discards that partial target and builds the Machine a second time.
+
+An executable section opening with the bytes 80, 88, 69, and 50 carries the executable format of the second form.
+The PolyASM Frontend stops the Translate operation for such a section with the Data Outside Layout status value.
+The message of that stop names the second form of the image.
+The producer then builds the image a second time in the executable format of Figure~\ref{fig:ds-ef}.
+Section~\ref{sec:ds-sl} defines the executable section of an image.
+
+Section~\ref{ch:frontend-operation-set} describes the stop handling specific to each Frontend.
+
+\section{Memory Error Handling}\label{sec:err-memory}
+
+For guest memory, stops such as a read outside every extent end the processing of the running record.
+Writing a cell held for reading forms such a stop as well.
+These serious stops end the record, and the recovery from these stops takes the action of the caller.
+
+A stop outside every extent occurs when the guest hands the Machine an address outside every extent.
+The environment lends each extent to the guest.
+When this occurs, the Machine ends the record with the Memory Outside Bounds run status value.
+That run status value reaches the caller as the Input Outside Range status value.
+
+A Plugin with a bound guard plants a bound on each access of the record.
+A planted bound stops a read with the Access stop value.
+A planted write guard stops a store with the Write stop value.
+Figure~\ref{fig:pos-stop-values} defines both stop values.
+
+A Machine emits into buffers the caller lends, and the Machine holds zero heap.
+If the directives of a record run beyond the end of the lent buffer, then the Machine stops with Storage Full.
+The Extent operation answers the record count and the directive count of a reach.
+The caller sizes each buffer from that answer ahead of the reach.
+
+\section{Internal Machine Error Handling}\label{sec:err-internal}
+
+If a Machine level stop occurs during the processing of a record, then the Machine ends the record with a stop.
+The status value of that stop names the cause of the stop.
+A stop outside every named status value takes the Other Stop status value.
+The guest memory writes of that record hold partial contents.
+The caller reads those contents for stop reporting alone.
+The caller retries the record, or the caller reports the stop to the software calling the Runtime.
+
+For the same model on the same device, Polytime and the reference produce a device binary each.
+A difference of the device binary of Polytime from the reference device binary marks a defect of Polytime.
+Polytime reports the difference as a defect and closes the defect at the role where the difference arises.
+Identity of the device binaries decides the sameness of a compiled model and the reference.
+A gap in run duration across two runs of the same model marks two differing models.
+
+\section{Machine Fatal Status Condition}\label{sec:err-fatal}
+
+If the device of a Machine has a serious stop condition, then the device stops advancing the command queue.
+The record body then answers the Stalled record status, as Figure~\ref{fig:err-record-values} defines.
+This status shows the Runtime a serious stop condition on the device.
+When this condition occurs, the record hands the call back to the stepping run.
+
+A Stalled record status hands the call of the record back, as a Trapped record status does.
+The Offload operation then answers `0', and the stepping run performs the call.
+The central processor body of the record runs the call to the end.
+Section~\ref{sec:mos-offload} defines the Offload operation.
+
+The Stalled record status reaches the Runtime as the answer of the record body, with zero interrupts.
+On Timed Out stops or repeated stops of a device, the Runtime reads the stall record of the device.
+A stall count of 1 or more marks a serious stop condition on the device.
+
+If a record body answers the Stalled record status on a device, then the caller recovers the device.
+The caller ends the lease of the device and takes a second lease of the device through Polylogy.
+If the device keeps the Faulted availability value, then the caller offers the remaining Machines to the Runtime.
+The Placement then places each record on those Machines or on the stepping form.
+Figure~\ref{fig:plo-states} defines the availability values.
+
+A second lease of a device ends every entered record on the device.
+The Runtime completes or retries those records ahead of the second lease.
+Section~\ref{sec:err-retry} describes the retry of those records.
+
+\section{Machine Loss Handling}\label{sec:err-loss}
+
+If the Runtime loses a Machine, then the entered records of that Machine answer zero record statuses.
+Section~\ref{sec:arch-outstanding} defines the entered records.
+The Placement offers another Machine for those records, or the Runtime regains the lost Machine.
+Every recovery of the Runtime through such a Machine follows the procedures and requirements in this section.
+These procedures keep guest memory intact and keep each outgoing call of a record to a single call.
+
+Runtime recovery from the loss of a Machine consists of three functional components:
+
+\begin{errbullets}
+\item Section~\ref{sec:err-loss-detect} describes how the Runtime determines the loss of a Machine.
+\item The end of Machine processing of entered records follows in Section~\ref{sec:err-loss-end}.
+\item Section~\ref{sec:err-retry} describes the retry of entered records after the loss of a Machine.
+\end{errbullets}
+
+These functional components interact.
+Detection of the loss of a Machine comes first.
+The Runtime then determines the end of Machine processing of the entered records.
+A retry of an entered record writing guest memory waits for the end of Machine processing of the first run.
+Section~\ref{sec:err-loss-end} describes that end.
+That wait orders every device write of the first run ahead of the retry.
+
+\subsection{Runtime Loss of a Machine}\label{sec:err-loss-detect}
+
+A Runtime determines the loss of a Machine upon these events:
+
+\begin{errbullets}
+\item An Enter operation answers the Timed Out status value, as an Offload operation does.
+\item Polylogy reports the Faulted availability value for the device of the Machine.
+\item A record body on the device answers the Stalled record status after the poll limit.
+\end{errbullets}
+
+The device of a Machine detects a loss at a separate moment from the Runtime.
+As Section~\ref{sec:err-loss-end} explains, the device takes added time to stop processing the commands of a record.
+
+\subsection{End of Machine Processing of Entered Records}\label{sec:err-loss-end}
+
+This section describes how a Runtime determines the end of Machine processing of an entered record.
+When a Runtime detects the loss of a Machine, the entered records of that Machine hold zero record statuses.
+Section~\ref{sec:arch-outstanding} defines the entered records.
+
+A work of the work lane holds provider authority over guest memory up to the end of the work.
+A provider holding this authority at the end of the work answers the Authority Held run status value.
+The provider keeps that authority, and the next call of the Runtime asks a second time.
+Every other answer of the provider marks the end of that authority.
+
+A Runtime losing a Machine performs the following steps to determine the end of Machine processing:
+
+\begin{steps}
+\item End the lease of the device of the Machine through Polylogy.
+\item Wait for the device to stop processing the record.
+\begin{steps}
+\item If the record body polls the command queue of the device, then wait for the Stalled record status.
+\item If the Machine waits on a completion of the device, then wait for the completion limit to run out.
+\item Receive the Faulted availability value of Polylogy for the device.
+\end{steps}
+\item Recover the device through Polylogy.
+\begin{steps}
+\item Take a second lease of the device.
+\item If the device keeps the Faulted availability value, then offer the remaining Machines to the Runtime.
+\end{steps}
+\end{steps}
+
+The wait of step 2 ends within the poll limit or within the completion limit.
+Each stalled queue answers the Stalled record status once the poll limit runs out.
+Each silent device answers the Timed Out status value once the completion limit runs out.
+The wait of step 2 thus ends for every device.
+
+\subsection{Record Retry After Machine Loss}\label{sec:err-retry}
+
+If the Runtime loses a Machine, then the entered records of that Machine answer zero record statuses.
+The Placement places those records on another Machine, or the Runtime regains the lost Machine.
+The Runtime then recovers from the loss by retrying the entered records on that Machine.
+Every Runtime retry of an entered record follows the procedures and requirements in this section.
+The stepping run serves every retry.
+The Placement answers the stepping form for every record outside every offer.
+
+For record retry purposes, every entered record takes a single record retry category of three.
+The categories carry the names Immediate Retry, Delayed Retry, and Caller-Decided Retry.
+The category follows from the repeat behavior of the record and from the writes of the record.
+Section~\ref{sec:err-retry-categories} defines these categories and the requirements of each category.
+
+\subsubsection{Idempotent Records}\label{sec:err-retry-idempotent}
+
+Machine processing of an idempotent record produces the same guest memory contents on every run.
+That record returns the same results on every run with zero intervening records.
+Every record changes ancillary counts of the Machine, such as the metering counts of a Plugin.
+These ancillary changes keep the record idempotent.
+The results of the record include the record status, the answer registers, and every write of the record.
+
+For example, a record reading guest memory and answering a sum forms an idempotent record.
+That record answers the same sum on every run.
+Similarly, a record writing a fixed value to a fixed guest address writes the same value on every run.
+That record also stays idempotent.
+
+A record appending to a buffer of the environment through an outgoing call forms a repeat-sensitive record.
+A second run of that record appends to the buffer a second time.
+
+\subsubsection{Record Retry Categories and Requirements}\label{sec:err-retry-categories}
+
+An entered record takes a single category of three:
+
+\begin{errbullets}
+\item Immediate Retry: an idempotent record writing zero bytes of guest memory.
+Section~\ref{sec:err-retry-immediate} defines this category.
+\item Delayed Retry: an idempotent record writing guest memory.
+Section~\ref{sec:err-retry-delayed} defines this category.
+\item Caller-Decided Retry: a repeat-sensitive record, or a record reaching the environment.
+Section~\ref{sec:err-retry-caller} defines this category.
+\end{errbullets}
+
+Each record retry category section describes the Runtime requirements for retrying an entered record.
+Those requirements keep guest memory and the environment intact under a retry.
+
+\paragraph{Immediate Retry Records}\label{sec:err-retry-immediate}
+
+An entered record forms an Immediate Retry record if that record:
+
+\begin{errletters}
+\item Forms an idempotent record.
+\item Changes ancillary counts alone, such as the metering counts of a Plugin.
+\end{errletters}
+
+The Runtime retries an Immediate Retry record at the loss, ahead of the end of Machine processing.
+For recovery purposes, the Runtime handles an Immediate Retry record under the rules of the two other categories.
+
+\paragraph{Delayed Retry Records}\label{sec:err-retry-delayed}
+
+An entered record forms a Delayed Retry record if that record:
+
+\begin{errletters}
+\item Forms an idempotent record.
+\item Writes guest memory.
+\end{errletters}
+
+The Runtime reports every answer of a Delayed Retry record after the end of Machine processing.
+That end covers the first run of the record and every retry of the record.
+The retry of the record waits for that end.
+At the choice of the Runtime, a Delayed Retry record takes the rules of a Caller-Decided Retry record.
+
+\paragraph{Caller-Decided Retry Records}\label{sec:err-retry-caller}
+
+An entered record forms a Caller-Decided Retry record if the record changes guest memory or the environment.
+Such a record also meets a condition of the following list:
+
+\begin{errletters}
+\item The record stays repeat-sensitive.
+\item An outgoing call of the record reaches other callers of the environment.
+\end{errletters}
+
+The Runtime retries a Caller-Decided Retry record after the caller of the Runtime decides on the retry.
+A retry of such a record yields results differing from the first run, or repeats the results of the first run.
+The caller of the Runtime alone holds the extent of the processing of the record ahead of the loss.
+The Runtime reports every answer of such a record after the end of Machine processing.
+That end covers the first run of the record and every retry of the record.

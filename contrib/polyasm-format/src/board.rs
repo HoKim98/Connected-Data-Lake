@@ -20,7 +20,7 @@ pub enum InstructionClass {
 ///
 /// LANG rule 12 makes the atomic unit part of the board target, so each
 /// registered board names the exact primitive its own vendor toolchain
-/// infers; no two boards share one.
+/// infers; each board holds a primitive of its own.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum AtomicImplementation {
     /// A single-clock, single-port serialized read-modify-write unit.
@@ -62,7 +62,7 @@ impl FpgaBoard {
     ///
     /// The table is destructured rather than indexed, so the arity of
     /// [`InstructionClass`] and the width of the table are checked against
-    /// each other by the compiler instead of by a bound test that could fail.
+    /// each other by the compiler instead of by a bound check at run time.
     #[inline]
     pub const fn cycles(&self, class: InstructionClass) -> u16 {
         let [
@@ -112,8 +112,8 @@ impl FpgaBoard {
 /// diagnostic item, target name, clock, atomic implementation, and timing
 /// table. Attributes requiring string literals therefore consume the same
 /// source of truth as runtime lookups.
-#[macro_export]
-macro_rules! polyasm_for_each_fpga_board {
+#[rustc_macro_transparency = "semiopaque"]
+pub macro polyasm_for_each_fpga_board {
     ($callback:ident) => {
         $callback! {
             XilinxZynq7000At100Mhz, XILINX_ZYNQ_7000_AT_100_MHZ => {
@@ -138,7 +138,7 @@ macro_rules! polyasm_for_each_fpga_board {
                 cycles: [1, 1, 7, 1, 3, 3, 1, 4]
             }
         }
-    };
+    },
 }
 
 /// Resolves one public architecture diagnostic item to its board ABI.

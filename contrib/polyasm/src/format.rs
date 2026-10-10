@@ -20,7 +20,7 @@ use crate::{
 };
 
 /// Narrows one count to the width of the field that carries it, and stops
-/// with `LimitExceeded` on a count that field cannot spell.
+/// with `LimitExceeded` on a count wider than that field.
 pub(crate) fn narrow<T: TryFrom<usize>>(count: usize) -> Result<T> {
     T::try_from(count).map_err(|_| Error::module(ErrorKind::LimitExceeded))
 }

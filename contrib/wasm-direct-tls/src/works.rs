@@ -100,6 +100,8 @@ fn answer(response: Response) -> Value {
     answer
 }
 
+/// Runs the request one JSON value describes and answers the JSON form of
+/// its response.
 async fn exchange(request: &Value) -> Result<Value> {
     let Some(url) = request.get("url").and_then(Value::as_str) else {
         bail!(InvalidInput, "the request requires `url`");
@@ -126,23 +128,27 @@ async fn exchange(request: &Value) -> Result<Value> {
     let ca = pem(request, "ca")?;
     let cert = pem(request, "cert")?;
     let key = pem(request, "key")?;
-    let response = if ca.is_empty() && cert.is_empty() {
-        crate::request(outgoing).await?
-    } else {
-        let credentials = Credentials {
-            ca_pem: &ca,
-            client_cert_pem: &cert,
-            client_key_pem: &key,
-        };
-        crate::request_with_credentials(outgoing, credentials).await?
+    let credentials = Credentials {
+        ca_pem: &ca,
+        client_cert_pem: &cert,
+        client_key_pem: &key,
+    };
+    let response = match request.get("limit").and_then(Value::as_u64) {
+        Some(limit) => {
+            let limit = usize::try_from(limit).unwrap_or(usize::MAX);
+            crate::request_bounded(outgoing, credentials, limit).await?
+        }
+        None => crate::request_with_credentials(outgoing, credentials).await?,
     };
     Ok(answer(response))
 }
 
 /// `request`: `{url, method?, headers?, text?, ca? | caData?, cert? |
-/// certData?, key? | keyData?}` runs one https request; `ca` names the
-/// authorities that anchor the server (the system trust bundle by default),
-/// and `cert` with `key` authenticates the client.
+/// certData?, key? | keyData?, limit?}` runs one https request; `ca` names
+/// the authorities that anchor the server (the system trust bundle by
+/// default), `cert` with `key` authenticates the client, and `limit` ends
+/// the read once the decoded body grows past that many bytes, answering the
+/// head with an empty body.
 #[export(namespace = "wasm-direct-tls", name = "request")]
 pub async fn request() -> Result<()> {
     let result = async {

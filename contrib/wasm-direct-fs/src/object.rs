@@ -4,7 +4,7 @@ use alloc::{string::String, vec::Vec};
 
 use wasm_direct_core::{
     builtins,
-    error::{ErrorKind, bail},
+    error::{Error, ErrorKind, bail},
     fd::{IntoRawFd, RawFd},
     fs::{File, FileMetadata, FileOptions},
     futures::future::join,
@@ -247,8 +247,8 @@ pub(crate) async fn commit(
 }
 
 /// Reads `length` bytes of the object `key` from `offset`, clamped to its
-/// `size` from the table row: one open and one read per [`PART`], with no
-/// metadata call.
+/// `size` from the table row: one open and one read per [`PART`], the table
+/// row standing in for a metadata call.
 pub(crate) async fn read_known(
     root: &str,
     key: &str,
@@ -331,6 +331,33 @@ pub(crate) async fn read_fd(
     Ok(done)
 }
 
+/// Reads the first `size` bytes of `file` one [`PART`] at a time through
+/// one reused buffer and hands each part to `part` with its offset, in
+/// order.
+pub(crate) async fn each_part(
+    file: &File,
+    size: u64,
+    mut part: impl AsyncFnMut(u64, &[u8]) -> Result<()>,
+) -> Result<()> {
+    let mut buffer =
+        Vec::with_capacity(usize::try_from(PART.min(size)).unwrap_or_default());
+    let mut done = 0u64;
+    while done < size {
+        buffer.clear();
+        let position =
+            i64::try_from(done).map_err(|_| ErrorKind::InvalidInput)?;
+        let received = file
+            .read_buf(&mut buffer, position, PART.min(size - done))
+            .await?;
+        if received == 0 {
+            bail!(UnexpectedEof, "file ended early");
+        }
+        part(done, &buffer).await?;
+        done += received;
+    }
+    Ok(())
+}
+
 /// Hands the bytes of the object `key` to `visit` one part of at most
 /// [`PART`] bytes at a time, in order, through one reused buffer; answers
 /// the number of bytes read.
@@ -345,31 +372,11 @@ pub(crate) async fn read_parts(
     )
     .await?;
     let size = file.metadata.size;
-    let result = async {
-        let mut buffer = Vec::with_capacity(
-            usize::try_from(PART.min(size)).unwrap_or_default(),
-        );
-        let mut done = 0u64;
-        while done < size {
-            buffer.clear();
-            let position =
-                i64::try_from(done).map_err(|_| ErrorKind::InvalidInput)?;
-            let received = file
-                .read_buf(&mut buffer, position, PART.min(size - done))
-                .await?;
-            if received == 0 {
-                bail!(UnexpectedEof, "file ended early");
-            }
-            visit(&buffer)?;
-            done += received;
-        }
-        Ok::<_, wasm_direct_core::error::Error>(done)
-    }
-    .await;
+    let result = each_part(&file, size, async |_, bytes| visit(bytes)).await;
     let closed = file.close().await;
-    let done = result?;
+    result?;
     closed?;
-    Ok(done)
+    Ok(size)
 }
 
 /// Removes one unreferenced object whose mtime precedes `before`.
@@ -382,7 +389,7 @@ pub(crate) async fn remove(root: &str, key: &str, before: i64) -> Result<u64> {
             return Ok(0);
         }
         builtins::fs::unlink(&path).await?;
-        Ok::<_, wasm_direct_core::error::Error>(metadata.size)
+        Ok::<_, Error>(metadata.size)
     }
     .await;
     let released = lock.release().await;

@@ -47,7 +47,7 @@ all:
     gateway_num_threads: 0
     input_file: ""
     object_type: native
-    output_hash: ""
+    output_sum: ""
 
     # Static variables
     block_size: 65536 # 64Ki
@@ -58,7 +58,7 @@ all:
       log_filter:
         # https://github.com/logpai/loghub/tree/master/Thunderbird
         - input_file: "{{ dataset_dir }}/Thunderbird.log"
-          output_hash: 256358e3c3faf140412d17fac0ec40981c97301a9a5c54c8a9bc4e238c114aac
+          output_sum: 256358e3c3faf140412d17fac0ec40981c97301a9a5c54c8a9bc4e238c114aac
 
     # Benchmark command templates
     commands:
@@ -70,10 +70,10 @@ all:
         run: sha256sum
       sync:
         run: sync && echo 3 | sudo tee /proc/sys/vm/drop_caches
-      validate:
-        run: grep -Posq '{{ output_hash }}'
+      match:
+        run: grep -Posq '{{ output_sum }}'
 
-      # for debugging & testing
+      # Debugging
       park:
         run: sleep infinity
       "true":
@@ -127,7 +127,7 @@ all:
             - dd
             - grep
             - sha256sum
-            - validate
+            - match
 
         - name: log-filter-grep-inline
           startup:
@@ -137,7 +137,7 @@ all:
           benchmark:
             - grep_inline
             - sha256sum
-            - validate
+            - match
 
     #######################################################
     # Benchmark template | log_filter | local
@@ -162,7 +162,7 @@ all:
             - dd
             - wasm_direct_scenario_log_filter_local
             - sha256sum
-            - validate
+            - match
 
     #######################################################
     # Benchmark template | log_filter | lake
@@ -195,7 +195,7 @@ all:
             - curl
             - grep
             - sha256sum
-            - validate
+            - match
           group: benchmark_client
 
     #######################################################
@@ -228,5 +228,5 @@ all:
           benchmark:
             - wasm_direct_scenario_log_filter_curl
             - sha256sum
-            - validate
+            - match
           group: benchmark_client

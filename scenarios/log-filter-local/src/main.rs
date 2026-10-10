@@ -17,7 +17,7 @@ use wasm_direct_core::{
     },
     error::ErrorKind,
     fd::{AsRawFd, RawFd},
-    primitive::ShortPrimitive,
+    primitive::{Primitive, ShortPrimitive},
     print,
     result::Result,
 };
@@ -58,34 +58,40 @@ async fn pipe_wasm(
     chunk_size: u32,
     pattern: &str,
 ) -> Result<()> {
-    // load
+    // Load
     let engine = WasmtimeEngineBuilder::default().build()?;
     let filename = "wasm_direct_scenario_log_filter_pipe.wasm";
     let module = engine.load(filename)?;
     let template = module.get("scenario".into(), "log-filter".into()).unwrap();
     let mut instance = template.instantiate().unwrap();
 
-    // store
-    let size =
-        u32::try_from(pattern.len()).map_err(|_| ErrorKind::InvalidInput)?;
-    let align =
-        u32::try_from(align_of::<u8>()).map_err(|_| ErrorKind::InvalidInput)?;
+    // Store
+    let size = pattern.len().try_to_u32().ok_or(ErrorKind::InvalidInput)?;
+    let align = align_of::<u8>()
+        .try_to_u32()
+        .ok_or(ErrorKind::InvalidInput)?;
     let (virt, phy) = instance.alloc_raw(size, align)?;
-    // SAFETY: the guest allocation holds `size` bytes
-    unsafe { ptr::copy(pattern.as_ptr(), phy.cast::<u8>(), pattern.len()) };
+    // SAFETY: the guest allocation holds `size` bytes apart from `pattern`.
+    unsafe {
+        ptr::copy_nonoverlapping(
+            pattern.as_ptr(),
+            phy.cast::<u8>(),
+            pattern.len(),
+        );
+    }
 
-    // instantiate
+    // Instantiate
     let mut instance: TypedGuestWork<(RawFd, RawFd, u32, u32, u32), (), _> =
         instance.typed().unwrap();
 
-    // call
+    // Call
     instance(src, dst, chunk_size, virt, size).await.unwrap();
     Ok(())
 }
 
 /// Runs the pipeline the command line names over the standard streams.
 fn main() -> Result<()> {
-    // parse command-line arguments
+    // Parse command-line arguments
     let Args {
         chunk_size,
         kind,
@@ -93,13 +99,13 @@ fn main() -> Result<()> {
         rt,
     } = Args::parse();
 
-    // start an event loop
+    // Start an event loop
     rt.try_block_on(async move {
-        // create a pipe pair
+        // Take the standard streams
         let src = print::STDIN.as_raw_fd();
         let dst = print::STDOUT.as_raw_fd();
 
-        // execute a pipeline
+        // Execute a pipeline
         match kind {
             Kind::Native => {
                 pipe(src, dst, chunk_size.to_usize(), &pattern).await

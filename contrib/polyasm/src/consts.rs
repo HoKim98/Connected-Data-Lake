@@ -15,7 +15,7 @@ use crate::instruction::{Instruction, ValueType};
 
 /// Holds the in-memory instruction to the width the wire format declares.
 ///
-/// [`INSTRUCTION_SIZE`] is what every encoder, decoder and verifier advances
+/// [`INSTRUCTION_SIZE`] is what every encoder, decoder and checker advances
 /// by, and [`Instruction`] is what the decoded form occupies. A field added
 /// to one alone stops the build here.
 const _: () = assert!(size_of::<Instruction>() == INSTRUCTION_SIZE);
@@ -76,8 +76,8 @@ pub(crate) mod object {
     /// The escaped payloads continue the one-byte space and keep counting
     /// from its end, so payload zero is the tag one past the last one-byte
     /// opcode. That single rule covers both what Cranelift emits for itself
-    /// and what the compiler emits for an atomic, so neither side needs a
-    /// range test to decide which of two mappings an escape payload obeys.
+    /// and what the compiler emits for an atomic, so each side reads an escape
+    /// payload through the one mapping, free of a range comparison.
     pub const ESCAPE_BASE: u16 = OPCODE_BASE + u16::from(ESCAPE);
 
     /// Both callable-kind flags of an interchange function.
@@ -93,7 +93,7 @@ pub(crate) mod object {
     /// The flag of a body the compiler instantiated for one item.
     pub const FUNCTION_FLAG_COMPILER_INSTANCE: u16 = 1 << 0;
 
-    /// Every interchange function flag one object may set.
+    /// Every interchange function flag one object sets.
     pub const FUNCTION_FLAGS: u16 =
         FUNCTION_FLAG_COMPILER_INSTANCE | FUNCTION_CALLABLE_FLAGS;
 
@@ -115,6 +115,65 @@ pub(crate) mod object {
     /// The object version the writer spells.
     pub const VERSION: u16 = 14;
 
+    /// The closed atomic helpers the compiler's Cranelift lane defines while
+    /// it writes an object.
+    pub(crate) mod atomic {
+        use polyasm_format::executable::{AtomicOperation, AtomicSpelling};
+
+        /// The interchange registers the ABI gives the first three integer
+        /// arguments.
+        ///
+        /// A helper orders its parameters so that its one atomic instruction
+        /// already names these registers and leaves its loaded value in the
+        /// result register, which is the first argument register again.
+        /// Every helper keeps each register in place: an atomic load reads
+        /// the address it was handed and overwrites it with the loaded value,
+        /// and a compare-and-swap takes its expected value first because that
+        /// operand is also its destination.
+        pub const ARGUMENTS: [u8; 3] = [0, 1, 2];
+
+        /// The reserved symbol suffix of the closed fence helper.
+        pub const FENCE_SUFFIX: &str = "fence";
+
+        /// The name every atomic operation takes in a closed helper's symbol.
+        ///
+        /// Read in both directions: a helper's name is spelled from it, and a
+        /// reserved symbol splits back into the operation it names.
+        pub const OPERATION_NAMES: [(AtomicOperation, &str); 14] = [
+            (AtomicOperation::Add, "add"),
+            (AtomicOperation::And, "and"),
+            (AtomicOperation::CompareAndSwap, "cas"),
+            (AtomicOperation::Exchange, "exchange"),
+            (AtomicOperation::Load, "load"),
+            (AtomicOperation::Nand, "nand"),
+            (AtomicOperation::Or, "or"),
+            (AtomicOperation::SignedMax, "smax"),
+            (AtomicOperation::SignedMin, "smin"),
+            (AtomicOperation::Store, "store"),
+            (AtomicOperation::Sub, "sub"),
+            (AtomicOperation::UnsignedMax, "umax"),
+            (AtomicOperation::UnsignedMin, "umin"),
+            (AtomicOperation::Xor, "xor"),
+        ];
+
+        /// The reserved symbol prefix of every closed atomic helper.
+        pub const PREFIX: &str = "__polyasm_internal_atomic_";
+
+        /// The name every atomic spelling takes in a closed helper's symbol.
+        ///
+        /// Each name is separator-free, so a reserved symbol splits back into
+        /// its operation and its spelling at its last separator.
+        pub const SPELLING_NAMES: [(AtomicSpelling, &str); 7] = [
+            (AtomicSpelling::I8, "i8"),
+            (AtomicSpelling::I16Big, "i16be"),
+            (AtomicSpelling::I16Little, "i16le"),
+            (AtomicSpelling::I32Big, "i32be"),
+            (AtomicSpelling::I32Little, "i32le"),
+            (AtomicSpelling::I64Big, "i64be"),
+            (AtomicSpelling::I64Little, "i64le"),
+        ];
+    }
+
     /// The relocatable semantic graph an object carries.
     pub(crate) mod domain {
         /// The closure-environment flag of an elided unit environment.
@@ -123,7 +182,7 @@ pub(crate) mod object {
         /// The closure-environment flag of a retained unit environment.
         pub const FUNCTION_FLAG_CLOSURE_ENV_RETAINED: u16 = 1 << 1;
 
-        /// Every semantic function flag one object may set.
+        /// Every semantic function flag one object sets.
         pub const FUNCTION_FLAGS: u16 = FUNCTION_FLAG_CLOSURE_ENV_ELIDED
             | FUNCTION_FLAG_CLOSURE_ENV_RETAINED;
 

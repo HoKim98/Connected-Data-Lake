@@ -10,8 +10,8 @@
 
 use core::fmt;
 
-/// Why a guest graph was turned away.
-#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+/// Why the runner turns a guest graph away.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum EPipeRejectionReason {
     /// The numeric capability the graph named sits outside the registry: the
     /// runtime granted it to nobody, or an earlier consumer spent its one
@@ -44,8 +44,8 @@ impl fmt::Display for EPipeRejectionReason {
     }
 }
 
-/// Where in the run the rejection was raised.
-#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+/// Where in the run the rejection arises.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum EPipeRejectionStage {
     /// Resolving the numeric capability a `regionsrc` names, which happens
     /// ahead of every mapping.
@@ -77,8 +77,8 @@ impl fmt::Display for EPipeRejectionStage {
     }
 }
 
-/// One rejection: the reason it was raised and the stage that raised it.
-#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+/// One rejection: the reason for it and the stage that raises it.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct EPipeRejection {
     reason: EPipeRejectionReason,
     stage: EPipeRejectionStage,
@@ -95,14 +95,14 @@ impl EPipeRejection {
         Self { reason, stage }
     }
 
-    /// Why the graph was turned away.
+    /// Why the runner turns the graph away.
     #[inline]
     #[must_use]
     pub const fn reason(&self) -> EPipeRejectionReason {
         self.reason
     }
 
-    /// Where the rejection was raised.
+    /// Where the rejection arises.
     #[inline]
     #[must_use]
     pub const fn stage(&self) -> EPipeRejectionStage {

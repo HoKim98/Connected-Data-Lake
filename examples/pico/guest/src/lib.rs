@@ -1,5 +1,11 @@
 //! A board status page served by a PolyASM guest: board facts, a Linux
 //! overview and an LED blink, over HTTP.
+//!
+//! The address to listen on arrives on standard input. The page and the
+//! build facts come from the wasm-direct-fs store under the working
+//! directory, which takes in `assets/` and answers both files once at start;
+//! the kernel and LED files stay in place and wasm-direct-fs reads and
+//! writes them there.
 
 #![feature(type_alias_impl_trait)]
 #![no_std]
@@ -14,28 +20,30 @@ use alloc::{
 use core::{
     net::SocketAddr,
     sync::atomic::{AtomicBool, Ordering},
-    time::Duration,
-};
-use wasm_direct_core::{
-    builtins,
-    error::{Error, ErrorKind, bail},
-    export,
-    fd::AsRawFd,
-    fs::{File, FileOptions},
-    future::yield_now,
-    path::PathBuf,
-    result::Result,
-};
-use wasm_direct_core::{
-    fd::{OwnedFd, RawFd},
-    futures::{
-        StreamExt, TryStreamExt,
-        future::{Either, select},
-        stream::FuturesUnordered,
-    },
 };
 
-use crate::consts::{BOARD_IP, LED};
+use wasm_direct_core::{
+    builtins,
+    error::{Error, ErrorKind},
+    export,
+    fd::{AsRawFd, OwnedFd, RawFd},
+    future::yield_now,
+    futures::{
+        StreamExt, TryStreamExt,
+        future::{Either, join_all, select, try_join_all},
+        stream::FuturesUnordered,
+    },
+    print::STDIN,
+    result::Result,
+};
+use wasm_direct_fs::{Filesystem, read_host, write_host};
+
+use crate::consts::{
+    ADDRESS_CHUNK, ASSETS, BLINK_CYCLES, BLINK_PHASE, BUILD, CONNECTIONS,
+    CPUINFO, HEADER_CHUNK, HEADER_LIMIT, INDEX, LED_BRIGHTNESS,
+    LED_MAX_BRIGHTNESS, LED_TRIGGER, LINK_SPEED, LINUX, MEMINFO, OSRELEASE,
+    STORE_ROOT, UPTIME,
+};
 
 mod consts;
 
@@ -51,51 +59,37 @@ impl Drop for LedLock {
     }
 }
 
+/// The page and the build facts the store answers at start.
+struct Assets {
+    /// The board page.
+    page: Vec<u8>,
+    /// The build facts as JSON.
+    build: Vec<u8>,
+}
+
 /// Answers the error of a malformed input.
 fn input_error() -> Error {
     Error::from_kind(ErrorKind::InvalidData)
 }
 
-/// Reads the text file at `path`, up to `limit` bytes.
-async fn read_text(path: &str, limit: usize) -> Result<String> {
-    let path: PathBuf = path.try_into()?;
-    let file = File::open(&path, FileOptions::default().read_only()).await?;
-    let mut bytes = Vec::new();
-    let result = async {
-        while bytes.len() < limit {
-            let count = (limit - bytes.len()).min(4096) as u64;
-            if builtins::pipe::read(file.as_raw_fd(), &mut bytes, count, false)
-                .await?
-                == 0
-            {
-                return String::from_utf8(bytes).map_err(|_| input_error());
-            }
-        }
-        bail!(InvalidData, "file exceeds input budget")
-    }
-    .await;
-    let closed = file.close().await;
-    closed?;
-    result
+/// Answers a byte count as the 64-bit count the builtins take.
+fn wide(count: usize) -> u64 {
+    u64::try_from(count).unwrap_or(u64::MAX)
 }
 
-/// Writes `text` to the device file at `path` in one write.
-async fn write_text(path: &str, text: &str) -> Result<()> {
-    let path: PathBuf = path.try_into()?;
-    let file = File::open(&path, FileOptions::default().write_only()).await?;
-    let result = builtins::pipe::write(
-        text.as_bytes(),
-        file.as_raw_fd(),
-        text.len() as u64,
-        false,
-    )
-    .await;
-    let closed = file.close().await;
-    closed?;
-    if result? != text.len() as u64 {
-        bail!(InvalidData, "partial device write");
-    }
-    Ok(())
+/// Reads the text file `path` in place, up to `limit` bytes.
+async fn read_text((path, limit): (&str, u64)) -> Result<String> {
+    String::from_utf8(read_host(path, limit).await?).map_err(|_| input_error())
+}
+
+/// Reads the text files of `files` side by side, each up to its limit.
+async fn read_texts<const N: usize>(
+    files: [(&str, u64); N],
+) -> Result<[String; N]> {
+    try_join_all(files.map(read_text))
+        .await?
+        .try_into()
+        .map_err(|_| input_error())
 }
 
 /// Quotes `value` as a JSON string.
@@ -109,7 +103,7 @@ fn json_string(value: &str) -> String {
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
             c if c.is_control() => {
-                out.push_str(&format!("\\u{:04x}", c as u32))
+                out.push_str(&format!("\\u{:04x}", u32::from(c)))
             }
             c => out.push(c),
         }
@@ -118,12 +112,11 @@ fn json_string(value: &str) -> String {
     out
 }
 
-/// Answers the active LED trigger.
-async fn trigger() -> Result<String> {
-    let text = read_text(&format!("{LED}/trigger"), 4096).await?;
-    text.split_whitespace()
+/// Answers the active trigger of the LED trigger list `triggers`.
+fn active(triggers: &str) -> Result<&str> {
+    triggers
+        .split_whitespace()
         .find_map(|s| s.strip_prefix('[').and_then(|s| s.strip_suffix(']')))
-        .map(ToString::to_string)
         .ok_or_else(input_error)
 }
 
@@ -142,9 +135,17 @@ fn memory_kb(content: &str, name: &str) -> Result<u64> {
         .ok_or_else(input_error)
 }
 
-/// Answers the board status as JSON.
-async fn status() -> Result<String> {
-    let cpu = read_text("/proc/cpuinfo", 32768).await?;
+/// Answers the board status as JSON, with the address the page listens on.
+async fn status(address: SocketAddr) -> Result<String> {
+    let [cpu, memory, uptime, kernel, speed, triggers] = read_texts([
+        CPUINFO,
+        MEMINFO,
+        UPTIME,
+        OSRELEASE,
+        LINK_SPEED,
+        LED_TRIGGER,
+    ])
+    .await?;
     let cores = cpu
         .lines()
         .filter(|line| {
@@ -152,24 +153,13 @@ async fn status() -> Result<String> {
                 .is_some_and(|(name, _)| name.trim() == "processor")
         })
         .count();
-    let memory = read_text("/proc/meminfo", 16384).await?;
-    let uptime_text = read_text("/proc/uptime", 256).await?;
-    let uptime: f64 = uptime_text
+    let uptime: f64 = uptime
         .split_whitespace()
         .next()
         .ok_or_else(input_error)?
         .parse()
         .map_err(|_| input_error())?;
-    if !uptime.is_finite() || uptime < 0.0 {
-        return Err(input_error());
-    }
-    let kernel = read_text("/proc/sys/kernel/osrelease", 256).await?;
-    let speed: i32 = read_text("/sys/class/net/eth0/speed", 128)
-        .await?
-        .trim()
-        .parse()
-        .map_err(|_| input_error())?;
-    let mode = trigger().await?;
+    let speed: i32 = speed.trim().parse().map_err(|_| input_error())?;
     Ok(format!(
         "{{\"server\":\"polyasm\",\"cpu_cores\":{},\"mem_total_kb\":{},\"mem_available_kb\":{},\"uptime_seconds\":{},\"kernel\":{},\"ip_address\":{},\"link_speed_mbps\":{},\"led_trigger\":{}}}",
         cores,
@@ -177,138 +167,62 @@ async fn status() -> Result<String> {
         memory_kb(&memory, "MemAvailable")?,
         uptime,
         json_string(kernel.trim()),
-        json_string(BOARD_IP),
+        json_string(&address.ip().to_string()),
         speed,
-        json_string(&mode)
+        json_string(active(&triggers)?)
     ))
 }
 
-/// Answers a Linux overview of the board as JSON.
-async fn linux() -> Result<String> {
-    let files = [
-        ("cpuinfo", "/proc/cpuinfo", 32768),
-        ("min_free_kbytes", "/proc/sys/vm/min_free_kbytes", 256),
-        (
-            "watermark_boost_factor",
-            "/proc/sys/vm/watermark_boost_factor",
-            256,
-        ),
-        ("meminfo", "/proc/meminfo", 16384),
-        ("process", "/proc/self/status", 16384),
-        ("kernel_build", "/proc/version", 4096),
-        ("hostname", "/proc/sys/kernel/hostname", 256),
-        ("loadavg", "/proc/loadavg", 256),
-        ("mounts", "/proc/mounts", 32768),
-        ("partitions", "/proc/partitions", 16384),
-        ("filesystems", "/proc/filesystems", 16384),
-        ("modules", "/proc/modules", 32768),
-        ("os_release", "/etc/os-release", 8192),
-        ("mac", "/sys/class/net/eth0/address", 128),
-        ("duplex", "/sys/class/net/eth0/duplex", 128),
-        ("mtu", "/sys/class/net/eth0/mtu", 128),
-        ("carrier", "/sys/class/net/eth0/carrier", 128),
-        ("rx_bytes", "/sys/class/net/eth0/statistics/rx_bytes", 128),
-        ("tx_bytes", "/sys/class/net/eth0/statistics/tx_bytes", 128),
-        (
-            "rx_packets",
-            "/sys/class/net/eth0/statistics/rx_packets",
-            128,
-        ),
-        (
-            "tx_packets",
-            "/sys/class/net/eth0/statistics/tx_packets",
-            128,
-        ),
-        ("rx_errors", "/sys/class/net/eth0/statistics/rx_errors", 128),
-        ("tx_errors", "/sys/class/net/eth0/statistics/tx_errors", 128),
-        (
-            "rx_dropped",
-            "/sys/class/net/eth0/statistics/rx_dropped",
-            128,
-        ),
-        (
-            "tx_dropped",
-            "/sys/class/net/eth0/statistics/tx_dropped",
-            128,
-        ),
-    ];
+/// Answers a Linux overview of the board as JSON, every file read side by
+/// side and `null` for a file the kernel holds back.
+async fn linux() -> String {
+    let texts = join_all(LINUX.map(|(_, file)| read_text(file))).await;
     let mut body = String::from("{");
-    for (index, (name, path, budget)) in files.iter().enumerate() {
+    for (index, ((name, _), text)) in LINUX.iter().zip(texts).enumerate() {
         if index > 0 {
             body.push(',');
         }
         body.push_str(&json_string(name));
         body.push(':');
-        match read_text(path, *budget).await {
+        match text {
             Ok(text) => body.push_str(&json_string(text.trim())),
             Err(_) => body.push_str("null"),
         }
     }
     body.push('}');
-    Ok(body)
+    body
 }
 
-/// Blinks the LED five times and restores its trigger and brightness.
+/// Blinks the LED and restores its trigger and brightness.
 async fn blink() -> Result<String> {
-    let original_trigger = trigger().await?;
-    let brightness_path = format!("{LED}/brightness");
-    let trigger_path = format!("{LED}/trigger");
-    let original_brightness = read_text(&brightness_path, 128).await?;
-    let maximum = read_text(&format!("{LED}/max_brightness"), 128).await?;
-    let maximum = maximum.trim();
-    let max_value: u32 = maximum.parse().map_err(|_| input_error())?;
-    if max_value == 0 {
-        return Err(input_error());
-    }
-    let result = async {
-        write_text(&trigger_path, "none").await?;
-        for _cycle in 1..=5 {
-            write_text(&brightness_path, maximum).await?;
-            if read_text(&brightness_path, 128).await?.trim() != maximum {
-                return Err(input_error());
+    let [triggers, brightness, maximum] =
+        read_texts([LED_TRIGGER, LED_BRIGHTNESS, LED_MAX_BRIGHTNESS]).await?;
+    let original = active(&triggers)?;
+    let blinked: Result<()> = async {
+        write_host(LED_TRIGGER.0, b"none").await?;
+        for _cycle in 0..BLINK_CYCLES {
+            for level in [maximum.trim().as_bytes(), b"0".as_slice()] {
+                write_host(LED_BRIGHTNESS.0, level).await?;
+                builtins::time::sleep(BLINK_PHASE).await?;
+                yield_now().await;
             }
-            builtins::time::sleep(Duration::from_millis(500)).await?;
-            yield_now().await;
-            write_text(&brightness_path, "0").await?;
-            if read_text(&brightness_path, 128).await?.trim() != "0" {
-                return Err(input_error());
-            }
-            builtins::time::sleep(Duration::from_millis(500)).await?;
-            yield_now().await;
         }
         Ok(())
     }
     .await;
     let restored_brightness =
-        write_text(&brightness_path, original_brightness.trim()).await;
-    let restored_trigger = write_text(&trigger_path, &original_trigger).await;
-    result?;
+        write_host(LED_BRIGHTNESS.0, brightness.trim().as_bytes()).await;
+    let restored_trigger = write_host(LED_TRIGGER.0, original.as_bytes()).await;
+    blinked?;
     restored_brightness?;
     restored_trigger?;
-    if trigger().await? != original_trigger {
-        return Err(input_error());
-    }
     Ok(format!(
-        "{{\"ok\":true,\"cycles\":5,\"restored_trigger\":{}}}",
-        json_string(&original_trigger)
+        "{{\"ok\":true,\"cycles\":{BLINK_CYCLES},\"restored_trigger\":{}}}",
+        json_string(original)
     ))
 }
 
-/// Writes all of `bytes` to socket `fd`.
-async fn send(fd: RawFd, mut bytes: &[u8]) -> Result<()> {
-    while !bytes.is_empty() {
-        let count =
-            builtins::socket::send(bytes, fd, bytes.len() as u64, false)
-                .await?;
-        if count == 0 {
-            bail!(BrokenPipe, "connection closed during response");
-        }
-        bytes = &bytes[count as usize..];
-    }
-    Ok(())
-}
-
-/// Writes one complete HTTP response.
+/// Writes one complete HTTP response in one send.
 async fn reply(
     fd: RawFd,
     code: u16,
@@ -332,35 +246,43 @@ async fn reply(
         "HTTP/1.1 {code} {reason}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nServer: pico-polyasm\r\nConnection: close\r\n{allow}\r\n",
         body.len()
     );
-    send(fd, header.as_bytes()).await?;
-    send(fd, body).await
+    let mut response = header.into_bytes();
+    response.extend_from_slice(body);
+    builtins::socket::send_exact(response.as_slice(), fd).await
 }
 
-/// Answers one HTTP request.
-async fn handle(fd: RawFd, request: &str) -> Result<()> {
+/// Writes one complete JSON response in one send.
+async fn json(fd: RawFd, code: u16, body: &[u8]) -> Result<()> {
+    reply(fd, code, "application/json", body, None).await
+}
+
+/// Answers one HTTP request; the page and the build facts come from
+/// `assets`.
+async fn handle(
+    fd: RawFd,
+    request: &str,
+    address: SocketAddr,
+    assets: &Assets,
+) -> Result<()> {
     let mut lines = request.split("\r\n");
     let mut words = lines.next().ok_or_else(input_error)?.split(' ');
     let method = words.next().ok_or_else(input_error)?;
     let path = words.next().ok_or_else(input_error)?;
     let protocol = words.next().ok_or_else(input_error)?;
     if words.next().is_some() || !matches!(protocol, "HTTP/1.0" | "HTTP/1.1") {
-        return reply(
+        return json(
             fd,
             400,
-            "application/json",
-            br#"{"ok":false,"error":"Invalid HTTP request"}"#,
-            None,
+            br#"{"ok":false,"error":"Malformed HTTP request"}"#,
         )
         .await;
     }
     for line in lines.take_while(|line| !line.is_empty()) {
         let Some((name, value)) = line.split_once(':') else {
-            return reply(
+            return json(
                 fd,
                 400,
-                "application/json",
-                br#"{"ok":false,"error":"Invalid HTTP header"}"#,
-                None,
+                br#"{"ok":false,"error":"Malformed HTTP header"}"#,
             )
             .await;
         };
@@ -368,12 +290,10 @@ async fn handle(fd: RawFd, request: &str) -> Result<()> {
             || (name.eq_ignore_ascii_case("content-length")
                 && value.trim() != "0")
         {
-            return reply(
+            return json(
                 fd,
                 400,
-                "application/json",
                 br#"{"ok":false,"error":"Request body exceeds budget"}"#,
-                None,
             )
             .await;
         }
@@ -383,12 +303,10 @@ async fn handle(fd: RawFd, request: &str) -> Result<()> {
         | "/cgi-bin/linux" => "GET",
         "/cgi-bin/blink" => "POST",
         _ => {
-            return reply(
+            return json(
                 fd,
                 404,
-                "application/json",
                 br#"{"ok":false,"error":"Unknown endpoint"}"#,
-                None,
             )
             .await;
         }
@@ -398,137 +316,155 @@ async fn handle(fd: RawFd, request: &str) -> Result<()> {
             fd,
             405,
             "application/json",
-            br#"{"ok":false,"error":"Method not allowed"}"#,
+            br#"{"ok":false,"error":"Use the method the Allow header names"}"#,
             Some(expected),
         )
         .await;
     }
-    if path == "/health" {
-        return reply(
-            fd,
-            200,
-            "application/json",
-            br#"{"ok":true,"server":"polyasm"}"#,
-            None,
-        )
-        .await;
-    }
-    if path == "/" {
-        let page = read_text("assets/index.html", 65536).await?;
-        return reply(
-            fd,
-            200,
-            "text/html; charset=utf-8",
-            page.as_bytes(),
-            None,
-        )
-        .await;
-    }
-    let result = if path == "/build.json" {
-        read_text("assets/build.json", 16384).await
-    } else if path == "/cgi-bin/linux" {
-        linux().await
-    } else if path == "/cgi-bin/blink" {
-        if LED_BUSY
-            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .is_err()
-        {
+    let result = match path {
+        "/" => {
             return reply(
                 fd,
-                409,
-                "application/json",
-                br#"{"ok":false,"error":"LED is busy"}"#,
+                200,
+                "text/html; charset=utf-8",
+                &assets.page,
                 None,
             )
             .await;
         }
-        let _lock = LedLock;
-        blink().await
-    } else {
-        status().await
+        "/health" => {
+            return json(fd, 200, br#"{"ok":true,"server":"polyasm"}"#).await;
+        }
+        "/build.json" => return json(fd, 200, &assets.build).await,
+        "/cgi-bin/linux" => Ok(linux().await),
+        "/cgi-bin/blink" => {
+            if LED_BUSY
+                .compare_exchange(
+                    false,
+                    true,
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                )
+                .is_err()
+            {
+                return json(fd, 409, br#"{"ok":false,"error":"LED is busy"}"#)
+                    .await;
+            }
+            let _lock = LedLock;
+            blink().await
+        }
+        _ => status(address).await,
     };
     match result {
-        Ok(body) => {
-            reply(fd, 200, "application/json", body.as_bytes(), None).await
-        }
+        Ok(body) => json(fd, 200, body.as_bytes()).await,
         Err(error) => {
             let body = format!(
                 "{{\"ok\":false,\"error\":{}}}",
                 json_string(&format!("{error}"))
             );
-            reply(fd, 500, "application/json", body.as_bytes(), None).await
+            json(fd, 500, body.as_bytes()).await
         }
     }
 }
 
 /// Reads one HTTP request header from `fd` and answers it.
-async fn receive(fd: RawFd) -> Result<()> {
+async fn receive(
+    fd: RawFd,
+    address: SocketAddr,
+    assets: &Assets,
+) -> Result<()> {
     let mut bytes = Vec::new();
     loop {
-        if bytes.len() == 4096 {
-            return reply(
+        if bytes.len() == HEADER_LIMIT {
+            return json(
                 fd,
                 431,
-                "application/json",
                 br#"{"ok":false,"error":"HTTP header exceeds budget"}"#,
-                None,
             )
             .await;
         }
-        let count = (4096 - bytes.len()).min(512) as u64;
+        let count = wide((HEADER_LIMIT - bytes.len()).min(HEADER_CHUNK));
         if builtins::socket::recv(fd, &mut bytes, count, true).await? == 0 {
             return Ok(());
         }
         if let Some(end) = bytes.windows(4).position(|part| part == b"\r\n\r\n")
         {
             if end + 4 != bytes.len() {
-                return reply(
+                return json(
                     fd,
                     400,
-                    "application/json",
                     br#"{"ok":false,"error":"Request body exceeds budget"}"#,
-                    None,
                 )
                 .await;
             }
             let request =
                 core::str::from_utf8(&bytes).map_err(|_| input_error())?;
-            return handle(fd, request).await;
+            return handle(fd, request, address, assets).await;
         }
     }
 }
 
 /// Serves one connection and closes it.
-async fn connection(fd: OwnedFd) -> Result<()> {
-    let result = receive(fd.as_raw_fd()).await;
+async fn connection(
+    fd: OwnedFd,
+    address: SocketAddr,
+    assets: &Assets,
+) -> Result<()> {
+    let result = receive(fd.as_raw_fd(), address, assets).await;
     let closed = fd.close().await;
     closed?;
     result
 }
 
-/// Serves the board page on the address `assets/listen` names, eight
-/// connections at a time.
+/// The address standard input names, read to its end.
+async fn listen_address() -> Result<SocketAddr> {
+    let mut bytes = Vec::new();
+    while builtins::pipe::read(
+        STDIN.as_raw_fd(),
+        &mut bytes,
+        ADDRESS_CHUNK,
+        false,
+    )
+    .await?
+        > 0
+    {}
+    let text = String::from_utf8(bytes).map_err(|_| input_error())?;
+    Ok(text.trim().parse()?)
+}
+
+/// Serves the board page on the address standard input names,
+/// [`CONNECTIONS`] connections at a time, after the store takes in
+/// `assets/`.
 #[export]
 pub async fn serve() -> Result<()> {
-    let address: SocketAddr =
-        read_text("assets/listen", 128).await?.trim().parse()?;
+    let address = listen_address().await?;
+    let store = Filesystem::new(STORE_ROOT);
+    store.import(ASSETS, ASSETS, &[], false).await?;
+    let assets = Assets {
+        page: store.read(INDEX).await?,
+        build: store.read(BUILD).await?,
+    };
     let listener = builtins::socket::bind_tcp(address).await?;
-    builtins::socket::listen(listener.as_raw_fd(), 8).await?;
+    builtins::socket::listen(
+        listener.as_raw_fd(),
+        i32::try_from(CONNECTIONS).unwrap_or(i32::MAX),
+    )
+    .await?;
     let mut accepted =
         builtins::socket_stream::accept_multishot(listener.as_raw_fd()).await?;
     let mut pending = FuturesUnordered::new();
     loop {
         if pending.is_empty() {
             match accepted.try_next().await? {
-                Some(fd) => pending.push(connection(fd)),
+                Some(fd) => pending.push(connection(fd, address, &assets)),
                 None => break,
             }
-        } else if pending.len() == 8 {
+        } else if pending.len() == CONNECTIONS {
             let _ = pending.next().await;
         } else {
             match select(accepted.try_next(), pending.next()).await {
                 Either::Left((fd, _)) => match fd? {
-                    Some(fd) => pending.push(connection(fd)),
+                    Some(fd) => pending.push(connection(fd, address, &assets)),
                     None => break,
                 },
                 Either::Right((_, _)) => (),

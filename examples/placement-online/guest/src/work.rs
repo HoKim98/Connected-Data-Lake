@@ -1,26 +1,20 @@
 //! The work this guest publishes: `placement/online` reads one
-//! [`crate::online::Settings`] JSON request from standard input and writes
-//! its observations to the file the request names, or to standard output.
+//! [`Request`] as JSON from standard input and writes one
+//! [`Observation`] JSON line per query to standard output.
+//!
+//! [`Observation`]: crate::online::Observation
 
-use alloc::vec::Vec;
+use wasm_direct_core::{export, result::Result};
+use wasm_direct_example_placement_cost_guest::stdio::{read_input, write_line};
 
-use ::wasm_direct_core::{export, result::Result};
-use ::wasm_direct_example_placement_cost_guest::{
-    files,
-    stdio::{read_input, write_output},
-};
+use crate::online::{self, Request};
 
-use crate::online;
-
-/// `placement/online`: every stream under every policy.
+/// `placement/online`: every query of every stream of one request.
 #[export(namespace = "placement", name = "online")]
 pub async fn online() -> Result<()> {
-    let settings: online::Settings =
-        ::serde_json::from_slice(&read_input().await?)?;
-    let mut answer = Vec::new();
-    online::run(
-        &settings,
-        &mut files::observations(settings.output.as_deref(), &mut answer)?,
-    )?;
-    write_output(&answer).await
+    let request: Request = ::serde_json::from_slice(&read_input().await?)?;
+    for observation in online::run(&request)? {
+        write_line(&::serde_json::to_vec(&observation)?).await?;
+    }
+    Ok(())
 }

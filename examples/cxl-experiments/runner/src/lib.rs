@@ -1,13 +1,13 @@
 //! Pieces the CXL experiment binaries share: the stream arms, the payload
-//! folds, the result files, the exit path, the SHA-256 the campaigns record
-//! and the build-variable names the campaign audits read.
+//! folds, the result output, the exit path and the campaign machinery.
 
+pub mod campaign;
 pub mod consts;
 
 use std::{
     fmt,
     fs::File,
-    io::{self, Read},
+    io::{self, Read, Write},
     os::fd::RawFd,
     path::Path,
     process::{self, ExitCode},
@@ -15,16 +15,14 @@ use std::{
 };
 
 use clap::ValueEnum;
-use sha2::{Digest, Sha256};
 
 use self::consts::{
-    BUILD_VARIABLES, CARGO_BUILD_KEYS, CARGO_PROFILE_KEYS, CARGO_PROFILES,
-    CARGO_TARGET_KEYS, CRC32C_MASK, CRC32C_POLYNOMIAL, FNV32_OFFSET,
-    FNV32_PRIME, FNV64_OFFSET, FNV64_PRIME, NATIVE_TOOLS, READ_BYTES, TRIPLES,
+    CRC32C_MASK, CRC32C_POLYNOMIAL, FNV32_OFFSET, FNV32_PRIME, FNV64_OFFSET,
+    FNV64_PRIME, READ_BYTES,
 };
 
 /// Stream arm of the ePipe campaigns.
-#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Arm {
     /// The guest WebAssembly ePipe pair over the shared region.
     Guest,
@@ -75,9 +73,7 @@ impl FromStr for Arm {
 }
 
 /// Payload fold every stream arm pays per byte.
-#[derive(
-    Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, ValueEnum,
-)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, ValueEnum)]
 pub enum Fold {
     /// Byte-serial 64-bit FNV-1a.
     Fnv,
@@ -142,47 +138,6 @@ impl FromStr for Fold {
     }
 }
 
-/// Answers the names of the build variables the campaign audits read, each
-/// one the `env` name of a runner option.
-pub fn build_variable_names() -> Vec<String> {
-    let mut names: Vec<_> = BUILD_VARIABLES
-        .iter()
-        .map(|&name| name.to_owned())
-        .collect();
-    names.extend(
-        CARGO_BUILD_KEYS
-            .iter()
-            .map(|key| format!("CARGO_BUILD_{key}")),
-    );
-    for profile in CARGO_PROFILES {
-        names.extend(
-            CARGO_PROFILE_KEYS
-                .iter()
-                .map(|key| format!("CARGO_PROFILE_{profile}_{key}")),
-        );
-    }
-    for triple in TRIPLES {
-        let triple = triple.to_uppercase().replace('-', "_");
-        names.extend(
-            CARGO_TARGET_KEYS
-                .iter()
-                .map(|key| format!("CARGO_TARGET_{triple}_{key}")),
-        );
-    }
-    for tool in NATIVE_TOOLS {
-        names.extend([
-            (*tool).to_owned(),
-            format!("HOST_{tool}"),
-            format!("TARGET_{tool}"),
-        ]);
-        for triple in TRIPLES {
-            names.push(format!("{tool}_{triple}"));
-            names.push(format!("{tool}_{}", triple.replace('-', "_")));
-        }
-    }
-    names
-}
-
 /// Answers the canonical decimal `text` spells: digits alone, with a single
 /// zero as the one spelling that opens with `0`.
 pub fn canonical_u64(text: &str) -> Option<u64> {
@@ -242,11 +197,9 @@ pub fn die(message: impl fmt::Display) -> ! {
     process::exit(2)
 }
 
-/// Installs the tracing subscriber, runs `body` and answers its exit code,
-/// with a failed run logged through tracing.
+/// Runs `body` and answers its exit code, with a failed run logged through
+/// tracing.
 pub fn execute(body: impl FnOnce() -> io::Result<()>) -> ExitCode {
-    #[cfg(feature = "tracing")]
-    ::wasm_direct_core::edma::EDMABuilder::observe(Default::default());
     match body() {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
@@ -270,11 +223,6 @@ pub fn fnv1a32(bytes: &[u8]) -> u32 {
     })
 }
 
-/// Answers the lowercase hexadecimal spelling of `bytes`.
-pub fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
-}
-
 /// Answers the inherited listening descriptor `text` names: a canonical
 /// decimal above standard error.
 pub fn inherited_fd(text: &str) -> Result<RawFd, String> {
@@ -290,9 +238,20 @@ pub fn low_word(value: u64) -> u32 {
     u32::from_le_bytes([a, b, c, d])
 }
 
-/// Opens `path` for appended result lines, creating the file it names.
-pub fn output(path: &Path) -> io::Result<File> {
-    File::options().append(true).create(true).open(path)
+/// Appends the line `line` to the file `path` names, creating the file, or
+/// logs it when `path` is absent.
+pub fn emit(path: Option<&Path>, line: fmt::Arguments<'_>) -> io::Result<()> {
+    match path {
+        Some(path) => {
+            let mut file =
+                File::options().append(true).create(true).open(path)?;
+            writeln!(file, "{line}")
+        }
+        None => {
+            ::wasm_direct_core::tracing::info!("{line}");
+            Ok(())
+        }
+    }
 }
 
 /// Fills `bytes` with the pattern of message `sequence` and answers its
@@ -312,21 +271,4 @@ pub fn run_tag(text: &str) -> Result<u64, String> {
     canonical_u64(text)
         .filter(|tag| *tag != 0)
         .ok_or_else(|| "takes a canonical nonzero u64".into())
-}
-
-/// Answers the lowercase hexadecimal SHA-256 of `bytes`.
-pub fn sha256_hex(bytes: &[u8]) -> String {
-    hex(&Sha256::digest(bytes))
-}
-
-/// Answers the lowercase hexadecimal SHA-256 of everything `reader` yields.
-pub fn sha256_read(mut reader: impl Read) -> io::Result<String> {
-    let mut state = Sha256::new();
-    let mut buffer = vec![0; READ_BYTES];
-    loop {
-        match reader.read(&mut buffer)? {
-            0 => return Ok(hex(&state.finalize())),
-            count => state.update(&buffer[..count]),
-        }
-    }
 }

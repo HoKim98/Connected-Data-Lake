@@ -20,4 +20,7 @@ workspace = true
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-wasm-direct-core = { workspace = true, features = ["alloc", "builtins-clock", "builtins-fs", "builtins-pipe", "builtins-socket", "builtins-time", "macros", "polyasm-portable-math"] }
+wasm-direct-core = { workspace = true, features = ["alloc", "builtins-pipe", "builtins-socket", "builtins-time", "macros"] }
+# The store of the page and the build facts, and the kernel and LED files in
+# place.
+wasm-direct-fs = { workspace = true }

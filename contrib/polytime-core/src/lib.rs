@@ -57,8 +57,8 @@
 //! and anything said is said through `::wasm_direct_core::tracing`. Nothing
 //! here prints.
 
-#![feature(const_convert)]
 #![feature(const_trait_impl)]
+#![feature(decl_macro)]
 #![feature(macro_attr)]
 #![no_std]
 
@@ -82,5 +82,7 @@ pub mod packet;
 pub mod placement;
 pub mod plugin;
 pub mod portable;
+pub mod vector;
+pub mod warm;
 
 pub use ::wasm_direct_core::result::Result;

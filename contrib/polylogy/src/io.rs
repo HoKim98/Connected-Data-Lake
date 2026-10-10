@@ -3,14 +3,15 @@
 
 use alloc::vec::Vec;
 
-use polylogy_graph::AcceleratorClass;
-use serde::{Serialize, de::DeserializeOwned};
+use polylogy_graph::{AcceleratorClass, Path};
+pub use polylogy_kube::io::write_stdout;
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
-use wasm_direct_core::{builtins, error::ErrorKind};
+use wasm_direct_core::builtins;
 
-use crate::consts::io::CHUNK;
 use crate::{
     Fault, Result,
+    consts::io::CHUNK,
     node::Node,
     settings::{CONFIG_PATH, Settings},
 };
@@ -53,8 +54,8 @@ impl Input {
     /// request's `classes` field names in place of those on file with their
     /// names.
     pub async fn node(&self) -> Result<Node> {
-        let classes: Vec<AcceleratorClass> = match self.value.get("classes") {
-            Some(classes) => ::serde_json::from_value(classes.clone())?,
+        let classes = match self.value.get("classes") {
+            Some(classes) => Vec::<AcceleratorClass>::deserialize(classes)?,
             None => Vec::new(),
         };
         Ok(Node::load_from(self.config()).await?.with_classes(&classes))
@@ -67,7 +68,7 @@ impl Input {
 
     /// The request as one type.
     pub fn parse<T: DeserializeOwned>(&self) -> Result<T> {
-        Ok(::serde_json::from_value(self.value.clone())?)
+        Ok(T::deserialize(&self.value)?)
     }
 
     /// The raw request.
@@ -76,30 +77,23 @@ impl Input {
     }
 }
 
-/// Writes all bytes to standard output.
-pub async fn write_stdout(bytes: &[u8]) -> Result<()> {
-    let mut rest = bytes;
-    while !rest.is_empty() {
-        let count = u64::try_from(rest.len()).unwrap_or(u64::MAX);
-        let written = builtins::pipe::write(rest, 1, count, false).await?;
-        let Some(next) = usize::try_from(written)
-            .ok()
-            .filter(|written| *written > 0)
-            .and_then(|written| rest.get(written..))
-        else {
-            return Err(Fault::from(ErrorKind::WriteZero));
-        };
-        rest = next;
-    }
-    Ok(())
-}
-
 /// The answer of one work: `{"ok": …}` or `{"error": {kind, message}}`.
 pub fn answer<T: Serialize>(result: Result<T>) -> Value {
     match result.and_then(|value| Ok(::serde_json::to_value(value)?)) {
         Ok(value) => json!({ "ok": value }),
         Err(fault) => json!({ "error": error(&fault) }),
     }
+}
+
+/// The JSON answer of one path: whether every hop is solid, the dotted hop
+/// count, the text form and the hops.
+pub fn path_answer(path: &Path) -> Value {
+    json!({
+        "solid": path.solid(),
+        "dotted": path.dotted(),
+        "text": path.text(),
+        "path": path,
+    })
 }
 
 /// The JSON form of one failure.
@@ -117,5 +111,5 @@ pub async fn print<T: Serialize>(
     let mut bytes =
         ::serde_json::to_vec(&answer(result)).map_err(Fault::from)?;
     bytes.push(b'\n');
-    write_stdout(&bytes).await.map_err(Into::into)
+    write_stdout(&bytes).await
 }

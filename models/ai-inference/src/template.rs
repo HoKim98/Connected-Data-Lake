@@ -4,8 +4,8 @@
 //!
 //! A template renders the published chat template's text, its control tokens
 //! spelled out; the tokenizer turns those spellings into their added tokens.
-//! [`Harmony`] serves the GPT-OSS family, [`ChatMl`] the `<|im_start|>`
-//! family.
+//! [`Harmony`] serves the `<|start|>`/`<|channel|>` format, [`ChatMl`] the
+//! `<|im_start|>` format.
 
 pub mod chat;
 pub mod harmony;

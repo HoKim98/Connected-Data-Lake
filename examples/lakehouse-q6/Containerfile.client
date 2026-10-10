@@ -14,14 +14,14 @@ RUN groupadd --gid 10001 lakehouse \
     && useradd --no-log-init --uid 10001 --gid 10001 \
         --home-dir /nonexistent --shell /usr/sbin/nologin lakehouse
 
-# This artifact is intentionally copied from target/. Its release build is an
-# opening gate and is not performed by the container build.
+# This artifact is copied from target/. Its release build is an opening gate
+# that runs ahead of the container build.
 COPY --chown=10001:10001 --chmod=0555 \
     target/release/lakehouse-q6-client \
     /opt/lakehouse/datafusion-client
 COPY --chown=10001:10001 --chmod=0555 \
-    target/release/lakehouse-q6-evidence \
-    /opt/lakehouse/evidence-runner
+    target/release/lakehouse-q6-dossier \
+    /opt/lakehouse/dossier-runner
 RUN setcap cap_net_raw,cap_sys_nice=ep /opt/lakehouse/datafusion-client
 
 USER 10001:10001

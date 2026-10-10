@@ -1,51 +1,56 @@
-//! The placement measurement: one query placed next to its data, or its
-//! data moved next to the query, cycle after cycle of committed changes.
+//! The measured cycles.
 //!
-//! For each [`Strategy`] in order, a source medium serves the bootstrap
-//! relations over loopback TCP ([`crate::service`]). Cycle zero queries the
-//! bootstrap; each later cycle first pushes one delta to the source and then
-//! queries the committed state:
+//! Cycle zero stands at the bootstrap state, and every later cycle first
+//! commits one delta at the data. Each cycle then moves the data three ways
+//! and answers the query each way:
 //!
-//! - **pull** moves the full snapshot into the replica and joins there;
-//! - **offload** runs the join at the source and returns its rows;
-//! - **sync** moves the snapshot once and then the deltas alone.
+//! - `snapshot`: the whole committed state travels to a fresh copy, which
+//!   installs it and runs the join;
+//! - `delta`: a copy kept current receives the delta (the snapshot on cycle
+//!   zero), applies it and runs the join;
+//! - `answer`: the join runs at the data and its rows travel back.
 //!
-//! Every cycle writes one [`Observation`] JSON line: the nanoseconds of the
-//! push, of the source commit, of the transfer into the replica and of the
-//! query, the bytes each direction carried, the journal both media retain,
-//! and the rows, groups and value sum of the answer. A local join hands its
-//! rows through the same row encoding a returned row travels in, so both
-//! placements pay for one encoding of the result.
+//! A copy encodes its joined rows once and decodes them before the consumer
+//! folds them, the encoding the answer travels in, so all three ways pay the
+//! result encoding alike.
 
-use alloc::{format, vec::Vec};
-use core::{fmt, str::FromStr};
-use std::{
-    io::Write,
-    path::{Path, PathBuf},
-    time::Instant,
-};
+use alloc::string::String;
 
-use ::serde::{Deserialize, Serialize};
-use ::wasm_direct_core::{
-    error::{Error, bail},
-    primitive::U64Primitive,
-    result::Result,
-};
+use serde::{Deserialize, Serialize};
 
 use crate::{
-    consts::durable::SEGMENT_LIMIT,
-    disk_store::DiskStore,
-    durable::DurableReplica,
-    engine::{self, Delta, Header, Store, Summary},
-    files,
-    link::Traffic,
-    medium::{Kind, Medium, Retained, Retention, Volatile},
-    service::{self, Ack, Client},
-    snapshot,
-    workload::{self, Dimensions, Extent, Mutations},
+    engine::Summary,
+    medium::Medium,
+    workload::{Dimensions, Mutations},
 };
 
-/// Where one query runs relative to its data.
+/// One measurement, as a runner hands it over standard input.
+#[derive(
+    Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize,
+)]
+pub struct Request {
+    /// The generated relations, and the key range of every mutation.
+    pub dimensions: Dimensions,
+    /// The mutation cycles.
+    pub mutations: Mutations,
+    /// Left rows one spread cycle rewrites.
+    pub changed: u64,
+    /// The cycles after the bootstrap.
+    pub cycles: u64,
+    /// The medium every movement travels over.
+    pub medium: Medium,
+    /// The wasm-direct-fs root of the stored bootstrap snapshot and of the
+    /// store medium.
+    pub root: String,
+    /// The directory under the root the store medium writes into and
+    /// removes after the last cycle.
+    pub directory: String,
+    /// The stored snapshot under the root the relations start from, in
+    /// place of the generated relations.
+    pub snapshot: Option<String>,
+}
+
+/// One way of moving the data, timed in nanoseconds.
 #[derive(
     Copy,
     Clone,
@@ -55,406 +60,266 @@ use crate::{
     Eq,
     PartialOrd,
     Ord,
-    Hash,
     Serialize,
     Deserialize,
 )]
-#[serde(rename_all = "kebab-case")]
-pub enum Strategy {
-    /// Moves the full snapshot to the query each cycle.
-    #[default]
-    Pull,
-    /// Runs the query next to the data and returns its rows.
-    Offload,
-    /// Moves the snapshot once, then the deltas alone.
-    Sync,
-}
-
-impl Strategy {
-    /// Every strategy, in the default order.
-    pub const ALL: [Self; 3] = [Self::Pull, Self::Offload, Self::Sync];
-
-    /// Answers the name this strategy is spelled as.
-    #[inline]
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::Pull => "pull",
-            Self::Offload => "offload",
-            Self::Sync => "sync",
-        }
-    }
-}
-
-impl fmt::Display for Strategy {
-    #[inline]
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.name())
-    }
-}
-
-impl FromStr for Strategy {
-    type Err = Error;
-
-    fn from_str(name: &str) -> Result<Self> {
-        match name {
-            "pull" => Ok(Self::Pull),
-            "offload" => Ok(Self::Offload),
-            "sync" => Ok(Self::Sync),
-            _ => bail!(InvalidInput, "strategy {name:?}: pull, offload, sync"),
-        }
-    }
-}
-
-/// The bootstrap relations.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum Input {
-    /// Relations [`workload::generate`] builds.
-    Generated(Dimensions),
-    /// The relations of one PCD1 snapshot file.
-    Snapshot(PathBuf),
-}
-
-impl Input {
-    /// Answers the relations in memory.
-    pub fn store(&self) -> Result<Store> {
-        match self {
-            Self::Generated(dimensions) => workload::generate(dimensions),
-            Self::Snapshot(path) => Store::from_snapshot(&engine::decode(
-                &files::read_limited(path, SEGMENT_LIMIT)?,
-            )?),
-        }
-    }
-
-    /// Answers a snapshot file of the relations, writing generated ones to
-    /// `<root>/initial.pcd`.
-    pub fn snapshot_file(&self, root: &Path) -> Result<PathBuf> {
-        match self {
-            Self::Generated(dimensions) => {
-                let path = root.join("initial.pcd");
-                snapshot::publish_store(
-                    &path,
-                    &workload::generate(dimensions)?,
-                )?;
-                Ok(path)
-            }
-            Self::Snapshot(path) => Ok(path.clone()),
-        }
-    }
-}
-
-/// The deltas every strategy replays.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum Changes {
-    /// `cycles` deltas [`workload::mutation`] answers.
-    Generated {
-        /// How each cycle changes the relations.
-        mutations: Mutations,
-        /// Cycles after the bootstrap.
-        cycles: u64,
-    },
-    /// The PCD1 delta files, one per cycle.
-    Files(Vec<PathBuf>),
-}
-
-impl Changes {
-    /// Answers the deltas after `header` over relations of `extent`.
-    pub fn deltas(
-        &self,
-        header: &Header,
-        extent: &Extent,
-    ) -> Result<Vec<Delta>> {
-        match self {
-            Self::Generated { mutations, cycles } => {
-                workload::mutations(mutations, header, extent, *cycles)
-            }
-            Self::Files(paths) => paths
-                .iter()
-                .map(|path| files::read_delta(path, SEGMENT_LIMIT))
-                .collect(),
-        }
-    }
-}
-
-/// The request of one placement measurement.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub struct Settings {
-    /// The bootstrap relations.
-    pub input: Input,
-    /// The deltas of the cycles.
-    pub changes: Changes,
-    /// The strategies, in the order they run.
-    pub order: Vec<Strategy>,
-    /// Joined rows per batch.
-    pub batch: usize,
-    /// Operator bytes of a disk join.
-    pub budget: usize,
-    /// The journal each durable or disk medium retains.
-    pub retention: Retention,
-    /// The directory the measurement creates its own directory in.
-    pub root: PathBuf,
-    /// The observation file; absent selects standard output.
-    pub output: Option<PathBuf>,
-}
-
-/// One cycle of one strategy.
-#[derive(
-    Copy, Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize,
-)]
-pub struct Observation {
-    /// The medium both ends keep.
-    pub medium: Kind,
-    /// The strategy.
-    pub strategy: Strategy,
-    /// The cycle; zero names the bootstrap.
-    pub cycle: u64,
-    /// Left rows of the bootstrap.
-    pub left_rows: u64,
-    /// Right rows of the bootstrap.
-    pub right_rows: u64,
-    /// Joined rows per batch.
-    pub batch_rows: usize,
-    /// Nanoseconds from the push through the last consumed row.
-    pub total_ns: u64,
-    /// Nanoseconds of the push round trip.
-    pub mutation_ns: u64,
-    /// Nanoseconds the source spent committing, inside the push.
-    pub commit_ns: u64,
-    /// Nanoseconds of the transfer into the replica and its installation.
-    pub sync_ns: u64,
-    /// Nanoseconds of the join and the consumption of every row.
+pub struct Movement {
+    /// The framed bytes the medium carries.
+    pub bytes: u64,
+    /// Encoding the payload.
+    pub encode_ns: u64,
+    /// Framing the payload and carrying it over the medium.
+    pub carry_ns: u64,
+    /// Decoding the payload and installing or folding it at the receiver.
+    pub install_ns: u64,
+    /// Running the join and consuming its rows.
     pub query_ns: u64,
-    /// Bytes the push carried.
-    pub mutation_traffic: Traffic,
-    /// Bytes the transfer and the query carried.
-    pub query_traffic: Traffic,
-    /// The journal the source retains.
-    pub source: Retained,
-    /// The journal the replica retains.
-    pub replica: Retained,
-    /// The operator buffer bound of the join.
-    pub buffer_bound: u64,
-    /// Joined rows.
-    pub result_rows: u64,
-    /// Distinct keys among them.
-    pub result_groups: u64,
-    /// The sum of every joined value.
-    pub result_sum: i128,
+    /// What the consumer folds the joined rows into.
+    pub summary: Summary,
 }
 
-/// Answers the nanoseconds since `start`.
-#[inline]
-pub fn nanoseconds(start: Instant) -> u64 {
-    u64::try_from(start.elapsed().as_nanos()).unwrap_or(u64::MAX)
-}
-
-/// What every strategy of one measurement shares.
-struct Plan<'a> {
-    kind: Kind,
-    settings: &'a Settings,
-    extent: Extent,
-    deltas: Vec<Delta>,
-}
-
-/// Runs the measurement over `kind` and writes one line per strategy and
-/// cycle to `sink`; answers the lines.
-pub fn run(
-    kind: Kind,
-    settings: &Settings,
-    sink: &mut dyn Write,
-) -> Result<u64> {
-    if settings.order.is_empty() {
-        bail!(InvalidInput, "a measurement runs at least one strategy")
+impl Movement {
+    /// Answers the time of every step together.
+    pub const fn total_ns(&self) -> u64 {
+        self.encode_ns
+            .saturating_add(self.carry_ns)
+            .saturating_add(self.install_ns)
+            .saturating_add(self.query_ns)
     }
-    let observations = match kind {
-        Kind::Memory => {
-            let store = settings.input.store()?;
-            let plan = plan(kind, settings, &store)?;
-            drive(
-                &plan,
-                |_| Ok(Volatile::new(store.clone())),
-                |_| Ok(Volatile::new(Store::new())),
-                sink,
-            )
-        }
-        Kind::Durable => {
-            let root = files::fresh_directory(&settings.root, kind.name())?;
-            let store = settings.input.store()?;
-            let plan = plan(kind, settings, &store)?;
-            let retention = settings.retention;
-            drive(
-                &plan,
-                |name| {
-                    DurableReplica::open(
-                        &root.join(name),
-                        Some(&store),
-                        retention,
-                    )
-                },
-                |name| {
-                    DurableReplica::open(
-                        &root.join(name),
-                        Some(&Store::new()),
-                        retention,
-                    )
-                },
-                sink,
-            )
-        }
-        Kind::Disk => {
-            let root = files::fresh_directory(&settings.root, kind.name())?;
-            let initial = settings.input.snapshot_file(&root)?;
-            let metadata = snapshot::scan(&initial)?;
-            let empty = root.join("empty.pcd");
-            snapshot::publish_store(&empty, &Store::new())?;
-            let plan = Plan {
-                kind,
-                settings,
-                extent: metadata.extent(),
-                deltas: settings
-                    .changes
-                    .deltas(&metadata.header, &metadata.extent())?,
-            };
-            let retention = settings.retention;
-            drive(
-                &plan,
-                |name| {
-                    DiskStore::open(&root.join(name), Some(&initial), retention)
-                },
-                |name| {
-                    DiskStore::open(&root.join(name), Some(&empty), retention)
-                },
-                sink,
-            )
-        }
-    }?;
-    sink.flush()?;
-    Ok(observations)
 }
 
-/// Answers the plan over the in-memory relations `store`.
-fn plan<'a>(
-    kind: Kind,
-    settings: &'a Settings,
-    store: &Store,
-) -> Result<Plan<'a>> {
-    let extent = Extent {
-        left: store.left.len().to_u64(),
-        right: store.right.len().to_u64(),
+/// One measured cycle.
+#[derive(
+    Copy,
+    Clone,
+    Debug,
+    Default,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Serialize,
+    Deserialize,
+)]
+pub struct Cycle {
+    /// The cycle; zero is the bootstrap.
+    pub cycle: u64,
+    /// The committed sequence the query reads.
+    pub sequence: u64,
+    /// The minimum the query reads.
+    pub minimum: i64,
+    /// Left rows at the data.
+    pub left_rows: u64,
+    /// Right rows at the data.
+    pub right_rows: u64,
+    /// The whole state to a fresh copy.
+    pub snapshot: Movement,
+    /// The delta to a copy kept current.
+    pub delta: Movement,
+    /// The joined rows back from the data.
+    pub answer: Movement,
+}
+
+#[cfg(feature = "works")]
+pub use self::run::run;
+
+/// The measured cycles over the host clock.
+#[cfg(feature = "works")]
+mod run {
+    use alloc::{format, vec::Vec};
+
+    use wasm_direct_core::{builtins, primitive::U64Primitive, result::Result};
+
+    use super::{Cycle, Movement, Request};
+    use crate::{
+        consts::measure::{ANSWER, DELTA, SNAPSHOT},
+        engine::{Joined, State, Summary},
+        files, link,
+        medium::Medium,
+        snapshot,
+        workload::Dimensions,
     };
-    Ok(Plan {
-        kind,
-        settings,
-        extent,
-        deltas: settings.changes.deltas(&store.header, &extent)?,
-    })
-}
 
-/// Runs every strategy of `plan`: `source` opens the source medium of one
-/// strategy and `replica` its replica, each by directory name.
-fn drive<M: Medium + Send + 'static>(
-    plan: &Plan<'_>,
-    source: impl Fn(&str) -> Result<M>,
-    replica: impl Fn(&str) -> Result<M>,
-    sink: &mut dyn Write,
-) -> Result<u64> {
-    let mut observations = 0_u64;
-    for &strategy in &plan.settings.order {
-        let medium = source(&format!("{strategy}-source"))?;
-        let measured = service::on_loopback(medium, strategy, |client| {
-            cycles(
-                plan,
-                strategy,
-                client,
-                || replica(&format!("{strategy}-replica")),
-                sink,
-            )
-        })?;
-        observations = observations.saturating_add(measured);
+    /// Laps of the host clock.
+    struct Clock {
+        /// The instant of the last lap, in nanoseconds.
+        last: i128,
     }
-    Ok(observations)
-}
 
-/// Runs every cycle of one strategy.
-fn cycles<M: Medium>(
-    plan: &Plan<'_>,
-    strategy: Strategy,
-    client: &mut Client,
-    open: impl Fn() -> Result<M>,
-    sink: &mut dyn Write,
-) -> Result<u64> {
-    let Settings { batch, budget, .. } = *plan.settings;
-    let mut replica: Option<M> = None;
-    let mut observations = 0_u64;
-    let pushes = core::iter::once(None).chain(plan.deltas.iter().map(Some));
-    for (cycle, delta) in (0_u64..).zip(pushes) {
-        client.take_traffic();
-        let start = Instant::now();
-        let ack = match delta {
-            Some(delta) => client.push(delta)?,
-            None => Ack::default(),
-        };
-        let mutation_ns = nanoseconds(start);
-        let mutation_traffic = client.take_traffic();
-        let mut summary = Summary::default();
-        let mut sync_ns = 0;
-        let mut buffer_bound = 0;
-        let mut replica_retained = Retained::default();
-        let query_ns;
-        match strategy {
-            Strategy::Offload => {
-                let query_start = Instant::now();
-                client
-                    .query(batch, budget, &mut |rows| summary.consume(rows))?;
-                query_ns = nanoseconds(query_start);
-            }
-            Strategy::Pull | Strategy::Sync => {
-                let sync_start = Instant::now();
-                let held = match replica {
-                    Some(ref mut held) => held,
-                    None => replica.insert(open()?),
-                };
-                client.synchronize(
-                    held,
-                    strategy == Strategy::Pull || cycle == 0,
-                )?;
-                sync_ns = nanoseconds(sync_start);
-                let query_start = Instant::now();
-                let answered = held.query(batch, budget, &mut |rows| {
-                    summary.consume(&engine::decode_rows(
-                        &engine::encode_rows(rows),
-                    )?)
-                })?;
-                query_ns = nanoseconds(query_start);
-                buffer_bound = answered.buffer_bound;
-                replica_retained = held.retained();
-            }
+    impl Clock {
+        /// Starts the clock at the host instant of the call.
+        async fn start() -> Result<Self> {
+            Ok(Self { last: now().await? })
         }
-        let observation = Observation {
-            medium: plan.kind,
-            strategy,
-            cycle,
-            left_rows: plan.extent.left,
-            right_rows: plan.extent.right,
-            batch_rows: batch,
-            total_ns: nanoseconds(start),
-            mutation_ns,
-            commit_ns: ack.commit_ns,
-            sync_ns,
-            query_ns,
-            mutation_traffic,
-            query_traffic: client.take_traffic(),
-            source: ack.retained,
-            replica: replica_retained,
-            buffer_bound,
-            result_rows: summary.rows,
-            result_groups: summary.groups.len().to_u64(),
-            result_sum: summary.sum,
-        };
-        ::serde_json::to_writer(&mut *sink, &observation)?;
-        sink.write_all(b"\n")?;
-        observations = observations.saturating_add(1);
+
+        /// Answers the nanoseconds since the last lap and starts the next.
+        async fn lap(&mut self) -> Result<u64> {
+            let instant = now().await?;
+            let elapsed = instant.saturating_sub(self.last);
+            self.last = instant;
+            Ok(u64::try_from(elapsed).unwrap_or_default())
+        }
     }
-    Ok(observations)
+
+    /// Answers the host clock in nanoseconds.
+    async fn now() -> Result<i128> {
+        Ok(builtins::clock::wall_clock_now().await?.as_nanosecond())
+    }
+
+    /// Answers the summary a consumer folds `rows` into, after the rows
+    /// pass once through their encoding.
+    fn consume(rows: &[Joined]) -> Result<Summary> {
+        Ok(Summary::of(&snapshot::decode_rows(
+            &snapshot::encode_rows(rows),
+        )?))
+    }
+
+    /// Times one movement to a copy: encoding the payload `encode` answers,
+    /// carrying it framed as the stored file `name`, installing it into
+    /// `copy` (in place of every row when `fresh`, as the next delta
+    /// otherwise) and running the join there under `minimum`.
+    async fn to_copy(
+        carry: impl AsyncFn(&str, &[u8]) -> Result<Vec<u8>>,
+        name: &str,
+        encode: impl FnOnce() -> Vec<u8>,
+        copy: &mut State,
+        fresh: bool,
+        minimum: i64,
+    ) -> Result<Movement> {
+        let mut clock = Clock::start().await?;
+        let payload = encode();
+        let encode_ns = clock.lap().await?;
+        let carried = carry(name, &payload).await?;
+        let carry_ns = clock.lap().await?;
+        let received = link::unframe(&carried)?;
+        if fresh {
+            *copy = snapshot::install(received)?;
+        } else {
+            copy.apply(&snapshot::decode(received)?)?;
+        }
+        let install_ns = clock.lap().await?;
+        let summary = consume(&copy.join(minimum))?;
+        let query_ns = clock.lap().await?;
+        Ok(Movement {
+            bytes: link::framed_len(payload.len()).to_u64(),
+            encode_ns,
+            carry_ns,
+            install_ns,
+            query_ns,
+            summary,
+        })
+    }
+
+    /// Times the answer from the data: the join runs at `source` under
+    /// `minimum` and its rows travel back framed as the stored file of the
+    /// answer.
+    async fn from_data(
+        carry: impl AsyncFn(&str, &[u8]) -> Result<Vec<u8>>,
+        source: &State,
+        minimum: i64,
+    ) -> Result<Movement> {
+        let mut clock = Clock::start().await?;
+        let rows = source.join(minimum);
+        let query_ns = clock.lap().await?;
+        let payload = snapshot::encode_rows(&rows);
+        let encode_ns = clock.lap().await?;
+        let carried = carry(ANSWER, &payload).await?;
+        let carry_ns = clock.lap().await?;
+        let summary =
+            Summary::of(&snapshot::decode_rows(link::unframe(&carried)?)?);
+        let install_ns = clock.lap().await?;
+        Ok(Movement {
+            bytes: link::framed_len(payload.len()).to_u64(),
+            encode_ns,
+            carry_ns,
+            install_ns,
+            query_ns,
+            summary,
+        })
+    }
+
+    /// Runs every cycle of `request` and answers its measurements; the
+    /// store medium removes the directory of its carried files at the end.
+    pub async fn run(request: &Request) -> Result<Vec<Cycle>> {
+        let files = files::open(&request.root);
+        let mut source = match &request.snapshot {
+            Some(name) => snapshot::install(&files.read(name).await?)?,
+            None => {
+                request.dimensions.generate(request.mutations.minimum(0))?
+            }
+        };
+        let start = Dimensions {
+            left: source.left.len().to_u64(),
+            right: source.right.len().to_u64(),
+            keys: request.dimensions.keys,
+        };
+        let mut current = State::default();
+        let mut cycles = Vec::new();
+        for cycle in 0..=request.cycles {
+            let delta = match cycle {
+                0 => None,
+                _ => {
+                    let delta = request.mutations.delta(
+                        cycle,
+                        &start,
+                        request.changed,
+                    )?;
+                    source.apply(&delta)?;
+                    Some(delta)
+                }
+            };
+            let minimum = source.minimum;
+            // The memory medium answers the frame itself: framing is the
+            // one copy the receiver takes out of the sender's memory.
+            let carry = async |name: &str, payload: &[u8]| {
+                let framed = link::frame(payload);
+                match request.medium {
+                    Medium::Memory => Ok(framed),
+                    Medium::Store => {
+                        let name =
+                            format!("{}/{cycle}-{name}", request.directory);
+                        files::carry(files, &name, &framed).await
+                    }
+                }
+            };
+
+            let whole = to_copy(
+                &carry,
+                SNAPSHOT,
+                || snapshot::encode_state(&source),
+                &mut State::default(),
+                true,
+                minimum,
+            )
+            .await?;
+            let kept = to_copy(
+                &carry,
+                DELTA,
+                || match &delta {
+                    Some(delta) => snapshot::encode(delta),
+                    None => snapshot::encode_state(&source),
+                },
+                &mut current,
+                delta.is_none(),
+                minimum,
+            )
+            .await?;
+            let answer = from_data(&carry, &source, minimum).await?;
+
+            cycles.push(Cycle {
+                cycle,
+                sequence: source.sequence,
+                minimum,
+                left_rows: source.left.len().to_u64(),
+                right_rows: source.right.len().to_u64(),
+                snapshot: whole,
+                delta: kept,
+                answer,
+            });
+        }
+        if request.medium == Medium::Store {
+            files.delete(&request.directory).await?;
+        }
+        Ok(cycles)
+    }
 }

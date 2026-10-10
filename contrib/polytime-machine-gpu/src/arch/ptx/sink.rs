@@ -2,7 +2,7 @@
 //!
 //! A compilation answers a length, so everything the
 //! generator writes goes through one fail-closed writer over the caller's
-//! slice. Nothing here allocates, not even to spell a number.
+//! slice. Nothing here allocates, spelling a number included.
 
 use ::polyasm_format::register::Register;
 use ::polytime_core::Result;
@@ -74,7 +74,7 @@ impl<'a> Sink<'a> {
             let Some(digit) =
                 u8::try_from_usize((rest % DECIMAL_RADIX).to_usize_or_max())
             else {
-                bail!(InvalidInput, "a decimal digit is not a digit")
+                bail!(InvalidInput, "a decimal digit outgrew one digit")
             };
             let (Some(slot), Some(spelled)) = (
                 digits.get_mut(position),
@@ -108,7 +108,7 @@ impl<'a> Sink<'a> {
     /// What a PTX floating literal is: `0f` and `0d` are followed by the
     /// exact bit pattern at the full width of the type, so a shorter
     /// spelling is a syntax error rather than a smaller number. `digits` is
-    /// therefore a width and never a minimum, and a value wider than it
+    /// therefore a width rather than a minimum, and a value wider than it
     /// ends with an error and keeps its constant intact.
     pub fn hexadecimal(&mut self, value: u64, digits: usize) -> Result<()> {
         let mut spelled = [b'0'; DIGITS];
@@ -122,7 +122,7 @@ impl<'a> Sink<'a> {
             let Some(nibble) =
                 u8::try_from_usize((rest % HEXADECIMAL).to_usize_or_max())
             else {
-                bail!(InvalidInput, "a hexadecimal digit is not a digit")
+                bail!(InvalidInput, "a hexadecimal digit outgrew one digit")
             };
             let (Some(slot), Some(spelling)) = (
                 room.get_mut(place),
@@ -136,7 +136,7 @@ impl<'a> Sink<'a> {
         if rest != 0 {
             bail!(
                 InvalidInput,
-                "a bit pattern does not fit the {digits} digits its type is \
+                "a bit pattern outgrew the {digits} digits its type is \
                  spelled in"
             )
         }

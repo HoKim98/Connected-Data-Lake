@@ -5,11 +5,11 @@
 //! is [`crate::bank`]'s answer and how wide each side is is in the row's own
 //! spelling, and the question this module answers is the one that decides
 //! what a program computes: **what does a conversion answer for a value its
-//! destination does not hold?**
+//! destination lacks?**
 //!
 //! The registry carries two answers. `X32FromF64S` stops on such a value and
 //! `X32FromF64SSat` clamps it to the nearest end, answering zero for a value
-//! that is not a number. Those two rows share everything else — the same
+//! that is NaN. Those two rows share everything else — the same
 //! files, the same widths, the same rounding — so a machine tells them apart
 //! through [`converted`], and answers `0x7fff_ffff` exactly where the
 //! format says so.
@@ -23,20 +23,19 @@
 //! # Left to the machine
 //!
 //! Every one of these rows truncates toward zero, which is the one direction
-//! PolyASM spells, so a row declares no rounding. Which host instruction
+//! PolyASM spells, so a row declares zero roundings. Which host instruction
 //! reaches the answer is the machine's choice.
 
 use crate::{executable::Opcode, width::Width};
 
 /// What a conversion out of the floating file answers for a value its
-/// destination does not hold.
+/// destination lacks.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum OutOfRange {
-    /// The nearest end of the destination, and zero for a value that is not a
-    /// number.
+    /// The nearest end of the destination, and zero for a NaN.
     ///
-    /// Both halves are the claim. A machine that clamped and left a value
-    /// that is not a number at whichever end its silicon answers would be
+    /// Both halves are the claim. A machine that clamped and left a NaN at
+    /// whichever end its silicon answers would be
     /// right about every number and wrong about the one input a caller
     /// reaches this row for.
     Clamps,
@@ -45,15 +44,15 @@ pub enum OutOfRange {
     ///
     /// A stop instead of a value, because every value the destination holds
     /// is a value some program means, so each one stays free of the meaning
-    /// "it did not fit".
+    /// "it overflowed".
     Stops,
 }
 
 /// One conversion between the two scalar files.
 ///
-/// Two shapes and not one with an absent field, because the two questions are
-/// different: a float that becomes a whole number can fail to fit and a whole
-/// number that becomes a float cannot. A single shape carrying an `Option`
+/// Two shapes rather than one with an absent field, because the two questions
+/// differ: a float that becomes a whole number overflows at times and a whole
+/// number that becomes a float always fits. A single shape carrying an `Option`
 /// would let a reader ask the wrong one of the two and get `None` back as
 /// though it were an answer.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -66,20 +65,20 @@ pub enum Conversion {
         destination: Width,
         /// Whether that whole number reads as signed.
         signed: bool,
-        /// What a value the destination does not hold answers.
+        /// What a value outside the destination answers.
         out_of_range: OutOfRange,
     },
 
-    /// A whole number becomes one that is not.
+    /// A whole number becomes a float.
     ///
-    /// # What a whole number the destination does not hold exactly answers
+    /// # What a whole number the destination holds inexactly answers
     ///
     /// The float nearest it, and the one whose significand is even where two
-    /// are equally near. There is no second reading to choose from and no
-    /// row that spells another, which is why this carries no `out_of_range`
+    /// are equally near. This is the one reading to choose from and every
+    /// row spells it alone, which is why this carries zero `out_of_range`
     /// of its own: every whole number lies inside the range of both
     /// precisions, so the only question a conversion into the floating file
-    /// can be asked is which of two neighbours a value between them takes,
+    /// faces is which of two neighbours a value between them takes,
     /// and IEEE-754 answers it.
     ///
     /// It is said here because two machines have to agree about it and a
@@ -98,7 +97,7 @@ pub enum Conversion {
 
 impl Conversion {
     /// Answers the lowest and highest whole number this conversion's
-    /// destination holds, or nothing where it writes a float.
+    /// destination holds, or an absent range where it writes a float.
     ///
     /// The four bounds are the destination types' own and are reached through
     /// them rather than written out: the range of an `i32` is what `i32` says
@@ -136,39 +135,39 @@ impl Conversion {
     /// destination holds.
     ///
     /// One past the high end, which is the number a machine compares a float
-    /// against rather than the high end itself. The two are not
-    /// interchangeable and the difference is the whole of why this is a call:
-    /// `i32::MAX` is not exactly representable at single precision and
+    /// against rather than the high end itself. The two differ, and the
+    /// difference is the whole of why this is a call:
+    /// `i32::MAX` is inexact at single precision and
     /// `2^31` is, at both precisions and at every width here, so a machine
     /// clamping against the high end would compare against a bound its own
     /// silicon rounded to something else.
     ///
-    /// Nothing where the conversion writes a float, for the reason
-    /// [`Conversion::range`] answers nothing there.
+    /// An absent answer where the conversion writes a float, for the reason
+    /// [`Conversion::range`] answers an absent range there.
     #[inline]
     pub fn above(self) -> Option<i128> {
         self.range().and_then(|(_low, high)| high.checked_add(1))
     }
 
     /// Answers how many bits of significand the float this conversion writes
-    /// carries, or nothing where it writes a whole number.
+    /// carries, or an absent count where it writes a whole number.
     ///
-    /// The count is the destination type's own and includes the bit no
-    /// encoding stores, because that is the bit a value is rounded at: a
-    /// machine that read the stored width would round one place too low and
-    /// answer a neighbour of the right answer at every value it had to round
-    /// at all.
+    /// The count is the destination type's own and includes the bit every
+    /// encoding leaves implicit, because that is the bit a value is rounded at:
+    /// a machine that read the stored width would round one place too low
+    /// and answer a neighbour of the right answer at every value it had to
+    /// round at all.
     ///
-    /// This is what a machine with no conversion of its own reads. A host
-    /// that spells the instruction reaches for it and needs none of this;
+    /// This is what a machine lacking a conversion of its own reads. A host
+    /// that spells the instruction reaches for it and needs zero of this;
     /// one that has to assemble the answer out of a whole number's bits — an
-    /// interpreter with no rounding in the library it is written against, a
+    /// interpreter with zero rounding in the library it is written against, a
     /// design in hardware — has to know where to cut, and a number of its own
     /// there is a second statement of what the destination is.
     ///
-    /// Nothing where the conversion writes a whole number, for the reason
-    /// [`Conversion::range`] answers nothing at a float destination: the
-    /// question is not the one that row is asked.
+    /// An absent count where the conversion writes a whole number, for the
+    /// reason [`Conversion::range`] answers an absent range at a float
+    /// destination: the question lies outside that row.
     #[inline]
     pub fn significand_bits(self) -> Option<u32> {
         let Self::ToFloat { destination, .. } = self else {
@@ -182,11 +181,11 @@ impl Conversion {
     }
 }
 
-/// Answers the conversion one opcode names, or nothing where it names none.
+/// Answers the conversion one opcode names, or an absent conversion where it
+/// names zero conversions.
 ///
-/// The whole set, so a reader that asks about a row and gets nothing knows
-/// the row converts nothing, and never that this module was not told about
-/// it.
+/// The whole set, so a reader that asks about a row and gets `None` knows the
+/// row converts zero values, rather than that this module missed it.
 #[inline]
 pub fn converted(opcode: Opcode) -> Option<Conversion> {
     let to_integer =

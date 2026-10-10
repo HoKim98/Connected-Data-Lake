@@ -6,7 +6,7 @@ mod opcode;
 
 use alloc::{string::String, vec::Vec};
 
-pub use self::opcode::{Opcode, OperandLayout};
+pub use self::opcode::{Opcode, OperandLayout, opcode_registry};
 use crate::consts::executable::NO_ALIGNMENT;
 pub use crate::consts::{
     ATOMIC_SPELLINGS, FIRST_ATOMIC_OPCODE, FLOAT_ARGUMENT_REGISTERS,
@@ -20,7 +20,7 @@ use crate::{
     Section, SectionKind,
     consts::{
         ABI_PARAM_BYTES, DATA_HEADER_BYTES, FRAME_HEADER_BYTES,
-        FRAME_REQUEST_OFFSET, FUNCTION_HEADER_BYTES, HEADER_BYTES, PXE2_MAGIC,
+        FRAME_REQUEST_OFFSET, FUNCTION_HEADER_BYTES, HEADER_BYTES, PXE3_MAGIC,
         RELOCATION_HEADER_BYTES,
     },
     error::{Error, ErrorKind},
@@ -28,7 +28,7 @@ use crate::{
     result::Result,
 };
 
-stable_enum! {
+crate::stable_enum! {
     /// A scalar type in the public PolyASM executable ABI.
     #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
     pub enum ScalarType: u8 {
@@ -115,10 +115,10 @@ stable_enum! {
     /// registry lays each atomic operation out as these seven spellings in
     /// exactly this sequence, and [`AtomicSpelling::from_opcode`] recovers a
     /// spelling by dividing that run. The sequence is **ascending width with
-    /// little-endian before big** and is deliberately not alphabetical, which
-    /// is the shape a consumer building its own table is most likely to reach
-    /// for; a table in alphabetical order indexed by this numbering pairs
-    /// every operation with the wrong width and nothing at run time notices.
+    /// little-endian before big** and deliberately departs from alphabetical
+    /// order, which is the shape a consumer building its own table reaches
+    /// for first; a table in alphabetical order indexed by this numbering pairs
+    /// every operation with the wrong width and every run passes it in silence.
     /// A consumer should name the opcode of each pair rather than compute it.
     #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
     pub enum AtomicSpelling: u8 {
@@ -139,7 +139,7 @@ pub struct ApproximateDot {
 }
 
 impl ApproximateDot {
-    /// Build the FP32-accumulator contract expressed by a negative power of 2.
+    /// Builds the FP32-accumulator request expressed by a negative power of 2.
     #[inline]
     pub const fn fp32(gamma_exponent: u8) -> Option<Self> {
         if gamma_exponent == 0 || gamma_exponent > 127 {
@@ -155,7 +155,7 @@ impl ApproximateDot {
         self.gamma_exponent
     }
 
-    /// Dot-product accumulation type declared by this contract.
+    /// Dot-product accumulation type declared by this request.
     #[inline]
     pub const fn accumulator(self) -> ScalarType {
         ScalarType::F32
@@ -166,9 +166,9 @@ impl ApproximateDot {
 impl ScalarType {
     /// Answers how many bits one value of this scalar occupies.
     ///
-    /// The registry names nine scalars and stated the width of none of them,
+    /// The registry names nine scalars and left the width of each unstated,
     /// which is the same absence [`crate::width::Extension`] documents one
-    /// level down: a tag a consumer can only read the width of by reading the
+    /// level down: a tag whose width a consumer reads only off the
     /// *number in its name*. So `polytime-core` wrote `0xff`, `0xffff` and
     /// `0xffff_ffff` beside its own copy of this match, and those three masks
     /// and this tag were two statements free to drift.
@@ -201,18 +201,19 @@ impl ScalarType {
     /// Answers one value cut to this scalar's width, where it names one
     /// register.
     ///
-    /// Absent for the two 128-bit spellings, which name no single register
-    /// and so have no canonical form in a `u64` at all. That absence is an
-    /// [`Option`] instead of a value nobody chose, because every caller
-    /// stops on those widths for a reason of its own and each states its
-    /// own.
+    /// Absent for the two 128-bit spellings, which span two registers
+    /// and so have zero canonical forms in a `u64`. That absence is an
+    /// [`Option`] instead of a value every caller left unchosen, because every
+    /// caller stops on those widths for a reason of its own and each states
+    /// its own.
     ///
-    /// The cut is [`crate::width::Extension`]'s and not a mask written here.
-    /// A scalar narrower than the register names an unsigned extension at its
-    /// own width — a caller may leave anything above an ABI argument, so the
-    /// canonical form is the argument masked to it and never sign-filled —
-    /// and a scalar at the register's width is already canonical. The two
-    /// 128-bit spellings name neither and that is the absence.
+    /// The cut is [`crate::width::Extension`]'s rather than a mask written
+    /// here. A scalar narrower than the register names an unsigned
+    /// extension at its own width — a caller leaves anything at all above
+    /// an ABI argument, so the canonical form is the argument masked to it
+    /// and zero-filled above — and a scalar at the register's width is
+    /// already canonical. The two 128-bit spellings stand outside both and that
+    /// is the absence.
     #[inline]
     #[must_use]
     pub const fn narrowed(self, value: u64) -> Option<u64> {
@@ -248,10 +249,10 @@ pub struct AbiParam {
 }
 
 impl AbiParam {
-    /// The ordinary value: no extension, no aggregate, nothing special asked.
+    /// The ordinary value: zero extension, zero aggregate, zero special asks.
     ///
-    /// One argument, and the type of it says which one, so this is not a
-    /// spelling anybody can get the order of wrong.
+    /// One argument, and the type of it says which one, so this is a
+    /// spelling whose order stays right for everybody.
     #[inline]
     pub const fn normal(ty: ScalarType) -> Self {
         Self {
@@ -292,8 +293,8 @@ pub struct Relocation {
 }
 
 impl AtomicOperation {
-    /// Answers which atomic operation one opcode is, or `None` for a row that
-    /// is no atomic.
+    /// Answers which atomic operation one opcode is, or `None` for a row
+    /// outside the atomics.
     ///
     /// Read off the row's own memory declaration, which names the operation
     /// where the row is written, so the answer moves with the row and stays
@@ -372,7 +373,7 @@ pub struct InstructionRecord {
 /// One operand byte of one framed instruction, named by both halves.
 ///
 /// **The two were adjacent `usize` parameters.** A relocation asks where an
-/// operand byte landed so it may write an address there, and a call with the
+/// operand byte landed so it writes an address there, and a call with the
 /// halves the wrong way round answers the offset of some other instruction's
 /// operand — an offset inside the stream, so it reads as valid and the
 /// address lands over whatever sits there. One named pair keeps the halves
@@ -427,7 +428,7 @@ impl InstructionStream {
                 .checked_add(u32::from(record.advance))
                 .ok_or_else(|| Error::module(ErrorKind::LimitExceeded))?;
         }
-        verify_frames(&bytes, code_size)?;
+        check_frames(&bytes, code_size)?;
         Ok(Self {
             bytes,
             code_size,
@@ -484,7 +485,7 @@ impl<'a> Instruction<'a> {
     }
 }
 
-/// Iterator over verified instruction frames.
+/// Iterator over checked instruction frames.
 #[derive(Clone, Debug)]
 pub struct Instructions<'a> {
     bytes: &'a [u8],
@@ -530,10 +531,11 @@ struct FrameHeader {
 }
 
 impl FrameHeader {
-    /// Reads the frame header standing at `start`, and answers nothing where
-    /// the bytes end inside it.
+    /// Reads the frame header standing at `start`, and answers an absent header
+    /// where the bytes end inside it.
     fn read(bytes: &[u8], start: usize) -> Option<Self> {
-        let header = bytes.get(start..start.checked_add(FRAME_HEADER_BYTES)?)?;
+        let header =
+            bytes.get(start..start.checked_add(FRAME_HEADER_BYTES)?)?;
         let [
             tag_low,
             tag_high,
@@ -736,17 +738,17 @@ impl Function {
 
     /// Answers what this record claims of itself.
     ///
-    /// The offload request the producer wrote, and nothing more. A record is
-    /// built claiming nothing and the claims are set afterwards through
+    /// The offload request the producer wrote, and that alone. A record is
+    /// built claiming the empty set and the claims are set afterwards through
     /// [`Function::request`], which is what keeps a definition to the facts a
     /// producer always has: a body has a name, a signature and a stream
     /// whatever made it, and it has a request only where something asked for
     /// one.
     ///
-    /// **Nothing here is trusted.** Whoever produced the image wrote these
-    /// bits and whoever holds the file may rewrite them, so a reader may
-    /// weigh them when deciding which machines are worth trying and may never
-    /// read them as evidence that the record satisfies anything.
+    /// **Every bit here is untrusted.** Whoever produced the image wrote these
+    /// bits and whoever holds the file rewrites them at will, so a reader
+    /// weighs them when deciding which machines are worth trying, and reads
+    /// the record's own walk to learn what the record satisfies.
     #[inline]
     pub const fn attributes(&self) -> Attributes {
         self.requested.property()
@@ -759,24 +761,24 @@ impl Function {
         self.approximate_dot
     }
 
-    /// Attach a compiler-derived numerical request to this function value.
-    /// This binds the contract when the function is built, before its linker
+    /// Attaches a compiler-derived numerical request to this function value.
+    /// This binds the request when the function is built, before its linker
     /// name or ordinal is assigned.
     #[inline]
-    pub fn with_approximate_dot(mut self, contract: ApproximateDot) -> Self {
-        self.approximate_dot = Some(contract);
+    pub fn with_approximate_dot(mut self, dot: ApproximateDot) -> Self {
+        self.approximate_dot = Some(dot);
         self
     }
 
     /// Answers the target this record's request names, absent where it names
-    /// none.
+    /// zero targets.
     ///
     /// The other half of [`Function::attributes`], and the half that says
     /// *where* rather than *what*. A record built by a producer that was
-    /// asked nothing answers `None`, which is the same answer a record whose
-    /// guest named no target gives: a reader may only narrow what it is
-    /// willing to try, so the two collapsing costs it at most a machine it
-    /// would have weighed.
+    /// asked zero questions answers `None`, which is the same answer a record
+    /// whose guest named zero targets gives: a reader only narrows what it
+    /// is willing to try, so the two collapsing costs it at most a machine
+    /// it would have weighed.
     #[inline]
     pub const fn architecture(&self) -> Option<Architecture> {
         self.requested.architecture()
@@ -849,18 +851,18 @@ impl Function {
     /// The whole of what the guest's compile-time marker leaves behind: the
     /// marker proves `Always<P, Arch>` while the guest is compiled and then
     /// disappears, and this is the one place what it proved and what it was
-    /// asked for are written into the image so a host that never saw that
-    /// source can read them.
+    /// asked for are written into the image so a host blind to that source
+    /// reads them.
     ///
-    /// Takes anything a request can be made from, so a producer holding only
+    /// Takes anything a request is made from, so a producer holding only
     /// claims states them and a producer holding a guest's whole marker
-    /// states both halves, through one method rather than two that could
+    /// states both halves, through one method rather than two that would
     /// disagree about where the bytes go.
     ///
     /// It replaces rather than accumulates, because a request is the complete
     /// thing a producer says about one body, and a second call stating less
-    /// of it is the producer correcting itself and not a producer withdrawing
-    /// one bit while another stage holds the rest.
+    /// of it is the producer correcting itself rather than a producer
+    /// withdrawing one bit while another stage holds the rest.
     #[inline]
     pub fn request(&mut self, requested: impl Into<Request>) {
         self.requested = requested.into();
@@ -874,19 +876,19 @@ impl Function {
 
 /// One initialized data object in a PolyASM executable image.
 #[derive(Clone, Debug, PartialEq, Eq)]
-/// **The fields are public and there is no constructor.** `writable` and
-/// `tls` were adjacent `bool` parameters of a `Data::new`, so a call with
+/// **The fields are public and the type offers zero constructors.** `writable`
+/// and `tls` were adjacent `bool` parameters of a `Data::new`, so a call with
 /// them the wrong way round compiled and placed a thread-local object in
 /// read-only storage — an image that links, loads, and gives every thread
 /// the same copy of what each was to have its own of.
 pub struct Data {
     /// The alignment this object asks of a placement, absent where it asks
-    /// for none.
+    /// for zero alignment.
     ///
-    /// An imported boundary names an address and carries no bytes, so it
-    /// constrains nothing about where a placement puts it, and a figure
+    /// An imported boundary names an address and carries zero bytes, so it
+    /// leaves every placement free, and a figure
     /// written there would be this object asking for padding on behalf of
-    /// storage it does not have.
+    /// storage it lacks.
     pub alignment: Option<u32>,
 
     /// The bytes this object is initialized with.
@@ -904,16 +906,17 @@ pub struct Data {
     /// Whether each thread gets its own copy.
     pub tls: bool,
 
-    /// Whether the placement may be written to.
+    /// Whether the placement takes writes.
     pub writable: bool,
 }
 
-/// A verified, fully PolyASM-owned portable executable image.
+/// A checked, fully PolyASM-owned portable executable image.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Image {
     data: Vec<Data>,
     entry: Option<u32>,
     functions: Vec<Function>,
+    width: Option<crate::syscall::PointerWidth>,
 }
 
 impl Image {
@@ -922,7 +925,7 @@ impl Image {
     pub fn annotate_approximate_dot(
         &mut self,
         name: &str,
-        contract: ApproximateDot,
+        dot: ApproximateDot,
     ) -> bool {
         let Some(function) = self
             .functions
@@ -933,11 +936,11 @@ impl Image {
         };
         if function
             .approximate_dot
-            .is_some_and(|existing| existing != contract)
+            .is_some_and(|existing| existing != dot)
         {
             return false;
         }
-        function.approximate_dot = Some(contract);
+        function.approximate_dot = Some(dot);
         true
     }
 
@@ -956,14 +959,41 @@ impl Image {
             .is_some_and(|function| function.request_call_site(pc, requested))
     }
 
-    /// An executable image holding no function and no data, with one entry
+    /// An executable image holding zero functions and zero data, with one entry
     /// record index.
+    ///
+    /// The image leaves its pointer width unstated, so its encoding writes
+    /// the width its registered imports settle, the narrower one where they
+    /// admit both. A producer that knows the target it compiled for states it
+    /// through [`Self::empty_at`].
     #[inline]
     pub const fn empty(entry: Option<u32>) -> Self {
         Self {
             data: Vec::new(),
             entry,
             functions: Vec::new(),
+            width: None,
+        }
+    }
+
+    /// An executable image holding zero functions and zero data, with one entry
+    /// record index, compiled for one pointer width.
+    ///
+    /// The width is the target's: a `polyasm64-unknown-unknown` compilation
+    /// spells every guest address in eight bytes whatever its imports carry,
+    /// and an image whose imports name zero address slots still belongs to
+    /// that target. The encoding writes it into the section header, so every
+    /// reader of the image reads the width the producer compiled at.
+    #[inline]
+    pub const fn empty_at(
+        entry: Option<u32>,
+        width: crate::syscall::PointerWidth,
+    ) -> Self {
+        Self {
+            data: Vec::new(),
+            entry,
+            functions: Vec::new(),
+            width: Some(width),
         }
     }
 
@@ -977,8 +1007,8 @@ impl Image {
         self.functions.push(function)
     }
 
-    /// Answers the record a run begins at, absent where this image names no
-    /// entry.
+    /// Answers the record a run begins at, absent where this image names zero
+    /// entries.
     ///
     /// An `Option` rather than [`NO_ENTRY`], which is the encoding's spelling
     /// and stops at the codec: every reader of this is about to index the
@@ -1000,12 +1030,12 @@ impl Image {
     /// This is how a request reaches a finished image. The guest states which
     /// body it wants moved and where, in its own source, as a call the
     /// compiler settles while the guest is compiled; the call itself lowers
-    /// to nothing. So the request is
+    /// to zero steps. So the request is
     /// written here, onto the record the linker gave that body's name, and it
     /// travels from then on as two bytes of the record: the claims at offset
     /// 5 and the architecture at offset 6. An [`Attributes`] handed here is
-    /// the request that claims it and names no target, which is what a
-    /// producer with claims and no target writes.
+    /// the request that claims it and names zero targets, which is what a
+    /// producer with claims and zero targets writes.
     ///
     /// A `bool`, because naming a body the image leaves undefined is an
     /// ordinary answer: an image is asked about a name precisely when the
@@ -1031,12 +1061,12 @@ impl Image {
         &self.data
     }
 
-    /// Answers the pointer width every registered import of this image agrees
-    /// on, and nothing where they answer differently from one another.
+    /// Answers the pointer width this image is compiled at, and an absent width
+    /// where a registered import of it answers at another width.
     ///
-    /// Verification asks this to settle whether the image belongs to a target
-    /// at all, and a linker asks it again to spell the ABI of the entries the
-    /// guest publishes. Both read the one rule stated in
+    /// The image check asks this to settle whether the image belongs to a
+    /// target at all, and a linker asks it again to spell the ABI of the
+    /// entries the guest publishes. Both read the one rule stated in
     /// `image_pointer_width`, so an image and the entries linked out of it
     /// are held to the same width.
     #[inline]
@@ -1045,16 +1075,19 @@ impl Image {
     }
 }
 
-/// Encodes one verified PolyASM executable in its independent namespaces.
+/// Encodes one checked PolyASM executable in its independent namespaces.
 pub fn encode(image: &Image) -> Result<Section> {
-    verify(image)?;
+    check_image(image)?;
     let function_count = u32_len(image.functions().len())?;
     let data_count = u32_len(image.data().len())?;
+    let width = image_pointer_width(image)
+        .ok_or_else(|| Error::module(ErrorKind::InvalidType))?;
     let mut writer = Writer::default();
-    writer.bytes(&PXE2_MAGIC);
+    writer.bytes(&PXE3_MAGIC);
     writer.u32(function_count);
     writer.u32(data_count);
     writer.u32(image.entry().unwrap_or(NO_ENTRY));
+    writer.u32(u32::from(u8::from(width)));
     if writer.0.len() != HEADER_BYTES {
         return Err(Error::module(ErrorKind::InvalidSection));
     }
@@ -1070,6 +1103,38 @@ pub fn encode(image: &Image) -> Result<Section> {
     ))
 }
 
+/// Reads the revision one executable section opens with, and stops on every
+/// revision other than PXE3 with an error naming the bytes it read.
+///
+/// Four bytes, so a reader that holds a container asks this ahead of any
+/// placement and a stale image answers which revision it carries before any
+/// length inside it is trusted.
+pub fn check_revision(section: &Section) -> Result<()> {
+    if section.standardized_kind() != SectionKind::PolytimeExecutable {
+        return Err(Error::at_offset(ErrorKind::InvalidSection, 0));
+    }
+    let mut cursor = Cursor {
+        base: 0,
+        bytes: section.contents(),
+        position: 0,
+    };
+    self::take_magic(&mut cursor)
+}
+
+/// Takes the four opening bytes of one executable section and stops on every
+/// revision other than PXE3, recording what it read.
+fn take_magic(cursor: &mut Cursor<'_>) -> Result<()> {
+    let opened = cursor.take(PXE3_MAGIC.len())?;
+    if opened == PXE3_MAGIC {
+        return Ok(());
+    }
+    let error = cursor.error(ErrorKind::InvalidMagic);
+    Err(match <[u8; 4]>::try_from(opened) {
+        Ok(magic) => error.with_magic(magic),
+        Err(_) => error,
+    })
+}
+
 /// Decodes one PolyASM executable section, and stops on every other kind.
 pub fn decode(section: &Section) -> Result<Image> {
     if section.standardized_kind() != SectionKind::PolytimeExecutable {
@@ -1080,13 +1145,15 @@ pub fn decode(section: &Section) -> Result<Image> {
         bytes: section.contents(),
         position: 0,
     };
-    if cursor.take(PXE2_MAGIC.len())? != PXE2_MAGIC {
-        return Err(cursor.error(ErrorKind::InvalidMagic));
-    }
+    self::take_magic(&mut cursor)?;
     let function_count = cursor.count(FUNCTION_HEADER_BYTES)?;
     let data_count = cursor.count(DATA_HEADER_BYTES)?;
     let entry = cursor.u32()?;
     let entry = (entry != NO_ENTRY).then_some(entry);
+    let width = u8::try_from(cursor.u32()?)
+        .ok()
+        .and_then(|bits| crate::syscall::PointerWidth::try_from(bits).ok())
+        .ok_or_else(|| cursor.error(ErrorKind::InvalidType))?;
     let mut functions = Vec::with_capacity(function_count);
     for record in 0..function_count {
         functions.push(decode_function(&mut cursor, record)?);
@@ -1102,14 +1169,15 @@ pub fn decode(section: &Section) -> Result<Image> {
         data,
         entry,
         functions,
+        width: Some(width),
     };
-    verify(&image)?;
+    check_image(&image)?;
     Ok(image)
 }
 
-/// Validates and iterates a relocated PolyASM instruction stream.
+/// Checks and iterates a relocated PolyASM instruction stream.
 pub fn instructions(bytes: &[u8], code_size: u32) -> Result<Instructions<'_>> {
-    verify_frames(bytes, code_size)?;
+    check_frames(bytes, code_size)?;
     Ok(Instructions { bytes, position: 0 })
 }
 
@@ -1132,10 +1200,10 @@ fn encode_function(
     writer.byte(claims);
     writer.byte(architecture);
     match function.approximate_dot() {
-        Some(contract) => {
+        Some(dot) => {
             writer.byte(1);
-            writer.byte(contract.gamma_exponent());
-            writer.byte(contract.accumulator().to_byte());
+            writer.byte(dot.gamma_exponent());
+            writer.byte(dot.accumulator().to_byte());
         }
         None => {
             writer.byte(0);
@@ -1182,9 +1250,9 @@ fn decode_function(
     let architecture = cursor.byte()?;
     let requested = Request::from_requested_bytes([claims, architecture])
         .ok_or_else(|| cursor.error(ErrorKind::InvalidSection))?;
-    let (contract_kind, gamma_exponent, accumulator) =
+    let (dot_kind, gamma_exponent, accumulator) =
         (cursor.byte()?, cursor.byte()?, cursor.byte()?);
-    let approximate_dot = match (contract_kind, gamma_exponent, accumulator) {
+    let approximate_dot = match (dot_kind, gamma_exponent, accumulator) {
         (0, 0, 0) => None,
         (1, gamma, 0x17) => ApproximateDot::fp32(gamma)
             .ok_or_else(|| cursor.error(ErrorKind::InvalidSection))
@@ -1433,24 +1501,28 @@ const fn atomic_index(opcode: Opcode) -> Option<u16> {
     }
 }
 
-/// Answers the pointer width every registered import in this image agrees on.
+/// Answers the pointer width one image is compiled at, held against every
+/// registered import it carries.
 ///
-/// A `.poly` states no width of its own, and it needs none: the closed syscall
-/// table names which slots carry a guest address, so the scalar an image wrote
-/// into those slots is the width it assumes. Two widths exist,
-/// so the one that admits every registered import is the image's, and an image
-/// whose imports answer differently from one another belongs to no target and
-/// stops here, ahead of the host boundary.
+/// The width is the image's own: the producer states the target it compiled
+/// for, and the section header carries it, so a decoded image always states
+/// one. The closed syscall table names which slots carry a guest address, so
+/// every registered import is held to the stated width, and an image whose
+/// imports answer at another width belongs outside every target and stops here,
+/// ahead of the host boundary.
 ///
-/// An image with no registered import agrees vacuously and takes the narrower
-/// width, which constrains nothing because no slot reads it.
+/// An image built in memory with its width unstated takes the width every
+/// registered import admits, the narrower one where they admit both; the
+/// encoding then writes that width into the header.
 fn image_pointer_width(image: &Image) -> Option<crate::syscall::PointerWidth> {
-    [
-        crate::syscall::PointerWidth::Bits32,
-        crate::syscall::PointerWidth::Bits64,
-    ]
-    .into_iter()
-    .find(|width| {
+    let widths = match image.width {
+        Some(width) => [Some(width), None],
+        None => [
+            Some(crate::syscall::PointerWidth::Bits32),
+            Some(crate::syscall::PointerWidth::Bits64),
+        ],
+    };
+    widths.into_iter().flatten().find(|width| {
         image.functions.iter().all(|function| {
             function.syscall_id.is_none_or(|id| {
                 crate::syscall::matches_executable(crate::syscall::Offered {
@@ -1464,7 +1536,7 @@ fn image_pointer_width(image: &Image) -> Option<crate::syscall::PointerWidth> {
     })
 }
 
-fn verify(image: &Image) -> Result<()> {
+fn check_image(image: &Image) -> Result<()> {
     if let Some(named) = image.entry {
         let entry = usize::try_from(named)
             .map_err(|_| Error::module(ErrorKind::InvalidEntry))?;
@@ -1476,22 +1548,22 @@ fn verify(image: &Image) -> Result<()> {
             return Err(Error::module(ErrorKind::InvalidEntry));
         }
     }
-    verify_names(image.functions.iter().map(Function::name))?;
-    verify_names(image.data.iter().map(|data| data.name.as_str()))?;
+    check_names(image.functions.iter().map(Function::name))?;
+    check_names(image.data.iter().map(|data| data.name.as_str()))?;
     let width = image_pointer_width(image)
         .ok_or_else(|| Error::module(ErrorKind::InvalidType))?;
     for function in &image.functions {
-        verify_alignment(Some(function.alignment))?;
+        check_alignment(Some(function.alignment))?;
         for param in function.params.iter().chain(&function.returns) {
-            verify_param(*param)?;
+            check_param(*param)?;
         }
         match function.syscall_id {
             None if function.linkage == Linkage::Import => {
                 return Err(Error::module(ErrorKind::InvalidSection));
             }
             None => {
-                verify_frames(&function.code, function.code_size)?;
-                verify_relocations(
+                check_frames(&function.code, function.code_size)?;
+                check_relocations(
                     &function.code,
                     function.code_size,
                     &function.relocations,
@@ -1523,11 +1595,11 @@ fn verify(image: &Image) -> Result<()> {
         }
     }
     for data in &image.data {
-        verify_alignment(data.alignment)?;
+        check_alignment(data.alignment)?;
         if data.linkage == Linkage::Import {
             return Err(Error::module(ErrorKind::InvalidSection));
         }
-        verify_relocations(
+        check_relocations(
             &data.bytes,
             u32_len(data.bytes.len())?,
             &data.relocations,
@@ -1538,7 +1610,7 @@ fn verify(image: &Image) -> Result<()> {
     Ok(())
 }
 
-fn verify_frames(bytes: &[u8], code_size: u32) -> Result<()> {
+fn check_frames(bytes: &[u8], code_size: u32) -> Result<()> {
     let mut position = 0;
     let mut virtual_size = 0_u32;
     while position < bytes.len() {
@@ -1577,7 +1649,7 @@ fn verify_frames(bytes: &[u8], code_size: u32) -> Result<()> {
     Ok(())
 }
 
-fn verify_relocations(
+fn check_relocations(
     bytes: &[u8],
     virtual_size: u32,
     relocations: &[Relocation],
@@ -1642,12 +1714,12 @@ fn verify_relocations(
     Ok(())
 }
 
-/// Accepts an alignment an object can be asking for, and stops on the rest.
+/// Accepts an alignment an object asks for with sense, and stops on the rest.
 ///
-/// An absent alignment is one no object asked for, so there is nothing to
-/// verify. A stated one is a modulus, and a modulus that is not a power of two
-/// is a placement rule no placement can satisfy.
-fn verify_alignment(alignment: Option<u32>) -> Result<()> {
+/// An absent alignment is one every object left unasked, so the check passes
+/// it. A stated one is a modulus, and a modulus other than a power of two
+/// is a placement rule every placement breaks.
+fn check_alignment(alignment: Option<u32>) -> Result<()> {
     let Some(alignment) = alignment else {
         return Ok(());
     };
@@ -1657,7 +1729,7 @@ fn verify_alignment(alignment: Option<u32>) -> Result<()> {
     Ok(())
 }
 
-fn verify_param(param: AbiParam) -> Result<()> {
+fn check_param(param: AbiParam) -> Result<()> {
     let struct_size = match param.purpose {
         Purpose::StructArgument => param.struct_size.is_some(),
         Purpose::Normal | Purpose::StructReturn | Purpose::VmContext => {
@@ -1673,7 +1745,7 @@ fn verify_param(param: AbiParam) -> Result<()> {
     Ok(())
 }
 
-fn verify_names<'a>(names: impl Iterator<Item = &'a str>) -> Result<()> {
+fn check_names<'a>(names: impl Iterator<Item = &'a str>) -> Result<()> {
     let mut previous = None;
     for name in names {
         if name.is_empty()
@@ -1710,12 +1782,12 @@ fn u32_len(len: usize) -> Result<u32> {
     u32::try_from(len).map_err(|_| Error::module(ErrorKind::LimitExceeded))
 }
 
-little_endian_writer! {
+crate::little_endian_writer! {
     #[derive(Debug, Default)]
     struct Writer { byte, i64, u16, u32 }
 }
 
-little_endian_cursor! {
+crate::little_endian_cursor! {
     #[derive(Copy, Clone, Debug)]
     struct Cursor { byte, count, i64, len, string, u16, u32 }
 }

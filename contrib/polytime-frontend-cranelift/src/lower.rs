@@ -1,11 +1,11 @@
 //! Turning optimized Cranelift IR into PolyASM instruction records.
 //!
-//! Nothing here decides what to keep. The mid-end decides that, so this
+//! The mid-end decides what to keep, so this
 //! module places what survives into registers and frames it. Two consequences
-//! are what the tests read: a record takes no frame, because every local
-//! arrives here as an SSA value; and a call stays one instruction, because a
-//! record-to-record reference is a relocated target, resolved without
-//! materializing an address into a register and jumping through it.
+//! are what a reader of the image sees: a record takes zero frames, because
+//! every local arrives here as an SSA value; and a call stays one instruction,
+//! because a record-to-record reference is a relocated target, resolved
+//! directly, with zero addresses materialized into a register to jump through.
 
 use ::alloc::{collections::BTreeMap, vec::Vec};
 use ::cranelift_codegen::ir::{
@@ -27,12 +27,15 @@ use ::wasm_direct_core::{
     primitive::{Primitive, ShortPrimitive},
 };
 
-pub use crate::consts::polysrc::{
-    OPCODE_ADVANCE, OPERAND_OFFSET, REGISTER_LIMIT,
+use crate::{
+    build::record_of,
+    consts::polysrc::{OPERAND_OFFSET, REGISTER_LIMIT},
+    options::CraneliftFrontendOptions,
 };
-use crate::{build::record_of, options::Options};
 
-macro_rules! integer_access {
+/// Emits one integer access at the address width Cranelift gave it.
+#[rustc_macro_transparency = "semiopaque"]
+pub(crate) macro integer_access {
     (body: $body:expr, address: $address:expr,
         value: $value:expr, base: $base:expr, displacement: $displacement:expr,
         narrow: $narrow:ident, wide: $wide:ident) => {
@@ -55,12 +58,14 @@ macro_rules! integer_access {
             ),
             _ => bail!(Unsupported, "an integer address must be i32 or i64"),
         }
-    };
+    },
 }
 
 /// Answers a wire-format stop in the failure vocabulary every crate here
 /// shares, so the vocabulary stays one.
-pub fn wire<T>(answer: ::polyasm_format::result::Result<T>) -> Result<T> {
+pub(crate) fn wire<T>(
+    answer: ::polyasm_format::result::Result<T>,
+) -> Result<T> {
     match answer {
         Ok(value) => Ok(value),
         Err(_) => {
@@ -70,18 +75,18 @@ pub fn wire<T>(answer: ::polyasm_format::result::Result<T>) -> Result<T> {
 }
 
 /// Where one value is defined and where it is last read, in linear order.
-pub type LiveRanges = BTreeMap<Value, (usize, usize)>;
+pub(crate) type LiveRanges = BTreeMap<Value, (usize, usize)>;
 
 /// The linear span one loop covers, as a head and a tail.
-pub type LoopSpans = Vec<(usize, usize)>;
+pub(crate) type LoopSpans = Vec<(usize, usize)>;
 
 /// One record's emitted PolyASM, and everything the image needs to place it.
 #[derive(Clone, Debug, Default)]
-pub struct Lowered {
+pub(crate) struct Lowered {
     /// The framed instructions, in order.
-    pub records: Vec<InstructionRecord>,
+    pub(crate) records: Vec<InstructionRecord>,
     /// The record-to-record references the image resolves.
-    pub relocations: Vec<Relocation>,
+    pub(crate) relocations: Vec<Relocation>,
 }
 
 /// The one dedicated PolyASM operation a fixed Cranelift symbol names.
@@ -96,36 +101,19 @@ enum DedicatedCallee {
 }
 
 struct CalleeName<'a> {
-    function: &'a Function,
     name: &'a ExternalName,
-    options: &'a Options,
-}
-
-struct CallWidth<'a> {
-    function: &'a Function,
-    options: &'a Options,
 }
 
 /// Resolves only fixed symbols that own a dedicated PolyASM opcode.
 ///
-/// A dedicated operation is neither a record nor a raw host syscall.  Its
-/// external name disappears at selection and its typed operands remain in the
-/// instruction stream, leaving no relocation or untyped syscall byte behind.
+/// A dedicated operation stands apart from both a record and a raw host
+/// syscall.  Its external name disappears at selection and its typed operands
+/// remain in the instruction stream, leaving zero relocations and zero untyped
+/// syscall bytes behind.
 #[inline]
 fn dedicated_callee(callee: CalleeName<'_>) -> Option<DedicatedCallee> {
     let name = match callee.name {
         ExternalName::TestCase(name) => name.raw(),
-        ExternalName::User(reference) => {
-            let reference =
-                callee.function.params.user_named_funcs().get(*reference)?;
-            callee
-                .options
-                .symbols
-                .iter()
-                .find(|symbol| &symbol.reference == reference)?
-                .name
-                .as_bytes()
-        }
         _ => return None,
     };
     let name = ::core::str::from_utf8(name).ok()?;
@@ -239,12 +227,11 @@ fn ranges(function: &Function) -> Result<(LiveRanges, LoopSpans)> {
 /// put there would be overwritten by the homing that runs first.
 ///
 /// A PolyASM call names its arguments in registers zero upward, so those
-/// registers belong to every call in the body and to no value the allocation
-/// would otherwise put there. Reserving the widest call's worth, and only
-/// that, leaves a body with no call and a body with a one-argument call the
-/// whole file beneath the scratch pair.
-fn call_width(input: CallWidth<'_>) -> usize {
-    let CallWidth { function, options } = input;
+/// registers belong to every call in the body and stay out of every value the
+/// allocation would otherwise put there. Reserving the widest call's worth, and
+/// only that, leaves a body with zero calls and a body with a one-argument call
+/// the whole file beneath the scratch pair.
+fn call_width(function: &Function) -> usize {
     let mut widest = 0;
     for block in function.layout.blocks() {
         for instruction in function.layout.block_insts(block) {
@@ -262,9 +249,7 @@ fn call_width(input: CallWidth<'_>) -> usize {
                                     | LibCall::Memcmp
                             )
                         ) || dedicated_callee(CalleeName {
-                            function,
                             name: &external.name,
-                            options,
                         })
                         .is_some()
                     },
@@ -287,16 +272,17 @@ fn call_width(input: CallWidth<'_>) -> usize {
 /// allocation below walks two arrays and a float and an integer hold the
 /// same number each in its own file.
 ///
-/// A vector or a wide integer answers nothing. PolyASM carries a vector file,
-/// so a vector is a lowering this crate has yet to write rather than a shape
-/// the format lacks; the stop that reads this stands at the allocation, where
-/// the value that asked is nameable.
+/// A vector or a wide integer answers an empty value. PolyASM carries a vector
+/// file, so a vector is a lowering this crate has yet to write rather than a
+/// shape the format lacks; the stop that reads this stands at the allocation,
+/// where the value that asked is nameable.
 ///
 /// That the two files are two is the one claim in this module the checks of
 /// this tree stay silent about. An allocation keeping a single array answers
-/// correctly and hands out fewer registers, which no count of instructions
-/// and no registry row sees, and the run that sees it needs an evaluator that
-/// steps a floating instruction; `polytime-backend-interpret` steps none.
+/// correctly and hands out fewer registers, which every count of instructions
+/// and every registry row leaves unseen, and the run that sees it needs an
+/// evaluator that steps a floating instruction; `polytime-backend-interpret`
+/// steps integer instructions alone.
 fn bank_of(ty: types::Type) -> Option<Bank> {
     match ty {
         types::I8 | types::I16 | types::I32 | types::I64 => Some(Bank::Integer),
@@ -307,16 +293,19 @@ fn bank_of(ty: types::Type) -> Option<Bank> {
 
 fn allocate<const REGISTERS: usize>(
     function: &Function,
-    options: &Options,
+    options: &CraneliftFrontendOptions,
 ) -> Result<BTreeMap<Value, Register>> {
     if REGISTERS > REGISTER_LIMIT {
-        bail!(InvalidInput, "a record cannot name that many registers")
+        bail!(
+            InvalidInput,
+            "a record names more registers than the format holds"
+        )
     }
     let scratch = usize::from(options.scratch_registers);
     if scratch + 1 >= REGISTERS {
         bail!(
             InvalidInput,
-            "the scratch reservation leaves nothing to allocate"
+            "the scratch reservation leaves zero registers to allocate"
         )
     }
     let (live, _) = ranges(function)?;
@@ -328,7 +317,7 @@ fn allocate<const REGISTERS: usize>(
         None => 0,
     };
     let result_register = options.result_register;
-    let reserved = call_width(CallWidth { function, options }).max(entered);
+    let reserved = call_width(function).max(entered);
     let mut taken = [None; REGISTERS];
     let mut floating = [None; REGISTERS];
     let mut assignment = BTreeMap::new();
@@ -336,7 +325,7 @@ fn allocate<const REGISTERS: usize>(
         let Some(bank) = bank_of(function.dfg.value_type(value)) else {
             bail!(
                 Unsupported,
-                "a value carries a type PolyASM has no register for"
+                "a value carries a type PolyASM has zero registers for"
             )
         };
         let file = match bank {
@@ -385,7 +374,7 @@ struct Emitter<'a, const REGISTERS: usize> {
     assignment: BTreeMap<Value, Register>,
     body: Body,
     function: &'a Function,
-    options: &'a Options,
+    options: &'a CraneliftFrontendOptions,
 }
 
 impl<'a, const REGISTERS: usize> Emitter<'a, REGISTERS> {
@@ -534,7 +523,7 @@ impl<'a, const REGISTERS: usize> Emitter<'a, REGISTERS> {
     ///
     /// A pair carries the file it moves in, because a float register three and
     /// an integer register three are two registers and a cycle between them is
-    /// no cycle at all. The two files are settled one after the other so that
+    /// acyclic. The two files are settled one after the other so that
     /// the cycle search compares numbers that name the same thing.
     fn moves(&mut self, pairs: &[(Register, Register, Bank)]) -> Result<()> {
         for bank in [Bank::Integer, Bank::Float] {
@@ -610,7 +599,7 @@ impl<'a, const REGISTERS: usize> Emitter<'a, REGISTERS> {
                     // that source in the scratch register and points every
                     // move reading it at the scratch. The pass below walks
                     // `pending` again and writes the destination of this first
-                    // move, so a binding for it here carries nothing.
+                    // move, so a binding for it here carries zero information.
                     let Some((_destination, source)) = pending.first().copied()
                     else {
                         bail!(InvalidData, "a cycle of edge moves is empty")
@@ -678,14 +667,14 @@ impl<'a, const REGISTERS: usize> Emitter<'a, REGISTERS> {
                     else {
                         bail!(
                             Unsupported,
-                            "an edge carries a type PolyASM has no file for"
+                            "an edge carries a type PolyASM has zero files for"
                         )
                     };
                     pairs.push((into, from, bank))
                 }
                 None => bail!(
                     Unsupported,
-                    "an edge carries an argument PolyASM has no place for"
+                    "an edge carries an argument PolyASM has zero places for"
                 ),
             }
         }
@@ -706,10 +695,9 @@ impl<'a, const REGISTERS: usize> Emitter<'a, REGISTERS> {
         let data = self.function.dfg.insts[instruction];
         let results = self.function.dfg.inst_results(instruction);
         let answered = || {
-            results
-                .first()
-                .copied()
-                .ok_or_else(|| error!(InvalidData, "a step answers nothing"))
+            results.first().copied().ok_or_else(|| {
+                error!(InvalidData, "a step answers zero values")
+            })
         };
         match data {
             InstructionData::UnaryImm {
@@ -870,7 +858,7 @@ impl<'a, const REGISTERS: usize> Emitter<'a, REGISTERS> {
                     }
                     _ => bail!(
                         Unsupported,
-                        "a floating comparison has no PolyASM spelling"
+                        "a floating comparison has zero PolyASM spellings"
                     ),
                 }
             }
@@ -1350,7 +1338,7 @@ impl<'a, const REGISTERS: usize> Emitter<'a, REGISTERS> {
                     _ => {
                         bail!(
                             Unsupported,
-                            "an extension has no PolyASM spelling"
+                            "an extension has zero PolyASM spellings"
                         )
                     }
                 }
@@ -1518,7 +1506,7 @@ impl<'a, const REGISTERS: usize> Emitter<'a, REGISTERS> {
                     }
                     (ClifOpcode::Ishl, types::I8 | types::I16) => bail!(
                         Unsupported,
-                        "PolyASM spells no shift narrower than thirty-two bits"
+                        "PolyASM spells every shift at thirty-two bits or wider"
                     ),
                     (ClifOpcode::Ishl, _) => {
                         ::polytime_core::machine::Emitter::emit(
@@ -1542,7 +1530,7 @@ impl<'a, const REGISTERS: usize> Emitter<'a, REGISTERS> {
                     }
                     (ClifOpcode::Ushr, types::I8 | types::I16) => bail!(
                         Unsupported,
-                        "PolyASM spells no shift narrower than thirty-two bits"
+                        "PolyASM spells every shift at thirty-two bits or wider"
                     ),
                     (ClifOpcode::Ushr, _) => {
                         ::polytime_core::machine::Emitter::emit(
@@ -1566,7 +1554,7 @@ impl<'a, const REGISTERS: usize> Emitter<'a, REGISTERS> {
                     }
                     (ClifOpcode::Sshr, types::I8 | types::I16) => bail!(
                         Unsupported,
-                        "PolyASM spells no shift narrower than thirty-two bits"
+                        "PolyASM spells every shift at thirty-two bits or wider"
                     ),
                     (ClifOpcode::Sshr, _) => {
                         ::polytime_core::machine::Emitter::emit(
@@ -1660,7 +1648,7 @@ impl<'a, const REGISTERS: usize> Emitter<'a, REGISTERS> {
                     }
                     _ => bail!(
                         Unsupported,
-                        "a binary instruction has no PolyASM spelling"
+                        "a binary instruction has zero PolyASM spellings"
                     ),
                 }
             }
@@ -1795,7 +1783,7 @@ impl<'a, const REGISTERS: usize> Emitter<'a, REGISTERS> {
                     }
                     (ClifOpcode::IshlImm, types::I8 | types::I16) => bail!(
                         Unsupported,
-                        "PolyASM spells no shift narrower than thirty-two bits"
+                        "PolyASM spells every shift at thirty-two bits or wider"
                     ),
                     (ClifOpcode::IshlImm, _) => {
                         ::polytime_core::machine::Emitter::emit(
@@ -1819,7 +1807,7 @@ impl<'a, const REGISTERS: usize> Emitter<'a, REGISTERS> {
                     }
                     (ClifOpcode::UshrImm, types::I8 | types::I16) => bail!(
                         Unsupported,
-                        "PolyASM spells no shift narrower than thirty-two bits"
+                        "PolyASM spells every shift at thirty-two bits or wider"
                     ),
                     (ClifOpcode::UshrImm, _) => {
                         ::polytime_core::machine::Emitter::emit(
@@ -1843,7 +1831,7 @@ impl<'a, const REGISTERS: usize> Emitter<'a, REGISTERS> {
                     }
                     (ClifOpcode::SshrImm, types::I8 | types::I16) => bail!(
                         Unsupported,
-                        "PolyASM spells no shift narrower than thirty-two bits"
+                        "PolyASM spells every shift at thirty-two bits or wider"
                     ),
                     (ClifOpcode::SshrImm, _) => {
                         ::polytime_core::machine::Emitter::emit(
@@ -1857,7 +1845,7 @@ impl<'a, const REGISTERS: usize> Emitter<'a, REGISTERS> {
                     }
                     _ => bail!(
                         Unsupported,
-                        "a binary instruction has no PolyASM spelling"
+                        "a binary instruction has zero PolyASM spellings"
                     ),
                 }
             }
@@ -2300,7 +2288,7 @@ impl<'a, const REGISTERS: usize> Emitter<'a, REGISTERS> {
                 let Some(bank) = bank_of(held) else {
                     bail!(
                         Unsupported,
-                        "a load answers a type PolyASM has no file for"
+                        "a load answers a type PolyASM has zero files for"
                     )
                 };
                 let address = self.register(arg)?;
@@ -2385,7 +2373,10 @@ impl<'a, const REGISTERS: usize> Emitter<'a, REGISTERS> {
                         }
                     }
                     _ => {
-                        bail!(Unsupported, "an access has no PolyASM spelling")
+                        bail!(
+                            Unsupported,
+                            "an access has zero PolyASM spellings"
+                        )
                     }
                 }
             }
@@ -2401,7 +2392,7 @@ impl<'a, const REGISTERS: usize> Emitter<'a, REGISTERS> {
                 let Some(bank) = bank_of(held) else {
                     bail!(
                         Unsupported,
-                        "a store carries a type PolyASM has no file for"
+                        "a store carries a type PolyASM has zero files for"
                     )
                 };
                 let source = self.register(source_value)?;
@@ -2469,7 +2460,10 @@ impl<'a, const REGISTERS: usize> Emitter<'a, REGISTERS> {
                         }
                     }
                     _ => {
-                        bail!(Unsupported, "an access has no PolyASM spelling")
+                        bail!(
+                            Unsupported,
+                            "an access has zero PolyASM spellings"
+                        )
                     }
                 }
             }
@@ -2481,14 +2475,10 @@ impl<'a, const REGISTERS: usize> Emitter<'a, REGISTERS> {
                     .get(func_ref)
                     .map(|ext| &ext.name)
                 else {
-                    bail!(Unsupported, "a call names no external function")
+                    bail!(Unsupported, "a call names zero external functions")
                 };
                 let arguments = args.as_slice(&self.function.dfg.value_lists);
-                match dedicated_callee(CalleeName {
-                    function: self.function,
-                    name: external,
-                    options: self.options,
-                }) {
+                match dedicated_callee(CalleeName { name: external }) {
                     Some(DedicatedCallee::PacketDataRange) => {
                         let [start_value, end_value, length_value] = arguments
                         else {
@@ -2665,7 +2655,7 @@ impl<'a, const REGISTERS: usize> Emitter<'a, REGISTERS> {
                         let [] = arguments else {
                             bail!(
                                 InvalidData,
-                                "reading the current runtime work must name no operands"
+                                "reading the current runtime work must name zero operands"
                             )
                         };
                         let [answer_value] = results else {
@@ -2709,7 +2699,7 @@ impl<'a, const REGISTERS: usize> Emitter<'a, REGISTERS> {
                         let [] = results else {
                             bail!(
                                 InvalidData,
-                                "aborting runtime work must answer no value"
+                                "aborting runtime work must answer zero values"
                             )
                         };
                         if !matches!(
@@ -2747,7 +2737,7 @@ impl<'a, const REGISTERS: usize> Emitter<'a, REGISTERS> {
                         let [] = results else {
                             bail!(
                                 InvalidData,
-                                "waking runtime work must answer no value"
+                                "waking runtime work must answer zero values"
                             )
                         };
                         if !matches!(
@@ -2779,13 +2769,13 @@ impl<'a, const REGISTERS: usize> Emitter<'a, REGISTERS> {
                         let [] = arguments else {
                             bail!(
                                 InvalidData,
-                                "waking the current runtime work must name no operands"
+                                "waking the current runtime work must name zero operands"
                             )
                         };
                         let [] = results else {
                             bail!(
                                 InvalidData,
-                                "waking the current runtime work must answer no value"
+                                "waking the current runtime work must answer zero values"
                             )
                         };
                         ::polytime_core::machine::Emitter::emit(
@@ -3074,7 +3064,7 @@ impl<'a, const REGISTERS: usize> Emitter<'a, REGISTERS> {
                     )?,
                     _ => bail!(
                         Unsupported,
-                        "a call carries an arity PolyASM has no spelling for"
+                        "a call carries an arity PolyASM has zero spellings for"
                     ),
                 }
                 if let Some(result) = results.first() {
@@ -3085,7 +3075,7 @@ impl<'a, const REGISTERS: usize> Emitter<'a, REGISTERS> {
                     else {
                         bail!(
                             Unsupported,
-                            "a call answers a type PolyASM has no file for"
+                            "a call answers a type PolyASM has zero files for"
                         )
                     };
                     self.moves(&[(destination, answer, bank)])?;
@@ -3145,7 +3135,7 @@ impl<'a, const REGISTERS: usize> Emitter<'a, REGISTERS> {
                     else {
                         bail!(
                             Unsupported,
-                            "a record answers a type PolyASM has no file for"
+                            "a record answers a type PolyASM has zero files for"
                         )
                     };
                     self.moves(&[(answer, source, bank)])?;
@@ -3163,7 +3153,7 @@ impl<'a, const REGISTERS: usize> Emitter<'a, REGISTERS> {
             ),
             _ => bail!(
                 Unsupported,
-                "an instruction survived the mid-end with no PolyASM spelling"
+                "an instruction survived the mid-end with zero PolyASM spellings"
             ),
         }
     }
@@ -3176,27 +3166,16 @@ impl<'a, const REGISTERS: usize> Emitter<'a, REGISTERS> {
     skip(function, options),
     err(Display),
 )]
-pub fn lower<const REGISTERS: usize>(
+pub(crate) fn lower<const REGISTERS: usize>(
     function: &Function,
-    options: &Options,
+    options: &CraneliftFrontendOptions,
 ) -> Result<Lowered> {
-    for (index, symbol) in options.symbols.iter().enumerate() {
-        if options.symbols[..index]
-            .iter()
-            .any(|earlier| earlier.reference == symbol.reference)
-        {
-            bail!(
-                InvalidData,
-                "a Cranelift external reference has more than one symbol identity"
-            )
-        }
-    }
     if !function.sized_stack_slots.is_empty()
         || !function.dynamic_stack_slots.is_empty()
     {
         bail!(
             InvalidData,
-            "a raised record took a frame, so a local never reached SSA"
+            "a raised record took a frame, so a local stayed outside SSA"
         )
     }
     let assignment = allocate::<REGISTERS>(function, options)?;
@@ -3231,7 +3210,7 @@ pub fn lower<const REGISTERS: usize>(
             else {
                 bail!(
                     Unsupported,
-                    "a record takes a type PolyASM has no file for"
+                    "a record takes a type PolyASM has zero files for"
                 )
             };
             homed.push((emitter.register(*parameter)?, from, bank));

@@ -33,7 +33,7 @@ The whole layer as one schedule:
 
 | Schedule                                                                                                | µs per call              | Agreement with the traced CPU rows                                                                                        |
 | ------------------------------------------------------------------------------------------------------- | ------------------------ | ------------------------------------------------------------------------------------------------------------------------- |
-| RMS chain as rows (planner switch `POLYTIME_SCHEDULE_NORMALIZE=0`): 43 rows and one store, 815 commands | 298.3 (first call 360.5) | KV cache outputs bit-equal, result structure bit-equal, hidden output relative L2 1.45e-3                                 |
+| RMS chain as rows: 43 rows and one store, 815 commands                                                  | 298.3 (first call 360.5) | KV cache outputs bit-equal, result structure bit-equal, hidden output relative L2 1.45e-3                                 |
 | RMS chain folded to `Normalize`: 33 rows and one store, 758 commands                                    | 286.7 (first call 342.6) | the stage's `Normalize` rows answer outputs apart from the host (relative L2 1.21); the same row alone agrees bit for bit |
 
 The traced P·V product (`Gemm` 2×7×1×1088 FP32 · 2×7×1088×64 BF16 → BF16, 51 µs) answers relative L2 0.475 when it runs alone on the host's state; inside the whole stage the layer agrees.

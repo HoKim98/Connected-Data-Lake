@@ -1,127 +1,73 @@
-//! The measurements through `wasm-direct bench`: the native guest library
-//! runs one `placement` work once, with its request on standard input, and
-//! writes its observations into a fresh directory.
+//! The guest work run through `wasm-direct`: the runtime builds the guest
+//! package, runs `placement/join-update` once with the request on its
+//! standard input and hands back its standard output.
 
 use std::{
     io::Write,
-    path::{Path, PathBuf},
+    path::PathBuf,
+    process::{Command, Stdio},
 };
 
 use clap::Args;
-use wasm_direct_core::result::Result;
-use wasm_direct_example_placement_cost_guest::{benchmarker, medium::Kind};
+use wasm_direct_core::{error::bail, result::Result};
 
-use crate::{
-    Join, Measurement,
-    consts::{DEFAULT_GUEST, DEFAULT_WASM_DIRECT},
+use crate::consts::{
+    DEFAULT_CARGO, DEFAULT_TARGET_DIR, EDMA_KIND, GUEST_FEATURES,
+    GUEST_PACKAGE, NAMESPACE, PROFILE, WASM_DIRECT_MANIFEST, WORK,
 };
 
-/// The benchmarker and the guest of one measurement.
+/// The programs that run the guest.
 #[derive(Clone, Debug, Args)]
-pub(crate) struct Guest {
-    /// The benchmarker built with its `bench` feature.
-    #[arg(
-        long,
-        env = "EXAMPLE_WASM_DIRECT",
-        default_value = DEFAULT_WASM_DIRECT
-    )]
-    wasm_direct: PathBuf,
+pub(crate) struct Launcher {
+    /// Cargo program that builds `wasm-direct` and the guest.
+    #[arg(long, env = "CARGO", default_value = DEFAULT_CARGO)]
+    cargo: PathBuf,
 
-    /// The native guest library built with its `std` feature.
-    #[arg(
-        long,
-        env = "EXAMPLE_PLACEMENT_COST_GUEST",
-        default_value = DEFAULT_GUEST
-    )]
-    guest: PathBuf,
+    /// Cargo target directory of `wasm-direct`, from the repository root.
+    #[arg(long, env = "CARGO_TARGET_DIR", default_value = DEFAULT_TARGET_DIR)]
+    target_dir: PathBuf,
+
+    /// A `wasm-direct` binary that runs the guest in place of the build.
+    #[arg(long, env = "WASM_DIRECT")]
+    wasm_direct: Option<PathBuf>,
 }
 
-impl Guest {
-    /// Runs `work` once in a fresh directory under `root` with `request` on
-    /// its standard input, then copies its observations to `report`.
-    fn run(
-        &self,
-        work: &str,
-        root: &Path,
-        request: impl FnOnce(PathBuf, PathBuf) -> Result<Vec<u8>>,
-        report: &mut dyn Write,
-    ) -> Result<()> {
-        let directory = benchmarker::run(
-            &self.wasm_direct,
-            &self.guest,
-            work,
-            root,
-            request,
-            report,
-        )?;
-        ::wasm_direct_core::tracing::info!(
-            directory = %directory.display(),
-            work,
-            "the measurement completed",
-        );
-        Ok(())
-    }
-}
-
-/// The options of `bench`, `bench-durable` and `bench-disk`.
-#[derive(Clone, Debug, Args)]
-pub(crate) struct Bench {
-    /// The measurement.
-    #[command(flatten)]
-    measurement: Measurement,
-
-    /// The benchmarker and the guest.
-    #[command(flatten)]
-    guest: Guest,
-}
-
-impl Bench {
-    /// Measures `medium` through the benchmarker.
-    pub(crate) fn run(
-        &self,
-        medium: Kind,
-        report: &mut dyn Write,
-    ) -> Result<()> {
-        let work = match medium {
-            Kind::Memory => "join-update",
-            Kind::Durable => "durable-join-update",
-            Kind::Disk => "disk-join-update",
+impl Launcher {
+    /// Runs the work with `request` on its standard input and answers its
+    /// standard output.
+    pub(crate) fn run(&self, request: &[u8]) -> Result<Vec<u8>> {
+        let repository = wasm_direct_example_base::repository();
+        let mut command = match &self.wasm_direct {
+            Some(binary) => Command::new(binary),
+            None => {
+                let mut command = Command::new(&self.cargo);
+                command
+                    .args(["run", "--release", "--manifest-path"])
+                    .arg(repository.join(WASM_DIRECT_MANIFEST))
+                    .arg("--target-dir")
+                    .arg(repository.join(&self.target_dir))
+                    .args(["--no-default-features", "--"]);
+                command
+            }
         };
-        self.guest.run(
-            work,
-            &self.measurement.root,
-            |root, output| {
-                let settings = self.measurement.settings(root, Some(output));
-                Ok(serde_json::to_vec(&settings)?)
-            },
-            report,
-        )
-    }
-}
-
-/// The options of `bench-spill`.
-#[derive(Clone, Debug, Args)]
-pub(crate) struct BenchSpill {
-    /// The join.
-    #[command(flatten)]
-    join: Join,
-
-    /// The benchmarker and the guest.
-    #[command(flatten)]
-    guest: Guest,
-}
-
-impl BenchSpill {
-    /// Measures the spill join through the benchmarker.
-    pub(crate) fn run(&self, report: &mut dyn Write) -> Result<()> {
-        self.guest.run(
-            "spill-join",
-            &self.join.root,
-            |root, output| {
-                let settings = self.join.settings(root, Some(output));
-                Ok(serde_json::to_vec(&settings)?)
-            },
-            report,
-        )
+        command
+            .current_dir(&repository)
+            .args(["--edma-kind", EDMA_KIND, "run"])
+            .args(["--namespace", NAMESPACE, "--name", WORK])
+            .args(["--profile", PROFILE, "--package", GUEST_PACKAGE])
+            .args(["--features", GUEST_FEATURES])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit());
+        ::wasm_direct_core::tracing::info!(?command, "running the guest");
+        let mut child = command.spawn()?;
+        if let Some(mut input) = child.stdin.take() {
+            input.write_all(request)?;
+        }
+        let output = child.wait_with_output()?;
+        if !output.status.success() {
+            bail!(Other, "wasm-direct ends with {}", output.status)
+        }
+        Ok(output.stdout)
     }
 }

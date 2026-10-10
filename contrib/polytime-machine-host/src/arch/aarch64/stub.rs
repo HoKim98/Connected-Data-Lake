@@ -29,13 +29,13 @@ struct StubEmission {
     relocations: Vec<NativeStubRelocation>,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 struct StubLanding {
     patch: u64,
     landing: u64,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 struct StubAddress {
     destination: Register,
     target: NativeStubTarget,

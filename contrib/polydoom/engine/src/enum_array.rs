@@ -3,8 +3,8 @@
 //! The C code indexes tables with enum constants (`weaponowned[wp_shotgun]`);
 //! the port kept that as `weaponowned[WeaponType::Shotgun]`. [`EnumArray`] lets
 //! the enum itself be the index (`weaponowned[WeaponType::Shotgun]`), so a
-//! `PowerType` cannot index an ammo table. A plain `usize` still works for the
-//! loops that walk every slot.
+//! `PowerType` index on an ammo table fails to compile. A plain `usize` still
+//! works for the loops that walk every slot.
 use core::marker::PhantomData;
 use core::ops::{Index, IndexMut};
 

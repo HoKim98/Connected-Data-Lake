@@ -23,17 +23,14 @@ crate-type = ["cdylib"]
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
 [features]
-default = ["tracing"]
+default = ["wasm-direct-core/opentelemetry-all"]
 full = ["opentelemetry-otlp"]
 
 # OpenTelemetry
-opentelemetry-otlp = ["tracing", "wasm-direct-core/opentelemetry-otlp"]
-
-# Tracing
-tracing = ["wasm-direct-core/opentelemetry-all", "wasm-direct-core/tracing"]
-
-# severe performance regression!
-tracing-debug = ["wasm-direct-core/tracing-debug"]
+opentelemetry-otlp = [
+    "wasm-direct-core/opentelemetry-all",
+    "wasm-direct-core/opentelemetry-otlp",
+]
 
 [dependencies]
 wasm-direct-core = { workspace = true, features = [

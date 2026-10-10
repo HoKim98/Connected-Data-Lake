@@ -15,8 +15,8 @@
 //! the second, which is exactly this host's C convention, so the operation is
 //! an ordinary function and the emitted call site an ordinary call.
 //!
-//! A call the host cannot serve writes [`crate::consts::STOPPED_ANSWER`] into
-//! the guest's answer register, and the status goes to the register a body
+//! A call the host leaves unserved writes [`crate::consts::STOPPED_ANSWER`]
+//! into the guest's answer register, and the status goes to the register a body
 //! answers its own status in.
 
 use ::polyasm_format::syscall::{self, Id};
@@ -117,9 +117,9 @@ fn failure(kind: ErrorKind, site: Option<Site>) -> Error {
 
 /// What one registered numeric identity is, read once at compile time.
 ///
-/// A type and not a pair of `const` blocks in the function body, so that both
-/// facts are named where they are declared and neither can be spelled from a
-/// different number than the other. Nothing is ever constructed: the type
+/// A type, apart from a pair of `const` blocks in the function body, so that
+/// both facts are named where they are declared and both spell the same
+/// number. Nothing is ever constructed: the type
 /// exists to carry the two associated constants its parameter decides.
 struct Operation<const NAMED: u8>;
 
@@ -158,10 +158,10 @@ impl<const NAMED: u8> Operation<NAMED> {
 /// empty queue rather than a run that ended.
 ///
 /// The symbol is published by whoever links this library into a process a
-/// guest can be loaded into, and not here. What this crate can answer is the
-/// operation; what it cannot answer is whether the process it is linked into
-/// carries the runtime the operation reaches, and a library that exported the
-/// symbol anyway would stop to link anywhere that runtime is absent.
+/// guest loads into, apart from this crate. What this crate answers is the
+/// operation; whether the process it is linked into carries the runtime the
+/// operation reaches is the process's own answer, and a library that exported
+/// the symbol anyway would stop to link anywhere that runtime is absent.
 pub unsafe fn host_call<const NAMED: u8>(
     file: *mut u64,
     memory: *mut u8,
@@ -188,12 +188,12 @@ pub unsafe fn host_call<const NAMED: u8>(
     let mut abi = crate::abi::LinkedCoreAbi::new();
     let served = match file.get(..wanted) {
         Some(args) => {
-            #[cfg(feature = "std")]
+            #[cfg(all(feature = "npu", target_os = "linux"))]
             crate::offload::observe_host_call(id, args);
             // Device bytes come back exactly where this operation reads or
             // writes guest memory.
             let gated = cfg_select! {
-                feature = "std" => {
+                all(feature = "npu", target_os = "linux") => {
                     crate::offload::gate_host_call(id, args, memory).map_err(
                         |error| {
                             ::wasm_direct_core::tracing::warn!(
@@ -202,10 +202,8 @@ pub unsafe fn host_call<const NAMED: u8>(
                             Error::in_module(ErrorKind::InvalidArgument)
                         },
                     )
-                },
-                _ => {
-                    Ok(())
-                },
+                }
+                _ => Ok(()),
             };
             gated.and_then(|()| {
                 // A read of a stored object completes here, its whole pages

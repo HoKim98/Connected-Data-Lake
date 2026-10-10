@@ -8,8 +8,8 @@ use ::polytime_core::placement::Placed;
 use ::wasm_direct_core::error::bail;
 
 use crate::{
-    Environment, Guard, InterpretOptions, Ran, Reach, Result,
-    step::{Index, Running, run},
+    Environment, Guard, InterpretOptions, Reach, Result,
+    step::{Index, Ran, Running, run},
 };
 
 /// A program shaped under one fixed policy, with where each record stands.
@@ -47,7 +47,7 @@ impl Prepared {
     }
 
     /// Holds a program that is shaped already, and reads its maps once.
-    pub fn shaped(bodies: Bodies, options: InterpretOptions) -> Self {
+    pub(crate) fn shaped(bodies: Bodies, options: InterpretOptions) -> Self {
         let index = Index::new(&bodies);
         Self {
             bodies,
@@ -59,7 +59,7 @@ impl Prepared {
 
     /// Answers the shape every run steps.
     #[inline]
-    pub const fn bodies(&self) -> &Bodies {
+    pub(crate) const fn bodies(&self) -> &Bodies {
         &self.bodies
     }
 
@@ -67,15 +67,6 @@ impl Prepared {
     #[inline]
     pub(crate) fn place(&mut self, placed: Vec<Placed>) {
         self.placed = placed;
-    }
-
-    /// Enters a record with fresh invocation state over the supplied memory.
-    pub fn perform<E: Environment + ?Sized>(
-        &self,
-        reach: Reach,
-        environment: &mut E,
-    ) -> Result<Ran> {
-        self.perform_under(reach, environment, &())
     }
 
     /// Applies the caller's execution limits independently on every entry.

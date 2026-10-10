@@ -1,14 +1,12 @@
 //! The heterogeneous admission measurement: second views vary by input, and
 //! the copy reserve sits around the exact feasibility boundary.
 
-use std::{fs, path::Path};
-
 use crate::{
     consts::{
         admission::{POLICIES, PROFILES},
         experiment::{BATCHES, BLOCK, FANOUT, VIEW_WIDTHS},
     },
-    experiment::{E, Request, Stream, bad, stream},
+    experiment::{E, Files, Request, Stream, bad, stream},
 };
 
 /// Answers whether input `i` of a batch carries a small second view under
@@ -23,8 +21,8 @@ fn small(profile: &str, i: usize, batch: usize) -> bool {
 }
 
 /// Measures one batch stream with second views ordered by the request's
-/// `profile` and writes `result.csv`.
-pub(crate) fn execute(out: &Path, request: &Request) -> Result<(), E> {
+/// `profile` and answers `result.csv`.
+pub(crate) fn execute(request: &Request, _input: &[u8]) -> Result<Files, E> {
     let policy = request.get("policy")?;
     let batch: usize = request.parse("batch")?;
     let profile = request.get("profile")?;
@@ -68,8 +66,8 @@ pub(crate) fn execute(out: &Path, request: &Request) -> Result<(), E> {
         .into_iter()
         .take(batch.saturating_sub(capacity))
         .sum();
-    fs::write(
-        out.join("result.csv"),
+    Ok(vec![(
+        "result.csv",
         format!(
             "policy,batch,profile,fanout,source_slots,source_region_bytes,\
              copy_reserve_bytes,frames_requested,frames_produced,\
@@ -79,7 +77,7 @@ pub(crate) fn execute(out: &Path, request: &Request) -> Result<(), E> {
              {policy},{batch},{profile},{FANOUT},{capacity},{region},\
              {reserve},{frames},{produced},{consumed},{elapsed},{copied},\
              {peak},{groups},{waits},{outcome},{exact_reserve}\n",
-        ),
-    )?;
-    Ok(())
+        )
+        .into_bytes(),
+    )])
 }

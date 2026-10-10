@@ -21,7 +21,9 @@ use wasm_direct_core::{
     epipe::{AnonymousNodeInstance, EPipeBuf, StaticElement, builtins},
     export,
     futures::Stream,
+    page::PAGE_SIZE,
     path::PathBuf,
+    primitive::U64Primitive,
     result::Result,
 };
 use wasm_direct_http::{HttpHandle, HttpResponse, LazyHttpHandle, offload};
@@ -78,8 +80,8 @@ pub async fn handle(mut handle: HttpHandle) -> Result<HttpResponse> {
             let src = AnonymousNodeInstance::call::<builtins::FileSrc>(
                 <builtins::FileSrc as StaticElement>::Template {
                     path,
-                    chunk_size: Byte::from_u64(0), // inherit
-                    size: Byte::from_u64(0),       // inherit
+                    chunk_size: Byte::from_u64(PAGE_SIZE.to_u64()),
+                    size: Byte::from_u64(0), // the whole file
                 },
                 [],
             );

@@ -6,9 +6,8 @@
 //! one body at a time; [`Guard::admits_record`] is what starts a body, and
 //! it is what clears the ledger the body before it left behind.
 //!
-//! The cause of a stop is remembered rather than recomputed, so the answer
-//! [`Guard::stopped`] gives names the first thing that went wrong instead of
-//! whatever is still wrong by the time it is asked.
+//! The cause of a stop is remembered at the site that earns it, so
+//! [`Guard::stopped`] names the first thing that went wrong.
 //!
 //! A price is charged at sites that hand over a typed opcode, a complete
 //! memory touch and a depth, and the IR those sites came from stays as the
@@ -17,8 +16,7 @@
 
 use core::cell::Cell;
 
-use ::polyasm_format::ir::Program;
-use ::polyasm_format::limits::MAX_EXECUTABLE_FUNCTIONS;
+use ::polyasm_format::{ir::Program, limits::MAX_EXECUTABLE_FUNCTIONS};
 use ::polytime_core::{
     Result,
     plugin::{Guard, Plugin, Stopped, Stretch, Touched},
@@ -28,92 +26,49 @@ use ::wasm_direct_core::error::bail;
 use crate::{class::CostClass, options::CostOptions};
 
 /// Why one body is stopped at its price.
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
-pub enum CostCause {
-    /// A record outside every image the spec holds, which carries no price.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) enum CostCause {
+    /// A record outside every image the spec holds, which stops unpriced.
     Record(u32),
-
-    /// An opcode outside the spec, which carries no price.
-    Opcode(u32),
 
     /// A price past the budget the body is priced under.
     Budget(u64),
 }
 
 /// The check that prices what one body does.
-#[derive(Clone, Debug, Default)]
+///
+/// Every price is a setting, a field read through the `clap` derive (each
+/// with a long flag, an environment variable and a default) or through
+/// [`Default`]; the ledger beside the prices starts empty in both.
+#[derive(Clone, Debug, Default, ::clap::Parser)]
+#[command(name = "polytime-plugin-cost")]
 pub struct CostPlugin {
+    /// Every price one body is charged, and the budget it is charged against.
+    #[command(flatten)]
     options: CostOptions,
+
+    /// The record being priced.
+    #[arg(skip)]
     record: Cell<u32>,
+
+    /// The first thing the body being priced went wrong on.
+    #[arg(skip)]
     cause: Cell<Option<CostCause>>,
+
+    /// What the body being priced has spent so far.
+    #[arg(skip)]
     spent: Cell<u64>,
 }
 
-impl From<CostOptions> for CostPlugin {
-    #[inline]
-    fn from(options: CostOptions) -> Self {
-        Self::new(options)
-    }
-}
-
 impl CostPlugin {
-    /// Prices bodies at the prices `options` names.
+    /// Clears the total and the cause of the body being priced.
     #[inline]
-    pub const fn new(options: CostOptions) -> Self {
-        Self {
-            options,
-            record: Cell::new(0),
-            cause: Cell::new(None),
-            spent: Cell::new(0),
-        }
-    }
-
-    /// Answers the prices this check charges.
-    #[inline]
-    pub const fn options(&self) -> &CostOptions {
-        &self.options
-    }
-
-    /// Answers the record whose price is being read.
-    #[inline]
-    pub fn record(&self) -> u32 {
-        self.record.get()
-    }
-
-    /// Answers what the body being priced has accrued so far.
-    #[inline]
-    pub fn spent(&self) -> u64 {
-        self.spent.get()
-    }
-
-    /// Answers why this body is stopped, where it is.
-    #[inline]
-    pub fn cause(&self) -> Option<CostCause> {
-        self.cause.get()
-    }
-
-    /// Whether what is accrued is still inside the budget.
-    ///
-    /// A body priced under no ceiling is always inside it, because there is
-    /// nothing to be outside of. A ceiling nothing reaches is a different
-    /// answer, and the difference is why the field is an [`Option`]: with no
-    /// ceiling named, the price is compared against nothing and earns no
-    /// stop.
-    #[inline]
-    pub fn within_budget(&self) -> bool {
-        self.options
-            .budget
-            .is_none_or(|budget| self.spent.get() <= budget)
-    }
-
-    /// Forgets what the body being priced accrued, and why it is stopped.
-    #[inline]
-    pub fn reset(&self) {
+    pub(crate) fn reset(&self) {
         self.cause.set(None);
         self.spent.set(0);
     }
 
-    /// Remembers the first thing that went wrong and nothing after it.
+    /// Remembers the first cause a body earns and keeps it.
     #[inline]
     fn caused(&self, cause: CostCause) {
         if self.cause.get().is_none() {
@@ -123,9 +78,10 @@ impl CostPlugin {
 
     /// Charges `price` and answers whether the body is still admitted.
     ///
-    /// The total saturates rather than wrapping, so a body that accrues more
-    /// than a [`u64`] holds stays over budget.
-    pub fn charge(&self, price: u64) -> bool {
+    /// The total saturates at [`u64::MAX`], so a body that accrues past it
+    /// stays over budget.
+    #[inline]
+    pub(crate) fn charge(&self, price: u64) -> bool {
         let spent = self.spent.get().saturating_add(price);
         self.spent.set(spent);
 
@@ -153,47 +109,8 @@ impl CostPlugin {
     /// Charges one instruction of `class` and answers whether the body is
     /// still admitted.
     #[inline]
-    pub fn charge_class(&self, class: CostClass) -> bool {
+    pub(crate) fn charge_class(&self, class: CostClass) -> bool {
         self.charge(self.options.price(class))
-    }
-
-    /// Prices every opcode of one body into `charges` and answers how many
-    /// are written.
-    ///
-    /// The caller owns the buffer, so a body is priced where nothing
-    /// allocates. Each charge is written beside the tag that earned it, and
-    /// what the charges sum to is [`CostPlugin::spent`].
-    #[::wasm_direct_core::tracing::instrument(
-        name = "price_body",
-        level = Level::INFO,
-        err(Display),
-    )]
-    pub fn price_body(
-        &self,
-        tags: &[u32],
-        charges: &mut [u64],
-    ) -> Result<usize> {
-        if charges.len() < tags.len() {
-            bail!(
-                InvalidInput,
-                "cost: {} charges for {} opcodes",
-                charges.len(),
-                tags.len(),
-            )
-        }
-
-        for (charge, tag) in charges.iter_mut().zip(tags) {
-            let Some(class) = CostClass::of_tag(*tag) else {
-                self.caused(CostCause::Opcode(*tag));
-                bail!(Unsupported, "cost: opcode {tag} has no price")
-            };
-
-            let price = self.options.price(class);
-            *charge = price;
-            self.charge(price);
-        }
-
-        Ok(tags.len())
     }
 }
 
@@ -205,8 +122,8 @@ impl Guard for CostPlugin {
 
     /// Starts pricing one body, charging it for being entered at all.
     ///
-    /// A record outside the spec is stopped rather than priced, since a price
-    /// for it would be a price for something no image holds.
+    /// A record at or past [`MAX_EXECUTABLE_FUNCTIONS`] lies outside every
+    /// image, so it stops with [`CostCause::Record`].
     #[inline]
     fn admits_record(&self, record: u32) -> bool {
         self.record.set(record);
@@ -244,12 +161,11 @@ impl Guard for CostPlugin {
         self.charge(self.options.access_price(fixed_bytes(touched)))
     }
 
-    /// Answers whether a body takes its turn without being charged.
+    /// Answers whether a body takes its turn uncharged.
     #[inline]
-    fn admits_unmetered(&self, _record: u32) -> bool {
+    fn admits_unmetered(&self, record: u32) -> bool {
         ::wasm_direct_core::tracing::trace!(
-            "cost: record {} asks to run unmetered",
-            self.record.get(),
+            "cost: record {record} asks to run unmetered",
         );
 
         self.options.unmetered
@@ -277,14 +193,11 @@ impl Guard for CostPlugin {
 
     /// Answers the stop this body earned, naming what earned it.
     #[inline]
-    #[cfg_attr(
-        feature = "tracing-debug",
-        ::wasm_direct_core::tracing::instrument(
-            name = "stop_cost",
-            level = Level::INFO,
-            fields(stopped = ?stopped),
-            err(Display),
-        )
+    #[::wasm_direct_core::tracing::instrument(
+        name = "stop_cost",
+        level = Level::INFO,
+        fields(stopped = ?stopped),
+        err(Display),
     )]
     fn stopped(&self, stopped: Stopped) -> Result<()> {
         let record = stopped.site.function;
@@ -294,11 +207,6 @@ impl Guard for CostPlugin {
                 InvalidInput,
                 "cost: record {record} at {pc} names record {named}, \
                  outside every image the spec holds",
-            ),
-            Some(CostCause::Opcode(opcode)) => bail!(
-                Unsupported,
-                "cost: record {record} at {pc} names opcode {opcode}, \
-                 which has no price",
             ),
             Some(CostCause::Budget(spent)) => bail!(
                 QuotaExceeded,
@@ -310,8 +218,8 @@ impl Guard for CostPlugin {
     }
 }
 
-/// The check rewrites nothing, so the IR reaches the backend as the frontend
-/// wrote it and this answers every question through [`Guard`].
+/// The IR reaches the backend as the frontend wrote it, and this check answers
+/// every question through [`Guard`].
 impl<Ir: Program + ?Sized> Plugin<Ir> for CostPlugin {}
 
 /// Answers the bytes one access names in its row.

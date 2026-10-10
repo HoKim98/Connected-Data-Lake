@@ -2,7 +2,7 @@
 //! records.
 //!
 //! The graph is the compiler's portable description of every scalar body it
-//! could read, and the final link closes it into the domain records of the
+//! reads, and the final link closes it into the domain records of the
 //! `.poly` container. Its registers, value types, scopes, hints, sources and
 //! debug records are [`polyasm`]'s own; what stays relocatable here is the
 //! instruction stream, whose calls and data addresses still name symbols
@@ -10,14 +10,14 @@
 //! attestation the final link consumes.
 
 pub mod capability;
-pub mod contract;
+pub mod signature;
 
-use alloc::{string::String, vec::Vec};
 pub use crate::{
     AlwaysScope, AlwaysScopeKind, DebugLocation, DebugProjection, DebugRange,
     DebugScope, DebugVariable, Hint, HintKind, Register, Source,
     SourceLanguage, ValueType,
 };
+use alloc::{string::String, vec::Vec};
 use polyasm_format::{ir::Request, stable_enum};
 
 pub use crate::consts::object::domain::OFFLOAD_CALL_HINT_TAG;
@@ -134,8 +134,8 @@ impl Instruction {
     ///
     /// Only the first argument register is carried. How many arguments follow
     /// it is the callee's declared parameter list, stated once by the callee:
-    /// the third register slot of a `.poly` `Call` stays empty, and no
-    /// argument of this constructor carries a count.
+    /// the third register slot of a `.poly` `Call` stays empty, and the
+    /// arguments of this constructor carry zero counts.
     pub fn call(
         ty: ValueType,
         dst: Option<Register>,
@@ -170,7 +170,11 @@ impl Instruction {
     }
 
     /// One little-endian load from a guest address.
-    pub fn load_little(ty: ValueType, dst: Register, address: Register) -> Self {
+    pub fn load_little(
+        ty: ValueType,
+        dst: Register,
+        address: Register,
+    ) -> Self {
         Self::new(Opcode::LoadLittle, ty, Some(dst), Some(address), None, 0)
     }
 
@@ -212,7 +216,7 @@ impl Instruction {
         Self::new(Opcode::Return, ty, None, Some(source), None, 0)
     }
 
-    /// One return of nothing.
+    /// One return of the unit value.
     pub fn return_void() -> Self {
         Self::new(Opcode::Return, ValueType::I32, None, None, None, 0)
     }
@@ -252,14 +256,14 @@ impl Instruction {
 }
 
 /// How a zero-argument closure's unit environment reaches the interchange
-/// contract.
+/// signature.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub enum ClosureEnvironment {
-    /// No environment attestation.
+    /// The empty environment attestation.
     #[default]
     None,
     /// The exact unit environment of a zero-argument closure is absent from
-    /// the interchange contract.
+    /// the interchange signature.
     Elided,
     /// The exact unit environment of a zero-argument closure is represented
     /// by one compiler-synthetic target-width interchange parameter. Final
@@ -293,9 +297,9 @@ pub struct Function {
     pub result: Option<ValueType>,
     /// The source the function was read from, by index.
     pub source: Option<u32>,
-    /// Compiler-private attestation for the contract-specific representation
-    /// of an exact unit environment. Final linkage validates and consumes it;
-    /// the public ABI carries none of it.
+    /// Compiler-private attestation for the signature-specific representation
+    /// of an exact unit environment. Final linkage checks and consumes it;
+    /// the public ABI leaves it out.
     pub closure_environment: ClosureEnvironment,
 }
 

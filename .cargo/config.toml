@@ -11,6 +11,12 @@ rustflags = [
 ]
 target-dir = "/mnt/build/connected-data-lake/target"
 
+# A host binary composing `polytime-frontend-llvm` links the LLVM 23 the
+# compiler fork builds for itself, so the lowering a host runs is the lowering
+# the compiler runs.
+[env]
+LLVM_SYS_231_PREFIX = { relative = true, value = "3rd/rust/build/x86_64-unknown-linux-gnu/llvm" }
+
 [target.'cfg(target_os = "uefi")']
 runner = "./hack/qemu/run-qemu.sh"
 

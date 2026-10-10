@@ -30,14 +30,14 @@ use crate::s_sound::SoundOrigin;
 use crate::s_sound::s_start_sound;
 use crate::sounds::SfxName;
 
-#[derive(Clone, Copy, Eq, PartialEq)]
+#[derive(Copy, Clone, PartialEq, Eq)]
 pub enum PlatE {
     Up,
     Down,
     Waiting,
     InStasis,
 }
-#[derive(Clone, Copy, Eq, PartialEq)]
+#[derive(Copy, Clone, PartialEq, Eq)]
 pub enum PlattypeE {
     PerpetualRaise,
     DownWaitUpStay,
@@ -47,7 +47,7 @@ pub enum PlattypeE {
 }
 
 // Generation-checked handle into PPlatsState's arena -- mirrors DoorId.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct PlatId {
     index: u32,
     generation: u32,
@@ -387,9 +387,9 @@ pub fn stop_plat(p_plats: &mut PPlatsState, p_tick: &PTickState, tag: i32) {
     }
 }
 pub fn add_active_plat(state: &mut PPlatsState, id: ThinkerId) {
-    for i in 0..MAXPLATS {
-        if state.activeplats[i].is_none() {
-            state.activeplats[i] = Some(id);
+    for plat in state.activeplats.iter_mut().take(MAXPLATS) {
+        if plat.is_none() {
+            *plat = Some(id);
             return;
         }
     }

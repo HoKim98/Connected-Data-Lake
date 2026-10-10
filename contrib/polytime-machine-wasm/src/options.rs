@@ -2,7 +2,7 @@
 //!
 //! One of them decides what the module *is* rather than how it is written.
 //! The address width chooses between `wasm32` and `wasm64`, which are two
-//! architectures and not one with a flag: a sixty-four-bit memory is a
+//! architectures rather than one with a flag: a sixty-four-bit memory is a
 //! different limits encoding, a different operand type on every access, and a
 //! different answer from
 //! [`::polytime_core::capability::Capabilities::pointer_width`].
@@ -19,9 +19,8 @@
 //! ordering; a policy flag that silently weakened the same PolyASM bytecode
 //! would make two modules with different memory semantics.
 //!
-//! Nothing here is a name or a path: a machine may not allocate, so every
-//! option is a number or a flag and the few strings the format needs are
-//! constants.
+//! Every option is a number or a flag: a machine allocates nothing, and the
+//! few strings the format needs are constants.
 
 use ::clap::Parser;
 use ::std::string::String;
@@ -73,19 +72,19 @@ pub struct WasmMachineOptions {
 
     /// Whether the module declares a vector file and spells vector steps.
     ///
-    /// On by default. `simd128` is part of the language and not a
+    /// On by default. `simd128` is part of the language rather than a
     /// proposal and every engine in general use carries it, and
     /// PolyASM's own vector instruction set is one this target spells
     /// one-for-one: a splat, a byte compare, an and, an or, a bitmask, a
     /// swizzle, three shifts and a shuffle are twelve steps and twelve
     /// instructions.
     ///
-    /// Turning it off is not a policy about what to emit, it is a different
-    /// module. The vector file is `v128` globals, and an engine without the
-    /// proposal fails to load a module declaring one *whole*, so a body that
-    /// never touched a vector would fail to load beside one that did. That
-    /// is why the option exists at all rather than the machine simply
-    /// spelling what the format has.
+    /// Turning it off writes a different module rather than a different
+    /// policy. The vector file is `v128` globals, and an engine without the
+    /// proposal fails to load a module declaring one *whole*, so a body free
+    /// of vector steps fails to load beside one that holds them. That is why
+    /// the option exists at all rather than the machine simply spelling what
+    /// the format has.
     #[arg(
         long = "machine-wasm-simd",
         env = "POLYTIME_MACHINE_WASM_SIMD",
@@ -94,7 +93,7 @@ pub struct WasmMachineOptions {
     )]
     pub simd: bool,
 
-    /// Lowest address the guest stack pointer may name.
+    /// Lowest address the guest stack pointer names.
     #[arg(
         long = "machine-wasm-stack-base",
         env = "POLYTIME_MACHINE_WASM_STACK_BASE",
@@ -116,25 +115,14 @@ pub struct WasmMachineOptions {
 }
 
 impl Default for WasmMachineOptions {
-    /// Answers what the environment says, which is what the command line
-    /// would have answered had it been given nothing.
+    /// Answers the policy an empty command line answers: a `wasm32` module.
     #[inline]
     fn default() -> Self {
-        Self::from_env()
+        Self::wasm32()
     }
 }
 
 impl WasmMachineOptions {
-    /// Reads every option from the environment alone.
-    #[inline]
-    #[::wasm_direct_core::tracing::instrument(
-        name = "wasm_machine_from_env",
-        level = Level::INFO,
-    )]
-    pub fn from_env() -> Self {
-        Self::parse_from([env!("CARGO_PKG_NAME")])
-    }
-
     /// The policy that writes a `wasm32` module.
     #[inline]
     pub const fn wasm32() -> Self {
@@ -159,7 +147,7 @@ impl WasmMachineOptions {
 
     /// Whether an address is a sixty-four-bit value on the operand stack.
     #[inline]
-    pub const fn wide(&self) -> bool {
+    pub(crate) const fn wide(&self) -> bool {
         self.address_bits == WIDE_ADDRESS_BITS
     }
 
@@ -167,11 +155,11 @@ impl WasmMachineOptions {
     ///
     /// Two without the vector file and three with it, and the number is read
     /// here rather than counted at each site so that the global the stack
-    /// pointer sits in and the count the global section declares cannot come
-    /// to disagree. A body indexing a global the module did not declare is a
-    /// module a validator fails whole.
+    /// pointer sits in and the count the global section declares agree. A
+    /// body indexing an undeclared global makes the engine fail the module
+    /// whole.
     #[inline]
-    pub const fn banks(&self) -> u64 {
+    pub(crate) const fn banks(&self) -> u64 {
         if self.simd {
             REGISTER_BANKS_VECTOR
         } else {
@@ -181,7 +169,7 @@ impl WasmMachineOptions {
 
     /// The same count in the width a global index carries.
     #[inline]
-    pub const fn banks_narrow(&self) -> u32 {
+    pub(crate) const fn banks_narrow(&self) -> u32 {
         if self.simd {
             REGISTER_BANKS_VECTOR_NARROW
         } else {
@@ -191,7 +179,7 @@ impl WasmMachineOptions {
 
     /// How many pages the declared memory holds.
     #[inline]
-    pub const fn pages(&self) -> u64 {
+    pub(crate) const fn pages(&self) -> u64 {
         self.linear_bytes.div_ceil(PAGE_BYTES_WIDE)
     }
 }

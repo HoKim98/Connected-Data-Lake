@@ -27,7 +27,7 @@ fn invalid(message: &'static str) -> io::Error {
 }
 
 /// The opened BAR2 node of one function.
-pub struct PeWindow {
+pub(crate) struct PeWindow {
     file: File,
     length: u64,
 }
@@ -68,7 +68,7 @@ impl Drop for Span {
 }
 
 impl PeWindow {
-    pub fn open(session: &RngdSession) -> io::Result<Self> {
+    pub(crate) fn open(session: &RngdSession) -> io::Result<Self> {
         let config = session.config();
         let path = config.devfs.join(format!("npu{}bar2", config.chip));
         let file = OpenOptions::new()
@@ -109,7 +109,7 @@ impl PeWindow {
     }
 
     fn map(&self, offset: u64, length: u64) -> io::Result<Span> {
-        if offset % PAGE != 0
+        if !offset.is_multiple_of(PAGE)
             || length == 0
             || offset
                 .checked_add(length)
@@ -143,7 +143,7 @@ impl PeWindow {
     /// words. IPC memory keeps its contents across PCI reset and VM
     /// restart, so the failed-command TUC words of an earlier session go
     /// with them.
-    pub fn place_image(
+    pub(crate) fn place_image(
         &self,
         session: &RngdSession,
         pe: u8,
@@ -174,7 +174,7 @@ impl PeWindow {
     /// Boot stage and exception words from the PE's IPC tail and SQ indices,
     /// both through BAR2, and the first SPM word through the management
     /// mapping.
-    pub fn boot_report(
+    pub(crate) fn boot_report(
         &self,
         session: &RngdSession,
         pe: u8,
@@ -237,6 +237,32 @@ impl PeWindow {
             sq_head={head} sq_tail={tail} tuc_head={tuc_head:#x} tuc_tail={tuc_tail:#x} \
             tuc0={tuc_control:#x} tuc8={tuc_fusion:#x}{pending}"
         ))
+    }
+
+    /// The `{count, ticks}` pairs of PE `pe`'s IPC memory from `start` to
+    /// `end` that hold a count, each with its offset past `start`.
+    pub(crate) fn profile(
+        &self,
+        pe: u8,
+        start: u64,
+        end: u64,
+    ) -> io::Result<Vec<(u64, u64, u64)>> {
+        let base = u64::from(pe) * PE_STRIDE + (start & !(PAGE - 1));
+        let ipc = self.map(base, end - (start & !(PAGE - 1)))?;
+        let word = |at: u64| -> io::Result<u64> {
+            Ok(u64::from(ipc.load32(at)?)
+                | (u64::from(ipc.load32(at + 4)?) << 32))
+        };
+        let mut pairs = Vec::new();
+        let mut at = start & (PAGE - 1);
+        while at + 16 <= end - (start & !(PAGE - 1)) {
+            let count = word(at)?;
+            if count != 0 {
+                pairs.push((at - (start & (PAGE - 1)), count, word(at + 8)?));
+            }
+            at += 16;
+        }
+        Ok(pairs)
     }
 
     /// A load from the PE's PEC doorbell completes after every earlier posted

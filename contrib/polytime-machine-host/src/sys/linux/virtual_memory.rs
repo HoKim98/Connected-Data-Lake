@@ -20,7 +20,7 @@ use crate::{
 /// Nothing is committed: the kernel charges no page against it and every
 /// address in it faults until [`commit_at`] admits a window of it. This is
 /// what a guest's whole address space is reserved as, so that the compiled
-/// lane may resolve a guest address into a host address by addition alone and
+/// lane resolves a guest address into a host address by addition alone and
 /// let the hardware fault on the addresses no window holds.
 #[::wasm_direct_core::tracing::instrument(
     name = "reserve",
@@ -118,7 +118,7 @@ pub unsafe fn commit_at(addr: *mut u8, len: usize) -> Result<()> {
 ///
 /// # Safety
 ///
-/// As [`commit_at`], and no reference into the window may outlive this call.
+/// As [`commit_at`], and every reference into the window ends with this call.
 pub unsafe fn release_at(addr: *mut u8, len: usize) -> Result<()> {
     // SAFETY: the caller proves the window lies in an owned reservation.
     let result = unsafe {
@@ -153,7 +153,7 @@ pub unsafe fn lock_at(addr: *mut u8, len: usize) -> Result<()> {
     syscall_result(result)
 }
 
-/// One anonymous mapping that is writable but never executable.
+/// One anonymous mapping that is writable and stays non-executable.
 pub struct VirtualMemory {
     len: usize,
     locked: bool,
@@ -185,7 +185,7 @@ impl VirtualMemory {
             MAP_FIXED_NOREPLACE
         };
         // SAFETY: the arguments describe a private anonymous mapping. The
-        // returned address is not exposed until the kernel reports success.
+        // returned address stays private until the kernel reports success.
         let raw = unsafe {
             syscall::call(
                 syscall::MMAP,
@@ -358,8 +358,8 @@ impl Drop for ExecutableMemory {
     }
 }
 
-// SAFETY: ownership of a mapping may move between threads. The writable type
-// never exposes shared mutation and the executable type is immutable.
+// SAFETY: ownership of a mapping moves freely between threads. The writable
+// type keeps mutation exclusive and the executable type is immutable.
 unsafe impl Send for VirtualMemory {}
 // SAFETY: shared access exposes only immutable bytes.
 unsafe impl Sync for VirtualMemory {}
@@ -391,7 +391,7 @@ cfg_select! {
             len: usize,
         ) -> Result<()> {
             let cache_type: usize;
-            // SAFETY: CTR_EL0 is readable at EL0 and does not access memory.
+            // SAFETY: CTR_EL0 is readable at EL0 and touches zero memory.
             unsafe {
                 ::core::arch::asm!(
                     "mrs {cache_type}, ctr_el0",
@@ -435,7 +435,7 @@ cfg_select! {
                 };
                 address += instruction_line;
             }
-            // SAFETY: completes invalidation before any instruction can be
+            // SAFETY: completes invalidation before any instruction is
             // fetched.
             unsafe {
                 ::core::arch::asm!(
@@ -500,7 +500,7 @@ unsafe fn unmap(ptr: NonNull<MaybeUninit<u8>>, len: usize) {
         ::wasm_direct_core::tracing::error!(
             answer,
             len,
-            "a guest mapping did not release",
+            "a guest mapping stayed unreleased",
         );
     }
 }
@@ -514,7 +514,7 @@ unsafe fn unmap(ptr: NonNull<MaybeUninit<u8>>, len: usize) {
 /// one that closes it, so an address outlives no mapping and no order of
 /// operations reaches a window whose reservation is gone.
 ///
-/// The address is therefore read through this value and not from anywhere
+/// The address is therefore read through this value and from nowhere
 /// else. A caller that holds one holds a mapping; a caller that holds none has
 /// no address to ask for.
 #[derive(Debug)]
@@ -542,7 +542,7 @@ impl GuestMapping {
         let span =
             usize::try_from(GUARDED_SPAN).map_or(len, |span| len.max(span));
         let reserved = self::reserve(span)?;
-        // Dense guest heaps can span thousands of base pages. Let Linux
+        // Dense guest heaps span thousands of base pages. Let Linux
         // back suitable ranges with transparent huge pages to reduce address
         // translation misses. This advisory call neither commits pages nor
         // changes permissions, and unsupported kernels keep ordinary pages.

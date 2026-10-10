@@ -1,10 +1,15 @@
 //! A stage over several PE clusters of one chip.
 //!
 //! [`split`] deals the steps of one stage to `clusters` fused PE clusters:
-//! a row whose form parts along one axis runs as one part per cluster, any
-//! other row and every store runs on cluster 0, and a [`Step::Barrier`]
-//! stands wherever a cluster would read or overwrite bytes another cluster
-//! wrote, or overwrite bytes another cluster read, since the last barrier.
+//! a row whose form parts along one axis runs as one part per cluster, every
+//! guard runs on every cluster, every store runs on cluster 0, any other row
+//! runs whole on the cluster with the least work since the last barrier among
+//! the clusters it meets no other cluster's bytes on (cluster 0 where it
+//! meets them on every cluster), and a [`Step::Barrier`] stands wherever a
+//! cluster would read
+//! or overwrite bytes another cluster wrote, or overwrite bytes another
+//! cluster read, since the last barrier (a guard and a late index read their
+//! integer).
 //! Each cluster's steps then compile to their own command schedule
 //! ([`super::rows::compile`]) whose barriers meet the others at shared words
 //! ([`super::rows::Sync`]).
@@ -14,16 +19,20 @@
 //!
 //! | Row | Parts |
 //! |---|---|
-//! | `Gemm` (no block scales) | the outermost batch axis of two or more points; else the channels N from 256 on where N is four rows' worth or more and B holds 64 MiB or more, in runs of 64; else the rows M from 32 on; else the channels N from 256 on |
+//! | `Gemm` (block exponents of B go with B's channels) | the outermost batch axis of two or more points; else the channels N from 256 on where N is four rows' worth or more and B holds 64 MiB or more, in runs of 64; else the rows M from 32 on; else the channels N from 256 on |
 //! | `MapUnary`, `MapBinary`, `MapTernary`, `Gated`, `Select`, `Convert` of 64 Ki elements or more | the outermost output axis every operand walks or broadcasts |
 //! | `Softmax`, `Normalize` (RMS, layer) of 64 Ki elements or more | the outermost axis before the last one every operand walks or broadcasts |
+//! | `Attend` whose KV heads divide among the clusters | whole KV heads with their query heads' groups and sinks |
 
-use polyasm_format::{executable::Opcode, operator::Role};
+use polyasm_format::{
+    executable::Opcode,
+    operator::{Encoding, Role},
+};
 
 use super::rows::{Base, Form, Step, View};
 use crate::consts::compiler::lower::rngd::clusters::{
     CHANNEL_BYTES, CHANNEL_RUN, CHANNEL_WEIGHT, PART_CHANNELS, PART_ELEMENTS,
-    PART_ROWS,
+    PART_ROWS, STEP_WEIGHT,
 };
 
 /// One axis of one operand a part narrows.
@@ -34,28 +43,34 @@ struct Cut {
 }
 
 /// The steps of each cluster over `pes` fused PEs, barriers included.
-pub fn split(steps: &[Step], clusters: usize, pes: u8) -> Vec<Vec<Step>> {
+pub(crate) fn split(
+    steps: &[Step],
+    clusters: usize,
+    pes: u8,
+) -> Vec<Vec<Step>> {
     let clusters = clusters.max(1);
     let mut lists = vec![Vec::new(); clusters];
     if clusters == 1 {
         lists[0] = steps.to_vec();
         return lists;
     }
-    // Bytes each cluster read and wrote since the last barrier.
+    // Bytes each cluster read and wrote since the last barrier, and the
+    // work it took since then.
     let mut read = vec![Vec::<Span>::new(); clusters];
     let mut written = vec![Vec::<Span>::new(); clusters];
+    let mut load = vec![0_u64; clusters];
     for step in steps {
-        let parts = parts(step, clusters, pes);
-        let work: Vec<Option<Step>> = match parts {
-            Some(parts) => parts.into_iter().map(Some).collect(),
-            None => std::iter::once(Some(step.clone()))
-                .chain((1..clusters).map(|_| None))
-                .collect(),
-        };
-        let touched = work
-            .iter()
-            .map(|part| part.as_ref().map(spans).unwrap_or_default())
-            .collect::<Vec<_>>();
+        // Every cluster ends a loop pass at one barrier: a later pass reads
+        // what any cluster wrote in an earlier one.
+        if matches!(step, Step::Again { .. }) {
+            for list in &mut lists {
+                list.push(Step::Barrier);
+            }
+            for held in read.iter_mut().chain(written.iter_mut()) {
+                held.clear();
+            }
+            load.fill(0);
+        }
         let meets =
             |cluster: usize, (reads, writes): &(Vec<Span>, Vec<Span>)| {
                 (0..clusters)
@@ -68,6 +83,39 @@ pub fn split(steps: &[Step], clusters: usize, pes: u8) -> Vec<Vec<Step>> {
                         })
                     })
             };
+        let parts = parts(step, clusters, pes);
+        let work: Vec<Option<Step>> = match (parts, step) {
+            (Some(parts), _) => parts.into_iter().map(Some).collect(),
+            // Every cluster checks a guard, so all of them leave together;
+            // every cluster reads a skip and holds its landing, so all of
+            // them pass the same steps and meet at the same barriers.
+            (
+                None,
+                Step::Guard(_)
+                | Step::Skip { .. }
+                | Step::Land(_)
+                | Step::Again { .. },
+            ) => (0..clusters).map(|_| Some(step.clone())).collect(),
+            // A whole row goes to the least loaded cluster it runs on
+            // without a barrier.
+            (None, Step::Row(_)) => {
+                let touched = spans(step);
+                let taker = (0..clusters)
+                    .filter(|&cluster| !meets(cluster, &touched))
+                    .min_by_key(|&cluster| (load[cluster], cluster))
+                    .unwrap_or(0);
+                (0..clusters)
+                    .map(|cluster| (cluster == taker).then(|| step.clone()))
+                    .collect()
+            }
+            (None, _) => std::iter::once(Some(step.clone()))
+                .chain((1..clusters).map(|_| None))
+                .collect(),
+        };
+        let touched = work
+            .iter()
+            .map(|part| part.as_ref().map(spans).unwrap_or_default())
+            .collect::<Vec<_>>();
         if touched
             .iter()
             .enumerate()
@@ -79,17 +127,35 @@ pub fn split(steps: &[Step], clusters: usize, pes: u8) -> Vec<Vec<Step>> {
             for held in read.iter_mut().chain(written.iter_mut()) {
                 held.clear();
             }
+            load.fill(0);
         }
         for (cluster, (part, (reads, writes))) in
             work.into_iter().zip(touched).enumerate()
         {
             let Some(part) = part else { continue };
+            load[cluster] += weight(&part);
             lists[cluster].push(part);
             read[cluster].extend(reads);
             written[cluster].extend(writes);
         }
     }
     lists
+}
+
+/// The work of one step: the bytes its operands span and one step's
+/// weight.
+fn weight(step: &Step) -> u64 {
+    let bytes = match step {
+        Step::Row(form) => form
+            .operands
+            .iter()
+            .flatten()
+            .filter_map(|view| view.span().map(|(_, bytes)| bytes))
+            .sum(),
+        Step::Store { bytes, .. } => bytes.len() as u64,
+        _ => 0,
+    };
+    bytes.saturating_add(STEP_WEIGHT)
 }
 
 /// The bytes one operand names, by base: an index read at run time, or an
@@ -113,9 +179,33 @@ impl Span {
 /// constants and schedule blocks stay unwritten, so they take no span.
 fn spans(step: &Step) -> (Vec<Span>, Vec<Span>) {
     let (mut reads, mut writes) = (Vec::new(), Vec::new());
+    // The integer a late index reads at run time.
+    let counted = |at: &super::rows::Address| {
+        at.index.filter(|index| index.late).and_then(|index| {
+            span_at(
+                index.word.map_or(Base::Linear, Base::Word),
+                index.offset,
+                u64::from(index.bytes),
+                false,
+            )
+        })
+    };
     match step {
-        Step::Barrier => {}
+        Step::Barrier | Step::Land(_) => {}
+        Step::Guard(guard)
+        | Step::Skip { guard, .. }
+        | Step::Again { guard, .. } => {
+            if let Some(span) = span_at(
+                guard.at.base,
+                guard.at.addend,
+                u64::from(guard.bytes),
+                false,
+            ) {
+                reads.push(span);
+            }
+        }
         Step::Store { at, bytes, .. } => {
+            reads.extend(counted(at));
             if let Some(span) = span_at(
                 at.base,
                 at.addend,
@@ -127,6 +217,7 @@ fn spans(step: &Step) -> (Vec<Span>, Vec<Span>) {
         }
         Step::Row(form) => {
             for view in form.operands.iter().flatten() {
+                reads.extend(counted(&view.at));
                 let span = match view.span() {
                     Some((offset, bytes)) => span_at(
                         view.at.base,
@@ -147,6 +238,21 @@ fn spans(step: &Step) -> (Vec<Span>, Vec<Span>) {
         }
     }
     (reads, writes)
+}
+
+/// Whether steps `a` and `b` run in either order: neither writes bytes the
+/// other reads or writes (a run-time index or an unknown span covers its
+/// whole base).
+pub(super) fn apart(a: &Step, b: &Step) -> bool {
+    let ((a_reads, a_writes), (b_reads, b_writes)) = (spans(a), spans(b));
+    let meets = |written: &[Span], touched: &[Span]| {
+        written
+            .iter()
+            .any(|span| touched.iter().any(|held| held.meets(span)))
+    };
+    !meets(&a_writes, &b_reads)
+        && !meets(&a_writes, &b_writes)
+        && !meets(&b_writes, &a_reads)
 }
 
 fn span_at(base: Base, low: i64, bytes: u64, whole: bool) -> Option<Span> {
@@ -172,6 +278,9 @@ fn span_at(base: Base, low: i64, bytes: u64, whole: bool) -> Option<Span> {
 /// cluster 0.
 fn parts(step: &Step, clusters: usize, pes: u8) -> Option<Vec<Step>> {
     let Step::Row(form) = step else { return None };
+    if form.row == Opcode::Attend {
+        return attend_parts(form, clusters, pes);
+    }
     let (cuts, extent, run) = cuts(form, clusters)?;
     let share = (extent / clusters as u64).next_multiple_of(run);
     let mut parts = Vec::with_capacity(clusters);
@@ -198,13 +307,72 @@ fn parts(step: &Step, clusters: usize, pes: u8) -> Option<Vec<Step>> {
     Some(parts)
 }
 
-/// `view` over elements `[start, start + length)` of `axis`.
+/// An `Attend` row (Q `[B, Q, H, D]`, K and V `[B, A, KV, D]`, Y `[B, Q, H,
+/// DV]`, sinks `[H]`) as one part per cluster over whole KV heads: each
+/// part takes `KV / clusters` KV heads with the query heads of their groups;
+/// the mask, positions and lengths reach every part whole.
+fn attend_parts(form: &Form, clusters: usize, pes: u8) -> Option<Vec<Step>> {
+    let (q, k) = (form.operand(0)?, form.operand(1)?);
+    if q.rank != 4 || k.rank != 4 {
+        return None;
+    }
+    let (heads, kv) = (q.extents[2], k.extents[2]);
+    let clusters = clusters as u64;
+    if kv == 0 || heads % kv != 0 || kv % clusters != 0 {
+        return None;
+    }
+    let (group, share) = (heads / kv, kv / clusters);
+    let mut parts = Vec::with_capacity(clusters as usize);
+    for cluster in 0..clusters {
+        let (first, count) = (cluster * share, share);
+        let mut part = form.clone();
+        for (slot, axis, start, length) in [
+            (0, 2, first * group, count * group),
+            (1, 2, first, count),
+            (2, 2, first, count),
+            (3, 2, first * group, count * group),
+            (5, 0, first * group, count * group),
+        ] {
+            if let Some(view) =
+                part.operands.get_mut(slot).and_then(Option::as_mut)
+            {
+                *view = narrow(view, axis, start, length)?;
+            }
+        }
+        parts.push(Step::Row(part));
+    }
+    for part in &parts {
+        if let Err((_, reason)) =
+            super::rows::compile(std::slice::from_ref(part), pes)
+        {
+            ::wasm_direct_core::tracing::info!(
+                "Attend over {kv} KV heads stays whole on one cluster: its \
+                part answers {reason}"
+            );
+            return None;
+        }
+    }
+    Some(parts)
+}
+
+/// `view` over elements `[start, start + length)` of `axis`; a block
+/// encoding narrows on whole blocks.
 fn narrow(view: &View, axis: usize, start: u64, length: u64) -> Option<View> {
-    let bytes = view.element_bytes()? as i64;
+    let (per, bytes) = view.encoding.block();
+    let elements = start as i64 * view.strides[axis];
+    if per == 0 || elements % per as i64 != 0 {
+        return None;
+    }
     let mut narrowed = *view;
-    narrowed.at = view.at.offset(start as i64 * view.strides[axis] * bytes);
+    narrowed.at = view.at.offset(elements / per as i64 * bytes as i64);
     narrowed.extents[axis] = length;
     Some(narrowed)
+}
+
+/// Bytes of `elements` elements of `view`'s encoding.
+fn bytes_of(view: &View, elements: u64) -> Option<u64> {
+    let (per, bytes) = view.encoding.block();
+    (per > 0).then(|| elements.div_ceil(per) * bytes)
 }
 
 /// The operand axes one part narrows, the extent they share and the run
@@ -218,9 +386,15 @@ fn cuts(form: &Form, clusters: usize) -> Option<(Vec<Cut>, u64, u64)> {
         .collect::<Vec<_>>();
     match form.row {
         Opcode::Gemm => {
-            if present.iter().any(|&(slot, _)| slot > 3) {
-                return None;
-            }
+            // Slots past the bias hold block exponents of B: each part
+            // takes the exponents of its own channels.
+            let exponents = present
+                .iter()
+                .filter(|&&(slot, _)| slot > 3)
+                .map(|&(slot, view)| {
+                    (view.encoding == Encoding::E8m0).then_some(slot)
+                })
+                .collect::<Option<Vec<_>>>()?;
             let y = form.operand(2)?;
             let rank = y.rank;
             if rank < 2 || present.iter().any(|(_, view)| view.rank != rank) {
@@ -239,7 +413,7 @@ fn cuts(form: &Form, clusters: usize) -> Option<(Vec<Cut>, u64, u64)> {
             let k = form.operand(0)?.extents[rank - 1];
             let channels = n >= PART_CHANNELS
                 && n >= CHANNEL_WEIGHT * m
-                && n * k * form.operand(1)?.element_bytes()? >= CHANNEL_BYTES;
+                && bytes_of(form.operand(1)?, n * k)? >= CHANNEL_BYTES;
             if m >= PART_ROWS && !channels {
                 return Some((
                     vec![
@@ -273,6 +447,10 @@ fn cuts(form: &Form, clusters: usize) -> Option<(Vec<Cut>, u64, u64)> {
                         axis: rank - 1,
                     });
                 }
+                cuts.extend(exponents.iter().map(|&slot| Cut {
+                    slot,
+                    axis: rank - 1,
+                }));
                 return Some((cuts, n, CHANNEL_RUN));
             }
             None

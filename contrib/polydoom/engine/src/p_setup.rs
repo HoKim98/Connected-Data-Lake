@@ -1,3 +1,4 @@
+use crate::console::doom_eprintln;
 use crate::d_mode::GameMode;
 use crate::d_player::PlayerId;
 use crate::doomdef::MAXPLAYERS;
@@ -49,17 +50,17 @@ use crate::w_wad::read_lump;
 use crate::w_wad::release_lump_num;
 use alloc::vec::Vec;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct SectorId(pub u32);
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct SideId(pub u32);
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct SubsectorId(pub u32);
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct VertexId(pub u32);
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct LineId(pub u32);
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct SegId(pub u32);
 
 pub struct PSetupState {
@@ -176,12 +177,12 @@ impl PSetupState {
         self.lines[id.0 as usize]
     }
 
-    /// Returns a `LineId` for a scratch line that isn't part of the map,
+    /// Returns a `LineId` for a scratch line outside the map,
     /// with only `.tag` set -- for vanilla Doom's "tag 666/667 boss death
     /// trigger" idiom, which calls `do_door/do_floor` with a fabricated
     /// line that exists only to carry a tag for `find_sector_from_line_tag` to
-    /// match against. One slot is reused across all such calls; they never
-    /// overlap (each EV_* call fully finishes before the next one reuses it).
+    /// match against. One slot is reused across all such calls; they run one
+    /// at a time (each EV_* call fully finishes before the next one reuses it).
     pub fn junk_line(&mut self, tag: i16) -> LineId {
         let id = if let Some(id) = self.junk_line_id {
             id
@@ -204,7 +205,7 @@ impl PSetupState {
     }
 }
 
-#[derive(Clone, Copy, Eq, PartialEq)]
+#[derive(Copy, Clone, PartialEq, Eq)]
 #[expect(
     dead_code,
     reason = "the enum mirrors a C index table, and every variant keeps its place in that order"
@@ -407,13 +408,13 @@ pub fn load_nodes(state: &mut GameState, lump: LumpNum) {
             bbox: [BBox::new([Fixed::ZERO; 4]); 2],
             children: [0; 2],
         };
-        for j in 0..2 {
-            for k in 0..4 {
-                no.bbox[j][k] = Fixed::from_int(i32::from(reader.i16()));
+        for bbox in no.bbox.iter_mut().take(2) {
+            for edge in bbox.iter_mut().take(4) {
+                *edge = Fixed::from_int(i32::from(reader.i16()));
             }
         }
-        for j in 0..2 {
-            no.children[j] = reader.u16();
+        for child in no.children.iter_mut().take(2) {
+            *child = reader.u16();
         }
         state.world.p_setup.nodes.push(no);
     }
@@ -483,9 +484,9 @@ pub fn load_line_defs(state: &mut GameState, lump: LumpNum) {
             ld.bbox[BoxIndex::Bottom] = v2.y;
             ld.bbox[BoxIndex::Top] = v1.y;
         }
-        for n in 0..2 {
+        for sidenum in ld.sidenum.iter_mut().take(2) {
             let raw = reader.i16();
-            ld.sidenum[n] =
+            *sidenum =
                 (raw != -1).then_some(SideId(i32::from(raw).cast_unsigned()));
         }
         ld.frontsector = ld.sidenum[0]

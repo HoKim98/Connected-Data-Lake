@@ -12,7 +12,7 @@ fn integer(register: Register) -> Banked<IntegerFile> {
 
 impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// Both widths must be 32: a 64-bit pointer with a 32-bit index retains
-    /// its high pointer bits and cannot use this complete low-word result.
+    /// its high pointer bits and needs more than this low-word result.
     #[allow(
         clippy::as_conversions,
         reason = "32-bit GEP arithmetic wraps modulo 2^32, so the cast keeps \
@@ -170,7 +170,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     }
 
     /// Recompute constants in the actual index width. The general selector's
-    /// saturating i64 accumulator cannot preserve low bits after a large
+    /// saturating i64 accumulator loses low bits after a large
     /// constant index is multiplied by its type's allocation size.
     #[allow(
         clippy::as_conversions,
@@ -182,7 +182,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         instruction: InstructionValue<'ctx>,
     ) -> Result<u32> {
         let Ok(mut walked) = instruction.get_gep_source_element_type() else {
-            bail!(Unsupported, "a GEP names no source element type");
+            bail!(Unsupported, "a GEP names zero source element type");
         };
         let mut constant = 0_u32;
         for index in 1..instruction.get_num_operands() {
@@ -219,19 +219,28 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                         .layout
                         .offset_of_element(&structure, field)
                     else {
-                        bail!(Unsupported, "a struct carries no field {field}");
+                        bail!(
+                            Unsupported,
+                            "a struct carries zero field {field}"
+                        );
                     };
                     constant = constant.wrapping_add(offset as u32);
                     let Some(element) =
                         structure.get_field_type_at_index(field)
                     else {
-                        bail!(Unsupported, "a struct carries no field {field}");
+                        bail!(
+                            Unsupported,
+                            "a struct carries zero field {field}"
+                        );
                     };
                     walked = element;
                     continue;
                 }
                 other => {
-                    bail!(Unsupported, "no PolyASM GEP descends into {other:?}")
+                    bail!(
+                        Unsupported,
+                        "zero PolyASM GEP descends into {other:?}"
+                    )
                 }
             };
             if let Some(selected) = selected {

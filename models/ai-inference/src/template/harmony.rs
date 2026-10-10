@@ -1,6 +1,6 @@
-//! The Harmony template of the GPT-OSS family: the prompt the published
-//! chat template renders, the assistant grammar as a token bitmask, and the
-//! channel reader that separates the final answer from the analysis.
+//! The Harmony template, the `<|start|>`/`<|channel|>` format: the prompt the
+//! published chat template renders, the assistant grammar as a token bitmask,
+//! and the channel reader that separates the final answer from the analysis.
 
 use alloc::{string::String, vec::Vec};
 use core::fmt::Write;
@@ -43,7 +43,7 @@ impl Harmony {
     }
 }
 
-/// The Gregorian civil date of `days` since 1970-01-01 (Hinnant's era
+/// The Gregorian civil date of `days` since the Unix epoch (Hinnant's era
 /// decomposition).
 fn civil(days: u64) -> (u64, u64, u64) {
     let shifted = days + EPOCH_DAYS;
@@ -100,7 +100,8 @@ impl Template for Harmony {
             core::iter::empty(),
         );
         let mut has_user = false;
-        for message in request.messages.iter().flatten() {
+        let mut messages = request.messages.iter().flatten().peekable();
+        while let Some(message) = messages.next() {
             has_user |= message.role == Role::User;
             let channel =
                 (message.role == Role::Assistant).then_some(HARMONY_FINAL);
@@ -110,12 +111,21 @@ impl Template for Harmony {
                 channel,
                 message.content.chars(),
             );
+            // The final assistant message a request continues stays open.
+            if request.continue_final_message
+                && message.role == Role::Assistant
+                && messages.peek().is_none()
+            {
+                prompt.truncate(prompt.len() - HARMONY_END.len());
+            }
         }
         if !has_user {
             return Err(Rejection::EmptyConversation);
         }
-        prompt.push_str(HARMONY_START);
-        prompt.push_str(Role::Assistant.name());
+        if request.add_generation_prompt {
+            prompt.push_str(HARMONY_START);
+            prompt.push_str(Role::Assistant.name());
+        }
         Ok(prompt)
     }
 

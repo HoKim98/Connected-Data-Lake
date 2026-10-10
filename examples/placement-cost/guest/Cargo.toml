@@ -21,26 +21,29 @@ crate-type = ["cdylib", "rlib"]
 
 [features]
 default = []
-std = [
-    "dep:serde-json",
-    "serde/std",
-    "serde-json/std",
-    "wasm-direct-core/serde-json",
-    "wasm-direct-core/std",
-]
+# Command-line values of the medium and the mutation cycles, for the runner
+# that parses them; the library then links `std`, and `wasm-direct-core`
+# takes the panic handler of `std`.
+clap = ["dep:clap", "wasm-direct-core/std"]
+# Standard input and standard output, for the works of this guest and of the
+# guests built on it.
 stdio = ["wasm-direct-core/builtins-pipe"]
-tracing = ["wasm-direct-core/tracing"]
 unwind = ["wasm-direct-core/unwind"]
-# The works this guest publishes. A host that links the library alone leaves
-# them out, so its binary links zero guest imports.
+# The work this guest publishes and the host operations it reads: the
+# clock, wasm-direct-fs and the standard streams. A host that links the
+# library for its types alone builds the default features.
 works = [
     "dep:serde-json",
+    "dep:wasm-direct-fs",
     "stdio",
+    "wasm-direct-core/builtins-clock",
     "wasm-direct-core/macros",
     "wasm-direct-core/serde-json",
 ]
 
 [dependencies]
+clap = { workspace = true, optional = true, features = ["derive", "std"] }
 serde = { workspace = true, features = ["alloc", "derive"] }
 serde-json = { workspace = true, optional = true, features = ["alloc"] }
 wasm-direct-core = { workspace = true, features = ["alloc"] }
+wasm-direct-fs = { workspace = true, optional = true }

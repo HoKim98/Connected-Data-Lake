@@ -20,10 +20,6 @@ workspace = true
 
 [features]
 default = []
-tracing = [
-    "wasm-direct-core/opentelemetry",
-    "wasm-direct-scenario-log-filter-pipe/tracing",
-]
 
 # Debugging
 debug-counter = [

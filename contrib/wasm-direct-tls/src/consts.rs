@@ -4,18 +4,23 @@ pub(crate) mod client {
     /// The default https port.
     pub(crate) const PORT: u16 = 443;
 
-    /// Body bytes sent between two checks of the halt.
+    /// Request bytes sent between two checks of the halt.
     pub(crate) const HALT_SLICE: usize = 1 << 20;
 
     /// The plaintext HTTP port.
     pub(crate) const PLAIN_PORT: u16 = 80;
 
+    /// The most bytes one receive of a plaintext HTTP answer takes.
+    pub(crate) const PLAIN_READ: u64 = 1 << 16;
+
     pub(crate) mod meter {
-        /// Longest head the meter keeps while it waits for the blank line.
+        /// The longest head the meter gathers, the head bound of the framing
+        /// decoder.
         pub(crate) const HEAD_MAX: usize = 64 << 10;
 
-        /// Longest chunk size line the meter keeps.
-        pub(crate) const LINE_MAX: usize = 4096;
+        /// The most bytes of one chunk size line the meter keeps; the size
+        /// digits and the extension separator lead the line.
+        pub(crate) const LINE_MAX: usize = 1 << 12;
     }
 }
 
@@ -36,8 +41,11 @@ pub(crate) mod handshake {
 
     /// The ChaCha20-Poly1305 cipher suite the client offers.
     pub(crate) const CHACHA20_POLY1305: u16 = 0x1303;
+
+    /// The TLS 1.2 ECDHE suite over an ECDSA certificate the client offers.
     pub(crate) const ECDHE_ECDSA_AES_128_GCM: u16 = 0xc02b;
 
+    /// The TLS 1.2 ECDHE suite over an RSA certificate the client offers.
     pub(crate) const ECDHE_RSA_AES_128_GCM: u16 = 0xc02f;
 
     /// The group whose public value the first ClientHello carries.
@@ -77,6 +85,10 @@ pub(crate) mod handshake {
         0x07, 0x9e, 0x09, 0xe2, 0xc8, 0xa8, 0x33, 0x9c,
     ];
 
+    /// The tails a TLS 1.3 server writes into the last eight bytes of its
+    /// random when it negotiates TLS 1.1 or below, and TLS 1.2.
+    pub(crate) const DOWNGRADES: [&[u8]; 2] = [b"DOWNGRD\x00", b"DOWNGRD\x01"];
+
     /// The prefix a `CertificateSignature` signature covers.
     pub(crate) const SIGNATURE_CONTEXT: &[u8] =
         b"TLS 1.3, server CertificateVerify";
@@ -87,11 +99,17 @@ pub(crate) mod handshake {
 }
 
 pub(crate) mod identity {
-    /// The TLS signature scheme for an rsaEncryption certificate.
-    pub const RSA_PSS_RSAE_SHA256: u16 = 0x0804;
+    /// The PEM lines around one PKCS#8 private key.
     pub(crate) const PKCS8_BEGIN: &[u8] = b"-----BEGIN PRIVATE KEY-----";
-
     pub(crate) const PKCS8_END: &[u8] = b"-----END PRIVATE KEY-----";
+
+    /// The PEM lines around one SEC1 EC private key.
+    pub(crate) const EC_KEY_BEGIN: &[u8] = b"-----BEGIN EC PRIVATE KEY-----";
+    pub(crate) const EC_KEY_END: &[u8] = b"-----END EC PRIVATE KEY-----";
+
+    /// The PEM lines around one PKCS#1 RSA private key.
+    pub(crate) const RSA_KEY_BEGIN: &[u8] = b"-----BEGIN RSA PRIVATE KEY-----";
+    pub(crate) const RSA_KEY_END: &[u8] = b"-----END RSA PRIVATE KEY-----";
 }
 
 pub(crate) mod record {
@@ -127,8 +145,41 @@ pub(crate) mod schedule {
     pub const ZERO: Sum = [0; SUM_LEN];
 }
 
+pub(crate) mod scheme {
+    /// The TLS signature scheme `rsa_pkcs1_sha256`.
+    pub(crate) const RSA_PKCS1_SHA256: u16 = 0x0401;
+    /// The TLS signature scheme `ecdsa_secp256r1_sha256`.
+    pub(crate) const ECDSA_P256_SHA256: u16 = 0x0403;
+    /// The TLS signature scheme `rsa_pkcs1_sha384`.
+    pub(crate) const RSA_PKCS1_SHA384: u16 = 0x0501;
+    /// The TLS signature scheme `ecdsa_secp384r1_sha384`.
+    pub(crate) const ECDSA_P384_SHA384: u16 = 0x0503;
+    /// The TLS signature scheme `rsa_pkcs1_sha512`.
+    pub(crate) const RSA_PKCS1_SHA512: u16 = 0x0601;
+    /// The TLS signature scheme `rsa_pss_rsae_sha256`, the one an
+    /// rsaEncryption client certificate signs TLS 1.3 handshakes with.
+    pub(crate) const RSA_PSS_RSAE_SHA256: u16 = 0x0804;
+    /// The TLS signature scheme `rsa_pss_rsae_sha384`.
+    pub(crate) const RSA_PSS_RSAE_SHA384: u16 = 0x0805;
+    /// The TLS signature scheme `rsa_pss_rsae_sha512`.
+    pub(crate) const RSA_PSS_RSAE_SHA512: u16 = 0x0806;
+
+    /// The signature schemes the `ClientHello` offers, in preference order.
+    pub(crate) const OFFERED: [u16; 8] = [
+        ECDSA_P256_SHA256,
+        ECDSA_P384_SHA384,
+        RSA_PSS_RSAE_SHA256,
+        RSA_PSS_RSAE_SHA384,
+        RSA_PSS_RSAE_SHA512,
+        RSA_PKCS1_SHA256,
+        RSA_PKCS1_SHA384,
+        RSA_PKCS1_SHA512,
+    ];
+}
+
 #[cfg(feature = "works")]
 pub(crate) mod works {
+    /// The most bytes one read of standard input takes.
     pub(crate) const CHUNK: u64 = 1 << 16;
 }
 
@@ -142,18 +193,18 @@ pub(crate) mod x509 {
     /// The PEM lines around one certificate.
     pub(crate) const CERTIFICATE_BEGIN: &[u8] = b"-----BEGIN CERTIFICATE-----";
     pub(crate) const CERTIFICATE_END: &[u8] = b"-----END CERTIFICATE-----";
-
-    /// The PEM lines around one PKCS#1 RSA private key.
-    pub(crate) const RSA_KEY_BEGIN: &[u8] = b"-----BEGIN RSA PRIVATE KEY-----";
-    pub(crate) const RSA_KEY_END: &[u8] = b"-----END RSA PRIVATE KEY-----";
 }
 
 pub(crate) mod x25519 {
     use crate::x25519::Element;
 
+    /// The low 51 bits one limb of a field element holds.
     pub(crate) const MASK: u64 = (1 << 51) - 1;
+
+    /// The field element zero.
     pub(crate) const ZERO: Element = [0; 5];
 
+    /// The field element one.
     pub(crate) const ONE: Element = [1, 0, 0, 0, 0];
 
     /// The length of a scalar and of a u-coordinate.

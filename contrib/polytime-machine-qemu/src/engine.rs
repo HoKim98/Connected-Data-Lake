@@ -2,9 +2,9 @@ use crate::{Command, Output, Result, System, User};
 
 /// Moves a process request across a host boundary.
 ///
-/// QEMU is deliberately unaware of the Linux system-call implementation. A
-/// different host can provide this small boundary without changing either
-/// user-mode or system-mode command construction.
+/// QEMU stays apart from the Linux system-call implementation. A different
+/// host provides this small boundary and keeps user-mode and system-mode
+/// command construction as they are.
 pub trait Transport {
     /// Executes one completely constructed process request.
     fn execute(&self, command: &Command) -> Result<Output>;
@@ -12,10 +12,10 @@ pub trait Transport {
 
 /// Runs a typed request with a particular virtual-machine implementation.
 ///
-/// This trait is not tied to a host process or to QEMU. A future native
-/// Polytime VM can accept its own bytecode request and implement `Engine`
-/// directly, while the QEMU implementation below remains a process-backed
-/// engine over [`Transport`].
+/// This trait stands apart from host processes and from QEMU. A native
+/// Polytime VM takes its own bytecode request and implements `Engine`
+/// directly, and the QEMU implementation below stays a process-backed engine
+/// over [`Transport`].
 pub trait Engine<Request: ?Sized> {
     type Output;
 

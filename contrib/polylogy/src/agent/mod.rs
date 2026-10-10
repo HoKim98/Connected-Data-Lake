@@ -46,6 +46,7 @@ use polylogy_graph::{
     Body, Candidate, Demand, Lease, LeaseMode, PlacedDevice, Placement,
 };
 use polylogy_kube::{clock::Instant, json, quantity};
+use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use wasm_direct_core::{builtins, error::ErrorKind};
 use wasm_direct_http::HttpClient;
@@ -57,6 +58,7 @@ use crate::consts::agent::{LAUNCH_SCHEME, VM_SCHEME};
 pub use crate::consts::agent::{VFIO_RUNTIME, VM_ANNOTATION, WORK_RUNTIME};
 use crate::{
     Fault, Result,
+    api::PREFIX,
     node::{Local, Node, VmRequest},
     peers::Peer,
 };
@@ -86,10 +88,6 @@ pub struct Agent {
     handles: BTreeMap<String, u64>,
     local: Option<Local>,
     beats: u64,
-}
-
-fn fault(kind: ErrorKind, message: String) -> Fault {
-    Fault::new(kind, message)
 }
 
 /// The launch name of one container: `<namespace>.<pod>.<container>`.
@@ -124,14 +122,20 @@ fn host_dir(
                 return None;
             }
             let host = volumes.get(json::text(mount, &["name"]))?;
-            let host = match json::str_at(mount, &["subPath"]) {
-                Some(sub) if !sub.is_empty() => format!("{host}/{sub}"),
-                _ => host.clone(),
-            };
+            let host = mount_source(mount, host);
             Some((mount_path.len(), format!("{host}{rest}")))
         })
         .max_by_key(|(length, _)| *length)
         .map(|(_, dir)| dir)
+}
+
+/// The host path a volume mount reads: the volume's host path with the
+/// mount's `subPath` below it.
+fn mount_source(mount: &Value, host: &str) -> String {
+    match json::str_at(mount, &["subPath"]) {
+        Some(sub) if !sub.is_empty() => format!("{host}/{sub}"),
+        _ => host.to_owned(),
+    }
 }
 
 fn restart_policy(pod: &Value) -> &str {
@@ -259,7 +263,7 @@ impl Agent {
         match &self.api {
             Api::Local => view(&self.node.settings, &self.name).await,
             Api::Remote(peer) => {
-                peer.get(&format!("/polylogy/v1/agent/view?node={}", self.name))
+                peer.get(&format!("{PREFIX}/agent/view?node={}", self.name))
                     .await
             }
         }
@@ -269,7 +273,7 @@ impl Agent {
         match &self.api {
             Api::Local => apply(&self.node.settings, report).await,
             Api::Remote(peer) => {
-                peer.post("/polylogy/v1/agent/sync", report).await
+                peer.post(&format!("{PREFIX}/agent/sync"), report).await
             }
         }
     }
@@ -302,7 +306,10 @@ impl Agent {
                 Err(failure) => {
                     ::wasm_direct_core::tracing::warn!(
                         "{}",
-                        json!({ "node": self.name, "error": crate::io::error(&failure) })
+                        json!({
+                            "node": self.name,
+                            "error": crate::io::error(&failure),
+                        })
                     );
                 }
             }
@@ -352,10 +359,7 @@ impl Agent {
             match self.pod(pod, &view, heartbeat, &mut report).await {
                 Ok(phase) => running += usize::from(phase == "Running"),
                 Err(failure) => {
-                    let status = json::at(pod, &["status"])
-                        .cloned()
-                        .unwrap_or_else(|| json!({}));
-                    let mut wrapper = json!({ "status": status });
+                    let mut wrapper = status_wrapper(pod);
                     let now = Instant::now().await?.time();
                     json::set_condition(
                         &mut wrapper,
@@ -365,12 +369,9 @@ impl Agent {
                         failure.message(),
                         &now,
                     );
-                    report.pods.push(StatusWrite {
-                        namespace: json::namespace(pod).to_owned(),
-                        name: json::name(pod).to_owned(),
-                        uid: json::uid(pod).to_owned(),
-                        status: unwrap_status(wrapper),
-                    });
+                    report
+                        .pods
+                        .push(StatusWrite::of(pod, unwrap_status(wrapper)));
                 }
             }
         }
@@ -438,7 +439,11 @@ impl Agent {
         }
         let stamp = now.time();
         let mut node = current.cloned().unwrap_or_else(|| {
-            json!({ "apiVersion": "v1", "kind": "Node", "metadata": { "name": self.name } })
+            json!({
+                "apiVersion": "v1",
+                "kind": "Node",
+                "metadata": { "name": self.name },
+            })
         });
         let labels = json!({
             "kubernetes.io/hostname": self.name,
@@ -520,7 +525,10 @@ impl Agent {
                 "name": self.name,
                 "labels": { "polylogy.io/machine": self.machine_id },
             },
-            "spec": { "nodeName": self.name, "machine": polylogy_graph::id::machine(&self.machine_id) },
+            "spec": {
+                "nodeName": self.name,
+                "machine": polylogy_graph::id::machine(&self.machine_id),
+            },
             "status": {
                 "observedAt": now.time(),
                 "summary": local.graph.summary(),
@@ -551,21 +559,16 @@ impl Agent {
         heartbeat: bool,
         report: &mut Sync,
     ) -> Result<String> {
-        let uid = json::uid(pod).to_owned();
+        let uid = json::uid(pod);
         let leases: Vec<&Value> = view
             .device_leases
             .iter()
             .filter(|lease| json::text(lease, &["spec", "pod", "uid"]) == uid)
             .collect();
-        let reference = ObjectRef {
-            namespace: json::namespace(pod).to_owned(),
-            name: json::name(pod).to_owned(),
-            uid: uid.clone(),
-        };
         if json::deleting(pod) {
             self.stop_containers(pod).await;
             self.release(&leases, report).await;
-            report.deleted.push(reference);
+            report.deleted.push(ObjectRef::of(pod));
             return Ok(String::from("Terminating"));
         }
         let phase = json::text(pod, &["status", "phase"]).to_owned();
@@ -575,10 +578,7 @@ impl Agent {
         }
         let now = Instant::now().await?;
         let stamp = now.time();
-        let mut status = json::at(pod, &["status"])
-            .cloned()
-            .unwrap_or_else(|| json!({}));
-        let mut wrapper = json!({ "status": status.take() });
+        let mut wrapper = status_wrapper(pod);
         if json::str_at(&wrapper, &["status", "startTime"]).is_none() {
             json::set(&mut wrapper, &["status", "startTime"], json!(stamp));
         }
@@ -605,28 +605,19 @@ impl Agent {
             Ok(prepared) => prepared,
             Err(failure) => {
                 json::set(&mut wrapper, &["status", "phase"], json!("Pending"));
-                json::set_condition(
-                    &mut wrapper,
-                    "Initialized",
-                    "False",
-                    "PolylogyPending",
-                    failure.message(),
-                    &stamp,
-                );
-                json::set_condition(
-                    &mut wrapper,
-                    "Ready",
-                    "False",
-                    "PolylogyPending",
-                    failure.message(),
-                    &stamp,
-                );
-                report.pods.push(StatusWrite {
-                    namespace: reference.namespace,
-                    name: reference.name,
-                    uid,
-                    status: unwrap_status(wrapper),
-                });
+                for kind in ["Initialized", "Ready"] {
+                    json::set_condition(
+                        &mut wrapper,
+                        kind,
+                        "False",
+                        "PolylogyPending",
+                        failure.message(),
+                        &stamp,
+                    );
+                }
+                report
+                    .pods
+                    .push(StatusWrite::of(pod, unwrap_status(wrapper)));
                 return Ok(String::from("Pending"));
             }
         };
@@ -676,25 +667,16 @@ impl Agent {
                 .iter()
                 .all(|status| json::bool_at(status, &["ready"]) == Some(true));
         let ready_text = if ready { "True" } else { "False" };
-        json::set_condition(
-            &mut wrapper,
-            "ContainersReady",
-            ready_text,
-            "",
-            "",
-            &stamp,
-        );
-        json::set_condition(&mut wrapper, "Ready", ready_text, "", "", &stamp);
+        for kind in ["ContainersReady", "Ready"] {
+            json::set_condition(&mut wrapper, kind, ready_text, "", "", &stamp);
+        }
         if matches!(phase.as_str(), "Succeeded" | "Failed") {
             self.stop_containers(pod).await;
             self.release(&leases, report).await;
         }
-        report.pods.push(StatusWrite {
-            namespace: reference.namespace,
-            name: reference.name,
-            uid,
-            status: unwrap_status(wrapper),
-        });
+        report
+            .pods
+            .push(StatusWrite::of(pod, unwrap_status(wrapper)));
         Ok(phase)
     }
 
@@ -720,7 +702,7 @@ impl Agent {
             {
                 let Some(claim) = find(&view.claims, namespace, claim_name)
                 else {
-                    return Err(fault(
+                    return Err(Fault::new(
                         ErrorKind::NotFound,
                         format!("claim {namespace}/{claim_name}"),
                     ));
@@ -731,7 +713,7 @@ impl Agent {
                     .iter()
                     .find(|pv| json::name(pv) == bound && !bound.is_empty())
                 else {
-                    return Err(fault(
+                    return Err(Fault::new(
                         ErrorKind::NotFound,
                         format!(
                             "claim {namespace}/{claim_name} waits for a volume"
@@ -743,7 +725,7 @@ impl Agent {
                         json::str_at(bound, &["spec", "hostPath", "path"])
                     })
                     .ok_or_else(|| {
-                        fault(
+                        Fault::new(
                             ErrorKind::Unsupported,
                             format!(
                                 "volume {} names a local or hostPath path",
@@ -864,9 +846,7 @@ impl Agent {
             let devices: Vec<PlacedDevice> =
                 json::list(device_lease, &["spec", "devices"])
                     .iter()
-                    .filter_map(|device| {
-                        ::serde_json::from_value(device.clone()).ok()
-                    })
+                    .filter_map(|device| PlacedDevice::deserialize(device).ok())
                     .collect();
             let free = json::int_at(device_lease, &["spec", "free"])
                 .and_then(|free| u32::try_from(free).ok())
@@ -913,27 +893,27 @@ impl Agent {
             let lease = match self.node.ledger().acquire(&request).await {
                 Ok(acquired) => acquired.lease,
                 Err(failure) => {
-                    report.device_leases.push(StatusWrite {
-                        namespace: json::namespace(device_lease).to_owned(),
-                        name: json::name(device_lease).to_owned(),
-                        uid: json::uid(device_lease).to_owned(),
-                        status: json!({ "phase": "Pending", "message": failure.message(), "observedAt": now }),
-                    });
+                    report.device_leases.push(StatusWrite::of(
+                        device_lease,
+                        json!({
+                            "phase": "Pending",
+                            "message": failure.message(),
+                            "observedAt": now,
+                        }),
+                    ));
                     return Err(failure);
                 }
             };
-            report.device_leases.push(StatusWrite {
-                namespace: json::namespace(device_lease).to_owned(),
-                name: json::name(device_lease).to_owned(),
-                uid: json::uid(device_lease).to_owned(),
-                status: json!({
+            report.device_leases.push(StatusWrite::of(
+                device_lease,
+                json!({
                     "phase": "Bound",
                     "lease": lease.id,
                     "machine": lease.machine,
                     "devices": lease.bdfs(),
                     "boundAt": now,
                 }),
-            });
+            ));
             granted.push(lease);
         }
         Ok(granted)
@@ -957,20 +937,27 @@ impl Agent {
             let now =
                 Instant::now().await.map(Instant::time).unwrap_or_default();
             let status = match outcome {
-                None => {
-                    json!({ "phase": "Released", "lease": id, "releasedAt": now })
-                }
-                Some(failure) => {
-                    json!({ "phase": "Bound", "lease": id, "message": failure.message() })
-                }
+                None => json!({
+                    "phase": "Released",
+                    "lease": id,
+                    "releasedAt": now,
+                }),
+                Some(failure) => json!({
+                    "phase": "Bound",
+                    "lease": id,
+                    "message": failure.message(),
+                }),
             };
-            report.device_leases.push(StatusWrite {
-                namespace: json::namespace(device_lease).to_owned(),
-                name: json::name(device_lease).to_owned(),
-                uid: json::uid(device_lease).to_owned(),
-                status,
-            });
+            report
+                .device_leases
+                .push(StatusWrite::of(device_lease, status));
         }
+    }
+
+    /// Stops the cgroup of one container launch.
+    async fn stop_launch(&self, name: &str) {
+        let control = &self.node.settings.control;
+        let _ = launch::stop(control, &Group::named(control, name)).await;
     }
 
     /// Stops the cgroup of every container of a pod.
@@ -980,8 +967,7 @@ impl Agent {
             .chain(json::list(pod, &["spec", "containers"]));
         for container in containers {
             let name = launch_name(pod, json::text(container, &["name"]));
-            let group = Group::named(&self.node.settings.control, &name);
-            let _ = launch::stop(&self.node.settings.control, &group).await;
+            self.stop_launch(&name).await;
         }
         let statuses = json::list(pod, &["status", "containerStatuses"])
             .iter()
@@ -1037,7 +1023,12 @@ impl Agent {
                 let wanted =
                     json::text(item, &["valueFrom", "secretKeyRef", "key"]);
                 find(&view.secrets, namespace, name)
-                    .and_then(|secret| secret_data(secret).remove(wanted))
+                    .and_then(|secret| json::str_at(secret, &["data", wanted]))
+                    .and_then(|text| {
+                        base64::engine::general_purpose::STANDARD
+                            .decode(text)
+                            .ok()
+                    })
                     .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
             } else if let Some(name) =
                 json::str_at(item, &["valueFrom", "configMapKeyRef", "name"])
@@ -1144,11 +1135,17 @@ impl Agent {
                     });
                 format!("{dir}/{image}")
             };
-            let (work, rest) = command
-                .split_first()
-                .ok_or_else(|| fault(ErrorKind::InvalidInput, format!("container {name} names its work as command[0] namespace/name")))?;
+            let (work, rest) = command.split_first().ok_or_else(|| {
+                Fault::new(
+                    ErrorKind::InvalidInput,
+                    format!(
+                        "container {name} names its work as command[0] \
+                         namespace/name"
+                    ),
+                )
+            })?;
             let (namespace, work) = work.split_once('/').ok_or_else(|| {
-                fault(
+                Fault::new(
                     ErrorKind::InvalidInput,
                     format!("work {work} of {name} reads namespace/name"),
                 )
@@ -1184,10 +1181,7 @@ impl Agent {
                 else {
                     continue;
                 };
-                let host = match json::str_at(mount, &["subPath"]) {
-                    Some(sub) if !sub.is_empty() => format!("{host}/{sub}"),
-                    _ => host.clone(),
-                };
+                let host = mount_source(mount, host);
                 let read_only =
                     if json::bool_at(mount, &["readOnly"]) == Some(true) {
                         ":ro"
@@ -1249,7 +1243,8 @@ impl Agent {
     /// Starts one container and answers its running status.
     #[expect(
         clippy::too_many_arguments,
-        reason = "one start reads the pod, the container, the view, the volumes, the leases, the restart count and the clock"
+        reason = "one start reads the pod, the container, the view, the \
+                  volumes, the leases, the restart count and the clock"
     )]
     async fn start(
         &mut self,
@@ -1344,9 +1339,7 @@ impl Agent {
                 } else {
                     let mut args = vec!["exec", name.as_str()];
                     args.extend(command.iter().copied());
-                    return process::run(config, "podman", &args)
-                        .await
-                        .is_ok_and(|exit| exit.code == 0);
+                    ("podman", args)
                 };
             return process::run(config, tool, &args)
                 .await
@@ -1394,7 +1387,8 @@ impl Agent {
     /// started (main).
     #[expect(
         clippy::too_many_arguments,
-        reason = "one pass over one container list reads the pod, the view, the volumes, the leases and the clock"
+        reason = "one pass over one container list reads the pod, the view, \
+                  the volumes, the leases and the clock"
     )]
     async fn containers(
         &mut self,
@@ -1412,14 +1406,13 @@ impl Agent {
         } else {
             ("containers", "containerStatuses")
         };
-        let specs: Vec<Value> = json::list(pod, &["spec", spec_key]).to_vec();
-        let previous: Vec<Value> =
-            json::list(wrapper, &["status", status_key]).to_vec();
-        let policy = restart_policy(pod).to_owned();
+        let specs = json::list(pod, &["spec", spec_key]);
+        let previous = json::list(wrapper, &["status", status_key]);
+        let policy = restart_policy(pod);
         let mut statuses = Vec::with_capacity(specs.len());
         let mut done = true;
-        for container in &specs {
-            let name = json::text(container, &["name"]).to_owned();
+        for container in specs {
+            let name = json::text(container, &["name"]);
             // A status this agent wrote before the container started (an
             // init container waiting on the one ahead of it) carries no
             // container id; the container starts when its turn comes.
@@ -1444,7 +1437,7 @@ impl Agent {
                         .await?
                 }
                 Some(status) if running(&status) => match self
-                    .exit(pod, &name, &status)
+                    .exit(pod, name, &status)
                     .await?
                 {
                     None => {
@@ -1454,15 +1447,7 @@ impl Agent {
                                 json::at(container, &["livenessProbe"])
                                 && !self.probe(pod, container, probe).await
                             {
-                                let group = Group::named(
-                                    &self.node.settings.control,
-                                    &launch_name(pod, &name),
-                                );
-                                let _ = launch::stop(
-                                    &self.node.settings.control,
-                                    &group,
-                                )
-                                .await;
+                                self.stop_launch(&launch_name(pod, name)).await;
                             }
                             if let Some(probe) =
                                 json::at(container, &["readinessProbe"])
@@ -1481,7 +1466,7 @@ impl Agent {
                     Some(exit) => {
                         let restarts = json::int_at(&status, &["restartCount"])
                             .unwrap_or(0);
-                        let again = match policy.as_str() {
+                        let again = match policy {
                             "Never" => false,
                             "OnFailure" => exit.code != 0,
                             _ => !init || exit.code != 0,
@@ -1542,7 +1527,7 @@ impl Agent {
         let Some(lease) =
             granted.iter().find(|lease| lease.mode == LeaseMode::Vfio)
         else {
-            return Err(fault(
+            return Err(Fault::new(
                 ErrorKind::InvalidInput,
                 String::from("a polylogy-vfio pod holds a VFIO DeviceLease"),
             ));
@@ -1571,7 +1556,11 @@ impl Agent {
                 let state = if alive {
                     json!({ "running": { "startedAt": stamp } })
                 } else {
-                    json!({ "terminated": { "exitCode": 0, "reason": "Completed", "finishedAt": stamp } })
+                    json!({ "terminated": {
+                        "exitCode": 0,
+                        "reason": "Completed",
+                        "finishedAt": stamp,
+                    }})
                 };
                 json!({
                     "name": json::text(container, &["name"]),
@@ -1634,13 +1623,16 @@ fn phase_of(pod: &Value, wrapper: &Value, initialized: bool) -> String {
     String::from("Pending")
 }
 
-/// The status inside a `{"status": …}` wrapper, the shape the condition
-/// helpers of polylogy-kube take.
-fn unwrap_status(wrapper: Value) -> Value {
-    match wrapper {
-        Value::Object(mut map) if map.contains_key("status") => {
-            map.remove("status").unwrap_or(Value::Null)
-        }
-        other => other,
-    }
+/// The status of a pod inside a `{"status": …}` wrapper, the shape the
+/// condition helpers of polylogy-kube take.
+fn status_wrapper(pod: &Value) -> Value {
+    let status = json::at(pod, &["status"])
+        .cloned()
+        .unwrap_or_else(|| json!({}));
+    json!({ "status": status })
+}
+
+/// The status inside a [`status_wrapper`].
+fn unwrap_status(mut wrapper: Value) -> Value {
+    json::remove(&mut wrapper, &["status"]).unwrap_or(Value::Null)
 }

@@ -19,17 +19,25 @@ use wasm_direct_x11::{Display, Event, Session, WindowSpec, read_all};
 
 pub use crate::consts::screen::{MOUSE_GAIN, REPORT_MS, TITLE};
 use crate::{
-    consts::screen::{HEIGHT, WIDTH},
+    consts::{
+        STORE_ROOT,
+        screen::{HEIGHT, WIDTH},
+    },
     keys,
     mailbox::{INPUT_MOUSE, INPUT_SLOTS, Mailbox},
     protocol::INPUT_RELEASE,
 };
 
-/// The guest options of the X11 mode, read from `RUN/polydoom.args`.
+/// The guest options of a run, read from its argument text: the X11
+/// window, the link and the store.
 pub struct Options {
-    /// `-polydoom-files`: the file protocol (RUN/frame, RUN/input) for
-    /// polydoom-viewer and headless runs.
-    pub files: bool,
+    /// `-polydoom-link PATH`: frames go to the presenter listening on the
+    /// unix-domain socket `PATH` (polydoom-viewer, a `-polydoom-watch` run),
+    /// and its answers carry the input.
+    pub link: Option<String>,
+    /// `-polydoom-store DIR`: the wasm-direct-fs root of every file the run
+    /// reads and writes (default the run directory).
+    pub store: String,
     /// `-display HOST:N`: the X server of the window (play.sh writes
     /// `$DISPLAY`).
     pub display: Option<String>,
@@ -46,18 +54,20 @@ pub struct Options {
     /// (the pointer returns to the window centre); otherwise motion turns
     /// the player while a mouse button is held.
     pub mouse: bool,
-    /// `-polydoom-watch DIR`: present the frames another run of the guest
-    /// writes to `DIR/frame` and send this window's keys and mouse to
-    /// `DIR/input`.
+    /// `-polydoom-watch PATH`: listen on the unix-domain socket `PATH`,
+    /// present the frames of the run that links to it and answer it with
+    /// this window's keys and mouse.
     pub watch: Option<String>,
 }
 
 impl Options {
-    /// Reads the X11 options out of the whitespace-separated argument text.
+    /// Reads the guest options out of the whitespace-separated argument
+    /// text.
     #[inline]
     pub fn parse(text: &str) -> Self {
         let mut options = Self {
-            files: false,
+            link: None,
+            store: String::from(STORE_ROOT),
             display: None,
             xauth: None,
             scale: 2,
@@ -74,7 +84,14 @@ impl Options {
                     .unwrap_or(default)
             };
             match token.to_ascii_lowercase().as_str() {
-                "-polydoom-files" => options.files = true,
+                "-polydoom-link" => {
+                    options.link = tokens.next().map(String::from);
+                }
+                "-polydoom-store" => {
+                    if let Some(root) = tokens.next() {
+                        options.store = String::from(root);
+                    }
+                }
                 "-display" => options.display = tokens.next().map(String::from),
                 "-xauth" => options.xauth = tokens.next().map(String::from),
                 "-polydoom-scale" => {
@@ -153,7 +170,7 @@ pub struct Screen {
 
 impl Screen {
     /// Connects to the display named by `-display`. Answers `Ok(None)` when
-    /// `-display` is empty (the caller then keeps the file protocol) and an
+    /// `-display` is empty (the caller then runs headless) and an
     /// error with a hint when the display stays unreachable.
     pub async fn open(options: &Options) -> Result<Option<Self>> {
         let display = options.display.as_deref();

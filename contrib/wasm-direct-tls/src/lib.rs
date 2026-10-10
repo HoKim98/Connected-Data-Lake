@@ -7,6 +7,7 @@
 //! resolver configuration and the trust bundle come from host reads; the
 //! same source builds for PolyASM guests and, with `std`, for the host.
 #![cfg_attr(feature = "works", feature(type_alias_impl_trait))]
+#![feature(decl_macro)]
 #![no_std]
 
 extern crate alloc;
@@ -26,10 +27,7 @@ mod works;
 mod x25519;
 mod x509;
 
-pub use self::{
-    client::{
-        Credentials, Halt, Request, Response, request, request_public,
-        request_with_credentials, websocket_with_credentials,
-    },
-    dns::resolve,
+pub use self::client::{
+    Credentials, Halt, Request, Response, request, request_bounded,
+    request_with_credentials, resolve,
 };

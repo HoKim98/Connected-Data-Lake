@@ -128,7 +128,7 @@ pub struct Quantity {
 
 /// One loop as the reading holds it.
 #[derive(Clone, Debug)]
-pub(crate) struct LoopRead {
+pub struct LoopRead {
     pub id: u32,
     pub parent: Option<u32>,
     /// Iterations, where the continue condition counts them.
@@ -178,7 +178,7 @@ pub enum Action {
 
 /// One action with the loops around it, outer first, and its predicate.
 #[derive(Clone, Debug)]
-pub(crate) struct Effectful {
+pub struct Effectful {
     pub scope: Vec<u32>,
     pub when: X,
     pub at: u32,
@@ -649,10 +649,13 @@ fn reach_inner(
                     unknown = true;
                 }
             }
-            Kind::Loop(looped) => {
-                if looped.inits.iter().any(|&init| derived(init, &mut memo)) {
-                    unknown = true;
-                }
+            Kind::Loop(looped)
+                if looped
+                    .inits
+                    .iter()
+                    .any(|&init| derived(init, &mut memo)) =>
+            {
+                unknown = true;
             }
             _ => {}
         }
@@ -1006,11 +1009,12 @@ impl Reader<'_> {
         }
         match op {
             Bin::And64 | Bin::And32 => {
-                if self.truth(a) == Some(false) || self.truth(b) == Some(false)
+                if (self.truth(a) == Some(false)
+                    || self.truth(b) == Some(false))
+                    && self.boolean(a)
+                    && self.boolean(b)
                 {
-                    if self.boolean(a) && self.boolean(b) {
-                        return self.constant(0);
-                    }
+                    return self.constant(0);
                 }
                 if self.as_const(a) == Some(1) && self.boolean(b) {
                     return b;

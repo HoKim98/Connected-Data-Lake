@@ -20,9 +20,9 @@ if [ ! -L "${device}" ]; then
     exit 1
 fi
 
-# Reset the driver
-echo "1" | sudo tee "${device}/reset" >/dev/null
-echo "1" | sudo tee "${device}/remove" >/dev/null
-
-# Reload the devices
-echo "1" | sudo tee "/sys/bus/pci/rescan" >/dev/null
+# Reset, remove and rescan the device through polylogy
+"$(dirname "$0")/control.sh" \
+    "{\"op\":\"unbind\",\"function\":\"${addr}\"}" \
+    "{\"op\":\"reset\",\"function\":\"${addr}\"}" \
+    "{\"op\":\"remove\",\"function\":\"${addr}\"}" \
+    '{"op":"rescan"}'

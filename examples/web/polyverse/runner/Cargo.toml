@@ -17,12 +17,16 @@ version = { workspace = true }
 workspace = true
 
 [features]
-default = []
-tracing = ["wasm-direct-example-web/tracing"]
+default = ["tracing"]
+tracing = [
+    "wasm-direct-core/clap",
+    "wasm-direct-core/edma-blocking",
+    "wasm-direct-core/opentelemetry",
+    "wasm-direct-core/tracing",
+]
 
 [dependencies]
 clap = { workspace = true, features = ["derive", "env", "help", "std"] }
-polytime-core = { workspace = true, features = ["std"] }
 wasm-direct-core = { workspace = true }
 wasm-direct-example-base = { workspace = true }
 wasm-direct-example-web = { workspace = true }

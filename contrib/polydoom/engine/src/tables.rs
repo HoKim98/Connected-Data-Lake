@@ -5,7 +5,7 @@ pub use crate::consts::tables::{
 use crate::m_fixed::Fixed;
 /// A binary angle: the full circle is `2^32`, so addition and subtraction wrap
 /// around exactly like the original 32-bit `angle_t`.
-#[derive(Clone, Copy, Debug, Default, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 #[repr(transparent)]
 pub struct Angle(pub u32);
 

@@ -1,11 +1,12 @@
-//! Reuse a retired left operand without changing arithmetic operand order.
+//! Reuse a retired left operand and keep the arithmetic operand order.
 
 use super::*;
 
 impl Registers {
     /// A preference changes only free-list order. The normal allocation
     /// doors still enforce guarded operands and preservation across calls.
-    /// In particular, a live or pinned operand cannot become free here.
+    /// In particular, a live or pinned operand stays out of the free list
+    /// here.
     pub(super) fn prefer_free(&mut self, preferred: Option<Register>) {
         let Some(preferred) = preferred else {
             return;

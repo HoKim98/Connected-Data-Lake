@@ -1,9 +1,9 @@
 //! The fixed guest allocation every executable instance is placed in.
 //!
-//! An instance never grows or moves its linear memory: it captures one
+//! An instance keeps its linear memory in place at one size: it captures one
 //! allocation's address and byte length once and stops every later use that
-//! does not still find exactly that allocation. This module holds the trait a
-//! provider implements and the capture that judges it.
+//! finds anything other than exactly that allocation. This module holds the
+//! trait a provider implements and the capture that judges it.
 
 use ::polyasm_format::limits::MAX_MEMORY_BYTES;
 use ::polyasm_format::syscall::PointerWidth;
@@ -12,15 +12,16 @@ use ::wasm_direct_core::primitive::{BigPrimitive, Primitive};
 use crate::global::linear_memory_base;
 pub use ::polytime_core::geometry::guest_page_bytes;
 
-/// A linear guest-memory provider whose allocation cannot grow or move.
+/// A linear guest-memory provider whose allocation keeps its size and place.
 ///
 /// # Safety
 ///
 /// Implementations must expose the same non-empty allocation, base address,
 /// and byte length through both slice methods for the complete lifetime of the
-/// value. They must not grow, shrink, replace, or reallocate that allocation.
-/// If [`FixedMemory::is_pinned`] returns true, the complete allocation must be
-/// prefaulted, locked against paging.
+/// value, and must keep that allocation at its size and place: zero growth,
+/// shrinking, replacement or reallocation. If [`FixedMemory::is_pinned`]
+/// returns true, the complete allocation must be prefaulted and locked against
+/// paging.
 pub unsafe trait FixedMemory {
     /// Returns the complete fixed allocation.
     fn as_slice(&self) -> &[u8];
@@ -62,8 +63,8 @@ pub unsafe trait FixedMemory {
 }
 
 // SAFETY: a boxed slice owns one heap allocation whose address and length are
-// fixed when it is made; moving the box moves the pointer and never the bytes,
-// and no method of `Box<[u8]>` can grow or shrink what it points at.
+// fixed when it is made; moving the box moves the pointer and leaves the bytes
+// in place, and every method of `Box<[u8]>` keeps the length it points at.
 unsafe impl FixedMemory for ::alloc::boxed::Box<[u8]> {
     #[inline]
     fn as_slice(&self) -> &[u8] {
@@ -76,8 +77,8 @@ unsafe impl FixedMemory for ::alloc::boxed::Box<[u8]> {
     }
 }
 
-// SAFETY: an array has a compile-time length and moving the mutable reference
-// cannot move, replace, or resize the referenced array.
+// SAFETY: an array has a compile-time length, and moving the mutable reference
+// leaves the referenced array in place at its size.
 unsafe impl<const N: usize> FixedMemory for [u8; N] {
     #[inline]
     fn as_slice(&self) -> &[u8] {
@@ -104,7 +105,7 @@ unsafe impl FixedMemory for [u8] {
 }
 
 // SAFETY: the exclusive borrow prevents replacing or resizing the provider,
-// while the provider's own contract preserves its allocation identity.
+// while the provider's own safety terms preserve its allocation identity.
 unsafe impl<T> FixedMemory for &mut T
 where
     T: FixedMemory + ?Sized,
@@ -134,7 +135,7 @@ where
 pub use FixedMemory as GuestMemory;
 
 /// Captured page count and allocation identity for one executable instance.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct MemoryLayout {
     address: usize,
     bytes: usize,
@@ -225,10 +226,10 @@ impl MemoryLayout {
     /// Returns the stable address interpreted by guest memory operations.
     ///
     /// Nothing before a reservation is made, because the address is the one
-    /// the kernel answered and not one the wire format named: until something
+    /// the kernel answered and the wire format names none: until something
     /// maps, there is no address for a guest to be interpreted against. It
-    /// stands as a method and no `const fn` for exactly that reason: the
-    /// answer is a property of this process and not of this build.
+    /// stands as a method in place of a `const fn` for exactly that reason:
+    /// the answer is a property of this process, outside what a build fixes.
     #[inline]
     pub fn virtual_address(self) -> Option<usize> {
         linear_memory_base()

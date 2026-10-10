@@ -15,7 +15,7 @@ cfg_select! {
     feature = "std" => {
         mod imp_unwind_std;
         pub use imp_unwind_std::*;
-    },
+    }
     all(
         feature = "unwind",
         not(feature = "foreign-lang-items"),
@@ -28,12 +28,12 @@ cfg_select! {
         cfg_select! {
             feature = "atomic" => {
                 mod atomic;
-            },
+            }
             _ => {
                 mod unsafe_single_thread;
             }
         }
-    },
+    }
     _ => {
         #[cfg(not(any(feature = "foreign-lang-items", test)))]
         mod imp_abort;
@@ -44,7 +44,7 @@ cfg_select! {
     feature = "alloc" => {
         extern crate alloc;
         type Error = alloc::boxed::Box<dyn ::core::any::Any + Send>;
-    },
+    }
     _ => {
         type Error = !;
     }
@@ -136,7 +136,7 @@ where
 
             drop(guard);
             result
-        },
+        }
         all(
             feature = "unwind",
             not(feature = "foreign-lang-items"),
@@ -151,7 +151,7 @@ where
             // We do not need to `set_hook`.
             // Just `catch_unwind`
             catch_unwind(f)
-        },
+        }
         _ => {
             let _ = options;
 

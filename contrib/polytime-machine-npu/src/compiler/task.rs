@@ -5,7 +5,7 @@ use crate::compiler::{
     isa::{Condition, Label, RngdAssembler, Width},
 };
 
-pub(crate) struct DeviceTaskBuilder {
+pub struct DeviceTaskBuilder {
     assembler: RngdAssembler,
     invalid: Label,
 }
@@ -17,7 +17,7 @@ impl DeviceTaskBuilder {
         Self { assembler, invalid }
     }
 
-    pub(crate) fn append_component<F>(&mut self, emit: F) -> Result<(), String>
+    pub fn append_component<F>(&mut self, emit: F) -> Result<(), String>
     where
         F: FnOnce(&mut RngdAssembler, Label) -> Result<(), String>,
     {
@@ -26,7 +26,7 @@ impl DeviceTaskBuilder {
     }
 
     /// Emit a counted loop with its counter stored in an stage block.
-    pub(crate) fn append_counted_loop<F>(
+    pub fn append_counted_loop<F>(
         &mut self,
         range: std::ops::Range<u64>,
         index_u64: TensorSlot,

@@ -44,13 +44,14 @@ use crate::consts::compiler::native_scan_vector::{
     L_NEXT_DONE, L_NEXT_R, L_OVERFLOW, L_PATCHED, L_R, L_RESULTS, L_RESULTS_PA,
     L_ROWS, L_SET, L_SPAN, L_START, L_TOTAL, LOCALS_END, LOGIC_AND, LOGIC_OP,
     LOGIC_XOR, MAIN_STEP, MUL, RESULT_BYTES, RESULT_STRIDE, S_DATE_MASK,
-    S_DATE_SHIFT, S_DATE_WIDE, S_DATES, S_DISCOUNT_MASK, S_DISCOUNT_SHIFT,
-    S_DISCOUNTS, S_MASK, S_MASK2, S_PRICES, S_PRODUCT, S_QUANTITIES,
-    S_QUANTITY_MASK, S_QUANTITY_SHIFT, S_RESULTS, S_SELECTED, SAVED, SCM,
-    SCM_DESCRIPTORS, SCM_MAINS, SCM_PAGES, SCM_STATE, SET_STRIDE, SHIFT,
-    SLICE_STRIDE, SLICE_WINDOW, SLICES, SUB_SAT, WIDE_FLITS,
+    S_DATE_SHIFT, S_DATE_WIDE, S_DISCOUNT_MASK, S_DISCOUNT_SHIFT, S_MASK,
+    S_MASK2, S_PRODUCT, S_QUANTITY_MASK, S_QUANTITY_SHIFT, S_RESULTS,
+    S_SELECTED, SCM_DESCRIPTORS, SCM_MAINS, SCM_PAGES, SCM_STATE, SET_STRIDE,
+    SHIFT, SLICE_STRIDE, SLICE_WINDOW, SLICES, SUB_SAT, WIDE_FLITS,
 };
-pub use crate::consts::compiler::native_scan_vector::{MAX_ROWS, STACK_BYTES};
+pub(crate) use crate::consts::compiler::native_scan_vector::{
+    MAX_ROWS, STACK_BYTES,
+};
 
 /// Mode word of a vector unit: operation, operand selector, always.
 const fn always(op: u64, arg: u64) -> u64 {
@@ -334,9 +335,7 @@ fn stages(set: u32) -> Result<Vec<Stage>, String> {
 /// the patch tables: `(SCM address u32, bytes u8, kind u8, shift or
 /// constant u8, set u8)`; kind 0 stores `R >> shift`, kind 1 the call
 /// constant.
-fn templates(
-    sets: &[Vec<Stage>],
-) -> Result<(Vec<u8>, Vec<u8>, Vec<u8>), String> {
+fn templates(sets: &[Vec<Stage>]) -> Result<Templates, String> {
     let mut images = Vec::new();
     let mut counts = Vec::new();
     let mut scalars = Vec::new();
@@ -507,7 +506,7 @@ fn pass_batches(
     inputs: bool,
     prefetch: bool,
     branches: &[Option<u64>],
-) -> Result<Vec<Vec<(TucCommand, [TucOperand; 4])>>, String> {
+) -> Result<Vec<crate::compiler::isa::TucBatch>, String> {
     let imm = TucOperand::Immediate;
     let empty = [imm(0); 4];
     let load = TucCommand::registers(4, [0; 4], false)?;
@@ -556,7 +555,7 @@ fn pass_batches(
             commands.push((dma, slot(other * columns + column, column + 6)));
         }
     }
-    for index in 0..stages {
+    for (index, branch) in branches.iter().enumerate().take(stages) {
         let ordinal = set * stages + index;
         commands.push((
             load,
@@ -568,7 +567,7 @@ fn pass_batches(
                 imm(0),
             ],
         ));
-        if let Some(word) = branches[index] {
+        if let Some(word) = *branch {
             commands.push((
                 write,
                 [imm(word), imm(0x0000_0008_00ff_1230), imm(0), imm(0)],
@@ -707,7 +706,7 @@ fn patch_counts(
 
 /// The scan body over guest memory at X20, its argument words in the guest
 /// registers R0..R9 at X19, the page log at X23.
-pub fn emit() -> Result<NativeDeviceTask, String> {
+pub(crate) fn emit() -> Result<NativeDeviceTask, String> {
     let sets = [stages(0)?, stages(1)?];
     let count = sets[0].len();
     let branches = sets[0].iter().map(|stage| stage.branch).collect::<Vec<_>>();
@@ -1155,3 +1154,6 @@ fn umax(a: &mut RngdAssembler, dst: u8, value: u8) -> Result<(), String> {
     a.cmp_reg64(dst, value)?;
     a.csel64(dst, dst, value, Condition::Cs)
 }
+
+/// The Main images of both input sets and their two patch tables.
+type Templates = (Vec<u8>, Vec<u8>, Vec<u8>);

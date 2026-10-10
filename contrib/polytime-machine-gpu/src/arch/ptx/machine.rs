@@ -1,9 +1,9 @@
-//! The [`Machine`] a GPU is, and the four places the trait does not reach it.
+//! The [`Machine`] a GPU is, and the four places the trait stops short of it.
 //!
 //! Emission works: one record becomes one PTX function, every directive
-//! becomes one or two instructions, and the image assembles. What does not
-//! work is everything about a GPU that is not "one instruction at a time",
-//! and it needs naming precisely because the emission working hides it.
+//! becomes one or two instructions, and the image assembles. What fails is
+//! everything about a GPU beyond "one instruction at a time", and it needs
+//! naming precisely because the emission working hides it.
 //!
 //! * **There is one register file in the trait and one per lane in the
 //!   hardware.** [`Machine::registers`] answers `&mut [u64; REGISTERS]`, which
@@ -12,10 +12,10 @@
 //!   running to the device and answers for no arbitrary one.
 //! * **There is one linear window in the trait and five address spaces in the
 //!   hardware.** A PolyASM load names a width and an addressing family and
-//!   never a space, so every access here becomes `ld.global`. Shared memory
-//!   (the thing that makes a GPU worth using for a body that reads its
-//!   neighbours) is unreachable, not because PTX cannot spell it but because no
-//!   directive can ask for it.
+//!   leaves the space unnamed, so every access here becomes `ld.global`. Shared
+//!   memory (the thing that makes a GPU worth using for a body that reads its
+//!   neighbours) is unreachable because no directive asks for it, although PTX
+//!   spells it.
 //!
 //!   What asking would take is worth stating, because "unreachable" reads
 //!   like a limit and this is a missing declaration. `.shared` is per *block*
@@ -27,10 +27,10 @@
 //!   the block's allocation is, and which threads share it — and
 //!   [`::polytime_core::capability::Windows`] would need a fourth window
 //!   beside `linear_bytes`, `stack_bytes` and `read_only_bytes` whose extent
-//!   is a property of the *geometry* and not of the record.
+//!   is a property of the *geometry* rather than of the record.
 //!
-//!   That is a change to the format and to the capability, not a case in
-//!   the PTX framing module. Adding a `.shared` spelling here without it
+//!   That is a change to the format and to the capability, rather than a case
+//!   in the PTX framing module. Adding a `.shared` spelling here without it
 //!   would mean this machine deciding on its own which of a guest's accesses
 //!   are neighbourly, which is exactly the inference the rest of this crate
 //!   leaves to the format about a warp.
@@ -39,12 +39,12 @@
 //!   Whether the lanes agree decides between one instruction and a
 //!   reconvergence, and it is knowable (a value uniform across a warp is
 //!   exactly what a graph optimisation proves), but there is nowhere in a
-//!   [`::polyasm_format::ir::Step`] to carry the proof, so it arrives here as
-//!   an option a caller sets.
-//! * **A host call cannot happen inside a launch.** A kernel that is running
-//!   cannot ask the launching process for anything. Serving one means ending
-//!   the kernel, serving the call and launching what is left, a record that
-//!   ends and resumes, which PolyASM already fixes as a work's `poll`
+//!   [`::polyasm_format::ir::Step`] to carry that finding, so it arrives here
+//!   as an option a caller sets.
+//! * **A host call stays outside a launch.** A running kernel asks the
+//!   launching process for nothing. Serving one means ending the kernel,
+//!   serving the call and launching what is left, a record that ends and
+//!   resumes, which PolyASM already fixes as a work's `poll`
 //!   ([`::polyasm_format::work::Role::Poll`]). So the directive ends with an
 //!   error and a record that must reach the host is written as a `poll`
 //!   instead, which a launch enters again.
@@ -53,10 +53,10 @@
 //! trait says what is parallel.** A record is a sequence of steps, and a GPU
 //! is fast because one sequence is taken by thousands of lanes at once. The
 //! geometry that makes that true is named in
-//! [`crate::options::GpuMachineOptions`] and comes from a caller, because it
-//! cannot come from the program. A machine that answers "the optimal
-//! assembly for each instruction" cannot answer "these instructions are one
-//! instruction, executed many times over".
+//! [`crate::options::GpuMachineOptions`] and comes from a caller, because the
+//! program holds none of it. A machine that answers "the optimal assembly for
+//! each instruction" leaves "these instructions are one instruction, executed
+//! many times over" unanswered.
 //!
 //! The object buffer is a slice the caller lends and the record table is a
 //! const-generic array. Frame constraints grow with the emitted control flow.
@@ -81,7 +81,7 @@ use wasm_direct_core::{
 };
 
 use crate::{
-    consts::{REGISTER_BYTES, STATE_CELL_BYTES, STATE_VIEWS},
+    consts::{REGISTER_BYTES, SCOPES, STATE_CELL_BYTES, STATE_VIEWS},
     emit,
     options::GpuMachineOptions,
     select::{self, Selected},
@@ -107,7 +107,11 @@ pub struct Emitted {
 /// every emitted function. `RECORDS` is how many records the table holds,
 /// because the entry that dispatches between them is written once they have
 /// all been closed and has to know what they are.
-pub struct GpuMachine<'a, const REGISTERS: usize, const RECORDS: usize> {
+pub struct GpuMachine<
+    'a,
+    const REGISTERS: usize = { crate::consts::OFFER_REGISTERS },
+    const RECORDS: usize = { crate::consts::OFFER_RECORDS },
+> {
     emitted: usize,
     finalized: bool,
     called: [Option<u32>; RECORDS],
@@ -126,6 +130,31 @@ pub struct GpuMachine<'a, const REGISTERS: usize, const RECORDS: usize> {
     private_count: usize,
     private_slots: [::polyasm_format::spill::Slot; 128],
     registers: [u64; REGISTERS],
+}
+
+/// What [`GpuMachine::opened`] reads a machine from.
+struct Opening<'a> {
+    /// The bytes the machine writes into.
+    object: &'a mut [u8],
+    /// The policy it spells.
+    options: GpuMachineOptions,
+    /// The PTX atomic and fence scopes the policy's scope names.
+    scopes: (&'static str, &'static str),
+}
+
+impl<const REGISTERS: usize, const RECORDS: usize> Default
+    for GpuMachine<'_, REGISTERS, RECORDS>
+{
+    /// Reads a machine under the default policy with zero bytes of room: it
+    /// answers what this machine is, and every write into it stops.
+    #[inline]
+    fn default() -> Self {
+        Self::opened(Opening {
+            object: &mut [],
+            options: GpuMachineOptions::default(),
+            scopes: SCOPES,
+        })
+    }
 }
 
 impl<'a, const REGISTERS: usize, const RECORDS: usize>
@@ -323,14 +352,14 @@ impl<'a, const REGISTERS: usize, const RECORDS: usize>
     /// `REGISTERS` in the width every directive and capability states it in.
     ///
     /// A register number is thirty-two bits wherever this machine writes or
-    /// answers one, so the narrowing is spelled once here, and never at each
+    /// answers one, so the narrowing is spelled once here rather than at each
     /// place that needs the file's width.
     #[inline]
     fn held_registers() -> u32 {
         // SAFETY: `REGISTERS` is the length of the `[u64; REGISTERS]` array
         // this machine holds inline, so a file wider than `u32::MAX` would be
-        // an object of more than thirty-two gibibytes held by value and
-        // cannot be instantiated.
+        // an object of more than thirty-two gibibytes held by value, past
+        // every instantiation.
         unsafe { u32::from_usize_unchecked(REGISTERS) }
     }
 
@@ -338,7 +367,7 @@ impl<'a, const REGISTERS: usize, const RECORDS: usize>
     /// asks for.
     ///
     /// The module header is written straight away, because every emitted
-    /// image opens with one and nothing a caller does can change it.
+    /// image opens with one and nothing a caller does changes it.
     pub fn new(
         object: &'a mut [u8],
         options: GpuMachineOptions,
@@ -358,19 +387,22 @@ impl<'a, const REGISTERS: usize, const RECORDS: usize>
         {
             bail!(
                 InvalidInput,
-                "the GPU module prefix is not an assembler identifier"
+                "the GPU module prefix lies outside the assembler identifiers"
             )
         }
         let Some(target) = options.target.strip_prefix("sm_") else {
-            bail!(InvalidInput, "the GPU target is not an sm_ architecture")
+            bail!(InvalidInput, "the GPU target names an sm_ architecture")
         };
         if target.is_empty()
             || !target.bytes().all(|byte| byte.is_ascii_alphanumeric())
         {
-            bail!(InvalidInput, "the GPU target is not an sm_ architecture")
+            bail!(InvalidInput, "the GPU target names an sm_ architecture")
         }
         if !matches!(options.scope.as_str(), "cta" | "gpu" | "sys") {
-            bail!(InvalidInput, "the GPU atomic scope is not cta, gpu or sys")
+            bail!(
+                InvalidInput,
+                "the GPU atomic scope is one of cta, gpu and sys"
+            )
         }
         if options.threads == 0 || options.threads > 1024 {
             bail!(
@@ -379,22 +411,37 @@ impl<'a, const REGISTERS: usize, const RECORDS: usize>
             )
         }
         if options.frame_bytes == 0 {
-            bail!(InvalidInput, "a GPU local frame cannot be empty")
+            bail!(InvalidInput, "a GPU local frame holds at least one byte")
         }
-        let (atomic_scope, fence_scope) = match options.scope.as_str() {
+        let scopes = match options.scope.as_str() {
             "cta" => ("cta", "cta"),
-            "gpu" => ("gpu", "gl"),
+            "gpu" => SCOPES,
             "sys" => ("sys", "sys"),
             _ => bail!(
                 InvalidInput,
-                "the GPU atomic scope is not cta, gpu or sys"
+                "the GPU atomic scope is one of cta, gpu and sys"
             ),
         };
-        let mut sink = Sink::new(object);
-        emit::header(&mut sink, &options)?;
-        let emitted = sink.written();
-        Ok(Self {
-            emitted,
+        let mut machine = Self::opened(Opening {
+            object,
+            options,
+            scopes,
+        });
+        let mut sink = Sink::new(&mut *machine.object);
+        emit::header(&mut sink, &machine.options)?;
+        machine.emitted = sink.written();
+        Ok(machine)
+    }
+
+    /// Reads a machine over `object` that has written nothing yet.
+    fn opened(opening: Opening<'a>) -> Self {
+        let Opening {
+            object,
+            options,
+            scopes: (atomic_scope, fence_scope),
+        } = opening;
+        Self {
+            emitted: 0,
             finalized: false,
             called: [None; RECORDS],
             selected_prefix: None,
@@ -412,7 +459,7 @@ impl<'a, const REGISTERS: usize, const RECORDS: usize>
             private_count: 0,
             private_slots: [::polyasm_format::spill::Slot { index: 0 }; 128],
             registers: [0; REGISTERS],
-        })
+        }
     }
 
     /// Answers the PTX emitted so far.
@@ -423,48 +470,15 @@ impl<'a, const REGISTERS: usize, const RECORDS: usize>
 
     /// Answers every record that is emitted, in the order it is emitted.
     #[inline]
-    pub fn records(&self) -> &[Emitted] {
+    pub(crate) fn records(&self) -> &[Emitted] {
         self.opened.get(..self.opened_count).unwrap_or_default()
-    }
-
-    /// Resolves a guest record ID to the ordinal accepted by the launch entry.
-    ///
-    /// Only a finalized image has a launch contract. Record IDs are not
-    /// ordinals: records retain the order in which their bodies were emitted.
-    /// A missing record is an error, never an implicit launch of ordinal zero.
-    pub fn entry_ordinal(&self, record: u32) -> Result<u32> {
-        if !self.finalized {
-            bail!(InvalidInput, "the GPU launch entry is not finalized")
-        }
-        let ordinal = self
-            .records()
-            .iter()
-            .position(|body| body.record == record)
-            .ok_or_else(|| {
-                error!(
-                    InvalidInput,
-                    "GPU entry record {record} has no emitted body"
-                )
-            })?;
-        u32::try_from(ordinal).map_err(|_| {
-            error!(
-                InvalidInput,
-                "the GPU entry ordinal exceeds its parameter width"
-            )
-        })
-    }
-
-    /// Answers the policy this machine spells by.
-    #[inline]
-    pub const fn options(&self) -> &GpuMachineOptions {
-        &self.options
     }
 
     /// Writes the entry a launch reaches.
     ///
     /// It is written here rather than by any one record because it names the
-    /// launch geometry, and a geometry is a property of the launch and never
-    /// of a body.
+    /// launch geometry, and a geometry is a property of the launch rather
+    /// than of a body.
     pub fn emit_entry(&mut self) -> Result<usize> {
         if self.open.is_some() {
             bail!(InvalidInput, "a record is still open for emission")
@@ -525,23 +539,24 @@ impl<'a, const REGISTERS: usize, const RECORDS: usize>
 impl<const REGISTERS: usize, const RECORDS: usize> Environment
     for GpuMachine<'_, REGISTERS, RECORDS>
 {
-    /// Answers what a GPU can do, and what it cannot be asked for here.
+    /// Answers what a GPU does, and what lies outside it here.
     ///
     /// The errors are properties of the target. There is no bulk memory
     /// instruction, so `bulk_memory` is false and `inline_copy_bytes` is a
     /// coalesced access, with no copy behind it. There is no fused compare and
     /// branch: PTX compares into a predicate and branches on it, which is
     /// two instructions, so `fused_branch` is false and a backend that reads
-    /// it will not expect one. `vector128` is false and that is the answer
+    /// it expects none. `vector128` is false and that is the answer
     /// worth reading twice: the hardware is wide, and the width is the
     /// *lanes*, so a directive asking one lane to do four things at once is
     /// asking for the opposite of what makes this machine fast.
     ///
-    /// `ordering` is relaxed, which says fences are needed. It does not say
-    /// how far one must reach, and on this target that is most of the cost;
+    /// `ordering` is relaxed, which says fences are needed. It leaves how far
+    /// one must reach unsaid, and on this target that is most of the cost;
     /// the scope is in [`crate::options::GpuMachineOptions`] instead.
     ///
-    /// `linear_bytes` is zero because this machine emits and does not run:
+    /// `linear_bytes` is zero because this machine emits and leaves running to
+    /// the device:
     /// the window a kernel addresses is the launcher's to allocate and is
     /// handed to the entry as a parameter, so there is none here to lend.
     fn capabilities(&self) -> Capabilities {
@@ -585,13 +600,14 @@ impl<const REGISTERS: usize, const RECORDS: usize> Environment
     /// Stages the integer registers copied into every launch lane.
     ///
     /// Set entry arguments before finalization: emit_entry embeds this
-    /// array in the PTX entry. R0 is a guest byte offset, not the host or
-    /// device memory pointer; R1 can carry the caller's input length.
+    /// array in the PTX entry. R0 is a guest byte offset, apart from the host
+    /// and device memory pointers; R1 carries the caller's input length.
     /// The memory pointer remains the first kernel parameter. The floating
     /// files start at zero. Calls share guest register state and publish
     /// callee clobbers, while private slots and frames remain per invocation.
-    /// This host array is staging storage, not device readback; modifying it
-    /// after finalization does not change an already emitted artifact.
+    /// This host array is staging storage rather than device readback; an
+    /// already emitted artifact keeps its values when it changes after
+    /// finalization.
     #[inline]
     fn registers(&mut self) -> &mut [u64] {
         &mut self.registers
@@ -613,7 +629,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Environment
     fn call(&mut self, _calling: Calling<'_>) -> Result<usize> {
         bail!(
             Unsupported,
-            "a running kernel cannot ask its launcher for anything"
+            "a running kernel asks its launcher for nothing"
         )
     }
 }
@@ -634,19 +650,19 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
     ///
     /// The machine's own parameter, so the file it hands out through
     /// [`Environment::registers`] and the width stated here are one value
-    /// and cannot drift apart.
+    /// and stay in step.
     const REGISTERS: usize = REGISTERS;
 
     /// Selects the instruction one step becomes, weighing only its opcode.
     ///
     /// Two questions are asked and both are answered by the opcode alone.
     /// [`select::banked`] stops at a step naming a register file this machine
-    /// writes none of, which is the difference between a machine that cannot
-    /// spell `FConst32` and one that spells it as `mov.u64` and says nothing;
-    /// [`select::reached`] stops at the transfers this device reaches through
-    /// something other than an instruction. Whether the operands fit is
-    /// [`Emitter::finish`]'s question, because that is where the text is
-    /// written.
+    /// writes none of, which is the difference between a machine that leaves
+    /// `FConst32` unspelled and one that spells it as `mov.u64` and says
+    /// nothing; [`select::reached`] stops at the transfers this device
+    /// reaches through something other than an instruction. Whether the
+    /// operands fit is [`Emitter::finish`]'s question, because that is
+    /// where the text is written.
     ///
     /// A call is the one step whose transfer is dropped. `target` here is an
     /// index into this record's own selection, and what a call reaches is a
@@ -677,13 +693,13 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
     ///
     /// One pass and no second walk. A machine whose target is a byte encoding
     /// resolves a transfer by measuring what lies between it and its landing;
-    /// this one does not have to, because the text it writes names a landing
+    /// this one skips that, because the text it writes names a landing
     /// and `ptxas` is what turns a name into a distance. So a label is written
     /// wherever some transfer in the selection names that index, and the
     /// transfer is written with the same name, the two are derived from the
-    /// same [`Selected::target`] and cannot disagree.
+    /// same [`Selected::target`] and agree.
     ///
-    /// What comes out is a record's body and not a whole function: the
+    /// What comes out is a record's body rather than a whole function: the
     /// signature, the register declarations and the frame array belong to the
     /// record, and a selection is handed no record ordinal to name one with.
     /// That is what [`Emitter::open`] and [`Emitter::close`] write on the
@@ -729,7 +745,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
                 opened: [Emitted::default()],
                 opened_at: 0,
                 opened_count: 0,
-                // Scope is carried separately as validated static text.
+                // Scope is carried separately as checked static text.
                 // These unused policy strings allocate no body buffer.
                 options: GpuMachineOptions {
                     divergent_branches: self.options.divergent_branches,
@@ -830,7 +846,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         ) else {
             bail!(
                 InvalidInput,
-                "a record is emitted past what its table can name"
+                "a record is emitted past what its table names"
             )
         };
         let Some(slot) = self.opened.get_mut(self.opened_count) else {
@@ -874,7 +890,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
     fn emit_call_foreign(&mut self, called: Called) -> Result<()> {
         bail!(
             Unsupported,
-            "this GPU cannot call record {} on {:?}",
+            "this GPU leaves record {} on {:?} uncalled",
             called.record,
             called.machine
         )
@@ -1242,7 +1258,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         })?;
         bail!(
             Unsupported,
-            "CallIndirect: a PTX function is not a value a guest register holds"
+            "CallIndirect: a PTX function stays outside the values a guest register holds"
         )
     }
 
@@ -3793,8 +3809,9 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         let Some((default, named)) = arms.split_last() else {
             bail!(InvalidInput, "BrTable32 names no arm to reach")
         };
-        let default = default
-            .ok_or_else(|| error!(InvalidInput, "BrTable32 has an absent arm"))?;
+        let default = default.ok_or_else(|| {
+            error!(InvalidInput, "BrTable32 has an absent arm")
+        })?;
         let mut sink =
             Sink::new(self.object.get_mut(self.emitted..).ok_or_else(
                 || error!(StorageFull, "the PTX buffer is full"),
@@ -4954,7 +4971,9 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         // zero word answers thirty-two either way.
         sink.text("    cvt.u32.u64 %word, ")?;
         sink.register(from.register)?;
-        sink.text(";\n    brev.b32 %bits, %word;\n    clz.b32 %bits, %bits;\n")?;
+        sink.text(
+            ";\n    brev.b32 %bits, %word;\n    clz.b32 %bits, %bits;\n",
+        )?;
         sink.text("    cvt.u64.u32 ")?;
         sink.register(into.register)?;
         sink.text(", %bits;\n")?;
@@ -5162,7 +5181,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         })?;
         bail!(
             Unsupported,
-            "Xlowbits32U6: this GPU does not lower the packed shift-count operand layout"
+            "Xlowbits32U6: this GPU lowers no packed shift-count operand layout"
         )
     }
 
@@ -5177,7 +5196,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         })?;
         bail!(
             Unsupported,
-            "Xlowbits64U6: this GPU does not lower the packed shift-count operand layout"
+            "Xlowbits64U6: this GPU lowers no packed shift-count operand layout"
         )
     }
 
@@ -7817,7 +7836,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         let _ = (value, memory, bound, address, displacement);
         bail!(
             Unsupported,
-            "XLoad8U32G32: PTX does not implement the guarded bound check"
+            "XLoad8U32G32: PTX spells no guarded bound check"
         )
     }
 
@@ -7871,7 +7890,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         let _ = (value, memory, bound, address, displacement);
         bail!(
             Unsupported,
-            "XLoad8S32G32: PTX does not implement the guarded bound check"
+            "XLoad8S32G32: PTX spells no guarded bound check"
         )
     }
 
@@ -7925,7 +7944,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         let _ = (value, memory, bound, address, displacement);
         bail!(
             Unsupported,
-            "XLoad16LeU32G32: PTX does not implement the guarded bound check"
+            "XLoad16LeU32G32: PTX spells no guarded bound check"
         )
     }
 
@@ -7979,7 +7998,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         let _ = (value, memory, bound, address, displacement);
         bail!(
             Unsupported,
-            "XLoad16LeS32G32: PTX does not implement the guarded bound check"
+            "XLoad16LeS32G32: PTX spells no guarded bound check"
         )
     }
 
@@ -8033,7 +8052,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         let _ = (value, memory, bound, address, displacement);
         bail!(
             Unsupported,
-            "XLoad32LeG32: PTX does not implement the guarded bound check"
+            "XLoad32LeG32: PTX spells no guarded bound check"
         )
     }
 
@@ -8087,7 +8106,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         let _ = (value, memory, bound, address, displacement);
         bail!(
             Unsupported,
-            "XLoad64LeG32: PTX does not implement the guarded bound check"
+            "XLoad64LeG32: PTX spells no guarded bound check"
         )
     }
 
@@ -8139,10 +8158,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
                 )
             })?;
         let _ = (value, memory, bound, address, displacement);
-        bail!(
-            Unsupported,
-            "XStore8G32: PTX does not implement the guarded bound check"
-        )
+        bail!(Unsupported, "XStore8G32: PTX spells no guarded bound check")
     }
 
     #[inline]
@@ -8195,7 +8211,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         let _ = (value, memory, bound, address, displacement);
         bail!(
             Unsupported,
-            "XStore16LeG32: PTX does not implement the guarded bound check"
+            "XStore16LeG32: PTX spells no guarded bound check"
         )
     }
 
@@ -8249,7 +8265,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         let _ = (value, memory, bound, address, displacement);
         bail!(
             Unsupported,
-            "XStore32LeG32: PTX does not implement the guarded bound check"
+            "XStore32LeG32: PTX spells no guarded bound check"
         )
     }
 
@@ -8303,7 +8319,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         let _ = (value, memory, bound, address, displacement);
         bail!(
             Unsupported,
-            "XStore64LeG32: PTX does not implement the guarded bound check"
+            "XStore64LeG32: PTX spells no guarded bound check"
         )
     }
 
@@ -8357,7 +8373,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         let _ = (value, memory, bound, address, displacement);
         bail!(
             Unsupported,
-            "XLoad8U32G32Bne: PTX does not implement the guarded bound check"
+            "XLoad8U32G32Bne: PTX spells no guarded bound check"
         )
     }
 
@@ -8411,7 +8427,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         let _ = (value, memory, bound, address, displacement);
         bail!(
             Unsupported,
-            "XLoad8S32G32Bne: PTX does not implement the guarded bound check"
+            "XLoad8S32G32Bne: PTX spells no guarded bound check"
         )
     }
 
@@ -8465,7 +8481,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         let _ = (value, memory, bound, address, displacement);
         bail!(
             Unsupported,
-            "XLoad16LeU32G32Bne: PTX does not implement the guarded bound check"
+            "XLoad16LeU32G32Bne: PTX spells no guarded bound check"
         )
     }
 
@@ -8519,7 +8535,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         let _ = (value, memory, bound, address, displacement);
         bail!(
             Unsupported,
-            "XLoad16LeS32G32Bne: PTX does not implement the guarded bound check"
+            "XLoad16LeS32G32Bne: PTX spells no guarded bound check"
         )
     }
 
@@ -8573,7 +8589,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         let _ = (value, memory, bound, address, displacement);
         bail!(
             Unsupported,
-            "XLoad32LeG32Bne: PTX does not implement the guarded bound check"
+            "XLoad32LeG32Bne: PTX spells no guarded bound check"
         )
     }
 
@@ -8627,7 +8643,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         let _ = (value, memory, bound, address, displacement);
         bail!(
             Unsupported,
-            "XLoad64LeG32Bne: PTX does not implement the guarded bound check"
+            "XLoad64LeG32Bne: PTX spells no guarded bound check"
         )
     }
 
@@ -8681,7 +8697,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         let _ = (value, memory, bound, address, displacement);
         bail!(
             Unsupported,
-            "XStore8G32Bne: PTX does not implement the guarded bound check"
+            "XStore8G32Bne: PTX spells no guarded bound check"
         )
     }
 
@@ -8735,7 +8751,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         let _ = (value, memory, bound, address, displacement);
         bail!(
             Unsupported,
-            "XStore16LeG32Bne: PTX does not implement the guarded bound check"
+            "XStore16LeG32Bne: PTX spells no guarded bound check"
         )
     }
 
@@ -8789,7 +8805,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         let _ = (value, memory, bound, address, displacement);
         bail!(
             Unsupported,
-            "XStore32LeG32Bne: PTX does not implement the guarded bound check"
+            "XStore32LeG32Bne: PTX spells no guarded bound check"
         )
     }
 
@@ -8843,7 +8859,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         let _ = (value, memory, bound, address, displacement);
         bail!(
             Unsupported,
-            "XStore64LeG32Bne: PTX does not implement the guarded bound check"
+            "XStore64LeG32Bne: PTX spells no guarded bound check"
         )
     }
 
@@ -10742,7 +10758,10 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
             self.registers
                 .get(usize::from(register.number()))
                 .ok_or_else(|| {
-                    error!(InvalidInput, "Xmin32U names an unavailable register")
+                    error!(
+                        InvalidInput,
+                        "Xmin32U names an unavailable register"
+                    )
                 })?;
         }
         let mut sink =
@@ -10789,7 +10808,10 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
             self.registers
                 .get(usize::from(register.number()))
                 .ok_or_else(|| {
-                    error!(InvalidInput, "Xmax32U names an unavailable register")
+                    error!(
+                        InvalidInput,
+                        "Xmax32U names an unavailable register"
+                    )
                 })?;
         }
         let mut sink =
@@ -10851,7 +10873,10 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
             self.registers
                 .get(usize::from(register.number()))
                 .ok_or_else(|| {
-                    error!(InvalidInput, "Xmin64S names an unavailable register")
+                    error!(
+                        InvalidInput,
+                        "Xmin64S names an unavailable register"
+                    )
                 })?;
         }
         let mut sink =
@@ -10898,7 +10923,10 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
             self.registers
                 .get(usize::from(register.number()))
                 .ok_or_else(|| {
-                    error!(InvalidInput, "Xmax64S names an unavailable register")
+                    error!(
+                        InvalidInput,
+                        "Xmax64S names an unavailable register"
+                    )
                 })?;
         }
         let mut sink =
@@ -12394,7 +12422,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         let _ = (value, memory, bound, address, displacement);
         bail!(
             Unsupported,
-            "Fload32LeG32: PTX does not implement the guarded bound check"
+            "Fload32LeG32: PTX spells no guarded bound check"
         )
     }
 
@@ -12448,7 +12476,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         let _ = (value, memory, bound, address, displacement);
         bail!(
             Unsupported,
-            "Fload64LeG32: PTX does not implement the guarded bound check"
+            "Fload64LeG32: PTX spells no guarded bound check"
         )
     }
 
@@ -12502,7 +12530,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         let _ = (value, memory, bound, address, displacement);
         bail!(
             Unsupported,
-            "Fstore32LeG32: PTX does not implement the guarded bound check"
+            "Fstore32LeG32: PTX spells no guarded bound check"
         )
     }
 
@@ -12556,7 +12584,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         let _ = (value, memory, bound, address, displacement);
         bail!(
             Unsupported,
-            "Fstore64LeG32: PTX does not implement the guarded bound check"
+            "Fstore64LeG32: PTX spells no guarded bound check"
         )
     }
 
@@ -15801,7 +15829,10 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
             self.registers
                 .get(usize::from(register.number()))
                 .ok_or_else(|| {
-                    error!(InvalidInput, "Xadd128 names an unavailable register")
+                    error!(
+                        InvalidInput,
+                        "Xadd128 names an unavailable register"
+                    )
                 })?;
         }
         let mut sink =
@@ -15809,7 +15840,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
                 || error!(StorageFull, "the PTX buffer is full"),
             )?);
         // Both halves land in scoped registers first, because either
-        // destination may name a source the other half still reads.
+        // destination names at times a source the other half still reads.
         sink.text("    {\n    .reg .b64 %wide_low, %wide_high;\n")?;
         for (operation, left, right) in [
             ("    add.cc.u64 %wide_low, ", lhs_low, rhs_low),
@@ -15821,8 +15852,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
             sink.register(right.register)?;
             sink.text(";\n")?;
         }
-        for (into, wide) in
-            [(into_low, "%wide_low"), (into_high, "%wide_high")]
+        for (into, wide) in [(into_low, "%wide_low"), (into_high, "%wide_high")]
         {
             sink.text("    mov.u64 ")?;
             sink.register(into.register)?;
@@ -15862,7 +15892,10 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
             self.registers
                 .get(usize::from(register.number()))
                 .ok_or_else(|| {
-                    error!(InvalidInput, "Xsub128 names an unavailable register")
+                    error!(
+                        InvalidInput,
+                        "Xsub128 names an unavailable register"
+                    )
                 })?;
         }
         let mut sink =
@@ -15870,7 +15903,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
                 || error!(StorageFull, "the PTX buffer is full"),
             )?);
         // Both halves land in scoped registers first, because either
-        // destination may name a source the other half still reads.
+        // destination names at times a source the other half still reads.
         sink.text("    {\n    .reg .b64 %wide_low, %wide_high;\n")?;
         for (operation, left, right) in [
             ("    sub.cc.u64 %wide_low, ", lhs_low, rhs_low),
@@ -15882,8 +15915,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
             sink.register(right.register)?;
             sink.text(";\n")?;
         }
-        for (into, wide) in
-            [(into_low, "%wide_low"), (into_high, "%wide_high")]
+        for (into, wide) in [(into_low, "%wide_low"), (into_high, "%wide_high")]
         {
             sink.text("    mov.u64 ")?;
             sink.register(into.register)?;
@@ -15945,7 +15977,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
                 || error!(StorageFull, "the PTX buffer is full"),
             )?);
         // Both halves land in scoped registers first, because either
-        // destination may name a factor the other half still reads.
+        // destination names at times a factor the other half still reads.
         sink.text("    {\n    .reg .b64 %wide_low, %wide_high;\n")?;
         for operation in
             ["    mul.lo.u64 %wide_low, ", "    mul.hi.u64 %wide_high, "]
@@ -15956,8 +15988,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
             sink.register(rhs.register)?;
             sink.text(";\n")?;
         }
-        for (into, wide) in
-            [(into_low, "%wide_low"), (into_high, "%wide_high")]
+        for (into, wide) in [(into_low, "%wide_low"), (into_high, "%wide_high")]
         {
             sink.text("    mov.u64 ")?;
             sink.register(into.register)?;
@@ -21656,7 +21687,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         let _ = (value, memory, bound, address, displacement);
         bail!(
             Unsupported,
-            "XLoad8U32G64: PTX does not implement the guarded bound check"
+            "XLoad8U32G64: PTX spells no guarded bound check"
         )
     }
 
@@ -21710,7 +21741,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         let _ = (value, memory, bound, address, displacement);
         bail!(
             Unsupported,
-            "XLoad8S32G64: PTX does not implement the guarded bound check"
+            "XLoad8S32G64: PTX spells no guarded bound check"
         )
     }
 
@@ -21764,7 +21795,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         let _ = (value, memory, bound, address, displacement);
         bail!(
             Unsupported,
-            "XLoad16LeU32G64: PTX does not implement the guarded bound check"
+            "XLoad16LeU32G64: PTX spells no guarded bound check"
         )
     }
 
@@ -21818,7 +21849,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         let _ = (value, memory, bound, address, displacement);
         bail!(
             Unsupported,
-            "XLoad16LeS32G64: PTX does not implement the guarded bound check"
+            "XLoad16LeS32G64: PTX spells no guarded bound check"
         )
     }
 
@@ -21872,7 +21903,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         let _ = (value, memory, bound, address, displacement);
         bail!(
             Unsupported,
-            "XLoad32LeG64: PTX does not implement the guarded bound check"
+            "XLoad32LeG64: PTX spells no guarded bound check"
         )
     }
 
@@ -21926,7 +21957,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         let _ = (value, memory, bound, address, displacement);
         bail!(
             Unsupported,
-            "XLoad64LeG64: PTX does not implement the guarded bound check"
+            "XLoad64LeG64: PTX spells no guarded bound check"
         )
     }
 
@@ -21978,10 +22009,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
                 )
             })?;
         let _ = (value, memory, bound, address, displacement);
-        bail!(
-            Unsupported,
-            "XStore8G64: PTX does not implement the guarded bound check"
-        )
+        bail!(Unsupported, "XStore8G64: PTX spells no guarded bound check")
     }
 
     #[inline]
@@ -22034,7 +22062,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         let _ = (value, memory, bound, address, displacement);
         bail!(
             Unsupported,
-            "XStore16LeG64: PTX does not implement the guarded bound check"
+            "XStore16LeG64: PTX spells no guarded bound check"
         )
     }
 
@@ -22088,7 +22116,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         let _ = (value, memory, bound, address, displacement);
         bail!(
             Unsupported,
-            "XStore32LeG64: PTX does not implement the guarded bound check"
+            "XStore32LeG64: PTX spells no guarded bound check"
         )
     }
 
@@ -22142,7 +22170,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         let _ = (value, memory, bound, address, displacement);
         bail!(
             Unsupported,
-            "XStore64LeG64: PTX does not implement the guarded bound check"
+            "XStore64LeG64: PTX spells no guarded bound check"
         )
     }
 
@@ -22309,7 +22337,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         let _ = (value, memory, bound, address, displacement);
         bail!(
             Unsupported,
-            "XLoad32LeS64G32: PTX does not implement the guarded bound check"
+            "XLoad32LeS64G32: PTX spells no guarded bound check"
         )
     }
 
@@ -22363,7 +22391,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         let _ = (value, memory, bound, address, displacement);
         bail!(
             Unsupported,
-            "XLoad32LeS64G32Bne: PTX does not implement the guarded bound check"
+            "XLoad32LeS64G32Bne: PTX spells no guarded bound check"
         )
     }
 
@@ -22453,7 +22481,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         let _ = (value, memory, bound, address, displacement);
         bail!(
             Unsupported,
-            "XLoad32LeS64G64: PTX does not implement the guarded bound check"
+            "XLoad32LeS64G64: PTX spells no guarded bound check"
         )
     }
 
@@ -22547,12 +22575,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
                     "XLoad8U32X32 names an unavailable index register"
                 )
             })?;
-        (scale < 32).then_some(()).ok_or_else(|| {
-            error!(
-                Unsupported,
-                "a 32-bit indexed address cannot shift by this scale"
-            )
-        })?;
+        indexed_scale(scale)?;
         let mut sink =
             Sink::new(self.object.get_mut(self.emitted..).ok_or_else(
                 || error!(StorageFull, "the PTX buffer is full"),
@@ -22628,12 +22651,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
                     "XLoad8S32X32 names an unavailable index register"
                 )
             })?;
-        (scale < 32).then_some(()).ok_or_else(|| {
-            error!(
-                Unsupported,
-                "a 32-bit indexed address cannot shift by this scale"
-            )
-        })?;
+        indexed_scale(scale)?;
         let mut sink =
             Sink::new(self.object.get_mut(self.emitted..).ok_or_else(
                 || error!(StorageFull, "the PTX buffer is full"),
@@ -22709,12 +22727,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
                     "XLoad16LeU32X32 names an unavailable index register"
                 )
             })?;
-        (scale < 32).then_some(()).ok_or_else(|| {
-            error!(
-                Unsupported,
-                "a 32-bit indexed address cannot shift by this scale"
-            )
-        })?;
+        indexed_scale(scale)?;
         let mut sink =
             Sink::new(self.object.get_mut(self.emitted..).ok_or_else(
                 || error!(StorageFull, "the PTX buffer is full"),
@@ -22790,12 +22803,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
                     "XLoad16LeS32X32 names an unavailable index register"
                 )
             })?;
-        (scale < 32).then_some(()).ok_or_else(|| {
-            error!(
-                Unsupported,
-                "a 32-bit indexed address cannot shift by this scale"
-            )
-        })?;
+        indexed_scale(scale)?;
         let mut sink =
             Sink::new(self.object.get_mut(self.emitted..).ok_or_else(
                 || error!(StorageFull, "the PTX buffer is full"),
@@ -22871,12 +22879,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
                     "XLoad32LeX32 names an unavailable index register"
                 )
             })?;
-        (scale < 32).then_some(()).ok_or_else(|| {
-            error!(
-                Unsupported,
-                "a 32-bit indexed address cannot shift by this scale"
-            )
-        })?;
+        indexed_scale(scale)?;
         let mut sink =
             Sink::new(self.object.get_mut(self.emitted..).ok_or_else(
                 || error!(StorageFull, "the PTX buffer is full"),
@@ -22952,12 +22955,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
                     "XLoad64LeX32 names an unavailable index register"
                 )
             })?;
-        (scale < 32).then_some(()).ok_or_else(|| {
-            error!(
-                Unsupported,
-                "a 32-bit indexed address cannot shift by this scale"
-            )
-        })?;
+        indexed_scale(scale)?;
         let mut sink =
             Sink::new(self.object.get_mut(self.emitted..).ok_or_else(
                 || error!(StorageFull, "the PTX buffer is full"),
@@ -23032,12 +23030,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
                     "XLoad32LeS64X32 names an unavailable index register"
                 )
             })?;
-        (scale < 32).then_some(()).ok_or_else(|| {
-            error!(
-                Unsupported,
-                "a 32-bit indexed address cannot shift by this scale"
-            )
-        })?;
+        indexed_scale(scale)?;
         let mut sink =
             Sink::new(self.object.get_mut(self.emitted..).ok_or_else(
                 || error!(StorageFull, "the PTX buffer is full"),
@@ -23113,12 +23106,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
                     "XStore8X32 names an unavailable index register"
                 )
             })?;
-        (scale < 32).then_some(()).ok_or_else(|| {
-            error!(
-                Unsupported,
-                "a 32-bit indexed address cannot shift by this scale"
-            )
-        })?;
+        indexed_scale(scale)?;
         let mut sink =
             Sink::new(self.object.get_mut(self.emitted..).ok_or_else(
                 || error!(StorageFull, "the PTX buffer is full"),
@@ -23194,12 +23182,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
                     "XStore16LeX32 names an unavailable index register"
                 )
             })?;
-        (scale < 32).then_some(()).ok_or_else(|| {
-            error!(
-                Unsupported,
-                "a 32-bit indexed address cannot shift by this scale"
-            )
-        })?;
+        indexed_scale(scale)?;
         let mut sink =
             Sink::new(self.object.get_mut(self.emitted..).ok_or_else(
                 || error!(StorageFull, "the PTX buffer is full"),
@@ -23275,12 +23258,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
                     "XStore32LeX32 names an unavailable index register"
                 )
             })?;
-        (scale < 32).then_some(()).ok_or_else(|| {
-            error!(
-                Unsupported,
-                "a 32-bit indexed address cannot shift by this scale"
-            )
-        })?;
+        indexed_scale(scale)?;
         let mut sink =
             Sink::new(self.object.get_mut(self.emitted..).ok_or_else(
                 || error!(StorageFull, "the PTX buffer is full"),
@@ -23356,12 +23334,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
                     "XStore64LeX32 names an unavailable index register"
                 )
             })?;
-        (scale < 32).then_some(()).ok_or_else(|| {
-            error!(
-                Unsupported,
-                "a 32-bit indexed address cannot shift by this scale"
-            )
-        })?;
+        indexed_scale(scale)?;
         let mut sink =
             Sink::new(self.object.get_mut(self.emitted..).ok_or_else(
                 || error!(StorageFull, "the PTX buffer is full"),
@@ -24099,7 +24072,10 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
             self.registers
                 .get(usize::from(register.number()))
                 .ok_or_else(|| {
-                    error!(InvalidInput, "compare names an unavailable register")
+                    error!(
+                        InvalidInput,
+                        "compare names an unavailable register"
+                    )
                 })?;
         }
         let label = self.temporary_labels;
@@ -24113,9 +24089,10 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         // The answer is the sign of the first differing byte pair: minus one,
         // zero or one, written once every input register has been read.
         sink.text("    {\n    .reg .b64 %compare_left, %compare_right, %compare_count, %compare_answer;\n    .reg .b32 %compare_one, %compare_other;\n    .reg .pred %compare_done;\n")?;
-        for (name, register) in
-            [("%compare_left", lhs.register), ("%compare_right", rhs.register)]
-        {
+        for (name, register) in [
+            ("%compare_left", lhs.register),
+            ("%compare_right", rhs.register),
+        ] {
             sink.text("    add.u64 ")?;
             sink.text(name)?;
             sink.text(", %base, ")?;
@@ -24501,6 +24478,21 @@ fn load_state<const REGISTERS: usize>(sink: &mut Sink<'_>) -> Result<()> {
             sink.decimal(index * STATE_CELL_BYTES + offset)?;
             sink.text("];\n")?;
         }
+    }
+    Ok(())
+}
+
+/// Stops with an error at an index scale a 32-bit indexed address exceeds.
+///
+/// The address is a `.u32` word, so its index shifts by less than its
+/// thirty-two bits.
+#[inline]
+fn indexed_scale(scale: u8) -> Result<()> {
+    if scale >= 32 {
+        bail!(
+            Unsupported,
+            "a 32-bit indexed address shifts by less than 32"
+        )
     }
     Ok(())
 }

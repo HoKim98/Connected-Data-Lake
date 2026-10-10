@@ -60,7 +60,7 @@ impl NativeExactBf16Projection {
         self.emit_task(slots, None)
     }
 
-    pub(crate) fn append_bound_component(
+    pub fn append_bound_component(
         &self,
         assembler: &mut RngdAssembler,
         invalid: Label,
@@ -69,7 +69,7 @@ impl NativeExactBf16Projection {
         self.append_task(assembler, slots, None, Some(invalid))
     }
 
-    pub(crate) fn emit_indexed_slot_bound_task(
+    pub fn emit_indexed_slot_bound_task(
         &self,
         slots: NativeExactIndexedBf16ProjectionSlots,
         selection: &[TensorSlot],
@@ -87,7 +87,7 @@ impl NativeExactBf16Projection {
         )
     }
 
-    pub(crate) fn append_indexed_slot_bound_task_from_slot(
+    pub fn append_indexed_slot_bound_task_from_slot(
         &self,
         assembler: &mut RngdAssembler,
         slots: NativeExactIndexedBf16ProjectionSlots,
@@ -130,7 +130,7 @@ impl NativeExactBf16Projection {
         )
     }
 
-    pub(crate) fn append_index_seed_from_register(
+    pub fn append_index_seed_from_register(
         assembler: &mut RngdAssembler,
         index_u64: TensorSlot,
         source_register: u8,
@@ -150,7 +150,7 @@ impl NativeExactBf16Projection {
         Ok(())
     }
 
-    pub(crate) fn append_indexed_slot_bound_task(
+    pub fn append_indexed_slot_bound_task(
         &self,
         assembler: &mut RngdAssembler,
         slots: NativeExactBf16ProjectionSlots,

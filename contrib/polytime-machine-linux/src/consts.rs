@@ -1,5 +1,14 @@
 //! Every constant this crate defines.
 
+/// What the kernel-loaded eBPF machine says of itself: the eBPF preset with
+/// the plugins the eBPF machine stands on, the profile a loaded program is
+/// emitted for.
+pub const CAPABILITIES: ::polytime_core::capability::Capabilities =
+    ::polytime_core::capability::Capabilities {
+        requires: ::polytime_machine_ebpf::consts::REQUIRES,
+        ..::polytime_core::capability::Capabilities::BPF
+    };
+
 /// Constants of the ELF64 `EM_BPF` data-object profile.
 pub(crate) mod object {
     /// How many bytes an ELF64 file header takes.
@@ -39,7 +48,7 @@ pub(crate) mod sys {
         /// The license every loaded program declares.
         pub(crate) const LICENSE: &[u8] = b"GPL\0";
 
-        /// How many bytes of verifier log one load collects.
+        /// How many bytes of kernel checker log one load collects.
         pub(crate) const LOG_BYTES: usize = 64 * 1024;
 
         /// Constants of the array map that holds a program's linked data.
@@ -62,7 +71,10 @@ pub(crate) mod sys {
             /// The number of Linux's `bpf` system call on this architecture.
             pub(crate) const BPF: usize = cfg_select! {
                 target_arch = "x86_64" => 321,
-                any(target_arch = "aarch64", target_arch = "riscv64") => 280,
+                any(
+                    target_arch = "aarch64",
+                    target_arch = "riscv64"
+                ) => 280,
             };
         }
     }

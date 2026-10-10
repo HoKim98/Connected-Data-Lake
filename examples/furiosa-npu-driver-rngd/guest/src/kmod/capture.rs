@@ -16,23 +16,11 @@
 //! the device, 1 to the host), device address, length and payload bytes,
 //! followed by the payload.
 
+use crate::consts::capture::{HEADER, INVALID, MAGIC, NO_MEMORY};
 use core::cell::UnsafeCell;
 use core::ffi::c_void;
 use core::ptr;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-
-/// Bytes of one record header.
-pub(crate) const HEADER: usize = 48;
-
-/// A record of one host transfer.
-pub(crate) const TRANSFER: u32 = 0;
-
-/// A record of one PE request.
-pub(crate) const REQUEST: u32 = 1;
-
-const MAGIC: u32 = u32::from_le_bytes(*b"RCAP");
-const INVALID: i32 = -22;
-const NO_MEMORY: i32 = -12;
 
 unsafe extern "C" {
     fn furiosa_capture_alloc(bytes: usize) -> *mut c_void;
@@ -62,12 +50,21 @@ impl Capture {
         Self {
             lock: AtomicBool::new(false),
             armed: AtomicBool::new(false),
-            state: UnsafeCell::new(State { buffer: ptr::null_mut(), capacity: 0, length: 0, dropped: 0 }),
+            state: UnsafeCell::new(State {
+                buffer: ptr::null_mut(),
+                capacity: 0,
+                length: 0,
+                dropped: 0,
+            }),
         }
     }
 
     fn with<T>(&self, work: impl FnOnce(&mut State) -> T) -> T {
-        while self.lock.compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed).is_err() {
+        while self
+            .lock
+            .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .is_err()
+        {
             core::hint::spin_loop();
         }
         // SAFETY: `lock` admits one holder at a time.
@@ -77,35 +74,59 @@ impl Capture {
     }
 }
 
-static CAPTURES: crate::table::Table<Capture> = crate::table::Table::new(Capture::new);
+static CAPTURES: crate::table::Table<Capture> =
+    crate::table::Table::new(Capture::new);
 static SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 /// Whether `chip` records now; one load on every transfer.
 pub(crate) fn armed(chip: u32) -> bool {
-    CAPTURES.get(chip).is_some_and(|capture| capture.armed.load(Ordering::Acquire))
+    CAPTURES
+        .get(chip)
+        .is_some_and(|capture| capture.armed.load(Ordering::Acquire))
 }
 
 /// Appends one record whose payload `fill` writes into the slice it is
 /// given, at most `length` bytes; a record past the armed bytes is counted
 /// as dropped.
 pub(crate) fn record(
-    chip: u32, kind: u32, direction: u32, device: u64, length: u64,
+    chip: u32,
+    kind: u32,
+    direction: u32,
+    device: u64,
+    length: u64,
     fill: impl FnOnce(&mut [u8]) -> Result<(), i32>,
 ) {
-    let Some(capture) = CAPTURES.get(chip) else { return };
-    if !capture.armed.load(Ordering::Acquire) { return }
-    let Ok(payload) = usize::try_from(length) else { return };
+    let Some(capture) = CAPTURES.get(chip) else {
+        return;
+    };
+    if !capture.armed.load(Ordering::Acquire) {
+        return;
+    }
+    let Ok(payload) = usize::try_from(length) else {
+        return;
+    };
     let sequence = SEQUENCE.fetch_add(1, Ordering::Relaxed);
     // SAFETY: the symbol takes and answers plain integers.
     let now = unsafe { ktime_get_mono_fast_ns() };
     capture.with(|state| {
-        let Some(end) = state.length.checked_add(HEADER).and_then(|end| end.checked_add(payload)) else { return };
+        let Some(end) = state
+            .length
+            .checked_add(HEADER)
+            .and_then(|end| end.checked_add(payload))
+        else {
+            return;
+        };
         if state.buffer.is_null() || end > state.capacity {
             state.dropped += 1;
             return;
         }
         // SAFETY: `buffer` spans `capacity` bytes this record lies inside.
-        let place = unsafe { core::slice::from_raw_parts_mut(state.buffer.add(state.length), HEADER + payload) };
+        let place = unsafe {
+            core::slice::from_raw_parts_mut(
+                state.buffer.add(state.length),
+                HEADER + payload,
+            )
+        };
         let (header, body) = place.split_at_mut(HEADER);
         if fill(body).is_err() {
             state.dropped += 1;
@@ -130,14 +151,23 @@ pub(crate) fn record(
 
 /// Arms `chip` with `bytes` of record space, replacing any earlier records.
 pub(crate) fn arm(chip: u32, bytes: usize) -> Result<(), i32> {
-    if bytes < HEADER { return Err(INVALID); }
+    if bytes < HEADER {
+        return Err(INVALID);
+    }
     let capture = CAPTURES.ensure(chip)?;
     disarm(chip);
     // SAFETY: the helper answers `bytes` zeroed bytes or null.
     let buffer = unsafe { furiosa_capture_alloc(bytes) }.cast::<u8>();
-    if buffer.is_null() { return Err(NO_MEMORY); }
+    if buffer.is_null() {
+        return Err(NO_MEMORY);
+    }
     capture.with(|state| {
-        *state = State { buffer, capacity: bytes, length: 0, dropped: 0 };
+        *state = State {
+            buffer,
+            capacity: bytes,
+            length: 0,
+            dropped: 0,
+        };
     });
     capture.armed.store(true, Ordering::Release);
     Ok(())
@@ -145,15 +175,24 @@ pub(crate) fn arm(chip: u32, bytes: usize) -> Result<(), i32> {
 
 /// Stops recording on `chip` and frees its records.
 pub(crate) fn disarm(chip: u32) {
-    let Some(capture) = CAPTURES.get(chip) else { return };
+    let Some(capture) = CAPTURES.get(chip) else {
+        return;
+    };
     capture.armed.store(false, Ordering::Release);
     let (buffer, dropped) = capture.with(|state| {
         let taken = (state.buffer, state.dropped);
-        *state = State { buffer: ptr::null_mut(), capacity: 0, length: 0, dropped: 0 };
+        *state = State {
+            buffer: ptr::null_mut(),
+            capacity: 0,
+            length: 0,
+            dropped: 0,
+        };
         taken
     });
     if dropped != 0 {
-        kernel::pr_info!("capture: npu{chip} dropped {dropped} records past its armed bytes\n");
+        kernel::pr_info!(
+            "capture: npu{chip} dropped {dropped} records past its armed bytes\n"
+        );
     }
     if !buffer.is_null() {
         // A record in flight holds the lock until it lands; the swap above
@@ -165,12 +204,22 @@ pub(crate) fn disarm(chip: u32) {
 
 /// Copies records from `offset` into `target` and answers the bytes copied.
 pub(crate) fn read(chip: u32, offset: usize, target: &mut [u8]) -> usize {
-    let Some(capture) = CAPTURES.get(chip) else { return 0 };
+    let Some(capture) = CAPTURES.get(chip) else {
+        return 0;
+    };
     capture.with(|state| {
-        if state.buffer.is_null() || offset >= state.length { return 0; }
+        if state.buffer.is_null() || offset >= state.length {
+            return 0;
+        }
         let count = (state.length - offset).min(target.len());
         // SAFETY: `offset + count` lies inside the recorded bytes.
-        unsafe { ptr::copy_nonoverlapping(state.buffer.add(offset), target.as_mut_ptr(), count) };
+        unsafe {
+            ptr::copy_nonoverlapping(
+                state.buffer.add(offset),
+                target.as_mut_ptr(),
+                count,
+            )
+        };
         count
     })
 }
@@ -178,14 +227,22 @@ pub(crate) fn read(chip: u32, offset: usize, target: &mut [u8]) -> usize {
 /// Carries one request a recorder wrote to the `capture` file:
 /// `arm <bytes>` or `disarm`.
 pub(crate) fn command(chip: u32, written: &[u8]) -> Result<(), i32> {
-    let mut words = written.split(|byte| byte.is_ascii_whitespace()).filter(|word| !word.is_empty());
+    let mut words = written
+        .split(|byte| byte.is_ascii_whitespace())
+        .filter(|word| !word.is_empty());
     match words.next() {
         Some(b"arm") => {
             let digits = words.next().ok_or(INVALID)?;
             let mut bytes = 0usize;
             for digit in digits {
-                if !digit.is_ascii_digit() { return Err(INVALID); }
-                bytes = bytes.checked_mul(10).and_then(|value| value.checked_add(usize::from(digit - b'0')))
+                if !digit.is_ascii_digit() {
+                    return Err(INVALID);
+                }
+                bytes = bytes
+                    .checked_mul(10)
+                    .and_then(|value| {
+                        value.checked_add(usize::from(digit - b'0'))
+                    })
                     .ok_or(INVALID)?;
             }
             arm(chip, bytes)

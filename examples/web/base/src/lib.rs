@@ -18,21 +18,9 @@ mod consts;
 pub mod demo;
 pub mod workspace;
 
-/// Installs the subscriber that prints every event of a web runner to the
-/// terminal.
-pub fn init() {
-    #[cfg(feature = "tracing")]
-    ::wasm_direct_core::edma::EDMABuilder::observe(Default::default());
-}
-
 /// Builds an `InvalidData` error carrying `message`.
 pub fn invalid(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
-}
-
-/// Answers the lowercase hexadecimal SHA-256 of `bytes`.
-pub fn digest(bytes: &[u8]) -> String {
-    format!("{:x}", sha2::Sha256::digest(bytes))
 }
 
 /// Reads one HTTP header block, up to 8 KiB, through its blank line.
@@ -48,7 +36,8 @@ pub fn header(stream: &mut TcpStream) -> io::Result<String> {
         stream.read_exact(&mut b)?;
         bytes.push(b[0]);
     }
-    String::from_utf8(bytes).map_err(|_| invalid("non-UTF8 HTTP header"))
+    String::from_utf8(bytes)
+        .map_err(|_| invalid("HTTP header holds invalid UTF-8"))
 }
 
 /// One HTTP request line and its header fields.
@@ -340,7 +329,7 @@ impl Client {
             })
         {
             return Err(invalid(
-                "WebSocket handshake ended without acceptance",
+                "the WebSocket handshake reply lacks its 101 acceptance",
             ));
         }
         Ok(Self { stream })
@@ -358,7 +347,11 @@ impl Client {
 }
 
 impl Drop for Client {
+    /// Runs the closing handshake: a close frame out and the peer's close
+    /// frame back.
     fn drop(&mut self) {
-        let _ = send(&mut self.stream, 8, &1000u16.to_be_bytes(), true);
+        if send(&mut self.stream, 8, &1000u16.to_be_bytes(), true).is_ok() {
+            let _ = receive(&mut self.stream, false, 125);
+        }
     }
 }

@@ -15,24 +15,27 @@
 //!      check);
 //!   3. load the `wasm-direct-example-cxl-guest` wasm-direct guest module
 //!      (native `.so`);
-//!   4. call its `cxl_share` export, passing the arena and a `share` upcall.
+//!   4. call its `share_window` export, passing the arena and a `share` upcall.
 //!
 //! The guest dynamically picks a sub-region of its arena and calls the upcall;
 //! the host then `MAP_FIXED`-remaps exactly that window onto the shared CXL
 //! device. Two VMs doing this map their windows onto the **same physical CXL
-//! pages** — only the dynamically-requested window is shared, the rest of each
-//! guest's CXL arena stays private. Run `init` once, then `echo` and `ping`.
+//! pages** — the dynamically-requested window alone is shared, the rest of
+//! each guest's CXL arena stays private. Run `init` once, then `echo` and
+//! `ping`; omitted arguments run all three over a fresh backing file, `echo`
+//! in a child process of this runner.
 
 use core::{
     ffi::c_void,
     sync::atomic::{AtomicI32, AtomicU64, AtomicUsize, Ordering},
 };
 use std::{
-    fs::{File, OpenOptions},
+    fs::{self, File, OpenOptions},
     os::{
         fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd},
         unix::fs::FileTypeExt,
     },
+    process,
 };
 
 use clap::{Args, Parser, Subcommand};
@@ -62,7 +65,8 @@ use wasm_direct_core::{
 use wasm_direct_example_cxl::{
     consts::{
         CXL_ALIGN, DEFAULT_POOL_MIN_CHUNKS, DEFAULT_RING_CAPACITY,
-        DEFAULT_TIMEOUT_MS, ROLE_ECHO, ROLE_INIT, ROLE_PING,
+        DEFAULT_TIMEOUT_MS, DEMO_COUNT, DEMO_PAYLOAD, DEMO_SIZE, GUEST_EXPORT,
+        GUEST_LIBRARY, GUEST_MANIFEST, ROLE_ECHO, ROLE_INIT, ROLE_PING,
     },
     epipe_cxl::{
         CxlfilesrcBuilder, CxlsrcBuilder, EPipeTerminalRole, FoldKind,
@@ -73,7 +77,7 @@ use wasm_direct_example_cxl::{
 };
 
 // ---- share-upcall context (one shared region per process) ------------------
-// A bare `extern "C" fn` captures nothing, so the remap parameters live in
+// A bare `extern "C" fn` captures zero state, so the remap parameters live in
 // these process globals, set once before the guest is invoked.
 static SHARE_FD: AtomicI32 = AtomicI32::new(-1);
 static SHARE_ARENA_BASE: AtomicUsize = AtomicUsize::new(0);
@@ -127,12 +131,38 @@ extern "C" fn host_share(window_off: u64, window_len: u64) -> u64 {
 #[derive(Debug, Parser)]
 #[command(
     name = "cxl-guest-runner",
-    about = "Run a wasm-direct guest that shares CXL memory zero-copy"
+    about = "Run a wasm-direct guest that shares CXL memory zero-copy; \
+             omitted arguments run init, echo and ping over a fresh file"
 )]
 struct Cli {
-    /// The subcommand to run.
+    /// The subcommand to run; its absence runs the default demo.
     #[command(subcommand)]
-    cmd: Command,
+    cmd: Option<Command>,
+
+    /// Cargo program that builds the guest of the default demo.
+    #[arg(long, env = "CARGO", default_value = "cargo")]
+    cargo: ::std::path::PathBuf,
+
+    /// Cargo target directory of the default demo; a relative path resolves
+    /// against the repository root.
+    #[arg(long, env = "CARGO_TARGET_DIR", default_value = "target")]
+    target_dir: ::std::path::PathBuf,
+
+    /// Directory of the default demo's backing file; `examples` under the
+    /// Cargo target directory when unset.
+    #[arg(long, env = "EXAMPLE_DATA_ROOT")]
+    data_root: Option<::std::path::PathBuf>,
+
+    /// The eDMA kind, the log level and the export of the runtime.
+    #[command(flatten)]
+    runtime: RuntimeBuilder,
+}
+
+/// The settings the default demo takes from the command line.
+struct Demo {
+    cargo: ::std::path::PathBuf,
+    target_dir: ::std::path::PathBuf,
+    data_root: Option<::std::path::PathBuf>,
 }
 
 #[derive(Debug, Subcommand)]
@@ -510,7 +540,7 @@ async fn run_guest(
     // SAFETY: trusted, freshly-built guest module invoked with the matching
     // ABI.
     let module = unsafe { NativeWorkModule::new(&guest_path)? };
-    let template = unsafe { module.get("env".into(), "cxl-share".into())? };
+    let template = unsafe { module.get("env".into(), GUEST_EXPORT.into())? };
     let mut pool = template.create_pool();
 
     let mut instance =
@@ -901,8 +931,8 @@ async fn run_consume(a: &ConsumeArgs) -> Result<()> {
     Ok(())
 }
 
-/// Runs the guest's `cxl_share` export in `role` over the dynamically-shared
-/// window.
+/// Runs the guest's `share_window` export in `role` over the
+/// dynamically-shared window.
 async fn run_role(
     common: &CommonArgs,
     role: u64,
@@ -987,8 +1017,52 @@ fn main() {
     }
 }
 
+/// Builds the guest, formats the shared window of a fresh backing file, and
+/// runs `echo` in a child process of this runner against `ping` in this one.
+async fn run_demo(demo: Demo) -> Result<()> {
+    let target = wasm_direct_example_base::target(&demo.target_dir);
+    wasm_direct_example_base::build(&demo.cargo, &target, GUEST_MANIFEST, &[])?;
+    let root = demo.data_root.unwrap_or_else(|| target.join("examples"));
+    fs::create_dir_all(&root)?;
+    let backing = root.join(format!("cxl-{}.region", process::id()));
+    let common = CommonArgs {
+        path: backing.display().to_string(),
+        size: DEMO_SIZE.into(),
+        offset: 0,
+        guest: target
+            .join("release")
+            .join(GUEST_LIBRARY)
+            .display()
+            .to_string(),
+        node: 0,
+    };
+    run_role(&common, ROLE_INIT, 0, DEMO_PAYLOAD).await?;
+    let mut echo =
+        process::Command::new(wasm_direct_example_base::current_executable()?)
+            .args(["echo", "--path", &common.path, "--size", &common.size])
+            .args(["--guest", &common.guest])
+            .spawn()?;
+    let pinged = run_role(&common, ROLE_PING, DEMO_COUNT, DEMO_PAYLOAD).await;
+    if pinged.is_err() {
+        echo.kill()?;
+    }
+    let status = echo.wait()?;
+    fs::remove_file(&backing)?;
+    pinged?;
+    if !status.success() {
+        bail!(Other, "the echo process ended with {status}")
+    }
+    Ok(())
+}
+
 fn try_main() -> Result<()> {
-    let cmd = Cli::parse().cmd;
+    let Cli {
+        cmd,
+        cargo,
+        target_dir,
+        data_root,
+        runtime,
+    } = Cli::parse();
 
     // The linked guest-facing interpreter is capability-only: it registers
     // `regionsrc` and `noop` alone, so a guest graph reaches host I/O through
@@ -996,9 +1070,15 @@ fn try_main() -> Result<()> {
     let mut guest_epipe = EPipeInterpreter::<EPipeSize>::try_empty()?;
     guest_epipe.register(RegionsrcBuilder::default());
     guest_epipe.register(NoopBuilder::default());
-    let runtime =
-        RuntimeBuilder::try_default()?.build_local_with_epipe(guest_epipe)?;
-    runtime.block_on(run(cmd))
+    let runtime = runtime.build_local_with_epipe(guest_epipe)?;
+    match cmd {
+        Some(cmd) => runtime.block_on(run(cmd)),
+        None => runtime.block_on(run_demo(Demo {
+            cargo,
+            target_dir,
+            data_root,
+        })),
+    }
 }
 
 async fn run(cmd: Command) -> Result<()> {

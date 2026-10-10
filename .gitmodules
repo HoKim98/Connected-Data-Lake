@@ -52,10 +52,20 @@ branch = feat/polyasm
 path = 3rd/httparse
 url = git@github.com:ulagbulag/polyasm-httparse.git
 
+[submodule "3rd/iceberg-rust"]
+branch = feat/polyasm
+path = 3rd/iceberg-rust
+url = git@github.com:ulagbulag/polyasm-iceberg-rust.git
+
 [submodule "3rd/icu4x"]
 branch = feat/polyasm
 path = 3rd/icu4x
 url = git@github.com:ulagbulag/polyasm-icu4x.git
+
+[submodule "3rd/inkwell"]
+branch = feat/polyasm
+path = 3rd/inkwell
+url = git@github.com:ulagbulag/polyasm-inkwell.git
 
 [submodule "3rd/io-uring"]
 branch = feat/polyasm

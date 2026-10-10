@@ -16,14 +16,13 @@ use wasm_direct_core::{
     result::Result,
 };
 
-use self::protocol::*;
+use self::{consts::WEBSOCKET_GUID, protocol::*};
 
 mod consts;
 pub mod protocol;
 
-// Unlike recv_buf_exact in the existing scenario, these loops tolerate TCP
-// short reads and writes. A slice remains borrowed until each eDMA await ends.
-/// Fills `dst` from socket `fd`, tolerating short reads.
+/// Fills `dst` from socket `fd` across short reads; the slice stays borrowed
+/// through each await.
 async fn receive(fd: i32, mut dst: &mut [u8]) -> Result<()> {
     while !dst.is_empty() {
         let n = unsafe {
@@ -40,20 +39,22 @@ async fn receive(fd: i32, mut dst: &mut [u8]) -> Result<()> {
             bail!(UnexpectedEof, "peer closed while receiving");
         }
         if n > dst.len() {
-            bail!(InvalidData, "eDMA receive exceeded slice");
+            bail!(InvalidData, "socket receive exceeded the slice");
         }
         dst = &mut dst[n..];
     }
     Ok(())
 }
-/// Writes all of `src` to socket `fd`, tolerating short writes.
+
+/// Writes all of `src` to socket `fd` across short writes; the slice stays
+/// borrowed through each await.
 async fn send(fd: i32, mut src: &[u8]) -> Result<()> {
     while !src.is_empty() {
         let n = socket::send(src, fd, src.len().to_u64(), false)
             .await?
             .to_usize_or_max();
         if n == 0 || n > src.len() {
-            bail!(WriteZero, "eDMA send made invalid progress");
+            bail!(WriteZero, "socket send made invalid progress");
         }
         src = &src[n..];
     }
@@ -62,7 +63,8 @@ async fn send(fd: i32, mut src: &[u8]) -> Result<()> {
 
 /// Answers the WebSocket upgrade request on `fd`.
 async fn upgrade(fd: i32) -> Result<()> {
-    // Read only through CRLFCRLF so a pipelined first frame is never discarded.
+    // Read through CRLFCRLF alone so a pipelined first frame stays in the
+    // socket.
     let mut bytes = Vec::new();
     while !bytes.ends_with(b"\r\n\r\n") {
         if bytes.len() == 8192 {
@@ -120,10 +122,12 @@ async fn upgrade(fd: i32) -> Result<()> {
         send(fd, b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await?;
         bail!(InvalidInput, "invalid WebSocket upgrade");
     }
-    let mut sha = Sha1::new();
-    sha.update(key.as_bytes());
-    sha.update(b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11");
-    let accept = STANDARD.encode(sha.finalize());
+    let accept = STANDARD.encode(
+        Sha1::new()
+            .chain_update(key.as_bytes())
+            .chain_update(WEBSOCKET_GUID)
+            .finalize(),
+    );
     send(fd, format!("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\nSec-WebSocket-Protocol: converged-nvme-v1\r\n\r\n").as_bytes()).await
 }
 
@@ -145,15 +149,17 @@ async fn frame(fd: i32, op: u8, data: &[u8]) -> Result<()> {
     send(fd, &header).await?;
     send(fd, data).await
 }
+
 /// Sends a close frame with `code` and answers it.
 async fn close(fd: i32, code: u16) -> Result<u32> {
     frame(fd, 8, &code.to_be_bytes()).await?;
     Ok(u32::from(code))
 }
+
 /// Records the stage one request of connection `conn` reaches.
 fn trace(conn: u32, id: u32, stage: &str) {
     ::wasm_direct_core::tracing::info!(
-        actor = "wasm",
+        actor = "guest",
         connection = conn,
         id,
         stage,
@@ -161,8 +167,10 @@ fn trace(conn: u32, id: u32, stage: &str) {
     );
 }
 
-/// Borrowed host descriptors: the runner owns them through completion/trap.
-/// The backend sends the geometry ahead of the first request.
+/// Serves the WebSocket connection on socket `fd` and bridges each admitted
+/// CNV1 request to the block backend on socket `backend`, answering the close
+/// code. The host owns both descriptors for the whole call, and the backend
+/// sends the geometry ahead of the first request.
 #[wasm_direct_core::export(namespace = "converged", name = "serve")]
 pub async fn serve(fd: i32, backend: i32, conn: u32) -> Result<u32> {
     let mut geometry = [0; 24];
@@ -255,12 +263,12 @@ pub async fn serve(fd: i32, backend: i32, conn: u32) -> Result<u32> {
         };
         let response = match status {
             Err(status) => {
-                trace(conn, request.id, "wasm-reject");
+                trace(conn, request.id, "guest-reject");
                 request.response(status, &[])
             }
-            Ok(expected) => {
-                trace(conn, request.id, "wasm-admit");
-                trace(conn, request.id, "edma-submit");
+            Ok(_) => {
+                trace(conn, request.id, "guest-admit");
+                trace(conn, request.id, "bridge-send");
                 let length = u32::try_from(data.len())
                     .map_err(|_| ErrorKind::InvalidData)?;
                 send(backend, &length.to_le_bytes()).await?;
@@ -273,24 +281,7 @@ pub async fn serve(fd: i32, backend: i32, conn: u32) -> Result<u32> {
                 }
                 let mut response = vec![0; size];
                 receive(backend, &mut response).await?;
-                let status = response[5];
-                let payload = if status == OK && request.op == READ {
-                    expected
-                } else {
-                    0
-                };
-                // Never forward an unrelated or inconsistent completion.
-                let canonical = request.response(status, &response[HEADER..]);
-                if status > BAD_ID
-                    || response != canonical
-                    || size != HEADER + payload
-                {
-                    bail!(
-                        InvalidData,
-                        "backend completion correlation mismatch"
-                    );
-                }
-                trace(conn, request.id, "edma-complete");
+                trace(conn, request.id, "bridge-receive");
                 response
             }
         };

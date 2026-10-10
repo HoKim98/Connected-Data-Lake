@@ -21,8 +21,8 @@
 //! to even. Sums run in ascending index order. A scalar attribute is the
 //! bits of a binary64 value and a binary32 computation rounds it once.
 
-use super::elementary::{Portable, exponential, ln};
 use super::decoder::Math;
+use super::elementary::{Portable, exponential, ln};
 
 /// Words one operand record spans.
 pub const OPERAND_WORDS: usize = 16;
@@ -320,14 +320,25 @@ impl Operand {
 
     /// A row-major operand over `extents` at `address`.
     #[must_use]
-    pub fn dense(address: u64, encoding: u64, extents: &[u64], role: u64) -> Self {
+    pub fn dense(
+        address: u64,
+        encoding: u64,
+        extents: &[u64],
+        role: u64,
+    ) -> Self {
         let mut strides = [0_i64; RANK];
         let mut step = 1_i64;
         for axis in (0..extents.len().min(RANK)).rev() {
             strides[axis] = step;
             step = step.wrapping_mul(extents[axis] as i64);
         }
-        Self::strided(address, encoding, extents, &strides[..extents.len().min(RANK)], role)
+        Self::strided(
+            address,
+            encoding,
+            extents,
+            &strides[..extents.len().min(RANK)],
+            role,
+        )
     }
 
     /// An operand over `extents` with the given element strides.
@@ -390,8 +401,8 @@ impl Operand {
     }
 }
 
-pub use super::instruction::{Descriptor, Execute};
 use super::instruction as rows;
+pub use super::instruction::{Descriptor, Execute};
 
 /// The descriptor of each row. A row's slots past its named operands hold
 /// the block scales its operands name.
@@ -566,7 +577,9 @@ pub fn single_to_e4m3(value: f32) -> u8 {
     } else {
         let odd = (magnitude >> 20) & 1;
         let biased = magnitude
-            .wrapping_add((7_u32.wrapping_sub(127) << 23).wrapping_add(0x7_ffff))
+            .wrapping_add(
+                (7_u32.wrapping_sub(127) << 23).wrapping_add(0x7_ffff),
+            )
             .wrapping_add(odd);
         (biased >> 20) as u8
     };
@@ -589,7 +602,9 @@ pub fn single_to_e5m2(value: f32) -> u8 {
     } else {
         let odd = (magnitude >> 21) & 1;
         let biased = magnitude
-            .wrapping_add((15_u32.wrapping_sub(127) << 23).wrapping_add(0xf_ffff))
+            .wrapping_add(
+                (15_u32.wrapping_sub(127) << 23).wrapping_add(0xf_ffff),
+            )
             .wrapping_add(odd);
         (biased >> 21) as u8
     };
@@ -598,7 +613,8 @@ pub fn single_to_e5m2(value: f32) -> u8 {
 
 /// The sixteen values an E2M1 code names, sign bit last.
 const E2M1: [f32; 16] = [
-    0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0, -0.0, -0.5, -1.0, -1.5, -2.0, -3.0, -4.0, -6.0,
+    0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0, -0.0, -0.5, -1.0, -1.5, -2.0, -3.0,
+    -4.0, -6.0,
 ];
 
 /// Narrows to the nearest E2M1 code with ties to the even code, saturating
@@ -682,7 +698,14 @@ impl View {
         self.zero.is_none()
             && matches!(
                 self.code,
-                code::I8 | code::U8 | code::I16 | code::I32 | code::I64 | code::BOOL8 | code::I4 | code::U4
+                code::I8
+                    | code::U8
+                    | code::I16
+                    | code::I32
+                    | code::I64
+                    | code::BOOL8
+                    | code::I4
+                    | code::U4
             )
     }
 
@@ -712,7 +735,8 @@ impl Operands {
         }
         let mut views = [None; OPERANDS];
         for (slot, held) in views.iter_mut().enumerate().take(operands) {
-            let record = &words[1 + slot * OPERAND_WORDS..1 + (slot + 1) * OPERAND_WORDS];
+            let record = &words
+                [1 + slot * OPERAND_WORDS..1 + (slot + 1) * OPERAND_WORDS];
             if record[15] == role::ABSENT {
                 continue;
             }
@@ -746,7 +770,10 @@ impl Operands {
         let mut held = [0_u64; ATTRIBUTES];
         let start = 1 + operands * OPERAND_WORDS;
         held[..attributes].copy_from_slice(&words[start..start + attributes]);
-        Some(Self { views, attributes: held })
+        Some(Self {
+            views,
+            attributes: held,
+        })
     }
 
     fn get(&self, slot: usize) -> Option<View> {
@@ -766,14 +793,21 @@ impl Operands {
 #[inline(always)]
 unsafe fn bytes<const N: usize>(base: *const u8, offset: isize) -> [u8; N] {
     // SAFETY: the caller holds the operand's run in readable memory.
-    unsafe { ::core::ptr::read_unaligned(base.offset(offset).cast::<[u8; N]>()) }
+    unsafe {
+        ::core::ptr::read_unaligned(base.offset(offset).cast::<[u8; N]>())
+    }
 }
 
 /// Writes `N` bytes at a byte offset from a base.
 #[inline(always)]
 unsafe fn put<const N: usize>(base: *mut u8, offset: isize, value: [u8; N]) {
     // SAFETY: the caller holds the operand's run in writable memory.
-    unsafe { ::core::ptr::write_unaligned(base.offset(offset).cast::<[u8; N]>(), value) }
+    unsafe {
+        ::core::ptr::write_unaligned(
+            base.offset(offset).cast::<[u8; N]>(),
+            value,
+        )
+    }
 }
 
 /// Decodes the element at `offset` of one encoding, before any block scale.
@@ -782,20 +816,37 @@ unsafe fn decode(code: u64, base: *const u8, offset: isize) -> f64 {
     // SAFETY: the caller holds the element in readable memory.
     unsafe {
         match code {
-            code::F32 => f64::from(f32::from_le_bytes(bytes::<4>(base, offset * 4))),
+            code::F32 => {
+                f64::from(f32::from_le_bytes(bytes::<4>(base, offset * 4)))
+            }
             code::F64 => f64::from_le_bytes(bytes::<8>(base, offset * 8)),
             code::BF16 => f64::from(f32::from_bits(
-                u32::from(u16::from_le_bytes(bytes::<2>(base, offset * 2))) << 16,
+                u32::from(u16::from_le_bytes(bytes::<2>(base, offset * 2)))
+                    << 16,
             )),
-            code::F16 => f64::from(half_to_single(u16::from_le_bytes(bytes::<2>(base, offset * 2)))),
-            code::F8E4M3 => f64::from(e4m3_to_single(bytes::<1>(base, offset)[0])),
-            code::F8E5M2 => f64::from(half_to_single(u16::from(bytes::<1>(base, offset)[0]) << 8)),
+            code::F16 => f64::from(half_to_single(u16::from_le_bytes(
+                bytes::<2>(base, offset * 2),
+            ))),
+            code::F8E4M3 => {
+                f64::from(e4m3_to_single(bytes::<1>(base, offset)[0]))
+            }
+            code::F8E5M2 => f64::from(half_to_single(
+                u16::from(bytes::<1>(base, offset)[0]) << 8,
+            )),
             code::I8 => f64::from(i8::from_le_bytes(bytes::<1>(base, offset))),
             code::U8 => f64::from(bytes::<1>(base, offset)[0]),
-            code::I16 => f64::from(i16::from_le_bytes(bytes::<2>(base, offset * 2))),
-            code::I32 => f64::from(i32::from_le_bytes(bytes::<4>(base, offset * 4))),
-            code::I64 => i64::from_le_bytes(bytes::<8>(base, offset * 8)) as f64,
-            code::BOOL8 => f64::from(u8::from(bytes::<1>(base, offset)[0] != 0)),
+            code::I16 => {
+                f64::from(i16::from_le_bytes(bytes::<2>(base, offset * 2)))
+            }
+            code::I32 => {
+                f64::from(i32::from_le_bytes(bytes::<4>(base, offset * 4)))
+            }
+            code::I64 => {
+                i64::from_le_bytes(bytes::<8>(base, offset * 8)) as f64
+            }
+            code::BOOL8 => {
+                f64::from(u8::from(bytes::<1>(base, offset)[0] != 0))
+            }
             code::E2M1 => f64::from(E2M1[usize::from(nibble(base, offset))]),
             code::E8M0 => e8m0_to_double(bytes::<1>(base, offset)[0]),
             code::I4 => f64::from(((nibble(base, offset) << 4) as i8) >> 4),
@@ -803,16 +854,23 @@ unsafe fn decode(code: u64, base: *const u8, offset: isize) -> f64 {
             code::Q4_0 => {
                 let block = offset.div_euclid(32) * 18;
                 let within = offset.rem_euclid(32);
-                let scale = half_to_single(u16::from_le_bytes(bytes::<2>(base, block)));
+                let scale =
+                    half_to_single(u16::from_le_bytes(bytes::<2>(base, block)));
                 let packed = bytes::<1>(base, block + 2 + within % 16)[0];
-                let code = if within < 16 { packed & 0x0f } else { packed >> 4 };
+                let code = if within < 16 {
+                    packed & 0x0f
+                } else {
+                    packed >> 4
+                };
                 f64::from(f32::from(i16::from(code) - 8) * scale)
             }
             code::Q8_0 => {
                 let block = offset.div_euclid(32) * 34;
                 let within = offset.rem_euclid(32);
-                let scale = half_to_single(u16::from_le_bytes(bytes::<2>(base, block)));
-                let value = i8::from_le_bytes(bytes::<1>(base, block + 2 + within));
+                let scale =
+                    half_to_single(u16::from_le_bytes(bytes::<2>(base, block)));
+                let value =
+                    i8::from_le_bytes(bytes::<1>(base, block + 2 + within));
                 f64::from(f32::from(value) * scale)
             }
             _ => f64::NAN,
@@ -823,7 +881,11 @@ unsafe fn decode(code: u64, base: *const u8, offset: isize) -> f64 {
 /// Widens OCP E8M0 bits (a power of two, `0xff` NaN) exactly.
 #[must_use]
 pub fn e8m0_to_double(bits: u8) -> f64 {
-    if bits == 0xff { f64::NAN } else { f64::from_bits((u64::from(bits) + 1023 - 127) << 52) }
+    if bits == 0xff {
+        f64::NAN
+    } else {
+        f64::from_bits((u64::from(bits) + 1023 - 127) << 52)
+    }
 }
 
 /// Narrows a binary64 value to OCP E8M0 bits: its binary exponent, held in
@@ -843,7 +905,11 @@ pub fn double_to_e8m0(value: f64) -> u8 {
 unsafe fn nibble(base: *const u8, offset: isize) -> u8 {
     // SAFETY: the caller holds the element's byte in readable memory.
     let packed = unsafe { bytes::<1>(base, offset.div_euclid(2))[0] };
-    if offset.rem_euclid(2) == 0 { packed & 0x0f } else { packed >> 4 }
+    if offset.rem_euclid(2) == 0 {
+        packed & 0x0f
+    } else {
+        packed >> 4
+    }
 }
 
 /// Decodes one integer element exactly.
@@ -854,8 +920,12 @@ unsafe fn decode_integer(code: u64, base: *const u8, offset: isize) -> i64 {
         match code {
             code::I8 => i64::from(i8::from_le_bytes(bytes::<1>(base, offset))),
             code::U8 | code::BOOL8 => i64::from(bytes::<1>(base, offset)[0]),
-            code::I16 => i64::from(i16::from_le_bytes(bytes::<2>(base, offset * 2))),
-            code::I32 => i64::from(i32::from_le_bytes(bytes::<4>(base, offset * 4))),
+            code::I16 => {
+                i64::from(i16::from_le_bytes(bytes::<2>(base, offset * 2)))
+            }
+            code::I32 => {
+                i64::from(i32::from_le_bytes(bytes::<4>(base, offset * 4)))
+            }
             code::I64 => i64::from_le_bytes(bytes::<8>(base, offset * 8)),
             code::I4 => i64::from(((nibble(base, offset) << 4) as i8) >> 4),
             code::U4 => i64::from(nibble(base, offset)),
@@ -874,16 +944,36 @@ unsafe fn encode(view: &View, offset: isize, value: f64) -> bool {
         match view.code {
             code::F32 => put(base, offset * 4, (value as f32).to_le_bytes()),
             code::F64 => put(base, offset * 8, value.to_le_bytes()),
-            code::BF16 => put(base, offset * 2, single_to_brain(value as f32).to_le_bytes()),
-            code::F16 => put(base, offset * 2, single_to_half(value as f32).to_le_bytes()),
+            code::BF16 => put(
+                base,
+                offset * 2,
+                single_to_brain(value as f32).to_le_bytes(),
+            ),
+            code::F16 => put(
+                base,
+                offset * 2,
+                single_to_half(value as f32).to_le_bytes(),
+            ),
             code::F8E4M3 => put(base, offset, [single_to_e4m3(value as f32)]),
             code::F8E5M2 => put(base, offset, [single_to_e5m2(value as f32)]),
             code::BOOL8 => put(base, offset, [u8::from(value != 0.0)]),
-            code::I8 | code::U8 | code::I16 | code::I32 | code::I64 | code::I4 | code::U4 => {
-                let whole = if view.toward_zero { core::f64::math::trunc(value) } else { core::f64::math::round_ties_even(value) };
+            code::I8
+            | code::U8
+            | code::I16
+            | code::I32
+            | code::I64
+            | code::I4
+            | code::U4 => {
+                let whole = if view.toward_zero {
+                    core::f64::math::trunc(value)
+                } else {
+                    core::f64::math::round_ties_even(value)
+                };
                 encode_integer(view, offset, whole as i64);
             }
-            code::E2M1 => put_nibble(base, offset, single_to_e2m1(value as f32)),
+            code::E2M1 => {
+                put_nibble(base, offset, single_to_e2m1(value as f32))
+            }
             code::E8M0 => put(base, offset, [double_to_e8m0(value)]),
             _ => return false,
         }
@@ -903,7 +993,9 @@ unsafe fn encode_integer(view: &View, offset: isize, value: i64) {
             code::I16 => put(base, offset * 2, (value as i16).to_le_bytes()),
             code::I32 => put(base, offset * 4, (value as i32).to_le_bytes()),
             code::I64 => put(base, offset * 8, value.to_le_bytes()),
-            code::I4 | code::U4 => put_nibble(base, offset, (value as u8) & 0x0f),
+            code::I4 | code::U4 => {
+                put_nibble(base, offset, (value as u8) & 0x0f)
+            }
             _ => {
                 let _ = encode(view, offset, value as f64);
             }
@@ -971,7 +1063,10 @@ pub unsafe fn decode_operand(
             flat /= view.extents[axis].max(1);
         }
         // SAFETY: the caller holds the operand and `into`.
-        unsafe { into.add(at).write(load(&operands, &view, &index[..view.rank]) as f32) };
+        unsafe {
+            into.add(at)
+                .write(load(&operands, &view, &index[..view.rank]) as f32)
+        };
     }
     Some(())
 }
@@ -993,7 +1088,12 @@ fn blocked(data: &View, block: &View, index: &[usize]) -> [usize; RANK] {
 
 /// The zero point of one element: the zero operand's element at the block
 /// that covers the index.
-unsafe fn zero_of(operands: &Operands, data: &View, slot: usize, index: &[usize]) -> f64 {
+unsafe fn zero_of(
+    operands: &Operands,
+    data: &View,
+    slot: usize,
+    index: &[usize],
+) -> f64 {
     let Some(Some(zero)) = operands.views.get(slot) else {
         return f64::NAN;
     };
@@ -1004,7 +1104,13 @@ unsafe fn zero_of(operands: &Operands, data: &View, slot: usize, index: &[usize]
 
 /// The block scale of one element: the scale operand's element at the index
 /// divided by the block size of each axis, itself scaled by its own chain.
-unsafe fn scale_of(operands: &Operands, data: &View, slot: usize, index: &[usize], depth: u32) -> f64 {
+unsafe fn scale_of(
+    operands: &Operands,
+    data: &View,
+    slot: usize,
+    index: &[usize],
+    depth: u32,
+) -> f64 {
     let Some(Some(scale)) = operands.views.get(slot) else {
         return f64::NAN;
     };
@@ -1023,7 +1129,9 @@ unsafe fn scale_of(operands: &Operands, data: &View, slot: usize, index: &[usize
         let value = decode(scale.code, scale.base, scale.offset(&at));
         match scale.scale {
             None => value,
-            Some(next) => value * scale_of(operands, scale, next, &at, depth - 1),
+            Some(next) => {
+                value * scale_of(operands, scale, next, &at, depth - 1)
+            }
         }
     }
 }
@@ -1051,7 +1159,10 @@ fn advance(index: &mut [usize], extents: &[usize]) -> bool {
 #[inline(always)]
 fn broadcast(index: &[usize], view: &View, out: &mut [usize; RANK]) {
     for axis in 0..view.rank {
-        let source = index.get(axis + index.len().saturating_sub(view.rank)).copied().unwrap_or(0);
+        let source = index
+            .get(axis + index.len().saturating_sub(view.rank))
+            .copied()
+            .unwrap_or(0);
         out[axis] = if view.extents[axis] == 1 { 0 } else { source };
     }
 }
@@ -1076,7 +1187,8 @@ fn exp64(value: f64) -> f64 {
     let exponent = (scaled + if scaled < 0.0 { -0.5 } else { 0.5 }) as i32;
     let high = 6.931_471_803_691_238e-1;
     let low = 1.908_214_929_270_587_7e-10;
-    let reduced = (value - f64::from(exponent) * high) - f64::from(exponent) * low;
+    let reduced =
+        (value - f64::from(exponent) * high) - f64::from(exponent) * low;
     let mut term = 1.0;
     let mut sum = 1.0;
     for index in 1..=20 {
@@ -1085,7 +1197,8 @@ fn exp64(value: f64) -> f64 {
     }
     let half = exponent / 2;
     let rest = exponent - half;
-    sum * f64::from_bits(((half + 1023) as u64) << 52) * f64::from_bits(((rest + 1023) as u64) << 52)
+    sum * f64::from_bits(((half + 1023) as u64) << 52)
+        * f64::from_bits(((rest + 1023) as u64) << 52)
 }
 
 /// The binary32 exponential every lane answers `Fexp32` with.
@@ -1136,7 +1249,8 @@ fn erf64(value: f64) -> f64 {
         for index in (1..=60).rev() {
             fraction = f64::from(index) / 2.0 / (magnitude + fraction);
         }
-        1.0 - exp64(-magnitude * magnitude) / (magnitude + fraction)
+        1.0 - exp64(-magnitude * magnitude)
+            / (magnitude + fraction)
             / core::f64::math::sqrt(core::f64::consts::PI)
     };
     if value < 0.0 { -answer } else { answer }
@@ -1156,12 +1270,14 @@ pub fn ln64(value: f64) -> f64 {
     }
     let bits = value.to_bits();
     let mut exponent = ((bits >> 52) & 0x7ff) as i64 - 1023;
-    let mut mantissa = f64::from_bits((bits & 0x000f_ffff_ffff_ffff) | (1023 << 52));
+    let mut mantissa =
+        f64::from_bits((bits & 0x000f_ffff_ffff_ffff) | (1023 << 52));
     if exponent == -1023 {
         let normal = value * f64::from_bits((1023 + 64) << 52);
         let bits = normal.to_bits();
         exponent = ((bits >> 52) & 0x7ff) as i64 - 1023 - 64;
-        mantissa = f64::from_bits((bits & 0x000f_ffff_ffff_ffff) | (1023 << 52));
+        mantissa =
+            f64::from_bits((bits & 0x000f_ffff_ffff_ffff) | (1023 << 52));
     }
     if mantissa > core::f64::consts::SQRT_2 {
         mantissa *= 0.5;
@@ -1179,10 +1295,22 @@ pub fn ln64(value: f64) -> f64 {
 }
 
 /// Applies one unary operation at a row's precision.
-fn unary_value(op: u64, value: f64, first: f64, second: f64, wide: bool) -> Option<f64> {
+fn unary_value(
+    op: u64,
+    value: f64,
+    first: f64,
+    second: f64,
+    wide: bool,
+) -> Option<f64> {
     let r = |x: f64| round(x, wide);
     let narrow = value as f32;
-    let exp = |x: f64| if wide { exp64(x) } else { f64::from(exp32(x as f32)) };
+    let exp = |x: f64| {
+        if wide {
+            exp64(x)
+        } else {
+            f64::from(exp32(x as f32))
+        }
+    };
     let sigmoid = |x: f64| r(1.0 / r(1.0 + exp(-x)));
     Some(match op {
         unary::IDENTITY => value,
@@ -1190,10 +1318,24 @@ fn unary_value(op: u64, value: f64, first: f64, second: f64, wide: bool) -> Opti
         unary::ABS => value.abs(),
         unary::EXP => exp(value),
         unary::EXP2 => r(exp64(value * core::f64::consts::LN_2)),
-        unary::EXPM1 => r(if value.abs() < 1.0e-5 { value + value * value / 2.0 } else { exp64(value) - 1.0 }),
-        unary::LOG => if wide { ln64(value) } else { f64::from(ln(narrow)) },
+        unary::EXPM1 => r(if value.abs() < 1.0e-5 {
+            value + value * value / 2.0
+        } else {
+            exp64(value) - 1.0
+        }),
+        unary::LOG => {
+            if wide {
+                ln64(value)
+            } else {
+                f64::from(ln(narrow))
+            }
+        }
         unary::LOG2 => r(ln64(value) / core::f64::consts::LN_2),
-        unary::LOG1P => r(if value.abs() < 1.0e-5 { value - value * value / 2.0 } else { ln64(1.0 + value) }),
+        unary::LOG1P => r(if value.abs() < 1.0e-5 {
+            value - value * value / 2.0
+        } else {
+            ln64(1.0 + value)
+        }),
         unary::SQRT => r(core::f64::math::sqrt(value)),
         unary::RSQRT => r(1.0 / r(core::f64::math::sqrt(value))),
         unary::RECIPROCAL => r(1.0 / value),
@@ -1211,23 +1353,62 @@ fn unary_value(op: u64, value: f64, first: f64, second: f64, wide: bool) -> Opti
         }
         unary::GELU_TANH => {
             let cube = r(r(value * value) * value);
-            let inner = r(0.797_884_560_802_865_4 * r(value + r(0.044_715 * cube)));
+            let inner =
+                r(0.797_884_560_802_865_4 * r(value + r(0.044_715 * cube)));
             r(r(0.5 * value) * r(1.0 + r(tanh64(inner))))
         }
-        unary::RELU => if value > 0.0 { value } else if value.is_nan() { value } else { 0.0 },
-        unary::LEAKY_RELU => if value >= 0.0 { value } else { r(first * value) },
-        unary::ELU => if value > 0.0 { value } else { r(first * r(exp(value) - 1.0)) },
+        unary::RELU => {
+            if value > 0.0 {
+                value
+            } else if value.is_nan() {
+                value
+            } else {
+                0.0
+            }
+        }
+        unary::LEAKY_RELU => {
+            if value >= 0.0 {
+                value
+            } else {
+                r(first * value)
+            }
+        }
+        unary::ELU => {
+            if value > 0.0 {
+                value
+            } else {
+                r(first * r(exp(value) - 1.0))
+            }
+        }
         unary::SOFTPLUS => {
             let beta = if first == 0.0 { 1.0 } else { first };
             let threshold = if second == 0.0 { 20.0 } else { second };
             let scaled = r(beta * value);
-            if scaled > threshold { value } else { r(r(ln64(1.0 + exp64(scaled))) / beta) }
+            if scaled > threshold {
+                value
+            } else {
+                r(r(ln64(1.0 + exp64(scaled))) / beta)
+            }
         }
         unary::HARD_SIGMOID => (r(value / 6.0) + 0.5).clamp(0.0, 1.0),
-        unary::HARD_SWISH => r(value * r((r(value + 3.0)).clamp(0.0, 6.0) / 6.0)),
+        unary::HARD_SWISH => {
+            r(value * r((r(value + 3.0)).clamp(0.0, 6.0) / 6.0))
+        }
         unary::MISH => r(value * r(tanh64(ln64(1.0 + exp64(value))))),
-        unary::SIN => if wide { value.sin_approx() } else { f64::from(Portable.sin_cos(narrow).0) },
-        unary::COS => if wide { value.cos_approx() } else { f64::from(Portable.sin_cos(narrow).1) },
+        unary::SIN => {
+            if wide {
+                value.sin_approx()
+            } else {
+                f64::from(Portable.sin_cos(narrow).0)
+            }
+        }
+        unary::COS => {
+            if wide {
+                value.cos_approx()
+            } else {
+                f64::from(Portable.sin_cos(narrow).1)
+            }
+        }
         unary::FLOOR => core::f64::math::floor(value),
         unary::CEIL => core::f64::math::ceil(value),
         unary::ROUND => core::f64::math::round(value),
@@ -1259,12 +1440,28 @@ fn unary_value(op: u64, value: f64, first: f64, second: f64, wide: bool) -> Opti
             }
         }
         unary::CLAMP => {
-            let low = if first.is_nan() { value } else { value.max(first) };
-            if second.is_nan() { low } else { low.min(second) }
+            let low = if first.is_nan() {
+                value
+            } else {
+                value.max(first)
+            };
+            if second.is_nan() {
+                low
+            } else {
+                low.min(second)
+            }
         }
         unary::AFFINE => r(r(first * value) + second),
         unary::NOT => f64::from(u8::from(value == 0.0)),
-        unary::SIGN => if value > 0.0 { 1.0 } else if value < 0.0 { -1.0 } else { value },
+        unary::SIGN => {
+            if value > 0.0 {
+                1.0
+            } else if value < 0.0 {
+                -1.0
+            } else {
+                value
+            }
+        }
         unary::SQUARE => r(value * value),
         _ => return None,
     })
@@ -1273,14 +1470,26 @@ fn unary_value(op: u64, value: f64, first: f64, second: f64, wide: bool) -> Opti
 /// Applies one `MapUnary` operation to one value at a row's precision: the
 /// meaning every lane answers the row with, one element at a time.
 #[must_use]
-pub fn unary_scalar(op: u64, value: f64, first: f64, second: f64, wide: bool) -> Option<f64> {
+pub fn unary_scalar(
+    op: u64,
+    value: f64,
+    first: f64,
+    second: f64,
+    wide: bool,
+) -> Option<f64> {
     unary_value(op, value, first, second, wide)
 }
 
 /// Applies one `MapBinary` operation to two values at a row's precision:
 /// the meaning every lane answers the row with, one pair at a time.
 #[must_use]
-pub fn binary_scalar(op: u64, left: f64, right: f64, alpha: f64, wide: bool) -> Option<f64> {
+pub fn binary_scalar(
+    op: u64,
+    left: f64,
+    right: f64,
+    alpha: f64,
+    wide: bool,
+) -> Option<f64> {
     binary_value(op, left, right, alpha, wide)
 }
 
@@ -1340,16 +1549,38 @@ fn series(value: f64) -> (f64, f64) {
 }
 
 /// Applies one binary operation at a row's precision.
-fn binary_value(op: u64, left: f64, right: f64, alpha: f64, wide: bool) -> Option<f64> {
+fn binary_value(
+    op: u64,
+    left: f64,
+    right: f64,
+    alpha: f64,
+    wide: bool,
+) -> Option<f64> {
     let r = |x: f64| round(x, wide);
-    let scaled = if alpha == 1.0 { right } else { r(alpha * right) };
+    let scaled = if alpha == 1.0 {
+        right
+    } else {
+        r(alpha * right)
+    };
     Some(match op {
         binary::ADD => r(left + scaled),
         binary::SUB => r(left - scaled),
         binary::MUL => r(left * right),
         binary::DIV => r(left / right),
-        binary::MAX => if left.is_nan() || right.is_nan() { f64::NAN } else { left.max(right) },
-        binary::MIN => if left.is_nan() || right.is_nan() { f64::NAN } else { left.min(right) },
+        binary::MAX => {
+            if left.is_nan() || right.is_nan() {
+                f64::NAN
+            } else {
+                left.max(right)
+            }
+        }
+        binary::MIN => {
+            if left.is_nan() || right.is_nan() {
+                f64::NAN
+            } else {
+                left.min(right)
+            }
+        }
         binary::POW => {
             if right == 2.0 {
                 r(left * left)
@@ -1361,7 +1592,11 @@ fn binary_value(op: u64, left: f64, right: f64, alpha: f64, wide: bool) -> Optio
         }
         binary::REMAINDER => {
             let rest = r(left % right);
-            if rest != 0.0 && (rest < 0.0) != (right < 0.0) { r(rest + right) } else { rest }
+            if rest != 0.0 && (rest < 0.0) != (right < 0.0) {
+                r(rest + right)
+            } else {
+                rest
+            }
         }
         binary::FLOOR_DIVIDE => core::f64::math::floor(r(left / right)),
         binary::ATAN2 => r(left.atan2_approx(right)),
@@ -1388,14 +1623,19 @@ fn binary_integer(op: u64, left: i64, right: i64) -> Option<i64> {
             if right == 0 {
                 return None;
             }
-            left.div_euclid(right) - i64::from(right < 0 && left.rem_euclid(right) != 0)
+            left.div_euclid(right)
+                - i64::from(right < 0 && left.rem_euclid(right) != 0)
         }
         binary::REMAINDER => {
             if right == 0 {
                 return None;
             }
             let rest = left % right;
-            if rest != 0 && (rest < 0) != (right < 0) { rest + right } else { rest }
+            if rest != 0 && (rest < 0) != (right < 0) {
+                rest + right
+            } else {
+                rest
+            }
         }
         binary::MAX => left.max(right),
         binary::MIN => left.min(right),
@@ -1426,10 +1666,21 @@ impl Arctangent for f64 {
             return f64::NAN;
         }
         if x == 0.0 && y == 0.0 {
-            return if x.is_sign_negative() { core::f64::consts::PI.copysign(y) } else { y };
+            return if x.is_sign_negative() {
+                core::f64::consts::PI.copysign(y)
+            } else {
+                y
+            };
         }
         let (ratio, offset) = if x.abs() >= y.abs() {
-            (y / x, if x < 0.0 { core::f64::consts::PI.copysign(y) } else { 0.0 })
+            (
+                y / x,
+                if x < 0.0 {
+                    core::f64::consts::PI.copysign(y)
+                } else {
+                    0.0
+                },
+            )
         } else {
             (-x / y, core::f64::consts::FRAC_PI_2.copysign(y))
         };
@@ -1500,7 +1751,11 @@ impl Element for Brain {
     #[inline(always)]
     unsafe fn read(base: *const u8, offset: isize) -> f32 {
         // SAFETY: the caller holds the element.
-        f32::from_bits(u32::from(u16::from_le_bytes(unsafe { bytes::<2>(base, offset * 2) })) << 16)
+        f32::from_bits(
+            u32::from(u16::from_le_bytes(unsafe {
+                bytes::<2>(base, offset * 2)
+            })) << 16,
+        )
     }
 }
 
@@ -1508,7 +1763,9 @@ impl Element for Half {
     #[inline(always)]
     unsafe fn read(base: *const u8, offset: isize) -> f32 {
         // SAFETY: the caller holds the element.
-        half_to_single(u16::from_le_bytes(unsafe { bytes::<2>(base, offset * 2) }))
+        half_to_single(u16::from_le_bytes(unsafe {
+            bytes::<2>(base, offset * 2)
+        }))
     }
 }
 
@@ -1546,13 +1803,22 @@ unsafe fn plain<A: Element, B: Element>(road: Plain, sums: &mut [f32; TILE]) {
         let count = TILE.min(road.depth - start);
         for (offset, held) in left[..count].iter_mut().enumerate() {
             // SAFETY: the caller holds every element of A.
-            *held = unsafe { A::read(road.a, road.a_row + (start + offset) as isize * road.a_step) };
+            *held = unsafe {
+                A::read(
+                    road.a,
+                    road.a_row + (start + offset) as isize * road.a_step,
+                )
+            };
         }
         for lane in 0..road.lanes {
-            let column = road.b_first + lane as isize * road.b_column + start as isize * road.b_depth;
+            let column = road.b_first
+                + lane as isize * road.b_column
+                + start as isize * road.b_depth;
             for (offset, row) in tile[..count].iter_mut().enumerate() {
                 // SAFETY: the caller holds every element of B.
-                row[lane] = unsafe { B::read(road.b, column + offset as isize * road.b_depth) };
+                row[lane] = unsafe {
+                    B::read(road.b, column + offset as isize * road.b_depth)
+                };
             }
         }
         for (row, input) in tile[..count].iter().zip(&left[..count]) {
@@ -1588,32 +1854,54 @@ unsafe fn gemm_body(words: &[u64], bases: &[*mut u8; OPERANDS]) -> u64 {
     let b = required!(operands, 1);
     let y = required!(operands, 2);
     let bias = operands.get(3);
-    let alpha = if operands.word(0) == 0 { 1.0 } else { operands.real(0) };
+    let alpha = if operands.word(0) == 0 {
+        1.0
+    } else {
+        operands.real(0)
+    };
     let beta = operands.real(1);
     let rank = y.rank;
-    if rank < 2 || a.rank != rank || b.rank != rank || bias.is_some_and(|bias| bias.rank != rank) {
+    if rank < 2
+        || a.rank != rank
+        || b.rank != rank
+        || bias.is_some_and(|bias| bias.rank != rank)
+    {
         return status::SHAPE;
     }
     let (m, n) = (y.extents[rank - 2], y.extents[rank - 1]);
     let k = a.extents[rank - 1];
-    if a.extents[rank - 2] != m || b.extents[rank - 2] != k || b.extents[rank - 1] != n {
+    if a.extents[rank - 2] != m
+        || b.extents[rank - 2] != k
+        || b.extents[rank - 1] != n
+    {
         return status::SHAPE;
     }
     for axis in 0..rank - 2 {
         for view in [&a, &b] {
-            if view.extents[axis] != y.extents[axis] && view.extents[axis] != 1 {
+            if view.extents[axis] != y.extents[axis] && view.extents[axis] != 1
+            {
                 return status::SHAPE;
             }
         }
     }
-    if a.integral() && b.integral() && y.integral() && a.scale.is_none() && b.scale.is_none() && alpha == 1.0
-        && beta == 0.0 && bias.is_none_or(|bias| bias.integral() && bias.scale.is_none())
+    if a.integral()
+        && b.integral()
+        && y.integral()
+        && a.scale.is_none()
+        && b.scale.is_none()
+        && alpha == 1.0
+        && beta == 0.0
+        && bias.is_none_or(|bias| bias.integral() && bias.scale.is_none())
     {
         // SAFETY: forwarded from the caller.
         return unsafe { gemm_exact(&a, &b, &y, bias.as_ref(), k) };
     }
     let wide = y.wide();
-    let plain = if wide || !a.bare() || !b.bare() { None } else { road(a.code, b.code) };
+    let plain = if wide || !a.bare() || !b.bare() {
+        None
+    } else {
+        road(a.code, b.code)
+    };
     let mut batch = [0_usize; RANK];
     let mut index = [0_usize; RANK];
     let mut at = [0_usize; RANK];
@@ -1654,17 +1942,20 @@ unsafe fn gemm_body(words: &[u64], bases: &[*mut u8; OPERANDS]) -> u64 {
                         let mut sum32 = 0.0_f32;
                         let mut sum64 = 0.0_f64;
                         for depth in 0..k {
-                            index[..rank - 2].copy_from_slice(&batch[..rank - 2]);
+                            index[..rank - 2]
+                                .copy_from_slice(&batch[..rank - 2]);
                             index[rank - 2] = row;
                             index[rank - 1] = depth;
                             broadcast(&index[..rank], &a, &mut at);
                             // SAFETY: the caller holds every element of A.
-                            let held = unsafe { load(&operands, &a, &at[..rank]) };
+                            let held =
+                                unsafe { load(&operands, &a, &at[..rank]) };
                             index[rank - 2] = depth;
                             index[rank - 1] = first + lane;
                             broadcast(&index[..rank], &b, &mut at);
                             // SAFETY: the caller holds every element of B.
-                            let weight = unsafe { load(&operands, &b, &at[..rank]) };
+                            let weight =
+                                unsafe { load(&operands, &b, &at[..rank]) };
                             if wide {
                                 sum64 += weight * held;
                             } else {
@@ -1686,12 +1977,16 @@ unsafe fn gemm_body(words: &[u64], bases: &[*mut u8; OPERANDS]) -> u64 {
                     if beta != 0.0 {
                         // SAFETY: the caller holds every element of Y.
                         let held = unsafe { decode(y.code, y.base, out) };
-                        value = round(value + round(round(beta, wide) * held, wide), wide);
+                        value = round(
+                            value + round(round(beta, wide) * held, wide),
+                            wide,
+                        );
                     }
                     if let Some(bias) = bias {
                         broadcast(&index[..rank], &bias, &mut at);
                         // SAFETY: the caller holds every element of the bias.
-                        let added = unsafe { load(&operands, &bias, &at[..rank]) };
+                        let added =
+                            unsafe { load(&operands, &bias, &at[..rank]) };
                         value = round(value + added, wide);
                     }
                     // SAFETY: the caller holds every element of Y for writing.
@@ -1712,7 +2007,13 @@ unsafe fn gemm_body(words: &[u64], bases: &[*mut u8; OPERANDS]) -> u64 {
 /// `Gemm` over integer factors into an integer output (`torch._int_mm`, the
 /// INT8 matrix product of a tensor unit): every sum exact in 64 bits in
 /// ascending depth, the bias added exactly, wrapped to the output's width.
-unsafe fn gemm_exact(a: &View, b: &View, y: &View, bias: Option<&View>, k: usize) -> u64 {
+unsafe fn gemm_exact(
+    a: &View,
+    b: &View,
+    y: &View,
+    bias: Option<&View>,
+    k: usize,
+) -> u64 {
     let rank = y.rank;
     every(y, |position| {
         let mut index = [0_usize; RANK];
@@ -1724,19 +2025,25 @@ unsafe fn gemm_exact(a: &View, b: &View, y: &View, bias: Option<&View>, k: usize
             index[rank - 1] = depth;
             broadcast(&index[..rank], a, &mut at);
             // SAFETY: the caller holds every element of A.
-            let left = unsafe { decode_integer(a.code, a.base, a.offset(&at[..rank])) };
+            let left = unsafe {
+                decode_integer(a.code, a.base, a.offset(&at[..rank]))
+            };
             index[rank - 2] = depth;
             index[rank - 1] = column;
             broadcast(&index[..rank], b, &mut at);
             // SAFETY: the caller holds every element of B.
-            let right = unsafe { decode_integer(b.code, b.base, b.offset(&at[..rank])) };
+            let right = unsafe {
+                decode_integer(b.code, b.base, b.offset(&at[..rank]))
+            };
             index[rank - 2] = position[rank - 2];
             sum = sum.wrapping_add(left.wrapping_mul(right));
         }
         if let Some(bias) = bias {
             broadcast(position, bias, &mut at);
             // SAFETY: the caller holds every element of the bias.
-            sum = sum.wrapping_add(unsafe { decode_integer(bias.code, bias.base, bias.offset(&at[..rank])) });
+            sum = sum.wrapping_add(unsafe {
+                decode_integer(bias.code, bias.base, bias.offset(&at[..rank]))
+            });
         }
         // SAFETY: the caller holds every element of Y for writing.
         unsafe { encode_integer(y, y.offset(position), sum) };
@@ -1769,8 +2076,16 @@ unsafe fn gemm_grouped_body(words: &[u64], bases: &[*mut u8; OPERANDS]) -> u64 {
             let mut total = 0.0_f64;
             for slot in 0..slots {
                 // SAFETY: the caller holds every element of the route.
-                let group = unsafe { decode_integer(route.code, route.base, route.offset(&[token, slot])) };
-                let Ok(group) = usize::try_from(group) else { continue };
+                let group = unsafe {
+                    decode_integer(
+                        route.code,
+                        route.base,
+                        route.offset(&[token, slot]),
+                    )
+                };
+                let Ok(group) = usize::try_from(group) else {
+                    continue;
+                };
                 if group >= groups {
                     continue;
                 }
@@ -1778,21 +2093,36 @@ unsafe fn gemm_grouped_body(words: &[u64], bases: &[*mut u8; OPERANDS]) -> u64 {
                 for depth in 0..k {
                     // SAFETY: the caller holds X and W.
                     let (left, right) = unsafe {
-                        (load(&operands, &x, &[token, depth]), load(&operands, &w, &[group, depth, column]))
+                        (
+                            load(&operands, &x, &[token, depth]),
+                            load(&operands, &w, &[group, depth, column]),
+                        )
                     };
                     sum = round(sum + round(left * right, wide), wide);
                 }
                 if let Some(bias) = bias {
                     // SAFETY: the caller holds the bias.
-                    sum = round(sum + unsafe { load(&operands, &bias, &[group, column]) }, wide);
+                    sum = round(
+                        sum + unsafe {
+                            load(&operands, &bias, &[group, column])
+                        },
+                        wide,
+                    );
                 }
                 if let Some(weight) = weight {
                     // SAFETY: the caller holds the route weights.
-                    sum = round(sum * unsafe { load(&operands, &weight, &[token, slot]) }, wide);
+                    sum = round(
+                        sum * unsafe {
+                            load(&operands, &weight, &[token, slot])
+                        },
+                        wide,
+                    );
                 }
                 if per_slot {
                     // SAFETY: the caller holds Y for writing.
-                    if !unsafe { encode(&y, y.offset(&[token, slot, column]), sum) } {
+                    if !unsafe {
+                        encode(&y, y.offset(&[token, slot, column]), sum)
+                    } {
                         return status::UNANSWERED;
                     }
                 } else {
@@ -1820,14 +2150,30 @@ struct Window {
 }
 
 impl Window {
-    fn read(operands: &Operands, first: usize, kernel: Option<[usize; 3]>) -> Option<Self> {
+    fn read(
+        operands: &Operands,
+        first: usize,
+        kernel: Option<[usize; 3]>,
+    ) -> Option<Self> {
         let axes = usize::try_from(operands.word(first)).ok()?;
         if !(1..=3).contains(&axes) {
             return None;
         }
-        let field = |offset: usize, axis: usize| usize::try_from(operands.word(offset + axis)).ok();
-        let mut window = Self { axes, kernel: [1; 3], stride: [1; 3], pad: [0; 3], dilation: [1; 3] };
-        let base = if kernel.is_some() { first + 1 } else { first + 4 };
+        let field = |offset: usize, axis: usize| {
+            usize::try_from(operands.word(offset + axis)).ok()
+        };
+        let mut window = Self {
+            axes,
+            kernel: [1; 3],
+            stride: [1; 3],
+            pad: [0; 3],
+            dilation: [1; 3],
+        };
+        let base = if kernel.is_some() {
+            first + 1
+        } else {
+            first + 4
+        };
         for axis in 0..axes {
             if kernel.is_none() {
                 window.kernel[axis] = field(first + 1, axis)?.max(1);
@@ -1844,8 +2190,15 @@ impl Window {
 
     /// The input position one output position and one kernel position
     /// reach, and nothing in the padding.
-    fn source(&self, axis: usize, out: usize, at: usize, extent: usize) -> Option<usize> {
-        let position = (out * self.stride[axis] + at * self.dilation[axis]).checked_sub(self.pad[axis])?;
+    fn source(
+        &self,
+        axis: usize,
+        out: usize,
+        at: usize,
+        extent: usize,
+    ) -> Option<usize> {
+        let position = (out * self.stride[axis] + at * self.dilation[axis])
+            .checked_sub(self.pad[axis])?;
         (position < extent).then_some(position)
     }
 }
@@ -1862,7 +2215,9 @@ unsafe fn convolve_body(words: &[u64], bases: &[*mut u8; OPERANDS]) -> u64 {
     for axis in 0..axes.min(3) {
         kernel[axis] = w.extents[2 + axis];
     }
-    let Some(window) = Window::read(&operands, 0, Some(kernel)) else { return status::MALFORMED };
+    let Some(window) = Window::read(&operands, 0, Some(kernel)) else {
+        return status::MALFORMED;
+    };
     let groups = usize::try_from(operands.word(10)).unwrap_or(1).max(1);
     if window.axes != axes || w.rank != x.rank || y.rank != x.rank {
         return status::SHAPE;
@@ -1870,7 +2225,10 @@ unsafe fn convolve_body(words: &[u64], bases: &[*mut u8; OPERANDS]) -> u64 {
     let channels = x.extents[1];
     let outputs = y.extents[1];
     let per_group = channels / groups;
-    if w.extents[0] != outputs || w.extents[1] != per_group || outputs % groups != 0 {
+    if w.extents[0] != outputs
+        || w.extents[1] != per_group
+        || outputs % groups != 0
+    {
         return status::SHAPE;
     }
     let wide = y.wide();
@@ -1888,7 +2246,12 @@ unsafe fn convolve_body(words: &[u64], bases: &[*mut u8; OPERANDS]) -> u64 {
                 source[1] = group * per_group + channel;
                 let mut inside = true;
                 for axis in 0..axes {
-                    match window.source(axis, index[2 + axis], at[axis], x.extents[2 + axis]) {
+                    match window.source(
+                        axis,
+                        index[2 + axis],
+                        at[axis],
+                        x.extents[2 + axis],
+                    ) {
                         Some(position) => source[2 + axis] = position,
                         None => inside = false,
                     }
@@ -1900,7 +2263,10 @@ unsafe fn convolve_body(words: &[u64], bases: &[*mut u8; OPERANDS]) -> u64 {
                     tap[2..2 + axes].copy_from_slice(&at[..axes]);
                     // SAFETY: the caller holds X and W.
                     let (left, right) = unsafe {
-                        (load(&operands, &x, &source[..x.rank]), load(&operands, &w, &tap[..w.rank]))
+                        (
+                            load(&operands, &x, &source[..x.rank]),
+                            load(&operands, &w, &tap[..w.rank]),
+                        )
                     };
                     sum = round(sum + round(left * right, wide), wide);
                 }
@@ -1911,7 +2277,8 @@ unsafe fn convolve_body(words: &[u64], bases: &[*mut u8; OPERANDS]) -> u64 {
         }
         if let Some(bias) = bias {
             // SAFETY: the caller holds the bias.
-            sum = round(sum + unsafe { load(&operands, &bias, &[output]) }, wide);
+            sum =
+                round(sum + unsafe { load(&operands, &bias, &[output]) }, wide);
         }
         // SAFETY: the caller holds Y for writing.
         if !unsafe { encode(&y, y.offset(&index[..y.rank]), sum) } {
@@ -1930,7 +2297,9 @@ unsafe fn pool_body(words: &[u64], bases: &[*mut u8; OPERANDS]) -> u64 {
     let x = required!(operands, 0);
     let y = required!(operands, 1);
     let op = operands.word(0);
-    let Some(window) = Window::read(&operands, 1, None) else { return status::MALFORMED };
+    let Some(window) = Window::read(&operands, 1, None) else {
+        return status::MALFORMED;
+    };
     let axes = window.axes;
     if x.rank != axes + 2 || y.rank != x.rank {
         return status::SHAPE;
@@ -1949,7 +2318,12 @@ unsafe fn pool_body(words: &[u64], bases: &[*mut u8; OPERANDS]) -> u64 {
             source[1] = index[1];
             let mut inside = true;
             for axis in 0..axes {
-                match window.source(axis, index[2 + axis], at[axis], x.extents[2 + axis]) {
+                match window.source(
+                    axis,
+                    index[2 + axis],
+                    at[axis],
+                    x.extents[2 + axis],
+                ) {
                     Some(position) => source[2 + axis] = position,
                     None => inside = false,
                 }
@@ -2025,7 +2399,16 @@ unsafe fn map_unary_body(words: &[u64], bases: &[*mut u8; OPERANDS]) -> u64 {
         return status::SHAPE;
     }
     let wide = y.wide() || x.wide();
-    let integral = x.integral() && y.integral() && matches!(op, unary::IDENTITY | unary::NEG | unary::ABS | unary::NOT | unary::SIGN);
+    let integral = x.integral()
+        && y.integral()
+        && matches!(
+            op,
+            unary::IDENTITY
+                | unary::NEG
+                | unary::ABS
+                | unary::NOT
+                | unary::SIGN
+        );
     let contiguous = x.bare() && x.rank == y.rank && x.extents == y.extents;
     every(&y, |index| {
         let mut at = [0_usize; RANK];
@@ -2034,11 +2417,18 @@ unsafe fn map_unary_body(words: &[u64], bases: &[*mut u8; OPERANDS]) -> u64 {
         if integral {
             // SAFETY: the caller holds X and Y.
             unsafe {
-                let value = decode_integer(x.code, x.base, x.offset(&at[..x.rank]));
+                let value =
+                    decode_integer(x.code, x.base, x.offset(&at[..x.rank]));
                 let answer = match op {
                     unary::NEG => value.wrapping_neg(),
                     unary::ABS => value.wrapping_abs(),
-                    unary::NOT => if x.code == code::BOOL8 { i64::from(value == 0) } else { !value },
+                    unary::NOT => {
+                        if x.code == code::BOOL8 {
+                            i64::from(value == 0)
+                        } else {
+                            !value
+                        }
+                    }
                     unary::SIGN => value.signum(),
                     _ => value,
                 };
@@ -2059,7 +2449,11 @@ unsafe fn map_unary_body(words: &[u64], bases: &[*mut u8; OPERANDS]) -> u64 {
             return status::UNANSWERED;
         };
         // SAFETY: the caller holds Y for writing.
-        if unsafe { encode(&y, out, answer) } { status::DONE } else { status::UNANSWERED }
+        if unsafe { encode(&y, out, answer) } {
+            status::DONE
+        } else {
+            status::UNANSWERED
+        }
     })
 }
 
@@ -2071,13 +2465,28 @@ unsafe fn map_binary_body(words: &[u64], bases: &[*mut u8; OPERANDS]) -> u64 {
     let y = required!(operands, 2);
     let op = operands.word(0);
     let constant = operands.real(1);
-    let alpha = if operands.word(2) == 0 { 1.0 } else { operands.real(2) };
+    let alpha = if operands.word(2) == 0 {
+        1.0
+    } else {
+        operands.real(2)
+    };
     if !fits(&a, &y) || b.is_some_and(|b| !fits(&b, &y)) {
         return status::SHAPE;
     }
     let wide = y.wide() || a.wide() || b.is_some_and(|b| b.wide());
-    let integral = a.integral() && b.is_none_or(|b| b.integral()) && alpha == 1.0
-        && (y.integral() || matches!(op, binary::EQ | binary::NE | binary::LT | binary::LE | binary::GT | binary::GE));
+    let integral = a.integral()
+        && b.is_none_or(|b| b.integral())
+        && alpha == 1.0
+        && (y.integral()
+            || matches!(
+                op,
+                binary::EQ
+                    | binary::NE
+                    | binary::LT
+                    | binary::LE
+                    | binary::GT
+                    | binary::GE
+            ));
     every(&y, |index| {
         let mut at = [0_usize; RANK];
         let out = y.offset(index);
@@ -2085,7 +2494,8 @@ unsafe fn map_binary_body(words: &[u64], bases: &[*mut u8; OPERANDS]) -> u64 {
         if integral {
             // SAFETY: the caller holds A, B and Y.
             unsafe {
-                let left = decode_integer(a.code, a.base, a.offset(&at[..a.rank]));
+                let left =
+                    decode_integer(a.code, a.base, a.offset(&at[..a.rank]));
                 let right = match b {
                     Some(b) => {
                         broadcast(index, &b, &mut at);
@@ -2093,7 +2503,9 @@ unsafe fn map_binary_body(words: &[u64], bases: &[*mut u8; OPERANDS]) -> u64 {
                     }
                     None => constant as i64,
                 };
-                let Some(answer) = binary_integer(op, left, right) else { return status::UNANSWERED };
+                let Some(answer) = binary_integer(op, left, right) else {
+                    return status::UNANSWERED;
+                };
                 encode_integer(&y, out, answer);
             }
             return status::DONE;
@@ -2108,11 +2520,17 @@ unsafe fn map_binary_body(words: &[u64], bases: &[*mut u8; OPERANDS]) -> u64 {
             }
             None => round(constant, wide),
         };
-        let Some(answer) = binary_value(op, left, right, round(alpha, wide), wide) else {
+        let Some(answer) =
+            binary_value(op, left, right, round(alpha, wide), wide)
+        else {
             return status::UNANSWERED;
         };
         // SAFETY: the caller holds Y for writing.
-        if unsafe { encode(&y, out, answer) } { status::DONE } else { status::UNANSWERED }
+        if unsafe { encode(&y, out, answer) } {
+            status::DONE
+        } else {
+            status::UNANSWERED
+        }
     })
 }
 
@@ -2132,13 +2550,30 @@ unsafe fn select_body(words: &[u64], bases: &[*mut u8; OPERANDS]) -> u64 {
         broadcast(index, &c, &mut at);
         // SAFETY: the caller holds every operand.
         unsafe {
-            let chosen = if decode(c.code, c.base, c.offset(&at[..c.rank])) != 0.0 { a } else { b };
+            let chosen =
+                if decode(c.code, c.base, c.offset(&at[..c.rank])) != 0.0 {
+                    a
+                } else {
+                    b
+                };
             broadcast(index, &chosen, &mut at);
             let out = y.offset(index);
             if integral {
-                encode_integer(&y, out, decode_integer(chosen.code, chosen.base, chosen.offset(&at[..chosen.rank])));
+                encode_integer(
+                    &y,
+                    out,
+                    decode_integer(
+                        chosen.code,
+                        chosen.base,
+                        chosen.offset(&at[..chosen.rank]),
+                    ),
+                );
                 status::DONE
-            } else if encode(&y, out, load(&operands, &chosen, &at[..chosen.rank])) {
+            } else if encode(
+                &y,
+                out,
+                load(&operands, &chosen, &at[..chosen.rank]),
+            ) {
                 status::DONE
             } else {
                 status::UNANSWERED
@@ -2158,8 +2593,13 @@ unsafe fn gated_body(words: &[u64], bases: &[*mut u8; OPERANDS]) -> u64 {
     let u = required!(operands, 1);
     let y = required!(operands, 2);
     let act = operands.word(0);
-    let beta = if operands.word(1) == 0 { 1.0 } else { operands.real(1) };
-    let (g_max, u_min, u_max) = (operands.real(2), operands.real(3), operands.real(4));
+    let beta = if operands.word(1) == 0 {
+        1.0
+    } else {
+        operands.real(1)
+    };
+    let (g_max, u_min, u_max) =
+        (operands.real(2), operands.real(3), operands.real(4));
     let offset = operands.real(5);
     if !fits(&g, &y) || !fits(&u, &y) {
         return status::SHAPE;
@@ -2169,7 +2609,8 @@ unsafe fn gated_body(words: &[u64], bases: &[*mut u8; OPERANDS]) -> u64 {
         let mut at = [0_usize; RANK];
         broadcast(index, &g, &mut at);
         // SAFETY: the caller holds G.
-        let mut gate = round(unsafe { load(&operands, &g, &at[..g.rank]) }, wide);
+        let mut gate =
+            round(unsafe { load(&operands, &g, &at[..g.rank]) }, wide);
         broadcast(index, &u, &mut at);
         // SAFETY: the caller holds U.
         let mut up = round(unsafe { load(&operands, &u, &at[..u.rank]) }, wide);
@@ -2184,20 +2625,49 @@ unsafe fn gated_body(words: &[u64], bases: &[*mut u8; OPERANDS]) -> u64 {
         }
         let activated = match act {
             activation::SILU => {
-                let scaled = if beta == 1.0 { gate } else { round(round(beta, wide) * gate, wide) };
-                let exp = if wide { exp64(-scaled) } else { f64::from(exp32(-(scaled as f32))) };
+                let scaled = if beta == 1.0 {
+                    gate
+                } else {
+                    round(round(beta, wide) * gate, wide)
+                };
+                let exp = if wide {
+                    exp64(-scaled)
+                } else {
+                    f64::from(exp32(-(scaled as f32)))
+                };
                 round(gate / round(1.0 + exp, wide), wide)
             }
-            activation::GELU_ERF => unary_value(unary::GELU_ERF, gate, 0.0, 0.0, wide).unwrap_or(f64::NAN),
-            activation::GELU_TANH => unary_value(unary::GELU_TANH, gate, 0.0, 0.0, wide).unwrap_or(f64::NAN),
-            activation::SIGMOID => unary_value(unary::SIGMOID, gate, 0.0, 0.0, wide).unwrap_or(f64::NAN),
-            activation::RELU => if gate > 0.0 { gate } else { 0.0 },
+            activation::GELU_ERF => {
+                unary_value(unary::GELU_ERF, gate, 0.0, 0.0, wide)
+                    .unwrap_or(f64::NAN)
+            }
+            activation::GELU_TANH => {
+                unary_value(unary::GELU_TANH, gate, 0.0, 0.0, wide)
+                    .unwrap_or(f64::NAN)
+            }
+            activation::SIGMOID => {
+                unary_value(unary::SIGMOID, gate, 0.0, 0.0, wide)
+                    .unwrap_or(f64::NAN)
+            }
+            activation::RELU => {
+                if gate > 0.0 {
+                    gate
+                } else {
+                    0.0
+                }
+            }
             activation::IDENTITY => gate,
             _ => return status::UNANSWERED,
         };
-        let value = if offset != 0.0 { round(up + round(offset, wide), wide) } else { up };
+        let value = if offset != 0.0 {
+            round(up + round(offset, wide), wide)
+        } else {
+            up
+        };
         // SAFETY: the caller holds Y for writing.
-        if unsafe { encode(&y, y.offset(index), round(activated * value, wide)) } {
+        if unsafe {
+            encode(&y, y.offset(index), round(activated * value, wide))
+        } {
             status::DONE
         } else {
             status::UNANSWERED
@@ -2243,12 +2713,19 @@ unsafe fn normalize_body(words: &[u64], bases: &[*mut u8; OPERANDS]) -> u64 {
     let epsilon = operands.real(1);
     let offset = operands.word(2) == 1;
     let groups = usize::try_from(operands.word(3)).unwrap_or(1).max(1);
-    if y.rank != x.rank || y.extents != x.extents || residual.is_some_and(|r| r.extents != x.extents) {
+    if y.rank != x.rank
+        || y.extents != x.extents
+        || residual.is_some_and(|r| r.extents != x.extents)
+    {
         return status::SHAPE;
     }
     let wide = y.wide();
     let width = x.extents[x.rank - 1];
-    let group = if kind == norm::GROUP { width / groups } else { width };
+    let group = if kind == norm::GROUP {
+        width / groups
+    } else {
+        width
+    };
     if group == 0 || width % group != 0 {
         return status::SHAPE;
     }
@@ -2263,9 +2740,17 @@ unsafe fn normalize_body(words: &[u64], bases: &[*mut u8; OPERANDS]) -> u64 {
                 index[last] = column;
                 // SAFETY: the caller holds X and the residual for writing.
                 unsafe {
-                    let held = round(load(&operands, &x, &index[..x.rank]), wide);
-                    let added = round(load(&operands, &residual, &index[..x.rank]), wide);
-                    if !encode(&residual, residual.offset(&index[..x.rank]), round(held + added, wide)) {
+                    let held =
+                        round(load(&operands, &x, &index[..x.rank]), wide);
+                    let added = round(
+                        load(&operands, &residual, &index[..x.rank]),
+                        wide,
+                    );
+                    if !encode(
+                        &residual,
+                        residual.offset(&index[..x.rank]),
+                        round(held + added, wide),
+                    ) {
                         return status::UNANSWERED;
                     }
                 }
@@ -2279,14 +2764,29 @@ unsafe fn normalize_body(words: &[u64], bases: &[*mut u8; OPERANDS]) -> u64 {
             for column in start..start + group {
                 index[last] = column;
                 // SAFETY: the caller holds the normalised source.
-                let held = round(unsafe { load(&operands, &source, &index[..x.rank]) }, wide);
+                let held = round(
+                    unsafe { load(&operands, &source, &index[..x.rank]) },
+                    wide,
+                );
                 sum = round(sum + held, wide);
                 squares = round(squares + round(held * held, wide), wide);
             }
             let (mean, inverse) = match kind {
                 norm::RMS => {
                     let mean = round(squares / count, wide);
-                    (0.0, round(1.0 / round(core::f64::math::sqrt(round(mean + epsilon, wide)), wide), wide))
+                    (
+                        0.0,
+                        round(
+                            1.0 / round(
+                                core::f64::math::sqrt(round(
+                                    mean + epsilon,
+                                    wide,
+                                )),
+                                wide,
+                            ),
+                            wide,
+                        ),
+                    )
                 }
                 norm::LAYER | norm::GROUP => {
                     let mean = round(sum / count, wide);
@@ -2294,26 +2794,56 @@ unsafe fn normalize_body(words: &[u64], bases: &[*mut u8; OPERANDS]) -> u64 {
                     for column in start..start + group {
                         index[last] = column;
                         // SAFETY: as above.
-                        let held = round(unsafe { load(&operands, &source, &index[..x.rank]) }, wide);
+                        let held = round(
+                            unsafe {
+                                load(&operands, &source, &index[..x.rank])
+                            },
+                            wide,
+                        );
                         let centred = round(held - mean, wide);
-                        spread = round(spread + round(centred * centred, wide), wide);
+                        spread = round(
+                            spread + round(centred * centred, wide),
+                            wide,
+                        );
                     }
                     let variance = round(spread / count, wide);
-                    (mean, round(1.0 / round(core::f64::math::sqrt(round(variance + epsilon, wide)), wide), wide))
+                    (
+                        mean,
+                        round(
+                            1.0 / round(
+                                core::f64::math::sqrt(round(
+                                    variance + epsilon,
+                                    wide,
+                                )),
+                                wide,
+                            ),
+                            wide,
+                        ),
+                    )
                 }
                 _ => return status::UNANSWERED,
             };
             for column in start..start + group {
                 index[last] = column;
                 // SAFETY: as above.
-                let held = round(unsafe { load(&operands, &source, &index[..x.rank]) }, wide);
-                let centred = if kind == norm::RMS { held } else { round(held - mean, wide) };
+                let held = round(
+                    unsafe { load(&operands, &source, &index[..x.rank]) },
+                    wide,
+                );
+                let centred = if kind == norm::RMS {
+                    held
+                } else {
+                    round(held - mean, wide)
+                };
                 let mut answer = round(centred * inverse, wide);
                 if let Some(gamma) = gamma {
                     let mut at = [0_usize; RANK];
                     broadcast(&index[..x.rank], &gamma, &mut at);
                     // SAFETY: the caller holds the gain.
-                    let mut scale = round(unsafe { load(&operands, &gamma, &at[..gamma.rank]) }, wide);
+                    let mut scale = round(
+                        unsafe { load(&operands, &gamma, &at[..gamma.rank]) },
+                        wide,
+                    );
                     if offset {
                         scale = round(1.0 + scale, wide);
                     }
@@ -2323,7 +2853,13 @@ unsafe fn normalize_body(words: &[u64], bases: &[*mut u8; OPERANDS]) -> u64 {
                     let mut at = [0_usize; RANK];
                     broadcast(&index[..x.rank], &shift, &mut at);
                     // SAFETY: the caller holds the shift.
-                    answer = round(answer + unsafe { load(&operands, &shift, &at[..shift.rank]) }, wide);
+                    answer = round(
+                        answer
+                            + unsafe {
+                                load(&operands, &shift, &at[..shift.rank])
+                            },
+                        wide,
+                    );
                 }
                 // SAFETY: the caller holds Y for writing.
                 if !unsafe { encode(&y, y.offset(&index[..y.rank]), answer) } {
@@ -2344,7 +2880,8 @@ fn logit(value: f64, scale: f64, cap: f64, wide: bool) -> f64 {
     }
     if cap != 0.0 {
         let cap = round(cap, wide);
-        value = round(cap * round(tanh64(round(value / cap, wide)), wide), wide);
+        value =
+            round(cap * round(tanh64(round(value / cap, wide)), wide), wide);
     }
     value
 }
@@ -2360,21 +2897,39 @@ unsafe fn softmax_body(words: &[u64], bases: &[*mut u8; OPERANDS]) -> u64 {
     let mask = operands.get(1);
     let sink = operands.get(2);
     let y = required!(operands, 3);
-    let scale = if operands.word(0) == 0 { 1.0 } else { operands.real(0) };
+    let scale = if operands.word(0) == 0 {
+        1.0
+    } else {
+        operands.real(0)
+    };
     let cap = operands.real(1);
     let log = operands.word(2) == 1;
-    if y.rank != x.rank || y.extents != x.extents || mask.is_some_and(|mask| !fits(&mask, &x)) {
+    if y.rank != x.rank
+        || y.extents != x.extents
+        || mask.is_some_and(|mask| !fits(&mask, &x))
+    {
         return status::SHAPE;
     }
     let wide = y.wide();
     let width = x.extents[x.rank - 1];
-    let exp = |value: f64| if wide { exp64(value) } else { f64::from(exp32(value as f32)) };
+    let exp = |value: f64| {
+        if wide {
+            exp64(value)
+        } else {
+            f64::from(exp32(value as f32))
+        }
+    };
     rows(&x, |index: &mut [usize; RANK]| {
         let last = x.rank - 1;
         let value = |index: &[usize]| -> Option<f64> {
             // SAFETY: the caller holds X and the mask.
             unsafe {
-                let mut held = logit(round(load(&operands, &x, index), wide), scale, cap, wide);
+                let mut held = logit(
+                    round(load(&operands, &x, index), wide),
+                    scale,
+                    cap,
+                    wide,
+                );
                 if let Some(mask) = mask {
                     let mut at = [0_usize; RANK];
                     broadcast(index, &mask, &mut at);
@@ -2415,12 +2970,24 @@ unsafe fn softmax_body(words: &[u64], bases: &[*mut u8; OPERANDS]) -> u64 {
         if let Some(sunk) = sunk {
             total = round(total + exp(round(sunk - maximum, wide)), wide);
         }
-        let log_total = if log { if wide { ln64(total) } else { f64::from(ln(total as f32)) } } else { 0.0 };
+        let log_total = if log {
+            if wide {
+                ln64(total)
+            } else {
+                f64::from(ln(total as f32))
+            }
+        } else {
+            0.0
+        };
         for column in 0..width {
             index[last] = column;
             let answer = match value(&index[..x.rank]) {
-                Some(held) if log => round(round(held - maximum, wide) - log_total, wide),
-                Some(held) => round(exp(round(held - maximum, wide)) / total, wide),
+                Some(held) if log => {
+                    round(round(held - maximum, wide) - log_total, wide)
+                }
+                Some(held) => {
+                    round(exp(round(held - maximum, wide)) / total, wide)
+                }
                 None if log => f64::NEG_INFINITY,
                 None => 0.0,
             };
@@ -2470,7 +3037,13 @@ unsafe fn reduce_body(words: &[u64], bases: &[*mut u8; OPERANDS]) -> u64 {
             _ => f64::NAN,
         };
         // SAFETY: the caller holds Y for writing.
-        return every(&y, |index| if unsafe { encode(&y, y.offset(index), identity) } { status::DONE } else { status::UNANSWERED });
+        return every(&y, |index| {
+            if unsafe { encode(&y, y.offset(index), identity) } {
+                status::DONE
+            } else {
+                status::UNANSWERED
+            }
+        });
     }
     every(&y, |index| {
         let mut inner = [0_usize; RANK];
@@ -2485,10 +3058,17 @@ unsafe fn reduce_body(words: &[u64], bases: &[*mut u8; OPERANDS]) -> u64 {
         if op == fold::LOG_SUM_EXP {
             loop {
                 for axis in 0..x.rank {
-                    source[axis] = if axes >> axis & 1 == 1 { inner[axis] } else { index[axis] };
+                    source[axis] = if axes >> axis & 1 == 1 {
+                        inner[axis]
+                    } else {
+                        index[axis]
+                    };
                 }
                 // SAFETY: the caller holds X.
-                let value = round(unsafe { load(&operands, &x, &source[..x.rank]) }, wide);
+                let value = round(
+                    unsafe { load(&operands, &x, &source[..x.rank]) },
+                    wide,
+                );
                 if value > maximum || value.is_nan() {
                     maximum = value;
                 }
@@ -2500,28 +3080,43 @@ unsafe fn reduce_body(words: &[u64], bases: &[*mut u8; OPERANDS]) -> u64 {
         }
         loop {
             for axis in 0..x.rank {
-                source[axis] = if axes >> axis & 1 == 1 { inner[axis] } else { index[axis] };
+                source[axis] = if axes >> axis & 1 == 1 {
+                    inner[axis]
+                } else {
+                    index[axis]
+                };
             }
             // SAFETY: the caller holds X.
-            let value = round(unsafe { load(&operands, &x, &source[..x.rank]) }, wide);
+            let value =
+                round(unsafe { load(&operands, &x, &source[..x.rank]) }, wide);
             match op {
                 fold::SUM | fold::MEAN => sum = round(sum + value, wide),
-                fold::SUM_SQUARES => sum = round(sum + round(value * value, wide), wide),
+                fold::SUM_SQUARES => {
+                    sum = round(sum + round(value * value, wide), wide)
+                }
                 fold::PROD => product = round(product * value, wide),
                 fold::ANY => any |= value != 0.0,
                 fold::ALL => all &= value != 0.0,
                 fold::MAX | fold::ARG_MAX => {
-                    if best.is_none_or(|(held, _)| value > held || (value.is_nan() && !held.is_nan())) {
+                    if best.is_none_or(|(held, _)| {
+                        value > held || (value.is_nan() && !held.is_nan())
+                    }) {
                         best = Some((value, position));
                     }
                 }
                 fold::MIN | fold::ARG_MIN => {
-                    if best.is_none_or(|(held, _)| value < held || (value.is_nan() && !held.is_nan())) {
+                    if best.is_none_or(|(held, _)| {
+                        value < held || (value.is_nan() && !held.is_nan())
+                    }) {
                         best = Some((value, position));
                     }
                 }
                 fold::LOG_SUM_EXP => {
-                    let exp = if wide { exp64(round(value - maximum, wide)) } else { f64::from(exp32((value - maximum) as f32)) };
+                    let exp = if wide {
+                        exp64(round(value - maximum, wide))
+                    } else {
+                        f64::from(exp32((value - maximum) as f32))
+                    };
                     sum = round(sum + exp, wide);
                 }
                 _ => return status::UNANSWERED,
@@ -2545,13 +3140,21 @@ unsafe fn reduce_body(words: &[u64], bases: &[*mut u8; OPERANDS]) -> u64 {
                 return status::DONE;
             }
             fold::LOG_SUM_EXP => {
-                let log = if wide { ln64(sum) } else { f64::from(ln(sum as f32)) };
+                let log = if wide {
+                    ln64(sum)
+                } else {
+                    f64::from(ln(sum as f32))
+                };
                 round(maximum + log, wide)
             }
             _ => return status::UNANSWERED,
         };
         // SAFETY: the caller holds Y for writing.
-        if unsafe { encode(&y, y.offset(index), answer) } { status::DONE } else { status::UNANSWERED }
+        if unsafe { encode(&y, y.offset(index), answer) } {
+            status::DONE
+        } else {
+            status::UNANSWERED
+        }
     })
 }
 
@@ -2591,24 +3194,39 @@ unsafe fn top_k_body(words: &[u64], bases: &[*mut u8; OPERANDS]) -> u64 {
                 let value = unsafe { load(&operands, &x, &index[..x.rank]) };
                 let after_taken = match taken_until {
                     None => true,
-                    Some((held, at)) => before(held, value) || (!before(value, held) && column > at),
+                    Some((held, at)) => {
+                        before(held, value)
+                            || (!before(value, held) && column > at)
+                    }
                 };
-                if after_taken && best.is_none_or(|(held, _)| before(value, held)) {
+                if after_taken
+                    && best.is_none_or(|(held, _)| before(value, held))
+                {
                     best = Some((value, column));
                 }
             }
-            let Some((value, column)) = best else { return status::SHAPE };
+            let Some((value, column)) = best else {
+                return status::SHAPE;
+            };
             taken_until = Some((value, column));
             index[last] = rank;
             // SAFETY: the caller holds the outputs for writing.
             unsafe {
                 if let Some(values) = values {
-                    if !encode(&values, values.offset(&index[..values.rank]), value) {
+                    if !encode(
+                        &values,
+                        values.offset(&index[..values.rank]),
+                        value,
+                    ) {
                         return status::UNANSWERED;
                     }
                 }
                 if let Some(indices) = indices {
-                    encode_integer(&indices, indices.offset(&index[..indices.rank]), column as i64);
+                    encode_integer(
+                        &indices,
+                        indices.offset(&index[..indices.rank]),
+                        column as i64,
+                    );
                 }
             }
         }
@@ -2625,7 +3243,9 @@ unsafe fn scan_body(words: &[u64], bases: &[*mut u8; OPERANDS]) -> u64 {
     let state = operands.get(4);
     let y = required!(operands, 5);
     let op = operands.word(0);
-    let Ok(axis) = usize::try_from(operands.word(1)) else { return status::MALFORMED };
+    let Ok(axis) = usize::try_from(operands.word(1)) else {
+        return status::MALFORMED;
+    };
     let reverse = operands.word(2) == 1;
     if axis >= x.rank || y.extents != x.extents {
         return status::SHAPE;
@@ -2647,25 +3267,44 @@ unsafe fn scan_body(words: &[u64], bases: &[*mut u8; OPERANDS]) -> u64 {
                 let mut at = [0_usize; RANK];
                 broadcast(&index[..x.rank], &state, &mut at);
                 // SAFETY: the caller holds the state.
-                held = round(unsafe { load(&operands, &state, &at[..state.rank]) }, wide);
+                held = round(
+                    unsafe { load(&operands, &state, &at[..state.rank]) },
+                    wide,
+                );
             }
         }
         for step in 0..length {
             index[axis] = if reverse { length - 1 - step } else { step };
             // SAFETY: the caller holds X.
-            let value = round(unsafe { load(&operands, &x, &index[..x.rank]) }, wide);
+            let value =
+                round(unsafe { load(&operands, &x, &index[..x.rank]) }, wide);
             held = match op {
                 running::SUM => round(held + value, wide),
                 running::PROD => round(held * value, wide),
-                running::MAX => if value > held || value.is_nan() { value } else { held },
-                running::MIN => if value < held || value.is_nan() { value } else { held },
+                running::MAX => {
+                    if value > held || value.is_nan() {
+                        value
+                    } else {
+                        held
+                    }
+                }
+                running::MIN => {
+                    if value < held || value.is_nan() {
+                        value
+                    } else {
+                        held
+                    }
+                }
                 running::RECURRENCE => {
                     let decay = match a {
                         Some(a) => {
                             let mut at = [0_usize; RANK];
                             broadcast(&index[..x.rank], &a, &mut at);
                             // SAFETY: the caller holds A.
-                            round(unsafe { load(&operands, &a, &at[..a.rank]) }, wide)
+                            round(
+                                unsafe { load(&operands, &a, &at[..a.rank]) },
+                                wide,
+                            )
                         }
                         None => 1.0,
                     };
@@ -2678,7 +3317,10 @@ unsafe fn scan_body(words: &[u64], bases: &[*mut u8; OPERANDS]) -> u64 {
                     let mut at = [0_usize; RANK];
                     broadcast(&index[..x.rank], &c, &mut at);
                     // SAFETY: the caller holds C.
-                    round(unsafe { load(&operands, &c, &at[..c.rank]) } * held, wide)
+                    round(
+                        unsafe { load(&operands, &c, &at[..c.rank]) } * held,
+                        wide,
+                    )
                 }
                 _ => held,
             };
@@ -2693,7 +3335,9 @@ unsafe fn scan_body(words: &[u64], bases: &[*mut u8; OPERANDS]) -> u64 {
                 let mut at = [0_usize; RANK];
                 broadcast(&index[..x.rank], &state, &mut at);
                 // SAFETY: the caller holds the state for writing.
-                let _ = unsafe { encode(&state, state.offset(&at[..state.rank]), held) };
+                let _ = unsafe {
+                    encode(&state, state.offset(&at[..state.rank]), held)
+                };
             }
         }
         index[axis] = 0;
@@ -2737,23 +3381,29 @@ unsafe fn rotate_body(words: &[u64], bases: &[*mut u8; OPERANDS]) -> u64 {
             let mut at = [0_usize; RANK];
             broadcast(&index[..x.rank], &cos, &mut at);
             // SAFETY: the caller holds the tables.
-            let c = round(unsafe { load(&operands, &cos, &at[..cos.rank]) }, wide);
+            let c =
+                round(unsafe { load(&operands, &cos, &at[..cos.rank]) }, wide);
             broadcast(&index[..x.rank], &sin, &mut at);
             // SAFETY: as above.
-            let s = round(unsafe { load(&operands, &sin, &at[..sin.rank]) }, wide);
+            let s =
+                round(unsafe { load(&operands, &sin, &at[..sin.rank]) }, wide);
             index[last] = left;
             // SAFETY: the caller holds X.
-            let l = round(unsafe { load(&operands, &x, &index[..x.rank]) }, wide);
+            let l =
+                round(unsafe { load(&operands, &x, &index[..x.rank]) }, wide);
             let out_left = y.offset(&index[..y.rank]);
             index[last] = right;
             // SAFETY: as above.
-            let r = round(unsafe { load(&operands, &x, &index[..x.rank]) }, wide);
+            let r =
+                round(unsafe { load(&operands, &x, &index[..x.rank]) }, wide);
             let out_right = y.offset(&index[..y.rank]);
             let first = round(round(l * c, wide) - round(r * s, wide), wide);
             let second = round(round(r * c, wide) + round(l * s, wide), wide);
             // SAFETY: the caller holds Y for writing.
             unsafe {
-                if !encode(&y, out_left, first) || !encode(&y, out_right, second) {
+                if !encode(&y, out_left, first)
+                    || !encode(&y, out_right, second)
+                {
                     return status::UNANSWERED;
                 }
             }
@@ -2800,13 +3450,28 @@ unsafe fn reach(
         at[..index.rank].copy_from_slice(&position[..index.rank]);
         target[..table.rank].copy_from_slice(&position[..table.rank]);
         // SAFETY: the caller holds the index operand.
-        unsafe { decode_integer(index.code, index.base, index.offset(&at[..index.rank])) }
+        unsafe {
+            decode_integer(
+                index.code,
+                index.base,
+                index.offset(&at[..index.rank]),
+            )
+        }
     } else {
         at[..index.rank].copy_from_slice(&position[axis..axis + index.rank]);
         target[..axis].copy_from_slice(&position[..axis]);
-        target[axis + 1..table.rank].copy_from_slice(&position[axis + index.rank..axis + index.rank + table.rank - axis - 1]);
+        target[axis + 1..table.rank].copy_from_slice(
+            &position
+                [axis + index.rank..axis + index.rank + table.rank - axis - 1],
+        );
         // SAFETY: the caller holds the index operand.
-        unsafe { decode_integer(index.code, index.base, index.offset(&at[..index.rank])) }
+        unsafe {
+            decode_integer(
+                index.code,
+                index.base,
+                index.offset(&at[..index.rank]),
+            )
+        }
     };
     let extent = table.extents[axis] as i64;
     let held = if held < 0 { held + extent } else { held };
@@ -2832,10 +3497,16 @@ unsafe fn gather_body(words: &[u64], bases: &[*mut u8; OPERANDS]) -> u64 {
     let table = required!(operands, 0);
     let index = required!(operands, 1);
     let y = required!(operands, 2);
-    let Ok(axis) = usize::try_from(operands.word(0)) else { return status::MALFORMED };
+    let Ok(axis) = usize::try_from(operands.word(0)) else {
+        return status::MALFORMED;
+    };
     let policy = operands.word(1);
     let form = operands.word(2);
-    let expected = if form == indexing::ELEMENTWISE { index.rank } else { table.rank + index.rank - 1 };
+    let expected = if form == indexing::ELEMENTWISE {
+        index.rank
+    } else {
+        table.rank + index.rank - 1
+    };
     if axis >= table.rank || y.rank != expected {
         return status::SHAPE;
     }
@@ -2848,8 +3519,12 @@ unsafe fn gather_body(words: &[u64], bases: &[*mut u8; OPERANDS]) -> u64 {
             match reach(&table, &index, position, axis, form, policy) {
                 Reached::At(target) => {
                     let from = table.offset(&target[..table.rank]);
-                    if plain && table.code != code::E2M1 && table.code != code::I4 && table.code != code::U4
-                        && table.code != code::Q4_0 && table.code != code::Q8_0
+                    if plain
+                        && table.code != code::E2M1
+                        && table.code != code::I4
+                        && table.code != code::U4
+                        && table.code != code::Q4_0
+                        && table.code != code::Q8_0
                     {
                         let (_, size) = element(table.code);
                         ::core::ptr::copy_nonoverlapping(
@@ -2858,8 +3533,16 @@ unsafe fn gather_body(words: &[u64], bases: &[*mut u8; OPERANDS]) -> u64 {
                             size,
                         );
                     } else if integral {
-                        encode_integer(&y, out, decode_integer(table.code, table.base, from));
-                    } else if !encode(&y, out, load(&operands, &table, &target[..table.rank])) {
+                        encode_integer(
+                            &y,
+                            out,
+                            decode_integer(table.code, table.base, from),
+                        );
+                    } else if !encode(
+                        &y,
+                        out,
+                        load(&operands, &table, &target[..table.rank]),
+                    ) {
                         return status::UNANSWERED;
                     }
                 }
@@ -2889,16 +3572,27 @@ unsafe fn scatter_body(words: &[u64], bases: &[*mut u8; OPERANDS]) -> u64 {
     let table = required!(operands, 0);
     let index = required!(operands, 1);
     let source = required!(operands, 2);
-    let Ok(axis) = usize::try_from(operands.word(0)) else { return status::MALFORMED };
+    let Ok(axis) = usize::try_from(operands.word(0)) else {
+        return status::MALFORMED;
+    };
     let mode = operands.word(1);
     let form = operands.word(2);
-    let expected = if form == indexing::ELEMENTWISE { index.rank } else { table.rank + index.rank - 1 };
+    let expected = if form == indexing::ELEMENTWISE {
+        index.rank
+    } else {
+        table.rank + index.rank - 1
+    };
     if axis >= table.rank || source.rank != expected {
         return status::SHAPE;
     }
     let wide = table.wide();
-    let plain = table.code == source.code && source.bare() && mode == combine::ASSIGN
-        && !matches!(table.code, code::E2M1 | code::I4 | code::U4 | code::Q4_0 | code::Q8_0);
+    let plain = table.code == source.code
+        && source.bare()
+        && mode == combine::ASSIGN
+        && !matches!(
+            table.code,
+            code::E2M1 | code::I4 | code::U4 | code::Q4_0 | code::Q8_0
+        );
     every(&source, |position| {
         // SAFETY: the caller holds the table, the index operand and the source.
         unsafe {
@@ -2908,7 +3602,9 @@ unsafe fn scatter_body(words: &[u64], bases: &[*mut u8; OPERANDS]) -> u64 {
                     if plain {
                         let (_, size) = element(table.code);
                         ::core::ptr::copy(
-                            source.base.offset(source.offset(position) * size as isize),
+                            source.base.offset(
+                                source.offset(position) * size as isize,
+                            ),
                             table.base.offset(into * size as isize),
                             size,
                         );
@@ -2917,8 +3613,15 @@ unsafe fn scatter_body(words: &[u64], bases: &[*mut u8; OPERANDS]) -> u64 {
                     let value = round(load(&operands, &source, position), wide);
                     let answer = match mode {
                         combine::ASSIGN => value,
-                        combine::ADD => round(load(&operands, &table, &target[..table.rank]) + value, wide),
-                        combine::MAX => load(&operands, &table, &target[..table.rank]).max(value),
+                        combine::ADD => round(
+                            load(&operands, &table, &target[..table.rank])
+                                + value,
+                            wide,
+                        ),
+                        combine::MAX => {
+                            load(&operands, &table, &target[..table.rank])
+                                .max(value)
+                        }
                         _ => return status::UNANSWERED,
                     };
                     if !encode(&table, into, answer) {
@@ -2941,8 +3644,12 @@ unsafe fn convert_body(words: &[u64], bases: &[*mut u8; OPERANDS]) -> u64 {
         return status::SHAPE;
     }
     let integral = x.integral() && y.integral();
-    let plain = x.code == y.code && x.bare()
-        && !matches!(x.code, code::E2M1 | code::I4 | code::U4 | code::Q4_0 | code::Q8_0);
+    let plain = x.code == y.code
+        && x.bare()
+        && !matches!(
+            x.code,
+            code::E2M1 | code::I4 | code::U4 | code::Q4_0 | code::Q8_0
+        );
     every(&y, |index| {
         let mut at = [0_usize; RANK];
         broadcast(index, &x, &mut at);
@@ -2957,7 +3664,11 @@ unsafe fn convert_body(words: &[u64], bases: &[*mut u8; OPERANDS]) -> u64 {
                     size,
                 );
             } else if integral {
-                encode_integer(&y, out, decode_integer(x.code, x.base, x.offset(&at[..x.rank])));
+                encode_integer(
+                    &y,
+                    out,
+                    decode_integer(x.code, x.base, x.offset(&at[..x.rank])),
+                );
             } else if !encode(&y, out, load(&operands, &x, &at[..x.rank])) {
                 return status::UNANSWERED;
             }
@@ -3010,7 +3721,11 @@ fn exact_product(a: f64, b: f64) -> (f64, f64) {
     let product = a * b;
     let (a_high, a_low) = split(a);
     let (b_high, b_low) = split(b);
-    (product, ((a_high * b_high - product) + a_high * b_low + a_low * b_high) + a_low * b_low)
+    (
+        product,
+        ((a_high * b_high - product) + a_high * b_low + a_low * b_high)
+            + a_low * b_low,
+    )
 }
 
 /// `a·b + c` rounded once into the precision a row computes in.
@@ -3050,7 +3765,14 @@ fn fused(a: f64, b: f64, c: f64, wide: bool) -> f64 {
 }
 
 /// Applies one `MapTernary` operation at a row's precision.
-fn ternary_value(op: u64, a: f64, b: f64, c: f64, value: f64, wide: bool) -> Option<f64> {
+fn ternary_value(
+    op: u64,
+    a: f64,
+    b: f64,
+    c: f64,
+    value: f64,
+    wide: bool,
+) -> Option<f64> {
     let r = |x: f64| round(x, wide);
     Some(match op {
         ternary::FMA => fused(a, b, c, wide),
@@ -3064,7 +3786,11 @@ fn ternary_value(op: u64, a: f64, b: f64, c: f64, value: f64, wide: bool) -> Opt
         }
         ternary::LERP => {
             let span = r(b - a);
-            if c.abs() < 0.5 { r(a + r(c * span)) } else { r(b - r(span * r(1.0 - c))) }
+            if c.abs() < 0.5 {
+                r(a + r(c * span))
+            } else {
+                r(b - r(span * r(1.0 - c)))
+            }
         }
         ternary::CLAMP => {
             // `min(max(a, b), c)` in the order of `std::max` and `std::min`.
@@ -3082,7 +3808,14 @@ fn ternary_value(op: u64, a: f64, b: f64, c: f64, value: f64, wide: bool) -> Opt
 /// Applies one `MapTernary` operation to one triple at a row's precision:
 /// the meaning every lane answers the row with, one triple at a time.
 #[must_use]
-pub fn ternary_scalar(op: u64, a: f64, b: f64, c: f64, value: f64, wide: bool) -> Option<f64> {
+pub fn ternary_scalar(
+    op: u64,
+    a: f64,
+    b: f64,
+    c: f64,
+    value: f64,
+    wide: bool,
+) -> Option<f64> {
     ternary_value(op, a, b, c, value, wide)
 }
 
@@ -3094,7 +3827,11 @@ unsafe fn map_ternary_body(words: &[u64], bases: &[*mut u8; OPERANDS]) -> u64 {
     let c = required!(operands, 2);
     let y = required!(operands, 3);
     let op = operands.word(0);
-    let value = if operands.word(1) == 0 { 1.0 } else { operands.real(1) };
+    let value = if operands.word(1) == 0 {
+        1.0
+    } else {
+        operands.real(1)
+    };
     if !fits(&a, &y) || !fits(&b, &y) || !fits(&c, &y) {
         return status::SHAPE;
     }
@@ -3111,11 +3848,16 @@ unsafe fn map_ternary_body(words: &[u64], bases: &[*mut u8; OPERANDS]) -> u64 {
         broadcast(index, &c, &mut at);
         // SAFETY: as above.
         let third = round(unsafe { load(&operands, &c, &at[..c.rank]) }, wide);
-        let Some(answer) = ternary_value(op, first, second, third, value, wide) else {
+        let Some(answer) = ternary_value(op, first, second, third, value, wide)
+        else {
             return status::UNANSWERED;
         };
         // SAFETY: the caller holds Y for writing.
-        if unsafe { encode(&y, y.offset(index), answer) } { status::DONE } else { status::UNANSWERED }
+        if unsafe { encode(&y, y.offset(index), answer) } {
+            status::DONE
+        } else {
+            status::UNANSWERED
+        }
     })
 }
 
@@ -3174,14 +3916,30 @@ fn exponent_of(value: f64) -> i64 {
 /// `[qmin, qmax, floor]`, at a row's precision: the one rule every lane
 /// answers a computed block with.
 #[must_use]
-pub fn block_scale(form: u64, statistics: [f64; 3], bounds: [f64; 3], wide: bool) -> (f64, f64) {
+pub fn block_scale(
+    form: u64,
+    statistics: [f64; 3],
+    bounds: [f64; 3],
+    wide: bool,
+) -> (f64, f64) {
     let [largest, minimum, maximum] = statistics;
     let [qmin, qmax, floor] = bounds;
-    let floored = |scale: f64| if floor > 0.0 && scale < floor { floor } else { scale };
+    let floored = |scale: f64| {
+        if floor > 0.0 && scale < floor {
+            floor
+        } else {
+            scale
+        }
+    };
     match form {
-        scaling::ABSMAX => (floored(round(largest / round(qmax, wide), wide)), 0.0),
+        scaling::ABSMAX => {
+            (floored(round(largest / round(qmax, wide), wide)), 0.0)
+        }
         scaling::RANGE => {
-            let scale = floored(round(round(maximum - minimum, wide) / round(qmax - qmin, wide), wide));
+            let scale = floored(round(
+                round(maximum - minimum, wide) / round(qmax - qmin, wide),
+                wide,
+            ));
             let zero = if scale == 0.0 {
                 qmin
             } else {
@@ -3196,7 +3954,10 @@ pub fn block_scale(form: u64, statistics: [f64; 3], bounds: [f64; 3], wide: bool
             } else {
                 (exponent_of(largest) - exponent_of(qmax)).clamp(-127, 127)
             };
-            (floored(f64::from_bits(((exponent + 1023) as u64) << 52)), 0.0)
+            (
+                floored(f64::from_bits(((exponent + 1023) as u64) << 52)),
+                0.0,
+            )
         }
     }
 }
@@ -3206,15 +3967,30 @@ pub fn block_scale(form: u64, statistics: [f64; 3], bounds: [f64; 3], wide: bool
 /// toward zero), saturated for a float encoding, which rounds it once as it
 /// encodes it.
 #[must_use]
-pub fn quantized(ratio: f64, zero: f64, bounds: [f64; 2], integer: bool, toward_zero: bool, wide: bool) -> f64 {
+pub fn quantized(
+    ratio: f64,
+    zero: f64,
+    bounds: [f64; 2],
+    integer: bool,
+    toward_zero: bool,
+    wide: bool,
+) -> f64 {
     let [qmin, qmax] = bounds;
     if integer {
-        let whole = if toward_zero { core::f64::math::trunc(ratio) } else { core::f64::math::round_ties_even(ratio) };
+        let whole = if toward_zero {
+            core::f64::math::trunc(ratio)
+        } else {
+            core::f64::math::round_ties_even(ratio)
+        };
         let whole = if whole.is_nan() { zero } else { whole + zero };
         whole.clamp(qmin, qmax)
     } else {
         let shifted = round(ratio + zero, wide);
-        if shifted.is_nan() { shifted } else { shifted.clamp(qmin, qmax) }
+        if shifted.is_nan() {
+            shifted
+        } else {
+            shifted.clamp(qmin, qmax)
+        }
     }
 }
 
@@ -3240,11 +4016,23 @@ unsafe fn quantize_body(words: &[u64], bases: &[*mut u8; OPERANDS]) -> u64 {
     let z = operands.get(3);
     let form = operands.word(0);
     let (top, bottom) = bounds(q.code);
-    let qmax = if operands.word(1) == 0 { top } else { operands.real(1) };
+    let qmax = if operands.word(1) == 0 {
+        top
+    } else {
+        operands.real(1)
+    };
     let floor = operands.real(2);
-    let qmin = if operands.word(3) == 0 { bottom } else { operands.real(3) };
-    if q.rank != x.rank || q.extents[..q.rank] != x.extents[..x.rank] || s.rank > x.rank
-        || z.is_some_and(|z| z.rank != s.rank || z.extents[..z.rank] != s.extents[..s.rank])
+    let qmin = if operands.word(3) == 0 {
+        bottom
+    } else {
+        operands.real(3)
+    };
+    if q.rank != x.rank
+        || q.extents[..q.rank] != x.extents[..x.rank]
+        || s.rank > x.rank
+        || z.is_some_and(|z| {
+            z.rank != s.rank || z.extents[..z.rank] != s.extents[..s.rank]
+        })
     {
         return status::SHAPE;
     }
@@ -3259,7 +4047,8 @@ unsafe fn quantize_body(words: &[u64], bases: &[*mut u8; OPERANDS]) -> u64 {
             let mut high = [1_usize; RANK];
             for axis in 0..x.rank {
                 if axis < s.rank {
-                    let size = x.extents[axis].div_ceil(s.extents[axis].max(1)).max(1);
+                    let size =
+                        x.extents[axis].div_ceil(s.extents[axis].max(1)).max(1);
                     low[axis] = block[axis] * size;
                     high[axis] = (low[axis] + size).min(x.extents[axis]);
                 } else {
@@ -3273,26 +4062,44 @@ unsafe fn quantize_body(words: &[u64], bases: &[*mut u8; OPERANDS]) -> u64 {
             if (0..x.rank).all(|axis| low[axis] < high[axis]) {
                 loop {
                     // SAFETY: the caller holds X.
-                    let value = round(unsafe { load(&operands, &x, &index[..x.rank]) }, wide);
+                    let value = round(
+                        unsafe { load(&operands, &x, &index[..x.rank]) },
+                        wide,
+                    );
                     if !value.is_nan() {
                         largest = largest.max(value.abs());
                         minimum = minimum.min(value);
                         maximum = maximum.max(value);
                     }
-                    if !advance_within(&mut index[..x.rank], &low[..x.rank], &high[..x.rank]) {
+                    if !advance_within(
+                        &mut index[..x.rank],
+                        &low[..x.rank],
+                        &high[..x.rank],
+                    ) {
                         break;
                     }
                 }
             }
-            let (scale, zero) = block_scale(form, [largest, minimum, maximum], [qmin, qmax, floor], wide);
+            let (scale, zero) = block_scale(
+                form,
+                [largest, minimum, maximum],
+                [qmin, qmax, floor],
+                wide,
+            );
             let mut at = [0_usize; RANK];
             at[..s.rank].copy_from_slice(&block[..s.rank]);
             let own = match s.scale {
                 // SAFETY: the caller holds S's own scale.
-                Some(slot) => unsafe { scale_of(&operands, &s, slot, &at[..s.rank], 4) },
+                Some(slot) => unsafe {
+                    scale_of(&operands, &s, slot, &at[..s.rank], 4)
+                },
                 None => 1.0,
             };
-            let stored = if own == 1.0 { scale } else { round(scale / own, wide) };
+            let stored = if own == 1.0 {
+                scale
+            } else {
+                round(scale / own, wide)
+            };
             // SAFETY: the caller holds S and Z for writing.
             unsafe {
                 if !encode(&s, s.offset(&at[..s.rank]), stored) {
@@ -3300,7 +4107,11 @@ unsafe fn quantize_body(words: &[u64], bases: &[*mut u8; OPERANDS]) -> u64 {
                 }
                 if let Some(z) = z {
                     if z.integral() {
-                        encode_integer(&z, z.offset(&at[..z.rank]), zero as i64);
+                        encode_integer(
+                            &z,
+                            z.offset(&at[..z.rank]),
+                            zero as i64,
+                        );
                     } else if !encode(&z, z.offset(&at[..z.rank]), zero) {
                         return status::UNANSWERED;
                     }
@@ -3323,9 +4134,20 @@ unsafe fn quantize_body(words: &[u64], bases: &[*mut u8; OPERANDS]) -> u64 {
                 Some(z) => decode(z.code, z.base, z.offset(&at[..z.rank])),
                 None => 0.0,
             };
-            let ratio = if scale == 0.0 || scale.is_nan() { 0.0 } else { round(value / scale, wide) };
+            let ratio = if scale == 0.0 || scale.is_nan() {
+                0.0
+            } else {
+                round(value / scale, wide)
+            };
             let out = q.offset(index);
-            let held = quantized(ratio, zero, [qmin, qmax], integral, q.toward_zero, wide);
+            let held = quantized(
+                ratio,
+                zero,
+                [qmin, qmax],
+                integral,
+                q.toward_zero,
+                wide,
+            );
             if integral {
                 encode_integer(&q, out, held as i64);
                 status::DONE
@@ -3361,13 +4183,22 @@ unsafe fn compact_body(words: &[u64], bases: &[*mut u8; OPERANDS]) -> u64 {
     };
     let capacity = if y.rank == 0 { 1 } else { y.extents[0] };
     match form {
-        selecting::VALUES | selecting::POSITIONS if y.rank != 1 => return status::SHAPE,
-        selecting::COORDINATES if y.rank != 2 || y.extents[1] != walk.rank => return status::SHAPE,
+        selecting::VALUES | selecting::POSITIONS if y.rank != 1 => {
+            return status::SHAPE;
+        }
+        selecting::COORDINATES if y.rank != 2 || y.extents[1] != walk.rank => {
+            return status::SHAPE;
+        }
         selecting::VALUES | selecting::POSITIONS | selecting::COORDINATES => {}
         _ => return status::UNANSWERED,
     }
     let copies = x.is_some_and(|x| {
-        x.code == y.code && x.bare() && !matches!(x.code, code::E2M1 | code::I4 | code::U4 | code::Q4_0 | code::Q8_0)
+        x.code == y.code
+            && x.bare()
+            && !matches!(
+                x.code,
+                code::E2M1 | code::I4 | code::U4 | code::Q4_0 | code::Q8_0
+            )
     });
     let integral = x.is_some_and(|x| x.integral()) && y.integral();
     let mut count = 0_usize;
@@ -3376,7 +4207,8 @@ unsafe fn compact_body(words: &[u64], bases: &[*mut u8; OPERANDS]) -> u64 {
         let mut at = [0_usize; RANK];
         broadcast(index, &m, &mut at);
         // SAFETY: the caller holds M.
-        let chosen = unsafe { decode(m.code, m.base, m.offset(&at[..m.rank])) } != 0.0;
+        let chosen =
+            unsafe { decode(m.code, m.base, m.offset(&at[..m.rank])) } != 0.0;
         let here = position;
         position += 1;
         if !chosen {
@@ -3397,20 +4229,40 @@ unsafe fn compact_body(words: &[u64], bases: &[*mut u8; OPERANDS]) -> u64 {
                     if copies {
                         let (_, size) = element(x.code);
                         ::core::ptr::copy(
-                            x.base.offset(x.offset(&at[..x.rank]) * size as isize),
+                            x.base.offset(
+                                x.offset(&at[..x.rank]) * size as isize,
+                            ),
                             y.base.offset(out * size as isize),
                             size,
                         );
                     } else if integral {
-                        encode_integer(&y, out, decode_integer(x.code, x.base, x.offset(&at[..x.rank])));
-                    } else if !encode(&y, out, load(&operands, &x, &at[..x.rank])) {
+                        encode_integer(
+                            &y,
+                            out,
+                            decode_integer(
+                                x.code,
+                                x.base,
+                                x.offset(&at[..x.rank]),
+                            ),
+                        );
+                    } else if !encode(
+                        &y,
+                        out,
+                        load(&operands, &x, &at[..x.rank]),
+                    ) {
                         return status::UNANSWERED;
                     }
                 }
-                selecting::POSITIONS => encode_integer(&y, y.offset(&[slot]), here),
+                selecting::POSITIONS => {
+                    encode_integer(&y, y.offset(&[slot]), here)
+                }
                 _ => {
                     for (axis, coordinate) in index.iter().enumerate() {
-                        encode_integer(&y, y.offset(&[slot, axis]), *coordinate as i64);
+                        encode_integer(
+                            &y,
+                            y.offset(&[slot, axis]),
+                            *coordinate as i64,
+                        );
                     }
                 }
             }
@@ -3422,7 +4274,9 @@ unsafe fn compact_body(words: &[u64], bases: &[*mut u8; OPERANDS]) -> u64 {
     }
     if let Some(n) = n {
         // SAFETY: the caller holds N for writing.
-        unsafe { encode_integer(&n, n.offset(&[0; RANK][..n.rank]), count as i64) };
+        unsafe {
+            encode_integer(&n, n.offset(&[0; RANK][..n.rank]), count as i64)
+        };
     }
     status::DONE
 }
@@ -3445,44 +4299,82 @@ unsafe fn attend_body(words: &[u64], bases: &[*mut u8; OPERANDS]) -> u64 {
     let sinks = operands.get(5);
     let positions = operands.get(6);
     let lengths = operands.get(7);
-    let scale = if operands.word(0) == 0 { 1.0 } else { operands.real(0) };
+    let scale = if operands.word(0) == 0 {
+        1.0
+    } else {
+        operands.real(0)
+    };
     let cap = operands.real(1);
     let window = usize::try_from(operands.word(2)).unwrap_or(0);
     let causal = operands.word(3) == 1;
     if q.rank != 4 || k.rank != 4 || v.rank != 4 || y.rank != 4 {
         return status::SHAPE;
     }
-    let [batch, queries, heads, depth] = [q.extents[0], q.extents[1], q.extents[2], q.extents[3]];
-    let [keys, kv_heads, value_depth] = [k.extents[1], k.extents[2], v.extents[3]];
-    if kv_heads == 0 || heads % kv_heads != 0 || k.extents[3] != depth || v.extents[1] != keys
-        || v.extents[2] != kv_heads || y.extents[..4] != [batch, queries, heads, value_depth]
+    let [batch, queries, heads, depth] =
+        [q.extents[0], q.extents[1], q.extents[2], q.extents[3]];
+    let [keys, kv_heads, value_depth] =
+        [k.extents[1], k.extents[2], v.extents[3]];
+    if kv_heads == 0
+        || heads % kv_heads != 0
+        || k.extents[3] != depth
+        || v.extents[1] != keys
+        || v.extents[2] != kv_heads
+        || y.extents[..4] != [batch, queries, heads, value_depth]
     {
         return status::SHAPE;
     }
     let group = heads / kv_heads;
     let wide = y.wide();
-    let exp = |value: f64| if wide { exp64(value) } else { f64::from(exp32(value as f32)) };
+    let exp = |value: f64| {
+        if wide {
+            exp64(value)
+        } else {
+            f64::from(exp32(value as f32))
+        }
+    };
     for image in 0..batch {
         // SAFETY: the caller holds the lengths.
         let valid = lengths.map_or(keys, |lengths| unsafe {
-            usize::try_from(decode_integer(lengths.code, lengths.base, lengths.offset(&[image]))).unwrap_or(0).min(keys)
+            usize::try_from(decode_integer(
+                lengths.code,
+                lengths.base,
+                lengths.offset(&[image]),
+            ))
+            .unwrap_or(0)
+            .min(keys)
         });
         for query in 0..queries {
             // SAFETY: the caller holds the positions.
-            let at = positions.map_or((valid + query).saturating_sub(queries), |positions| unsafe {
-                usize::try_from(decode_integer(positions.code, positions.base, positions.offset(&[image, query]))).unwrap_or(0)
-            });
+            let at = positions.map_or(
+                (valid + query).saturating_sub(queries),
+                |positions| unsafe {
+                    usize::try_from(decode_integer(
+                        positions.code,
+                        positions.base,
+                        positions.offset(&[image, query]),
+                    ))
+                    .unwrap_or(0)
+                },
+            );
             for head in 0..heads {
                 let kv = head / group;
                 let score = |slot: usize| -> Option<f64> {
-                    if causal && slot > at || window != 0 && slot + window <= at {
+                    if causal && slot > at || window != 0 && slot + window <= at
+                    {
                         return None;
                     }
                     let mut sum = 0.0_f64;
                     for lane in 0..depth {
                         // SAFETY: the caller holds Q and K.
                         let (left, right) = unsafe {
-                            (load(&operands, &q, &[image, query, head, lane]), load(&operands, &k, &[image, slot, kv, lane]))
+                            (
+                                load(
+                                    &operands,
+                                    &q,
+                                    &[image, query, head, lane],
+                                ),
+                                load(&operands, &k, &[image, slot, kv, lane]),
+                            )
                         };
                         sum = round(sum + round(left * right, wide), wide);
                     }
@@ -3491,7 +4383,9 @@ unsafe fn attend_body(words: &[u64], bases: &[*mut u8; OPERANDS]) -> u64 {
                         let mut index = [0_usize; RANK];
                         broadcast(&[image, query, slot], &mask, &mut index);
                         // SAFETY: the caller holds the mask.
-                        let masked = unsafe { load(&operands, &mask, &index[..mask.rank]) };
+                        let masked = unsafe {
+                            load(&operands, &mask, &index[..mask.rank])
+                        };
                         if mask.code == code::BOOL8 {
                             if masked == 0.0 {
                                 return None;
@@ -3523,19 +4417,41 @@ unsafe fn attend_body(words: &[u64], bases: &[*mut u8; OPERANDS]) -> u64 {
                         let Some(held) = score(slot) else { continue };
                         let weight = exp(round(held - maximum, wide));
                         total = round(total + weight, wide);
-                        for (lane, sum) in output[..count].iter_mut().enumerate() {
+                        for (lane, sum) in
+                            output[..count].iter_mut().enumerate()
+                        {
                             // SAFETY: the caller holds V.
-                            let value = unsafe { load(&operands, &v, &[image, slot, kv, start + lane]) };
-                            *sum = round(*sum + round(weight * value, wide), wide);
+                            let value = unsafe {
+                                load(
+                                    &operands,
+                                    &v,
+                                    &[image, slot, kv, start + lane],
+                                )
+                            };
+                            *sum =
+                                round(*sum + round(weight * value, wide), wide);
                         }
                     }
                     if let Some(sunk) = sunk {
-                        total = round(total + exp(round(sunk - maximum, wide)), wide);
+                        total = round(
+                            total + exp(round(sunk - maximum, wide)),
+                            wide,
+                        );
                     }
                     for (lane, sum) in output[..count].iter().enumerate() {
-                        let answer = if total == 0.0 { 0.0 } else { round(*sum / total, wide) };
+                        let answer = if total == 0.0 {
+                            0.0
+                        } else {
+                            round(*sum / total, wide)
+                        };
                         // SAFETY: the caller holds Y for writing.
-                        if !unsafe { encode(&y, y.offset(&[image, query, head, start + lane]), answer) } {
+                        if !unsafe {
+                            encode(
+                                &y,
+                                y.offset(&[image, query, head, start + lane]),
+                                answer,
+                            )
+                        } {
                             return status::UNANSWERED;
                         }
                     }
@@ -3605,26 +4521,54 @@ const HELD: usize = 4096;
 
 /// The direct road of `Attend`: scores held once per query and head.
 unsafe fn attend_direct(operands: &Operands) -> Option<u64> {
-    let (q, k, v, y) = (operands.get(0)?, operands.get(1)?, operands.get(2)?, operands.get(3)?);
-    if operands.get(4).is_some() || y.wide() || q.rank != 4 || k.rank != 4 || v.rank != 4 || y.rank != 4 {
+    let (q, k, v, y) = (
+        operands.get(0)?,
+        operands.get(1)?,
+        operands.get(2)?,
+        operands.get(3)?,
+    );
+    if operands.get(4).is_some()
+        || y.wide()
+        || q.rank != 4
+        || k.rank != 4
+        || v.rank != 4
+        || y.rank != 4
+    {
         return None;
     }
-    let (read_q, read_k, read_v, write_y) = (direct_load(&q)?, direct_load(&k)?, direct_load(&v)?, direct_store(&y)?);
+    let (read_q, read_k, read_v, write_y) = (
+        direct_load(&q)?,
+        direct_load(&k)?,
+        direct_load(&v)?,
+        direct_store(&y)?,
+    );
     let sinks = operands.get(5);
     let read_sink = match sinks {
         Some(sinks) => Some(direct_load(&sinks)?),
         None => None,
     };
     let (positions, lengths) = (operands.get(6), operands.get(7));
-    let scale = if operands.word(0) == 0 { 1.0 } else { operands.real(0) };
+    let scale = if operands.word(0) == 0 {
+        1.0
+    } else {
+        operands.real(0)
+    };
     let cap = operands.real(1);
     let window = usize::try_from(operands.word(2)).unwrap_or(0);
     let causal = operands.word(3) == 1;
-    let [batch, queries, heads, depth] = [q.extents[0], q.extents[1], q.extents[2], q.extents[3]];
-    let [keys, kv_heads, value_depth] = [k.extents[1], k.extents[2], v.extents[3]];
-    if kv_heads == 0 || heads % kv_heads != 0 || k.extents[3] != depth || v.extents[1] != keys
-        || v.extents[2] != kv_heads || y.extents[..4] != [batch, queries, heads, value_depth]
-        || keys > HELD || depth > HELD || value_depth > COLUMNS
+    let [batch, queries, heads, depth] =
+        [q.extents[0], q.extents[1], q.extents[2], q.extents[3]];
+    let [keys, kv_heads, value_depth] =
+        [k.extents[1], k.extents[2], v.extents[3]];
+    if kv_heads == 0
+        || heads % kv_heads != 0
+        || k.extents[3] != depth
+        || v.extents[1] != keys
+        || v.extents[2] != kv_heads
+        || y.extents[..4] != [batch, queries, heads, value_depth]
+        || keys > HELD
+        || depth > HELD
+        || value_depth > COLUMNS
     {
         return None;
     }
@@ -3637,29 +4581,47 @@ unsafe fn attend_direct(operands: &Operands) -> Option<u64> {
     for image in 0..batch {
         // SAFETY: the caller holds the lengths.
         let valid = lengths.map_or(keys, |lengths| unsafe {
-            usize::try_from(decode_integer(lengths.code, lengths.base, lengths.offset(&[image]))).unwrap_or(0).min(keys)
+            usize::try_from(decode_integer(
+                lengths.code,
+                lengths.base,
+                lengths.offset(&[image]),
+            ))
+            .unwrap_or(0)
+            .min(keys)
         });
         for query in 0..queries {
             // SAFETY: the caller holds the positions.
-            let at = positions.map_or((valid + query).saturating_sub(queries), |positions| unsafe {
-                usize::try_from(decode_integer(positions.code, positions.base, positions.offset(&[image, query])))
+            let at = positions.map_or(
+                (valid + query).saturating_sub(queries),
+                |positions| unsafe {
+                    usize::try_from(decode_integer(
+                        positions.code,
+                        positions.base,
+                        positions.offset(&[image, query]),
+                    ))
                     .unwrap_or(0)
-            });
+                },
+            );
             for head in 0..heads {
                 let kv = head / group;
                 let q_row = q.offset(&[image, query, head, 0]);
                 for (lane, held) in query_row[..depth].iter_mut().enumerate() {
                     // SAFETY: the caller holds Q.
-                    *held = unsafe { read_q(q.base, q_row + lane as isize * q.strides[3]) };
+                    *held = unsafe {
+                        read_q(q.base, q_row + lane as isize * q.strides[3])
+                    };
                 }
                 let sunk = match (sinks, read_sink) {
                     // SAFETY: the caller holds the sinks.
-                    (Some(sinks), Some(read)) => Some(unsafe { read(sinks.base, sinks.offset(&[head])) }),
+                    (Some(sinks), Some(read)) => {
+                        Some(unsafe { read(sinks.base, sinks.offset(&[head])) })
+                    }
                     _ => None,
                 };
                 let mut maximum = sunk.unwrap_or(f32::NEG_INFINITY);
                 for slot in 0..valid {
-                    allowed[slot] = !(causal && slot > at || window != 0 && slot + window <= at);
+                    allowed[slot] = !(causal && slot > at
+                        || window != 0 && slot + window <= at);
                     if !allowed[slot] {
                         continue;
                     }
@@ -3667,7 +4629,9 @@ unsafe fn attend_direct(operands: &Operands) -> Option<u64> {
                     let mut sum = 0.0_f32;
                     for (lane, left) in query_row[..depth].iter().enumerate() {
                         // SAFETY: the caller holds K.
-                        let right = unsafe { read_k(k.base, k_row + lane as isize * k.strides[3]) };
+                        let right = unsafe {
+                            read_k(k.base, k_row + lane as isize * k.strides[3])
+                        };
                         sum += left * right;
                     }
                     let held = if cap != 0.0 {
@@ -3691,9 +4655,13 @@ unsafe fn attend_direct(operands: &Operands) -> Option<u64> {
                     let weight = exp32(scores[slot] - maximum);
                     total += weight;
                     let v_row = v.offset(&[image, slot, kv, 0]);
-                    for (lane, sum) in output[..value_depth].iter_mut().enumerate() {
+                    for (lane, sum) in
+                        output[..value_depth].iter_mut().enumerate()
+                    {
                         // SAFETY: the caller holds V.
-                        let value = unsafe { read_v(v.base, v_row + lane as isize * v.strides[3]) };
+                        let value = unsafe {
+                            read_v(v.base, v_row + lane as isize * v.strides[3])
+                        };
                         *sum += weight * value;
                     }
                 }
@@ -3704,7 +4672,13 @@ unsafe fn attend_direct(operands: &Operands) -> Option<u64> {
                 for (lane, sum) in output[..value_depth].iter().enumerate() {
                     let answer = if total == 0.0 { 0.0 } else { *sum / total };
                     // SAFETY: the caller holds Y for writing.
-                    unsafe { write_y(y.base, y_row + lane as isize * y.strides[3], answer) };
+                    unsafe {
+                        write_y(
+                            y.base,
+                            y_row + lane as isize * y.strides[3],
+                            answer,
+                        )
+                    };
                 }
             }
         }
@@ -3714,7 +4688,10 @@ unsafe fn attend_direct(operands: &Operands) -> Option<u64> {
 
 /// Walks every innermost row of an operand of rank one or more, handing the
 /// element offset of the row's first element.
-fn direct_rows(view: &View, mut each: impl FnMut(&[usize], isize) -> bool) -> bool {
+fn direct_rows(
+    view: &View,
+    mut each: impl FnMut(&[usize], isize) -> bool,
+) -> bool {
     if view.rank == 0 || view.count() == 0 {
         return true;
     }
@@ -3738,7 +4715,10 @@ fn alike(a: &View, b: &View) -> bool {
 /// The direct road of `Normalize` (RMS, no residual, no shift).
 unsafe fn normalize_direct(operands: &Operands) -> Option<u64> {
     let (x, y) = (operands.get(0)?, operands.get(4)?);
-    if operands.get(2).is_some() || operands.get(3).is_some() || operands.word(0) != norm::RMS || y.wide()
+    if operands.get(2).is_some()
+        || operands.get(3).is_some()
+        || operands.word(0) != norm::RMS
+        || y.wide()
         || !alike(&x, &y)
     {
         return None;
@@ -3746,8 +4726,15 @@ unsafe fn normalize_direct(operands: &Operands) -> Option<u64> {
     let (read_x, write_y) = (direct_load(&x)?, direct_store(&y)?);
     let gamma = operands.get(1);
     let read_gamma = match gamma {
-        Some(gamma) if gamma.rank >= 1 && gamma.extents[gamma.rank - 1] == x.extents[x.rank - 1]
-            && gamma.extents[..gamma.rank - 1].iter().all(|extent| *extent == 1) => Some(direct_load(&gamma)?),
+        Some(gamma)
+            if gamma.rank >= 1
+                && gamma.extents[gamma.rank - 1] == x.extents[x.rank - 1]
+                && gamma.extents[..gamma.rank - 1]
+                    .iter()
+                    .all(|extent| *extent == 1) =>
+        {
+            Some(direct_load(&gamma)?)
+        }
         Some(_) => return None,
         None => None,
     };
@@ -3763,7 +4750,8 @@ unsafe fn normalize_direct(operands: &Operands) -> Option<u64> {
         let mut squares = 0.0_f32;
         for column in 0..width {
             // SAFETY: the caller holds X.
-            let held = unsafe { read_x(x.base, x_row + column as isize * x_step) };
+            let held =
+                unsafe { read_x(x.base, x_row + column as isize * x_step) };
             squares += held * held;
         }
         let mean = squares / count;
@@ -3774,7 +4762,8 @@ unsafe fn normalize_direct(operands: &Operands) -> Option<u64> {
                 let held = read_x(x.base, x_row + column as isize * x_step);
                 let mut answer = held * inverse;
                 if let Some(read) = read_gamma {
-                    let mut scale = read(gamma_base, column as isize * gamma_step);
+                    let mut scale =
+                        read(gamma_base, column as isize * gamma_step);
                     if offset {
                         scale = 1.0 + scale;
                     }
@@ -3791,7 +4780,12 @@ unsafe fn normalize_direct(operands: &Operands) -> Option<u64> {
 /// The direct road of `Softmax` (no mask, no soft-cap, not logarithmic).
 unsafe fn softmax_direct(operands: &Operands) -> Option<u64> {
     let (x, y) = (operands.get(0)?, operands.get(3)?);
-    if operands.get(1).is_some() || operands.real(1) != 0.0 || operands.word(2) == 1 || y.wide() || !alike(&x, &y) {
+    if operands.get(1).is_some()
+        || operands.real(1) != 0.0
+        || operands.word(2) == 1
+        || y.wide()
+        || !alike(&x, &y)
+    {
         return None;
     }
     let (read_x, write_y) = (direct_load(&x)?, direct_store(&y)?);
@@ -3800,7 +4794,11 @@ unsafe fn softmax_direct(operands: &Operands) -> Option<u64> {
         Some(sink) => Some(direct_load(&sink)?),
         None => None,
     };
-    let scale = if operands.word(0) == 0 { 1.0 } else { operands.real(0) };
+    let scale = if operands.word(0) == 0 {
+        1.0
+    } else {
+        operands.real(0)
+    };
     let scale32 = scale as f32;
     let width = x.extents[x.rank - 1];
     let (x_step, y_step) = (x.strides[x.rank - 1], y.strides[y.rank - 1]);
@@ -3816,7 +4814,9 @@ unsafe fn softmax_direct(operands: &Operands) -> Option<u64> {
         let mut maximum = sunk.unwrap_or(f32::NEG_INFINITY);
         for column in 0..width {
             // SAFETY: the caller holds X.
-            let held = logit(unsafe { read_x(x.base, x_row + column as isize * x_step) });
+            let held = logit(unsafe {
+                read_x(x.base, x_row + column as isize * x_step)
+            });
             if held > maximum || held.is_nan() {
                 maximum = held;
             }
@@ -3824,7 +4824,9 @@ unsafe fn softmax_direct(operands: &Operands) -> Option<u64> {
         let mut total = 0.0_f32;
         for column in 0..width {
             // SAFETY: the caller holds X.
-            let held = logit(unsafe { read_x(x.base, x_row + column as isize * x_step) });
+            let held = logit(unsafe {
+                read_x(x.base, x_row + column as isize * x_step)
+            });
             total += exp32(held - maximum);
         }
         if let Some(sunk) = sunk {
@@ -3833,8 +4835,13 @@ unsafe fn softmax_direct(operands: &Operands) -> Option<u64> {
         for column in 0..width {
             // SAFETY: the caller holds X and Y.
             unsafe {
-                let held = logit(read_x(x.base, x_row + column as isize * x_step));
-                write_y(y.base, y_row + column as isize * y_step, exp32(held - maximum) / total);
+                let held =
+                    logit(read_x(x.base, x_row + column as isize * x_step));
+                write_y(
+                    y.base,
+                    y_row + column as isize * y_step,
+                    exp32(held - maximum) / total,
+                );
             }
         }
         true
@@ -3853,12 +4860,20 @@ unsafe fn map_unary_direct(operands: &Operands) -> Option<u64> {
     let (first, second) = (operands.real(1), operands.real(2));
     unary_value(op, 0.0, first, second, false)?;
     let width = x.extents[x.rank.max(1) - 1];
-    let (x_step, y_step) = if x.rank == 0 { (0, 0) } else { (x.strides[x.rank - 1], y.strides[y.rank - 1]) };
+    let (x_step, y_step) = if x.rank == 0 {
+        (0, 0)
+    } else {
+        (x.strides[x.rank - 1], y.strides[y.rank - 1])
+    };
     if x.rank == 0 {
         // SAFETY: the caller holds the scalar operands.
         unsafe {
             let value = f64::from(read_x(x.base, 0));
-            write_y(y.base, 0, unary_value(op, value, first, second, false)? as f32);
+            write_y(
+                y.base,
+                0,
+                unary_value(op, value, first, second, false)? as f32,
+            );
         }
         return Some(status::DONE);
     }
@@ -3868,12 +4883,18 @@ unsafe fn map_unary_direct(operands: &Operands) -> Option<u64> {
         for column in 0..width {
             // SAFETY: the caller holds X and Y.
             unsafe {
-                let value = f64::from(read_x(x.base, x_row + column as isize * x_step));
-                let Some(answer) = unary_value(op, value, first, second, false) else {
+                let value =
+                    f64::from(read_x(x.base, x_row + column as isize * x_step));
+                let Some(answer) = unary_value(op, value, first, second, false)
+                else {
                     answered = false;
                     return false;
                 };
-                write_y(y.base, y_row + column as isize * y_step, answer as f32);
+                write_y(
+                    y.base,
+                    y_row + column as isize * y_step,
+                    answer as f32,
+                );
             }
         }
         true
@@ -3884,20 +4905,39 @@ unsafe fn map_unary_direct(operands: &Operands) -> Option<u64> {
 /// The direct road of `Gated` over operands of equal extents.
 unsafe fn gated_direct(operands: &Operands) -> Option<u64> {
     let (g, u, y) = (operands.get(0)?, operands.get(1)?, operands.get(2)?);
-    if y.wide() || !alike(&g, &y) || !alike(&u, &y) || operands.word(0) != activation::SILU {
+    if y.wide()
+        || !alike(&g, &y)
+        || !alike(&u, &y)
+        || operands.word(0) != activation::SILU
+    {
         return None;
     }
-    let (read_g, read_u, write_y) = (direct_load(&g)?, direct_load(&u)?, direct_store(&y)?);
-    let beta = if operands.word(1) == 0 { 1.0 } else { operands.real(1) };
-    let (g_max, u_min, u_max) = (operands.real(2), operands.real(3), operands.real(4));
+    let (read_g, read_u, write_y) =
+        (direct_load(&g)?, direct_load(&u)?, direct_store(&y)?);
+    let beta = if operands.word(1) == 0 {
+        1.0
+    } else {
+        operands.real(1)
+    };
+    let (g_max, u_min, u_max) =
+        (operands.real(2), operands.real(3), operands.real(4));
     let offset = operands.real(5);
-    let (beta32, g_max32, u_min32, u_max32, offset32) =
-        (beta as f32, g_max as f32, u_min as f32, u_max as f32, offset as f32);
+    let (beta32, g_max32, u_min32, u_max32, offset32) = (
+        beta as f32,
+        g_max as f32,
+        u_min as f32,
+        u_max as f32,
+        offset as f32,
+    );
     let width = g.extents[g.rank.max(1) - 1];
     if g.rank == 0 {
         return None;
     }
-    let (g_step, u_step, y_step) = (g.strides[g.rank - 1], u.strides[u.rank - 1], y.strides[y.rank - 1]);
+    let (g_step, u_step, y_step) = (
+        g.strides[g.rank - 1],
+        u.strides[u.rank - 1],
+        y.strides[y.rank - 1],
+    );
     let done = direct_rows(&g, |index, g_row| {
         let (u_row, y_row) = (u.offset(index), y.offset(index));
         for column in 0..width {
@@ -3917,7 +4957,11 @@ unsafe fn gated_direct(operands: &Operands) -> Option<u64> {
                 let scaled = if beta == 1.0 { gate } else { beta32 * gate };
                 let activated = gate / (1.0 + exp32(-scaled));
                 let value = if offset != 0.0 { up + offset32 } else { up };
-                write_y(y.base, y_row + column as isize * y_step, activated * value);
+                write_y(
+                    y.base,
+                    y_row + column as isize * y_step,
+                    activated * value,
+                );
             }
         }
         true
@@ -3927,9 +4971,15 @@ unsafe fn gated_direct(operands: &Operands) -> Option<u64> {
 
 /// The direct road of `Gather` in its take form along the outermost axis.
 unsafe fn gather_direct(operands: &Operands) -> Option<u64> {
-    let (table, index, y) = (operands.get(0)?, operands.get(1)?, operands.get(2)?);
-    if operands.word(0) != 0 || operands.word(2) != indexing::TAKE || table.rank != 2 || index.rank != 1
-        || y.rank != 2 || y.extents[1] != table.extents[1] || y.extents[0] != index.extents[0]
+    let (table, index, y) =
+        (operands.get(0)?, operands.get(1)?, operands.get(2)?);
+    if operands.word(0) != 0
+        || operands.word(2) != indexing::TAKE
+        || table.rank != 2
+        || index.rank != 1
+        || y.rank != 2
+        || y.extents[1] != table.extents[1]
+        || y.extents[0] != index.extents[0]
     {
         return None;
     }
@@ -3941,7 +4991,9 @@ unsafe fn gather_direct(operands: &Operands) -> Option<u64> {
     let (rows, width) = (table.extents[0] as i64, table.extents[1]);
     for at in 0..index.extents[0] {
         // SAFETY: the caller holds the index operand.
-        let held = unsafe { decode_integer(index.code, index.base, index.offset(&[at])) };
+        let held = unsafe {
+            decode_integer(index.code, index.base, index.offset(&[at]))
+        };
         let held = if held < 0 { held + rows } else { held };
         let row = if (0..rows).contains(&held) {
             held
@@ -3956,7 +5008,14 @@ unsafe fn gather_direct(operands: &Operands) -> Option<u64> {
         for column in 0..width {
             // SAFETY: the caller holds the table and Y.
             unsafe {
-                let value = if row < 0 { 0.0 } else { read_table(table.base, table.offset(&[row as usize, column])) };
+                let value = if row < 0 {
+                    0.0
+                } else {
+                    read_table(
+                        table.base,
+                        table.offset(&[row as usize, column]),
+                    )
+                };
                 write_y(y.base, y_row + column as isize * y.strides[1], value);
             }
         }
@@ -3970,8 +5029,12 @@ unsafe fn reduce_direct(operands: &Operands) -> Option<u64> {
     let (x, y) = (operands.get(0)?, operands.get(1)?);
     let op = operands.word(0);
     let every_axis = (1_u64 << x.rank) - 1;
-    if !matches!(op, fold::SUM | fold::MAX) || operands.word(1) & every_axis != every_axis || y.wide() || x.wide()
-        || x.rank != 1 || x.extents[0] == 0
+    if !matches!(op, fold::SUM | fold::MAX)
+        || operands.word(1) & every_axis != every_axis
+        || y.wide()
+        || x.wide()
+        || x.rank != 1
+        || x.extents[0] == 0
     {
         return None;
     }
@@ -3983,11 +5046,17 @@ unsafe fn reduce_direct(operands: &Operands) -> Option<u64> {
         let value = unsafe { read_x(x.base, at as isize * x.strides[0]) };
         if op == fold::SUM {
             sum += value;
-        } else if best.is_none_or(|held| value > held || (value.is_nan() && !held.is_nan())) {
+        } else if best.is_none_or(|held| {
+            value > held || (value.is_nan() && !held.is_nan())
+        }) {
             best = Some(value);
         }
     }
-    let answer = if op == fold::SUM { sum } else { best.unwrap_or(f32::NAN) };
+    let answer = if op == fold::SUM {
+        sum
+    } else {
+        best.unwrap_or(f32::NAN)
+    };
     // SAFETY: the caller holds Y for writing.
     unsafe { write_y(y.base, 0, answer) };
     Some(status::DONE)
@@ -3995,19 +5064,30 @@ unsafe fn reduce_direct(operands: &Operands) -> Option<u64> {
 
 /// The direct road of `Rotate` over operands of equal extents.
 unsafe fn rotate_direct(operands: &Operands) -> Option<u64> {
-    let (x, cos, sin, y) = (operands.get(0)?, operands.get(1)?, operands.get(2)?, operands.get(3)?);
+    let (x, cos, sin, y) = (
+        operands.get(0)?,
+        operands.get(1)?,
+        operands.get(2)?,
+        operands.get(3)?,
+    );
     if y.wide() || !alike(&x, &y) || x.rank == 0 {
         return None;
     }
-    let (read_x, read_cos, read_sin, write_y) =
-        (direct_load(&x)?, direct_load(&cos)?, direct_load(&sin)?, direct_store(&y)?);
+    let (read_x, read_cos, read_sin, write_y) = (
+        direct_load(&x)?,
+        direct_load(&cos)?,
+        direct_load(&sin)?,
+        direct_store(&y)?,
+    );
     let layout = operands.word(0);
     let width = x.extents[x.rank - 1];
     let rotary = match operands.word(1) {
         0 => width,
         held => usize::try_from(held).unwrap_or(width).min(width),
     };
-    if rotary % 2 != 0 || !matches!(layout, pairs::SPLIT_HALF | pairs::INTERLEAVED) {
+    if rotary % 2 != 0
+        || !matches!(layout, pairs::SPLIT_HALF | pairs::INTERLEAVED)
+    {
         return None;
     }
     let half = rotary / 2;
@@ -4018,7 +5098,11 @@ unsafe fn rotate_direct(operands: &Operands) -> Option<u64> {
         let mut full = [0_usize; RANK];
         full[..x.rank].copy_from_slice(index);
         for pair in 0..half {
-            let (left, right) = if layout == pairs::SPLIT_HALF { (pair, pair + half) } else { (2 * pair, 2 * pair + 1) };
+            let (left, right) = if layout == pairs::SPLIT_HALF {
+                (pair, pair + half)
+            } else {
+                (2 * pair, 2 * pair + 1)
+            };
             full[x.rank - 1] = pair;
             // SAFETY: the caller holds the tables, X and Y.
             unsafe {
@@ -4063,7 +5147,11 @@ unsafe fn top_k_direct(operands: &Operands) -> Option<u64> {
         return None;
     }
     let before = |a: f32, b: f32| -> bool {
-        if largest { (a.is_nan() && !b.is_nan()) || a > b } else { (b.is_nan() && !a.is_nan()) || a < b }
+        if largest {
+            (a.is_nan() && !b.is_nan()) || a > b
+        } else {
+            (b.is_nan() && !a.is_nan()) || a < b
+        }
     };
     let step = x.strides[x.rank - 1];
     let done = direct_rows(&x, |index, x_row| {
@@ -4074,25 +5162,39 @@ unsafe fn top_k_direct(operands: &Operands) -> Option<u64> {
             let mut best: Option<(f32, usize)> = None;
             for column in 0..width {
                 // SAFETY: the caller holds X.
-                let value = unsafe { read_x(x.base, x_row + column as isize * step) };
+                let value =
+                    unsafe { read_x(x.base, x_row + column as isize * step) };
                 let after = match taken {
                     None => true,
-                    Some((held, at)) => before(held, value) || (!before(value, held) && column > at),
+                    Some((held, at)) => {
+                        before(held, value)
+                            || (!before(value, held) && column > at)
+                    }
                 };
                 if after && best.is_none_or(|(held, _)| before(value, held)) {
                     best = Some((value, column));
                 }
             }
-            let Some((value, column)) = best else { return false };
+            let Some((value, column)) = best else {
+                return false;
+            };
             taken = Some((value, column));
             full[x.rank - 1] = rank;
             // SAFETY: the caller holds the outputs for writing.
             unsafe {
                 if let (Some(values), Some(write)) = (values, write_values) {
-                    write(values.base, values.offset(&full[..values.rank]), value);
+                    write(
+                        values.base,
+                        values.offset(&full[..values.rank]),
+                        value,
+                    );
                 }
                 if let Some(indices) = indices {
-                    encode_integer(&indices, indices.offset(&full[..indices.rank]), column as i64);
+                    encode_integer(
+                        &indices,
+                        indices.offset(&full[..indices.rank]),
+                        column as i64,
+                    );
                 }
             }
         }
@@ -4139,15 +5241,26 @@ pub fn project<E: super::weights::Encoding>(
 ) -> Option<Option<()>> {
     let encoding = weight.code()?;
     let (depth, width) = (input.len() as u64, output.len() as u64);
-    if weight.len() as u64 != depth * width || bias.is_some_and(|bias| bias.len() != output.len()) {
+    if weight.len() as u64 != depth * width
+        || bias.is_some_and(|bias| bias.len() != output.len())
+    {
         return Some(None);
     }
     let mut operands = [Operand::ABSENT; 8];
-    operands[0] = Operand::dense(address(input), code::F32, &[1, depth], role::READ);
-    operands[1] = Operand::strided(address(weight.bytes()), encoding, &[depth, width], &[1, depth as i64], role::READ);
-    operands[2] = Operand::dense(address(output), code::F32, &[1, width], role::WRITE);
+    operands[0] =
+        Operand::dense(address(input), code::F32, &[1, depth], role::READ);
+    operands[1] = Operand::strided(
+        address(weight.bytes()),
+        encoding,
+        &[depth, width],
+        &[1, depth as i64],
+        role::READ,
+    );
+    operands[2] =
+        Operand::dense(address(output), code::F32, &[1, width], role::WRITE);
     if let Some(bias) = bias {
-        operands[3] = Operand::dense(address(bias), code::F32, &[1, width], role::READ);
+        operands[3] =
+            Operand::dense(address(bias), code::F32, &[1, width], role::READ);
     }
     let descriptor = GemmDescriptor::new(operands, [scalar(1.0), 0]);
     Some((descriptor.execute() == status::DONE).then_some(()))
@@ -4155,12 +5268,27 @@ pub fn project<E: super::weights::Encoding>(
 
 /// Decodes `output.len()` elements of `bytes` in encoding `encoding`,
 /// starting at element `start`, through the `Convert` row.
-pub fn convert_into(bytes: &[u8], encoding: u64, start: usize, output: &mut [f32]) -> Option<()> {
+pub fn convert_into(
+    bytes: &[u8],
+    encoding: u64,
+    start: usize,
+    output: &mut [f32],
+) -> Option<()> {
     let offset = element_bytes(encoding, start)?;
     let source = bytes.get(offset..)?;
     let mut operands = [Operand::ABSENT; 4];
-    operands[0] = Operand::dense(address(source), encoding, &[output.len() as u64], role::READ);
-    operands[1] = Operand::dense(address(output), code::F32, &[output.len() as u64], role::WRITE);
+    operands[0] = Operand::dense(
+        address(source),
+        encoding,
+        &[output.len() as u64],
+        role::READ,
+    );
+    operands[1] = Operand::dense(
+        address(output),
+        code::F32,
+        &[output.len() as u64],
+        role::WRITE,
+    );
     let descriptor = ConvertDescriptor::new(operands, [0]);
     (descriptor.execute() == status::DONE).then_some(())
 }
@@ -4168,7 +5296,12 @@ pub fn convert_into(bytes: &[u8], encoding: u64, start: usize, output: &mut [f32
 /// Decodes `output.len()` micro-scaled values starting at element `start`
 /// (a whole block), from a plane of E2M1 codes and a plane of E8M0 block
 /// exponents, through the `Convert` row.
-pub fn convert_micro_scaled(codes: &[u8], exponents: &[u8], start: usize, output: &mut [f32]) -> Option<()> {
+pub fn convert_micro_scaled(
+    codes: &[u8],
+    exponents: &[u8],
+    start: usize,
+    output: &mut [f32],
+) -> Option<()> {
     if start % 32 != 0 || output.len() % 32 != 0 {
         return None;
     }
@@ -4176,20 +5309,36 @@ pub fn convert_micro_scaled(codes: &[u8], exponents: &[u8], start: usize, output
     let exponents = exponents.get(start / 32..)?;
     let count = output.len() as u64;
     let mut operands = [Operand::ABSENT; 4];
-    operands[0] = Operand::dense(address(codes), code::E2M1, &[count], role::READ).scaled(2);
-    operands[1] = Operand::dense(address(output), code::F32, &[count], role::WRITE);
-    operands[2] = Operand::dense(address(exponents), code::E8M0, &[count / 32], role::READ);
+    operands[0] =
+        Operand::dense(address(codes), code::E2M1, &[count], role::READ)
+            .scaled(2);
+    operands[1] =
+        Operand::dense(address(output), code::F32, &[count], role::WRITE);
+    operands[2] = Operand::dense(
+        address(exponents),
+        code::E8M0,
+        &[count / 32],
+        role::READ,
+    );
     let descriptor = ConvertDescriptor::new(operands, [0]);
     (descriptor.execute() == status::DONE).then_some(())
 }
 
 /// Applies one `MapUnary` operation to every element of `values` in place.
-pub fn map_in_place(values: &mut [f32], op: u64, first: f64, second: f64) -> Option<()> {
+pub fn map_in_place(
+    values: &mut [f32],
+    op: u64,
+    first: f64,
+    second: f64,
+) -> Option<()> {
     let count = values.len() as u64;
     let mut operands = [Operand::ABSENT; 3];
-    operands[0] = Operand::dense(address(values), code::F32, &[count], role::READ);
-    operands[1] = Operand::dense(address(values), code::F32, &[count], role::WRITE);
-    let descriptor = MapUnaryDescriptor::new(operands, [op, scalar(first), scalar(second)]);
+    operands[0] =
+        Operand::dense(address(values), code::F32, &[count], role::READ);
+    operands[1] =
+        Operand::dense(address(values), code::F32, &[count], role::WRITE);
+    let descriptor =
+        MapUnaryDescriptor::new(operands, [op, scalar(first), scalar(second)]);
     (descriptor.execute() == status::DONE).then_some(())
 }
 
@@ -4197,8 +5346,14 @@ pub fn map_in_place(values: &mut [f32], op: u64, first: f64, second: f64) -> Opt
 pub fn fold_values(values: &[f32], fold: u64) -> Option<f32> {
     let mut answer = [0.0_f32; 1];
     let mut operands = [Operand::ABSENT; 2];
-    operands[0] = Operand::dense(address(values), code::F32, &[values.len() as u64], role::READ);
-    operands[1] = Operand::dense(address(&answer), code::F32, &[1], role::WRITE);
+    operands[0] = Operand::dense(
+        address(values),
+        code::F32,
+        &[values.len() as u64],
+        role::READ,
+    );
+    operands[1] =
+        Operand::dense(address(&answer), code::F32, &[1], role::WRITE);
     let descriptor = ReduceDescriptor::new(operands, [fold, 1]);
     let done = descriptor.execute() == status::DONE;
     // SAFETY: the row wrote the answer through its address; the read is

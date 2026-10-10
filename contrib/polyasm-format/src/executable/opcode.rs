@@ -4,17 +4,17 @@
 //! operand schema a decoder advances by, which register file each of its
 //! operand slots names, how its immediate reaches the width it is used at,
 //! and what it does to the guest's linear memory. The last three live here
-//! because a table beside a registry goes incomplete with nothing saying so,
+//! because a table beside a registry goes incomplete in silence,
 //! and this registry is the only place that knows the whole set. Every module
 //! of this crate that answers such a question names the table it replaces and
 //! the row that table leaves out. A running total of them stays out of this
 //! file, because such a total is itself a number beside the registry that
-//! nothing checks.
+//! every check skips.
 //!
 //! Every row states its banks and its immediate. Only the rows that touch
 //! memory state an access, and an omitted access is itself the answer that
-//! the instruction touches none. The other two carry no such reading, so
-//! they are required and a row that leaves one out fails to compile.
+//! the instruction leaves memory alone. The other two carry zero such readings,
+//! so they are required and a row that leaves one out fails to compile.
 
 use crate::{
     access::{
@@ -36,19 +36,19 @@ use crate::{
 
 /// Operand schema attached to one named PolyASM instruction.
 ///
-/// Every variant is a name and none carries a payload. One did: the call
+/// Every variant is a name and each carries zero payload. One did: the call
 /// schemas were `RegistersTarget(u8)`, a family parameterised by an arity,
 /// and the byte accepted two hundred and fifty-six values where four exist.
 /// Every reader had to match it with a binding and answer arithmetic, and
 /// every such match needed a catch-all arm for the two hundred and fifty-two
-/// arities no row spells — an arm that answers something for a schema that
-/// does not exist. The four are named, so the catchalls are gone and a
-/// reader that leaves one out fails to compile.
+/// arities every row leaves unspelled — an arm that answers something for a
+/// schema absent from the format. The four are named, so the catchalls are gone
+/// and a reader that leaves one out fails to compile.
 ///
-/// They are named `Record` and not `Target` because what their trailing four
-/// bytes reach is a record in the image's own table, which is the distinction
-/// [`crate::signature`] already draws between the `(target)` source and the
-/// `(record)` one.
+/// They are named `Record` rather than `Target` because what their trailing
+/// four bytes reach is a record in the image's own table, which is the
+/// distinction [`crate::signature`] already draws between the `(target)` source
+/// and the `(record)` one.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 #[doc(hidden)]
 pub enum OperandLayout {
@@ -135,7 +135,8 @@ pub enum OperandLayout {
     Atomic,
 }
 
-macro_rules! define_opcodes {
+#[rustc_macro_transparency = "semiopaque"]
+pub(crate) macro define_opcodes {
     (
         $($name:ident = $tag:literal => $layout:ident
             => $banks:tt => $immediate:expr
@@ -149,15 +150,20 @@ macro_rules! define_opcodes {
         /// for [`Into`].
         ///
         /// [`Opcode::from_tag`] and [`Opcode::tag`] stay beside them because
-        /// both are `const fn` and this format decodes inside `const` items:
-        /// the registry's own layout assertions run at compile time. Neither
-        /// is a second statement of the numbers, because both are written by
-        /// this macro out of the one list of rows below.
+        /// both are `const fn` and this format decodes inside `const` items.
+        /// Both are the first statement of the numbers, because both are
+        /// written by this macro out of the one list of rows below.
         #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, ::num_enum::IntoPrimitive, ::num_enum::TryFromPrimitive, ::num_enum::UnsafeFromPrimitive)]
         #[repr(u16)]
         pub enum Opcode { $($name = $tag,)+ }
 
         impl Opcode {
+            /// Every row of the registry, in registry order.
+            ///
+            /// The walk a reader takes over the rows themselves, in place of
+            /// a walk over every two-byte tag.
+            pub const EVERY: [Self; [$(Self::$name),+].len()] = [$(Self::$name),+];
+
             /// Decodes one independent PolyASM wire tag.
             pub const fn from_tag(tag: u16) -> Option<Self> {
                 match tag { $($tag => Some(Self::$name),)+ _ => None }
@@ -165,7 +171,7 @@ macro_rules! define_opcodes {
 
             /// Returns this instruction's independent PolyASM wire tag.
             ///
-            /// An exhaustive match and not a read of the `repr`, so this is
+            /// An exhaustive match rather than a read of the `repr`, so this is
             /// the exact inverse of [`Opcode::from_tag`] and a variant given
             /// a new number changes both directions at once. A cast would
             /// keep answering the number before a renumbering and the
@@ -176,24 +182,24 @@ macro_rules! define_opcodes {
             }
 
             /// Answers what this instruction does to the guest's linear
-            /// memory, or `None` where it touches none.
+            /// memory, or `None` where it leaves memory alone.
             ///
             /// Declared beside the opcode rather than derived from it. Three
             /// times a table outside the registry claimed to describe which
             /// opcodes touch memory, and three times it is wrong in a way
-            /// nothing detected: a range whose end named the first opcode of
+            /// every check missed: a range whose end named the first opcode of
             /// the family it meant to include, a family list that gained the
             /// registry's fourth guarded run only after ten opcodes is
-            /// answering "touches nothing", and a completeness check built on
-            /// [`OperandLayout`], which could not serve while a guarded
+            /// answering "leaves memory alone", and a completeness check built on
+            /// [`OperandLayout`], which fell short while a guarded
             /// floating-point load addressed memory carrying `RegisterU32`,
             /// the constant schema. Every one of those is a second statement
             /// of the registry that drifted from it, and the last of them was
             /// also a schema wearing two roles.
             ///
             /// Threading the answer through this macro removes the second
-            /// statement. An opcode added without one answers `None` because
-            /// the row said so, not because a table failed to reach it.
+            /// statement. An opcode added with this column empty answers `None` because
+            /// the row said so, rather than because a table failed to reach it.
             pub const fn access(self) -> Option<Access> {
                 match self.touch() {
                     Some(Touch::Access(access)) => Some(access),
@@ -202,14 +208,14 @@ macro_rules! define_opcodes {
             }
 
             /// Answers the run of guest bytes this instruction moves, or
-            /// `None` where it moves none.
+            /// `None` where it moves zero runs.
             ///
             /// The other reading of the same column [`Opcode::access`] reads,
             /// and the reason that column carries a [`Touch`] rather than an
-            /// [`Access`]. Such a row names no width, no byte order and no
-            /// value kind, so it cannot be spelled as an access; giving it a
+            /// [`Access`]. Such a row names zero widths, zero byte orders and zero
+            /// value kind, so it stays out of the access spelling; giving it a
             /// column of its own instead would have made "the row said
-            /// nothing about memory" stop meaning "the row touches none",
+            /// silent about memory" stop meaning "the row leaves memory alone",
             /// which is the single property the memory column exists to hold.
             pub const fn run(self) -> Option<Run> {
                 match self.touch() {
@@ -235,21 +241,21 @@ macro_rules! define_opcodes {
             /// Answers which register file each of this instruction's
             /// operand slots names.
             ///
-            /// Declared beside the opcode and **not optional**, which is the
+            /// Declared beside the opcode and **required**, which is the
             /// one way this differs from [`Opcode::access`]. A row that says
-            /// nothing about memory is stating that it touches none; a row
-            /// that said nothing about banks would be stating nothing, and
+            /// silence about memory is stating that it leaves memory alone; a row
+            /// silent about banks would be stating zero facts, and
             /// every consumer would be back to reading the file off the
-            /// opcode's spelling. `Feq32` writes an integer and its name does
-            /// not say so.
+            /// opcode's spelling. `Feq32` writes an integer and its name keeps
+            /// silent on it.
             ///
             /// A hundred and thirty rows name more than one file, so
-            /// this is per slot and not per opcode, and `FSelect32` is why it
-            /// cannot even be a destination paired with a source: its
+            /// this is per slot rather than per opcode, and `FSelect32` is why
+            /// a destination paired with a source falls short too: its
             /// condition is an integer sitting between three floats.
             ///
             /// The column is spelled as tokens — one file per slot, `_` for a
-            /// slot that names none — and this is one of its two readings.
+            /// slot that names zero registers — and this is one of its two readings.
             /// The other is [`crate::bank_file`], which reads the same tokens
             /// as the type a row's register operand carries, so what a
             /// machine asks here and what the compiler holds a field to are
@@ -261,7 +267,7 @@ macro_rules! define_opcodes {
             }
 
             /// Answers how this instruction's immediate reaches the
-            /// width it is used at, or `None` where it carries none.
+            /// width it is used at, or `None` where it carries zero immediates.
             ///
             /// Declared beside the opcode and required, for the reason
             /// [`Opcode::banks`] is. The schema states how many bytes the
@@ -269,8 +275,8 @@ macro_rules! define_opcodes {
             /// schema, one field width and two readings of the same four
             /// bytes, and only the spelling of the name separates them.
             ///
-            /// Four schemas carry more than one answer, so no reading of the
-            /// schema can serve. A consumer that wrote the separation down
+            /// Four schemas carry more than one answer, so every reading of the
+            /// schema falls short. A consumer that wrote the separation down
             /// beside the registry wrote it short: the eBPF lowering's list
             /// of signed spellings held six of the eight and folded a
             /// multiply by minus one as four thousand million.
@@ -281,15 +287,15 @@ macro_rules! define_opcodes {
             }
 
             /// Answers the lane this instruction's immediate indexes, or
-            /// `None` where it indexes none.
+            /// `None` where it indexes zero lanes.
             ///
             /// Declared beside the opcode and optional, the way
             /// [`Opcode::access`] is and for the same reason: a row that says
-            /// nothing here indexes no lane, which is the ordinary case for
+            /// silence here indexes zero lanes, which is the ordinary case for
             /// every scalar step and for most packed ones.
             ///
-            /// The facts that live here are the ones a machine cannot get
-            /// anywhere else. `VInsertX8` and `VInsertX64` share a schema and
+            /// The facts that live here are the ones a machine finds here
+            /// alone. `VInsertX8` and `VInsertX64` share a schema and
             /// a bank list and write different numbers of bytes into
             /// different numbers of lanes, and `XExtractV8x16` is one row
             /// where `simd128` has a signed instruction and an unsigned one.
@@ -307,11 +313,11 @@ macro_rules! define_opcodes {
                 }
             }
         }
-    };
-    (@access) => { None };
-    (@access $access:expr) => { Some($access) };
-    (@packed) => { None };
-    (@packed $packed:expr) => { Some($packed) };
+    },
+    (@access) => { None },
+    (@access $access:expr) => { Some($access) },
+    (@packed) => { None },
+    (@packed $packed:expr) => { Some($packed) },
 }
 
 /// Hands the whole row list to one macro of the caller's naming.
@@ -319,10 +325,10 @@ macro_rules! define_opcodes {
 /// Exported because the rows are the one statement of what instructions
 /// exist, and a consumer that spelled its own list beside them would hold a
 /// second one that goes short the moment a row is added. `polytime-core`
-/// derives one emission method per row from this, so a machine that has not
-/// answered a row is named by the compiler rather than by a table.
-#[macro_export]
-macro_rules! opcode_registry {
+/// derives one emission method per row from this, so a machine that leaves a
+/// row unanswered is named by the compiler rather than by a table.
+#[rustc_macro_transparency = "semiopaque"]
+pub macro opcode_registry {
     ($macro:ident) => {
         $macro! {
                 Nop = 4096 => None => [] => None;
@@ -2613,7 +2619,7 @@ macro_rules! opcode_registry {
                 PacketDataRange = 5396 => PacketRange
                     => [Integer Integer Integer] => Some(Unsigned);
         }
-    };
+    },
 }
 
 opcode_registry!(define_opcodes);

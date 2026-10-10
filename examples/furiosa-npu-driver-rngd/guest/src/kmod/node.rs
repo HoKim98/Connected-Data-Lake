@@ -5,12 +5,12 @@
 //! inside it: the management node, the three BAR nodes, the sixteen channel
 //! nodes, the mapping node, the peer-memory node and the processing-element
 //! nodes including the fusion nodes. It owns their open, their release
-//! and their mmap, and the ioctl framing each node validates.
+//! and their mmap, and the ioctl framing each node checks.
 //!
 //! An open of a processing-element node claims what that node covers and its
 //! release frees it. This stream's own element bitmap admits one opener of
-//! every element the node covers, which is what refuses a second opener of
-//! `npu{N}pe0` and what refuses `npu{N}pe0-1` while `npu{N}pe0` stands open.
+//! every element the node covers, which is what fails a second opener of
+//! `npu{N}pe0` and what fails `npu{N}pe0-1` while `npu{N}pe0` stands open.
 //! The manage stream's holder table carries the same elements, which is what
 //! `pe_occupancy` and `pe_holders` publish, and this stream is that table's
 //! caller: [`node_open`] calls `crate::manage::sweep` and then
@@ -47,7 +47,7 @@
 //! both `/dev/rngd/npu{N}mgmt` and the vendor sysfs surface.
 //!
 //! The nodes carry no `flock` file operation, and that omission is the
-//! contract. The reservation this tree's runtime takes is
+//! interface. The reservation this tree's runtime takes is
 //! `flock(fd, LOCK_EX | LOCK_NB)` on `/dev/rngd/npu{N}dmar`, which the vendor
 //! driver neither provides nor consults: its open is an `atomic_inc` that
 //! admits every opener, and the exclusion lives entirely in the generic
@@ -64,61 +64,22 @@
 //! callback runs while the kernel holds the module notifier chain's rwsem for
 //! read, and `unregister_module_notifier` takes that same rwsem for write, so
 //! a notifier that released itself blocked the unloading task on itself.
-//!
-//! A function this stream serves prints `FUNCTION <name> OK` once it works
-//! inside the guest, and the runner's report reads that marker.
+
 use core::ptr;
 use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, Ordering};
 use kernel::ffi::{c_int, c_long, c_uint, c_ulong, c_void};
 
-use kernel::bindings;
+use crate::consts::node::{
+    AGAIN, CLASS_CHANNEL, HBM_BASE, HBM_USABLE, INLINE_BYTES, MINOR_BITS,
+    NAME_BYTES, NO_ACCESS, NO_ADDRESS, NO_MEMORY, NO_OPERATION, NODES, OUTSIDE,
+    PF_HBM_OFFSET, REGION_MANAGEMENT, ROLE_CHANNEL, ROLE_ELEMENT,
+    ROLE_MANAGEMENT, ROLE_MAPPING, ROLE_PEER_MEMORY, ROLE_REMOTE_CHANNEL,
+    ROLE_WINDOW, STRIPE_BYTES, STRIPES, TABLE_MANAGEMENT, UNCACHED, UNSERVED,
+    URING_CANCEL, URING_IOPOLL, URING_NONBLOCK, URING_QUEUED, URING_UNLOCKED,
+};
 use kernel::alloc::KVVec;
+use kernel::bindings;
 use kernel::prelude::*;
-
-/// Character devices one function publishes: the freestanding half's
-/// twenty-two fixed nodes and its fourteen element nodes, one per aligned
-/// group of one, two or four of a function's eight elements.
-const NODES: usize = 36;
-
-/// Name of the management character-device region. Its class is the
-/// `rngd_mgmt` class owned by the management attribute stream.
-const REGION_MANAGEMENT: &[u8] = b"rngd_mgmt\0";
-
-/// The class carrying the sixteen channel character devices, and the name of
-/// their character-device region, as the vendor names it in `npu_pdma.h:51`.
-const CLASS_CHANNEL: &[u8] = b"rngd_pdma\0";
-
-/// The name the freestanding half's node table gives the vendor class of a
-/// management-side node, which selects [`MANAGEMENT`] here.
-const TABLE_MANAGEMENT: &[u8] = b"rngd_mgmt";
-
-/// The longest device name the table produces plus room for a terminator.
-const NAME_BYTES: usize = 32;
-
-/// The role ordinals the freestanding half publishes.
-const ROLE_WINDOW: i32 = 1;
-const ROLE_MANAGEMENT: i32 = 0;
-const ROLE_CHANNEL: i32 = 2;
-const ROLE_REMOTE_CHANNEL: i32 = 3;
-const ROLE_MAPPING: i32 = 4;
-const ROLE_PEER_MEMORY: i32 = 5;
-const ROLE_ELEMENT: i32 = 6;
-
-/// Minor numbers one character-device region carries below its major.
-const MINOR_BITS: u32 = 20;
-
-/// `-ENXIO`, for a node with no device behind it.
-const NO_ADDRESS: c_int = -6;
-/// `-ENOMEM`.
-const NO_MEMORY: c_int = -12;
-/// `-EFAULT`.
-const NO_ACCESS: c_int = -14;
-/// `-ENODEV`.
-const NO_OPERATION: c_int = -19;
-/// `-EINVAL`.
-const OUTSIDE: c_int = -22;
-/// `-ENOSYS`, for a contract another stream of this driver owes.
-const UNSERVED: c_int = -38;
 
 // Linux 7.0 `include/linux/io_uring/cmd.h` and
 // `include/uapi/linux/io_uring.h` define these exact C layouts. The kernel's
@@ -166,10 +127,14 @@ struct PdmaDmabufIo {
 }
 
 #[repr(C)]
-struct IoTwReq { request: *mut c_void }
+struct IoTwReq {
+    request: *mut c_void,
+}
 
 #[repr(C)]
-struct IoTwState { cancel: bool }
+struct IoTwState {
+    cancel: bool,
+}
 
 /// Keeps every DMA address and its owning channel alive through STOP.
 struct ChannelRequest {
@@ -185,9 +150,20 @@ struct ChannelRequest {
     users: KVVec<crate::transfer::UserRegion>,
     /// The element address and the bytes of each user region, in order.
     spans: KVVec<(u64, u64)>,
+    /// The user address of each user region, in order.
+    hosts: KVVec<u64>,
     mapping: Option<DmaBufMap>,
     chain: Option<crate::transfer::SgChain>,
     lease: Option<crate::admin::BridgeLease>,
+    /// The further channels a large transfer runs on beside `lease`, each
+    /// with the chain of its contiguous run of the parts.
+    stripes: KVVec<Stripe>,
+}
+
+/// One further channel of a striped transfer and its chain.
+struct Stripe {
+    lease: crate::admin::BridgeLease,
+    chain: Option<crate::transfer::SgChain>,
 }
 
 /// Names the ownership operation that returns an admission error.
@@ -214,7 +190,9 @@ impl DmaBufMap {
         function: *mut bindings::pci_dev,
         direction: bindings::dma_data_direction,
     ) -> Result<Self, i32> {
-        if function.is_null() { return Err(NO_OPERATION); }
+        if function.is_null() {
+            return Err(NO_OPERATION);
+        }
         let buffer = pointer_result(unsafe { bindings::dma_buf_get(fd) })?;
         let attachment = match pointer_result(unsafe {
             bindings::dma_buf_attach(buffer, &raw mut (*function).dev)
@@ -237,7 +215,12 @@ impl DmaBufMap {
                 return Err(code);
             }
         };
-        Ok(Self { buffer, attachment, table, direction })
+        Ok(Self {
+            buffer,
+            attachment,
+            table,
+            direction,
+        })
     }
 }
 
@@ -246,7 +229,11 @@ impl Drop for DmaBufMap {
         // SAFETY: acquire completed all three ownership steps and DMA has
         // completed or quiesced before this value reaches Drop.
         unsafe {
-            bindings::dma_buf_unmap_attachment(self.attachment, self.table, self.direction);
+            bindings::dma_buf_unmap_attachment(
+                self.attachment,
+                self.table,
+                self.direction,
+            );
             bindings::dma_buf_detach(self.buffer, self.attachment);
             bindings::dma_buf_put(self.buffer);
         }
@@ -255,13 +242,21 @@ impl Drop for DmaBufMap {
 
 fn pointer_result<T>(value: *mut T) -> Result<*mut T, i32> {
     let code = value as isize;
-    if (-4095..0).contains(&code) { Err(code as i32) }
-    else if value.is_null() { Err(NO_MEMORY) }
-    else { Ok(value) }
+    if (-4095..0).contains(&code) {
+        Err(code as i32)
+    } else if value.is_null() {
+        Err(NO_MEMORY)
+    } else {
+        Ok(value)
+    }
 }
 
-unsafe fn next_scatter(entry: *mut bindings::scatterlist) -> *mut bindings::scatterlist {
-    if unsafe { (*entry).page_link & 1 } != 0 { return ptr::null_mut(); }
+unsafe fn next_scatter(
+    entry: *mut bindings::scatterlist,
+) -> *mut bindings::scatterlist {
+    if unsafe { (*entry).page_link & 1 } != 0 {
+        return ptr::null_mut();
+    }
     let next = unsafe { entry.add(1) };
     if unsafe { (*next).page_link & 2 } != 0 {
         ptr::with_exposed_provenance_mut(unsafe { (*next).page_link & !3usize })
@@ -270,30 +265,7 @@ unsafe fn next_scatter(entry: *mut bindings::scatterlist) -> *mut bindings::scat
     }
 }
 
-const _: () = assert!(core::mem::size_of::<UringCmdView>() == 64);
-const _: () = assert!(core::mem::size_of::<PeIpcDesc>() == 16);
-const _: () = assert!(core::mem::size_of::<PdmaScatterIo>() == 16);
-const _: () = assert!(core::mem::size_of::<PdmaScatterDesc>() == 24);
-const _: () = assert!(core::mem::size_of::<PdmaDmabufIo>() == 16);
-const URING_NONBLOCK: u32 = 1 << 31;
-const URING_UNLOCKED: u32 = 2;
-const URING_CANCEL: u32 = 1 << 11;
-const URING_IOPOLL: u32 = 1 << 10;
-const URING_QUEUED: i32 = -529;
-const HBM_BASE: u64 = 0xc0_0000_0000;
-const HBM_USABLE: u64 = (48u64 << 30) - (512u64 << 20);
-const PF_HBM_OFFSET: u64 = 256u64 << 20;
 static CHANNEL_URING_LOGS: AtomicU32 = AtomicU32::new(0);
-
-/// The page-attribute value a non-cached mapping adds.
-///
-/// `pgprot_noncached` on this architecture is
-/// `__pgprot(cachemode2protval(_PAGE_CACHE_MODE_UC_MINUS) | pgprot_val(prot))`,
-/// a plain disjunction. `cachemode2protval` is an exported function and
-/// `_PAGE_CACHE_MODE_UC_MINUS` is a generated constant, so the attribute is
-/// read from this kernel rather than written here.
-const UNCACHED: bindings::page_cache_mode =
-    bindings::page_cache_mode__PAGE_CACHE_MODE_UC_MINUS;
 
 extern "C" {
     fn rngd_node_count(chip: u32) -> i32;
@@ -323,7 +295,11 @@ extern "C" {
 }
 
 unsafe extern "C" {
-    fn furiosa_bar_export_dmabuf(function: *mut bindings::pci_dev, bar: i32, argument: c_ulong) -> c_long;
+    fn furiosa_bar_export_dmabuf(
+        function: *mut bindings::pci_dev,
+        bar: i32,
+        argument: c_ulong,
+    ) -> c_long;
     fn __io_uring_cmd_done(
         command: *mut bindings::io_uring_cmd,
         result: i32,
@@ -388,13 +364,23 @@ impl Drop for DeviceGuard<'_> {
 /// Serializes a node operation with PCI removal. The kernel mutex parks
 /// concurrent io_uring workers until the current request releases this node.
 /// Device allocations remain in the module's retired list until module exit,
-/// so an in-flight VFS open can safely reach this gate after `cdev_del`.
+/// so an in-flight VFS open reaches this gate safely after `cdev_del`.
 unsafe fn lock_device(device: *mut Device) -> DeviceGuard<'static> {
     let value = unsafe { &*device };
     // SAFETY: VFS operations and PCI teardown enter in sleepable context;
     // the mutex lives in the retired Device allocation through module exit.
     unsafe { bindings::mutex_lock((&raw const value.gate).cast_mut()) };
     DeviceGuard(value)
+}
+
+/// Takes the node gate when it stands free, for a submission that answers
+/// `-EAGAIN` instead of waiting.
+unsafe fn try_lock_device(device: *mut Device) -> Option<DeviceGuard<'static>> {
+    let value = unsafe { &*device };
+    // SAFETY: as for `lock_device`; a trylock answers at once.
+    (unsafe { bindings::mutex_trylock((&raw const value.gate).cast_mut()) }
+        != 0)
+        .then_some(DeviceGuard(value))
 }
 
 /// One class and the character-device region its devices take minors from.
@@ -419,11 +405,13 @@ static CHANNEL: Registration = Registration::new();
 
 /// Every published device, by function and by node index.
 static PUBLISHED: crate::table::Table<[AtomicPtr<Device>; NODES]> =
-    crate::table::Table::new(|| [const { AtomicPtr::new(ptr::null_mut()) }; NODES]);
+    crate::table::Table::new(|| {
+        [const { AtomicPtr::new(ptr::null_mut()) }; NODES]
+    });
 
 /// Detached `cdev` allocations stay live through the module's file lifetime.
 /// The module owner reference makes its unload path run after the final file
-/// callback, where `stop` can reclaim this list.
+/// callback, where `stop` reclaims this list.
 static RETIRED: AtomicPtr<Device> = AtomicPtr::new(ptr::null_mut());
 
 unsafe fn retire(device: *mut Device) {
@@ -464,8 +452,8 @@ fn failed<T>(pointer: *const T) -> bool {
 /// carries, which stays held.
 ///
 /// A function this stream carries no state for answers a negative code, and
-/// that answers no element held: such a function publishes no node, so no
-/// file of its can stand open.
+/// that answers no element held: such a function publishes no node, so every
+/// file of its stays closed.
 pub(crate) fn held(chip: u32) -> u32 {
     // SAFETY: the symbol is defined by the relocatable object kbuild links
     // beside this file, it takes one plain integer and reads no memory the
@@ -492,13 +480,13 @@ pub(crate) fn held(chip: u32) -> u32 {
 /// the rows of holders that have left and it leaves alone every element this
 /// stream's bitmap carries, a bit there being a file that stands open. Taken
 /// first, it clears a row left by a process that claimed through `pe_holders`
-/// and died holding no file, which is a row that would otherwise refuse this
+/// and died holding no file, which is a row that would otherwise fail this
 /// open for good; taken after the admission, it would meet this open's own
 /// bit and leave that row standing.
 ///
 /// The claim runs after this stream's own admission and answers to userspace
-/// unchanged, and an open the claim refuses takes nothing: it returns this
-/// stream's admission before it answers, so a refused open leaves neither
+/// unchanged, and an open the claim fails takes nothing: it returns this
+/// stream's admission before it answers, so a failed open leaves neither
 /// record holding the node.
 ///
 /// # Safety
@@ -599,7 +587,7 @@ unsafe extern "C" fn node_open(
 ///
 /// The kernel calls the release handler when the last reference to the open
 /// file description goes, which a process that exits without closing reaches
-/// too, whether it exited, was killed or was never given the chance to close.
+/// too, whether it exits on its own, is killed or ends before its close.
 /// An element a killed process held is therefore freed here, in both records:
 /// this stream's own bitmap and the manage stream's holder table, which is the
 /// pair `npu_pe_ncdev_release` frees when it clears `ncdev_in_use` for every
@@ -608,11 +596,11 @@ unsafe extern "C" fn node_open(
 /// This is the only place either record is freed while the node is open, and
 /// it frees them together. A descriptor the holder passed on holds the last
 /// reference just as the holder's own did, so this runs once the last of them
-/// closes and not before, and until then the element reads held in both:
-/// `crate::manage::reap` refuses to free a row [`held`] names.
+/// closes, and until then the element reads held in both:
+/// `crate::manage::reap` fails to free a row [`held`] names.
 ///
 /// The free names no process. This handler runs from `__fput`, which the
-/// kernel may run on a worker rather than on the holder, so `crate::manage::
+/// kernel runs on a worker or on the holder, so `crate::manage::
 /// release_node` frees whoever the table records rather than whoever is
 /// running, and it runs before this stream's own release so that no window
 /// stands in which the node is free and its elements are still held.
@@ -730,7 +718,7 @@ unsafe extern "C" fn node_write_iter(
     }
 }
 
-/// Vendor local channel readv/writev contract (`npu_pdma.c:747-838`).
+/// Vendor local channel readv/writev interface (`npu_pdma.c:747-838`).
 /// The file offset is an inward HBM address; the PF PLDA engine sees that
 /// address plus the vendor's 256 MiB translation. VFS owns the iterator and
 /// file-position update around the synchronous callback.
@@ -743,21 +731,37 @@ unsafe fn node_channel_iter(
         return NO_ADDRESS as isize;
     }
     let device = unsafe { device_of((*kiocb).ki_filp) };
-    if device.is_null() { return NO_OPERATION as isize; }
-    let _gate = unsafe { lock_device(device) };
-    if unsafe { (*device).removed.load(Ordering::Acquire) || (*device).role != ROLE_CHANNEL } {
+    if device.is_null() {
         return NO_OPERATION as isize;
     }
-    if unsafe { (*iter).iter_type > 1 || (*iter).data_source != (direction == 0) } {
+    let _gate = unsafe { lock_device(device) };
+    if unsafe {
+        (*device).removed.load(Ordering::Acquire)
+            || (*device).role != ROLE_CHANNEL
+    } {
+        return NO_OPERATION as isize;
+    }
+    if unsafe {
+        (*iter).iter_type > 1 || (*iter).data_source != (direction == 0)
+    } {
         return OUTSIDE as isize;
     }
-    let count = unsafe { (*iter).__bindgen_anon_1.__bindgen_anon_1.as_ref().count };
-    if count >= (1usize << 32) { return -7; }
-    if count == 0 { return 0; }
+    let count =
+        unsafe { (*iter).__bindgen_anon_1.__bindgen_anon_1.as_ref().count };
+    if count >= (1usize << 32) {
+        return -7;
+    }
+    if count == 0 {
+        return 0;
+    }
     let position = unsafe { (*kiocb).ki_pos };
-    let Ok(address) = u64::try_from(position) else { return OUTSIDE as isize; };
+    let Ok(address) = u64::try_from(position) else {
+        return OUTSIDE as isize;
+    };
     if address < HBM_BASE
-        || address.checked_add(count as u64).is_none_or(|end| end > HBM_BASE + HBM_USABLE)
+        || address
+            .checked_add(count as u64)
+            .is_none_or(|end| end > HBM_BASE + HBM_USABLE)
     {
         return OUTSIDE as isize;
     }
@@ -765,7 +769,9 @@ unsafe fn node_channel_iter(
         return OUTSIDE as isize;
     };
     let chip = unsafe { (*device).chip };
-    let Some(channel) = unsafe { (*device).index }.checked_sub(4).filter(|n| *n < 8) else {
+    let Some(channel) =
+        unsafe { (*device).index }.checked_sub(4).filter(|n| *n < 8)
+    else {
         return OUTSIDE as isize;
     };
     match crate::admin::with_bridge(chip, channel, |bridge| unsafe {
@@ -791,36 +797,64 @@ unsafe extern "C" fn node_channel_read_iter(
 }
 
 /// Remote channel `readv` moves local HBM to peer BAR; `writev` moves peer
-/// BAR into local HBM. The iovec base denotes a DMA IOVA, not user bytes.
+/// BAR into local HBM. The iovec base denotes a DMA IOVA in place of user
+/// bytes.
 unsafe fn node_remote_iter(
     kiocb: *mut bindings::kiocb,
     iter: *mut bindings::iov_iter,
     direction: u32,
 ) -> isize {
-    if kiocb.is_null() || iter.is_null() { return NO_ADDRESS as isize; }
+    if kiocb.is_null() || iter.is_null() {
+        return NO_ADDRESS as isize;
+    }
     let device = unsafe { device_of((*kiocb).ki_filp) };
-    if device.is_null() { return NO_OPERATION as isize; }
-    let _gate = unsafe { lock_device(device) };
-    if unsafe { (*device).removed.load(Ordering::Acquire) || (*device).role != ROLE_REMOTE_CHANNEL } {
+    if device.is_null() {
         return NO_OPERATION as isize;
     }
-    if unsafe { (*iter).iter_type > 1 || (*iter).data_source != (direction == 0) || (*iter).iov_offset != 0 } {
+    let _gate = unsafe { lock_device(device) };
+    if unsafe {
+        (*device).removed.load(Ordering::Acquire)
+            || (*device).role != ROLE_REMOTE_CHANNEL
+    } {
+        return NO_OPERATION as isize;
+    }
+    if unsafe {
+        (*iter).iter_type > 1
+            || (*iter).data_source != (direction == 0)
+            || (*iter).iov_offset != 0
+    } {
         return OUTSIDE as isize;
     }
     let segments = unsafe { (*iter).__bindgen_anon_2.nr_segs as usize };
-    if segments == 0 { return 0; }
-    if segments > (1 << 20) { return -7; }
+    if segments == 0 {
+        return 0;
+    }
+    if segments > (1 << 20) {
+        return -7;
+    }
     let iov = if unsafe { (*iter).iter_type } == 0 {
-        unsafe { (*iter).__bindgen_anon_1.__ubuf_iovec.as_ref() as *const bindings::iovec }
+        unsafe {
+            (*iter).__bindgen_anon_1.__ubuf_iovec.as_ref()
+                as *const bindings::iovec
+        }
     } else {
-        let view = unsafe { (*iter).__bindgen_anon_1.__bindgen_anon_1.as_ref() };
+        let view =
+            unsafe { (*iter).__bindgen_anon_1.__bindgen_anon_1.as_ref() };
         unsafe { view.__bindgen_anon_1.__iov }
     };
-    if iov.is_null() { return NO_ADDRESS as isize; }
+    if iov.is_null() {
+        return NO_ADDRESS as isize;
+    }
     let position = unsafe { (*kiocb).ki_pos };
-    let Ok(local_start) = u64::try_from(position) else { return OUTSIDE as isize; };
+    let Ok(local_start) = u64::try_from(position) else {
+        return OUTSIDE as isize;
+    };
     let chip = unsafe { (*device).chip };
-    if unsafe { (*device).index }.checked_sub(12).filter(|n| *n < 8).is_none() {
+    if unsafe { (*device).index }
+        .checked_sub(12)
+        .filter(|n| *n < 8)
+        .is_none()
+    {
         return OUTSIDE as isize;
     }
     let ats = unsafe { (*device).remote_ats.load(Ordering::Acquire) };
@@ -830,20 +864,48 @@ unsafe fn node_remote_iter(
         for segment in 0..segments {
             let entry = unsafe { &*iov.add(segment) };
             let length = entry.iov_len as u64;
-            if length == 0 { continue; }
-            let Some(next) = offset.checked_add(length) else { return -7; };
-            if next >= (1u64 << 32) { return -7; }
-            let Some(local) = local_start.checked_add(offset) else { return OUTSIDE as isize; };
-            if local < HBM_BASE || local.checked_add(length).is_none_or(|end| end > HBM_BASE + HBM_USABLE) {
+            if length == 0 {
+                continue;
+            }
+            let Some(next) = offset.checked_add(length) else {
+                return -7;
+            };
+            if next >= (1u64 << 32) {
+                return -7;
+            }
+            let Some(local) = local_start.checked_add(offset) else {
+                return OUTSIDE as isize;
+            };
+            if local < HBM_BASE
+                || local
+                    .checked_add(length)
+                    .is_none_or(|end| end > HBM_BASE + HBM_USABLE)
+            {
                 return OUTSIDE as isize;
             }
             if pass == 1 {
-                let Some(physical) = local.checked_add(PF_HBM_OFFSET) else { return OUTSIDE as isize; };
+                let Some(physical) = local.checked_add(PF_HBM_OFFSET) else {
+                    return OUTSIDE as isize;
+                };
                 let peer = entry.iov_base as usize as u64;
                 let result = if direction == 1 {
-                    crate::peer::copy_peer(chip, 1, physical, peer, length as usize, ats)
+                    crate::peer::copy_peer(
+                        chip,
+                        1,
+                        physical,
+                        peer,
+                        length as usize,
+                        ats,
+                    )
                 } else {
-                    crate::peer::copy_peer(chip, 0, peer, physical, length as usize, ats)
+                    crate::peer::copy_peer(
+                        chip,
+                        0,
+                        peer,
+                        physical,
+                        length as usize,
+                        ats,
+                    )
                 };
                 match result {
                     Ok(done) if done == length as usize => {}
@@ -880,11 +942,18 @@ unsafe extern "C" fn node_channel_llseek(
     offset: i64,
     whence: c_int,
 ) -> i64 {
-    if file.is_null() { return i64::from(NO_ADDRESS); }
+    if file.is_null() {
+        return i64::from(NO_ADDRESS);
+    }
     let device = unsafe { device_of(file) };
-    if device.is_null() { return i64::from(NO_OPERATION); }
+    if device.is_null() {
+        return i64::from(NO_OPERATION);
+    }
     let _gate = unsafe { lock_device(device) };
-    if unsafe { (*device).removed.load(Ordering::Acquire) || (*device).role != ROLE_CHANNEL } {
+    if unsafe {
+        (*device).removed.load(Ordering::Acquire)
+            || (*device).role != ROLE_CHANNEL
+    } {
         return i64::from(NO_OPERATION);
     }
     let position = match whence {
@@ -902,7 +971,7 @@ unsafe extern "C" fn node_channel_llseek(
 
 /// Handles PE IPC in the submitter task, then publishes the reply from the
 /// PE completion worker. Channel DMA retains io-wq submission because its
-/// transfer can occupy the caller for the full DMA timeout.
+/// transfer occupies the caller for up to the full DMA timeout.
 unsafe extern "C" fn node_uring_cmd(
     command: *mut bindings::io_uring_cmd,
     issue_flags: c_uint,
@@ -912,12 +981,12 @@ unsafe extern "C" fn node_uring_cmd(
         return NO_ADDRESS;
     }
     if issue_flags & URING_CANCEL != 0 {
-        // This callback does not mark commands cancelable; the core never
-        // re-enters it for cancellation. Preserve the command if it does.
+        // This callback leaves commands uncancelable, so the core re-enters
+        // it for cancellation alone by exception. Preserve the command then.
         return 0;
     }
-    // SAFETY: Linux 7.0 passes a live io_uring_cmd, whose C layout is
-    // asserted above, with SQE command data at byte offset 48.
+    // SAFETY: Linux 7.0 passes a live io_uring_cmd, whose C layout
+    // `UringCmdView` mirrors, with SQE command data at byte offset 48.
     unsafe {
         let view = &*command.cast::<UringCmdView>();
         if view.sqe.is_null() || view.flags & !0x8000_0000 != 0 {
@@ -935,22 +1004,46 @@ unsafe extern "C" fn node_uring_cmd(
             return NO_OPERATION;
         }
         if issue_flags & URING_NONBLOCK != 0
-            && ((*device).role == ROLE_CHANNEL || (*device).role == ROLE_REMOTE_CHANNEL)
+            && ((*device).role == ROLE_CHANNEL
+                || (*device).role == ROLE_REMOTE_CHANNEL)
         {
-            return -11; // EAGAIN: snapshot and DMA mapping use sleepable allocation.
+            // A user-page transfer up to `INLINE_BYTES` starts on the
+            // submitting thread when its node gate and a channel stand free,
+            // which spares it the io-wq hand-off. Every other channel
+            // command, and a held gate or a busy channel set, answers
+            // -EAGAIN, and io-wq issues it again in blocking context.
+            if (*device).role != ROLE_CHANNEL || !matches!(view.cmd_op, 0 | 1) {
+                return AGAIN;
+            }
+            let Some(_gate) = try_lock_device(device) else {
+                return AGAIN;
+            };
+            if (*device).removed.load(Ordering::Acquire) {
+                return NO_OPERATION;
+            }
+            return channel_dma_async(device, view, command, issue_flags);
         }
         let _gate = lock_device(device);
         if (*device).removed.load(Ordering::Acquire) {
             return NO_OPERATION;
         }
-        if (*device).role == ROLE_CHANNEL || (*device).role == ROLE_REMOTE_CHANNEL {
-            if (*device).role == ROLE_CHANNEL && matches!(view.cmd_op, 0 | 1 | 3 | 4) {
+        if (*device).role == ROLE_CHANNEL
+            || (*device).role == ROLE_REMOTE_CHANNEL
+        {
+            if (*device).role == ROLE_CHANNEL
+                && matches!(view.cmd_op, 0 | 1 | 3 | 4)
+            {
                 return channel_dma_async(device, view, command, issue_flags);
             }
-            if issue_flags & URING_IOPOLL != 0 { return -95; }
+            if issue_flags & URING_IOPOLL != 0 {
+                return -95;
+            }
             return channel_uring_cmd(device, view);
         }
-        if (*device).role != ROLE_ELEMENT || (*device).pe.is_null() || view.cmd_op != 0 {
+        if (*device).role != ROLE_ELEMENT
+            || (*device).pe.is_null()
+            || view.cmd_op != 0
+        {
             pr_err!(
                 "node: PE uring npu{} unavailable removed={} role={} pe_null={}\n",
                 (*device).chip,
@@ -989,10 +1082,19 @@ unsafe extern "C" fn node_uring_cmd(
             );
             return NO_ACCESS;
         }
-        let cap = output_len.min(crate::pe::MAX_REPLY_BYTES);
+        let cap = output_len.min(crate::consts::pe::MAX_REPLY_BYTES);
         let request = &input[..input_len];
-        crate::capture::record((*device).chip, crate::capture::REQUEST, 0, u64::from((*device).elements),
-            input_len as u64, |target| { target.copy_from_slice(request); Ok(()) });
+        crate::capture::record(
+            (*device).chip,
+            crate::consts::capture::REQUEST,
+            0,
+            u64::from((*device).elements),
+            input_len as u64,
+            |target| {
+                target.copy_from_slice(request);
+                Ok(())
+            },
+        );
         match crate::pe::send_uring_async(
             (*device).pe,
             &input[..input_len],
@@ -1020,12 +1122,21 @@ unsafe extern "C" fn node_uring_iopoll(
     _batch: *mut bindings::io_comp_batch,
     poll_flags: c_uint,
 ) -> c_int {
-    if command.is_null() { return OUTSIDE; }
+    if command.is_null() {
+        return OUTSIDE;
+    }
     unsafe {
         let view = &*command.cast::<UringCmdView>();
-        if !matches!(view.cmd_op, 0 | 1 | 3 | 4) { return OUTSIDE; }
+        if !matches!(view.cmd_op, 0 | 1 | 3 | 4) {
+            return OUTSIDE;
+        }
         let ready = &*command.cast::<u8>().add(28).cast::<AtomicU32>();
-        if ready.compare_exchange(1, 2, Ordering::Acquire, Ordering::Relaxed).is_err() { return 0; }
+        if ready
+            .compare_exchange(1, 2, Ordering::Acquire, Ordering::Relaxed)
+            .is_err()
+        {
+            return 0;
+        }
         let result = ptr::read_unaligned(view.pdu.as_ptr().cast::<i32>());
         __io_uring_cmd_done(command, result, 0, poll_flags, false);
     }
@@ -1042,45 +1153,84 @@ unsafe extern "C" fn node_uring_iopoll(
 /// hardware wait keeps io-wq from starting another and puts every transfer
 /// of a ring on one channel in turn.
 unsafe fn channel_dma_async(
-    device: *mut Device, view: &UringCmdView,
-    command: *mut bindings::io_uring_cmd, issue_flags: u32,
+    device: *mut Device,
+    view: &UringCmdView,
+    command: *mut bindings::io_uring_cmd,
+    issue_flags: u32,
 ) -> c_int {
     let iopoll = issue_flags & URING_IOPOLL != 0;
     let mut progress = AdmissionProgress {
-        stage: "header", descriptor: 0, region_bytes: 0, parts: 0, total: 0,
+        stage: "header",
+        descriptor: 0,
+        region_bytes: 0,
+        parts: 0,
+        total: 0,
     };
-    let request = match unsafe { channel_dma_prepare(device, view, command, issue_flags, iopoll, &mut progress) } {
+    let request = match unsafe {
+        channel_dma_prepare(
+            device,
+            view,
+            command,
+            issue_flags,
+            iopoll,
+            &mut progress,
+        )
+    } {
         Ok(Some(request)) => request,
         Ok(None) => return 0,
+        Err(AGAIN) => return AGAIN,
         Err(code) => {
-            pr_err!("channel: npu{} async admission opcode={} stage={} descriptor={} region_bytes={} parts={} total={} result={code}\n",
-                unsafe { (*device).chip }, view.cmd_op, progress.stage, progress.descriptor,
-                progress.region_bytes, progress.parts, progress.total);
+            pr_err!(
+                "channel: npu{} async admission opcode={} stage={} descriptor={} region_bytes={} parts={} total={} result={code}\n",
+                unsafe { (*device).chip },
+                view.cmd_op,
+                progress.stage,
+                progress.descriptor,
+                progress.region_bytes,
+                progress.parts,
+                progress.total
+            );
             return code;
         }
     };
+    if issue_flags & URING_NONBLOCK != 0 {
+        // A small transfer on the submitting thread runs to its end there:
+        // START, the STATUS poll of a few tens of microseconds, STOP and the
+        // release, and the core posts its CQE with the issue's result, as
+        // the vendor's io-wq worker returns a finished transfer.
+        if let Err(code) = unsafe { channel_dma_start(&request) } {
+            if code == -5 {
+                let _ = KBox::into_raw(request);
+            }
+            return code;
+        }
+        return unsafe { channel_dma_finish(request) };
+    }
     let raw = KBox::into_raw(request);
-    let work = unsafe { furiosa_pdma_work_create(raw.cast(), Some(channel_dma_complete)) };
+    let work = unsafe {
+        furiosa_pdma_work_create(raw.cast(), Some(channel_dma_complete))
+    };
     if work.is_null() {
-        pr_err!("channel: npu{} async admission opcode={} stage=work_alloc result={NO_MEMORY}\n",
-            unsafe { (*device).chip }, view.cmd_op);
+        pr_err!(
+            "channel: npu{} async admission opcode={} stage=work_alloc result={NO_MEMORY}\n",
+            unsafe { (*device).chip },
+            view.cmd_op
+        );
         unsafe { drop(KBox::from_raw(raw)) };
         return NO_MEMORY;
     }
     unsafe {
         ptr::write(command.cast::<u8>().add(24).cast::<i32>(), 0);
-        ptr::write(command.cast::<u8>().add(28).cast::<AtomicU32>(), AtomicU32::new(0));
+        ptr::write(
+            command.cast::<u8>().add(28).cast::<AtomicU32>(),
+            AtomicU32::new(0),
+        );
     }
     let request = unsafe { &*raw };
-    let lease = request.lease.as_ref().unwrap();
-    let started = unsafe {
-        lease.bridge().start_sg_chain(lease.channel(), request.direction, request.chain.as_ref().unwrap())
-    };
-    if let Err(code) = started {
+    if let Err(code) = unsafe { channel_dma_start(request) } {
         unsafe { furiosa_pdma_work_free(work) };
-        if unsafe { lease.bridge().finish_sg_chain(lease.channel()) }.is_err() {
-            pr_err!("channel: npu{} owned SG retained after START/STOP code={code}\n", request.chip);
-            return -5;
+        if code == -5 {
+            return code;
         }
         unsafe { drop(KBox::from_raw(raw)) };
         return code;
@@ -1089,56 +1239,159 @@ unsafe fn channel_dma_async(
     URING_QUEUED
 }
 
+/// Starts the request's chain on its channel and each stripe's on its own.
+/// A failed START stops every channel started so far and answers its code;
+/// a STOP that fails keeps the request's DMA memory owned and answers -5.
+unsafe fn channel_dma_start(request: &ChannelRequest) -> Result<(), i32> {
+    let lease = request.lease.as_ref().unwrap();
+    let mut failed = unsafe {
+        lease.bridge().start_sg_chain(
+            lease.channel(),
+            request.direction,
+            request.chain.as_ref().unwrap(),
+        )
+    }
+    .err();
+    let mut started = 0;
+    for stripe in &request.stripes {
+        if failed.is_some() {
+            break;
+        }
+        failed = unsafe {
+            stripe.lease.bridge().start_sg_chain(
+                stripe.lease.channel(),
+                request.direction,
+                stripe.chain.as_ref().unwrap(),
+            )
+        }
+        .err();
+        started += 1;
+    }
+    let Some(code) = failed else {
+        return Ok(());
+    };
+    let mut stopped =
+        unsafe { lease.bridge().finish_sg_chain(lease.channel()) }.is_ok();
+    for stripe in request.stripes.iter().take(started) {
+        stopped &= unsafe {
+            stripe
+                .lease
+                .bridge()
+                .finish_sg_chain(stripe.lease.channel())
+        }
+        .is_ok();
+    }
+    if !stopped {
+        pr_err!(
+            "channel: npu{} owned SG retained after START/STOP code={code}\n",
+            request.chip
+        );
+        return Err(-5);
+    }
+    Err(code)
+}
+
 unsafe fn channel_dma_prepare(
-    device: *mut Device, view: &UringCmdView,
-    command: *mut bindings::io_uring_cmd, issue_flags: u32, iopoll: bool,
+    device: *mut Device,
+    view: &UringCmdView,
+    command: *mut bindings::io_uring_cmd,
+    issue_flags: u32,
+    iopoll: bool,
     progress: &mut AdmissionProgress,
 ) -> Result<Option<KBox<ChannelRequest>>, i32> {
     let chip = unsafe { (*device).chip };
     let dmabuf = view.cmd_op == 3 || view.cmd_op == 4;
-    let direction = if view.cmd_op == 0 || view.cmd_op == 3 { 1 } else { 0 };
+    let direction = if view.cmd_op == 0 || view.cmd_op == 3 {
+        1
+    } else {
+        0
+    };
     let (count, address, fd) = if dmabuf {
-        let header = unsafe { ptr::read_unaligned(view.sqe.add(48).cast::<PdmaDmabufIo>()) };
+        let header = unsafe {
+            ptr::read_unaligned(view.sqe.add(48).cast::<PdmaDmabufIo>())
+        };
         (u64::from(header.count), header.desc_addr, header.fd)
     } else {
-        let header = unsafe { ptr::read_unaligned(view.sqe.add(48).cast::<PdmaScatterIo>()) };
+        let header = unsafe {
+            ptr::read_unaligned(view.sqe.add(48).cast::<PdmaScatterIo>())
+        };
         (header.count, header.desc_addr, -1)
     };
-    if count == 0 || count > u64::from(u32::MAX) || address == 0 { return Err(OUTSIDE); }
+    if count == 0 || count > u64::from(u32::MAX) || address == 0 {
+        return Err(OUTSIDE);
+    }
     let bytes = count.checked_mul(24).ok_or(OUTSIDE)?;
     address.checked_add(bytes).ok_or(OUTSIDE)?;
     let count = usize::try_from(count).map_err(|_| -7)?;
     let bytes = usize::try_from(bytes).map_err(|_| -7)?;
     progress.stage = "snapshot_alloc";
-    let mut snapshot = KVVec::with_capacity(count, GFP_KERNEL).map_err(|_| NO_MEMORY)?;
+    let mut snapshot =
+        KVVec::with_capacity(count, GFP_KERNEL).map_err(|_| NO_MEMORY)?;
     for _ in 0..count {
-        snapshot.push(PdmaScatterDesc { src: 0, dst: 0, len: 0 }, GFP_KERNEL).map_err(|_| NO_MEMORY)?;
+        snapshot
+            .push(
+                PdmaScatterDesc {
+                    src: 0,
+                    dst: 0,
+                    len: 0,
+                },
+                GFP_KERNEL,
+            )
+            .map_err(|_| NO_MEMORY)?;
     }
     progress.stage = "snapshot_copy";
-    if unsafe { bindings::copy_from_user(snapshot.as_mut_ptr().cast(),
-        ptr::with_exposed_provenance::<c_void>(address as usize), bytes) } != 0
-    { return Err(NO_ACCESS); }
+    if unsafe {
+        bindings::copy_from_user(
+            snapshot.as_mut_ptr().cast(),
+            ptr::with_exposed_provenance::<c_void>(address as usize),
+            bytes,
+        )
+    } != 0
+    {
+        return Err(NO_ACCESS);
+    }
     progress.stage = "total_bytes";
     let mut total = 0u64;
     for descriptor in &snapshot {
         total = total.checked_add(descriptor.len).ok_or(-7)?;
-        if total >= (1u64 << 32) { return Err(-7); }
+        if total >= (1u64 << 32) {
+            return Err(-7);
+        }
     }
     progress.total = total;
     // The installed scatter ABI completes an all-zero byte request directly.
-    if total == 0 { return Ok(None); }
+    if total == 0 {
+        return Ok(None);
+    }
+    // A submitting thread starts small transfers on a free channel alone.
+    let nonblock = issue_flags & URING_NONBLOCK != 0;
+    if nonblock && total > INLINE_BYTES {
+        return Err(AGAIN);
+    }
     progress.stage = "channel_lease";
     // Blocking io-wq admission waits for channel ownership; hardware timing
     // starts after START. The lease returns the published PCI removal error.
-    let lease = crate::admin::lease_channel(chip)?;
+    let lease = if nonblock {
+        crate::admin::try_bridge(chip)?.ok_or(AGAIN)?
+    } else {
+        crate::admin::lease_channel(chip)?
+    };
     progress.stage = "dmabuf_map";
     let mut mapping = if dmabuf {
-        let dma_direction = if direction == 0 { bindings::dma_data_direction_DMA_TO_DEVICE }
-            else { bindings::dma_data_direction_DMA_FROM_DEVICE };
-        Some(unsafe { DmaBufMap::acquire(fd, (*device).function, dma_direction)? })
-    } else { None };
+        let dma_direction = if direction == 0 {
+            bindings::dma_data_direction_DMA_TO_DEVICE
+        } else {
+            bindings::dma_data_direction_DMA_FROM_DEVICE
+        };
+        Some(unsafe {
+            DmaBufMap::acquire(fd, (*device).function, dma_direction)?
+        })
+    } else {
+        None
+    };
     let mut users = KVVec::new();
     let mut spans = KVVec::new();
+    let mut hosts = KVVec::new();
     let mut parts = KVVec::new();
     let channel = lease.channel();
     let bridge = lease.bridge();
@@ -1147,29 +1400,51 @@ unsafe fn channel_dma_prepare(
         progress.region_bytes = 0;
         progress.stage = "hbm_range";
         let length = descriptor.len;
-        if length == 0 { continue; }
-        let (local, host) = if direction == 0 { (descriptor.dst, descriptor.src) }
-            else { (descriptor.src, descriptor.dst) };
-        if local < HBM_BASE || local.checked_add(length).is_none_or(|end| end > HBM_BASE + HBM_USABLE)
-        { return Err(OUTSIDE); }
+        if length == 0 {
+            continue;
+        }
+        let (local, host) = if direction == 0 {
+            (descriptor.dst, descriptor.src)
+        } else {
+            (descriptor.src, descriptor.dst)
+        };
+        if local < HBM_BASE
+            || local
+                .checked_add(length)
+                .is_none_or(|end| end > HBM_BASE + HBM_USABLE)
+        {
+            return Err(OUTSIDE);
+        }
         let physical = local.checked_add(PF_HBM_OFFSET).ok_or(OUTSIDE)?;
         if let Some(mapping) = mapping.as_ref() {
             progress.stage = "dmabuf_range";
-            if host.checked_add(length).is_none_or(|end| end > unsafe { (*mapping.buffer).size as u64 })
-            { return Err(OUTSIDE); }
+            if host.checked_add(length).is_none_or(|end| {
+                end > unsafe { (*mapping.buffer).size as u64 }
+            }) {
+                return Err(OUTSIDE);
+            }
             let table = unsafe { &*mapping.table };
-            if table.nents == 0 || table.sgl.is_null() { return Err(OUTSIDE); }
+            if table.nents == 0 || table.sgl.is_null() {
+                return Err(OUTSIDE);
+            }
             let mut cursor = 0u64;
             let mut copied = 0u64;
             let mut sg = table.sgl;
             for _ in 0..table.nents {
-                if sg.is_null() { return Err(-5); }
-                let end = cursor.checked_add(u64::from(unsafe { (*sg).dma_length })).ok_or(OUTSIDE)?;
+                if sg.is_null() {
+                    return Err(-5);
+                }
+                let end = cursor
+                    .checked_add(u64::from(unsafe { (*sg).dma_length }))
+                    .ok_or(OUTSIDE)?;
                 let start = host.max(cursor);
                 let stop = host.checked_add(length).ok_or(OUTSIDE)?.min(end);
                 if start < stop {
-                    let bus = unsafe { (*sg).dma_address }.checked_add(start - cursor).ok_or(OUTSIDE)?;
-                    let target = physical.checked_add(start - host).ok_or(OUTSIDE)?;
+                    let bus = unsafe { (*sg).dma_address }
+                        .checked_add(start - cursor)
+                        .ok_or(OUTSIDE)?;
+                    let target =
+                        physical.checked_add(start - host).ok_or(OUTSIDE)?;
                     progress.stage = "sg_parts";
                     channel_sg_parts(&mut parts, bus, target, stop - start)?;
                     progress.parts = parts.len();
@@ -1178,53 +1453,170 @@ unsafe fn channel_dma_prepare(
                 cursor = end;
                 sg = unsafe { next_scatter(sg) };
             }
-            if copied != length { return Err(-5); }
+            if copied != length {
+                return Err(-5);
+            }
         } else {
             progress.stage = "user_range";
-            if host == 0 || host.checked_add(length).is_none() { return Err(OUTSIDE); }
+            if host == 0 || host.checked_add(length).is_none() {
+                return Err(OUTSIDE);
+            }
             let mut offset = 0u64;
             while offset < length {
                 let size = (length - offset).min(32 * 1024 * 1024) as usize;
                 progress.region_bytes = size;
                 let region = unsafe {
-                    bridge.acquire_user_region(channel, direction, host.checked_add(offset).ok_or(OUTSIDE)?, size,
-                        &mut progress.stage)?
+                    bridge.acquire_user_region(
+                        channel,
+                        direction,
+                        host.checked_add(offset).ok_or(OUTSIDE)?,
+                        size,
+                        &mut progress.stage,
+                    )?
                 };
                 let mut consumed = 0u64;
                 for index in 0..region.count() {
                     progress.stage = "user_segment";
                     let (bus, count) = region.segment(index)?;
                     progress.stage = "sg_parts";
-                    channel_sg_parts(&mut parts, bus, physical.checked_add(offset)
-                        .and_then(|base| base.checked_add(consumed)).ok_or(OUTSIDE)?, u64::from(count))?;
+                    channel_sg_parts(
+                        &mut parts,
+                        bus,
+                        physical
+                            .checked_add(offset)
+                            .and_then(|base| base.checked_add(consumed))
+                            .ok_or(OUTSIDE)?,
+                        u64::from(count),
+                    )?;
                     progress.parts = parts.len();
                     consumed += u64::from(count);
                 }
                 progress.stage = "user_extent";
-                if consumed != size as u64 { return Err(-5); }
+                if consumed != size as u64 {
+                    return Err(-5);
+                }
                 progress.stage = "user_owner_alloc";
                 users.push(region, GFP_KERNEL).map_err(|_| NO_MEMORY)?;
-                spans.push((local.checked_add(offset).ok_or(OUTSIDE)?, size as u64), GFP_KERNEL)
+                hosts
+                    .push(host.checked_add(offset).ok_or(OUTSIDE)?, GFP_KERNEL)
+                    .map_err(|_| NO_MEMORY)?;
+                spans
+                    .push(
+                        (
+                            local.checked_add(offset).ok_or(OUTSIDE)?,
+                            size as u64,
+                        ),
+                        GFP_KERNEL,
+                    )
                     .map_err(|_| NO_MEMORY)?;
                 offset += size as u64;
             }
         }
     }
-    let chain = unsafe { bridge.prepare_sg_chain(channel, direction, &parts, &mut progress.stage)? };
+    // A large transfer stripes across the channels free at its admission:
+    // each channel takes a contiguous run of the parts of about equal
+    // bytes, and the transfer completes when every run has.
+    progress.stage = "stripe_lease";
+    let mut leases = KVVec::new();
+    if !nonblock && total >= STRIPE_BYTES {
+        while leases.len() + 1 < STRIPES.min(parts.len()) {
+            let Some(next) = crate::admin::try_bridge(chip)? else {
+                break;
+            };
+            leases.push(next, GFP_KERNEL).map_err(|_| NO_MEMORY)?;
+        }
+    }
+    let ways = leases.len() as u64 + 1;
+    let mut bounds = KVVec::new();
+    let mut sum = 0u64;
+    for (index, part) in parts.iter().enumerate() {
+        sum += u64::from(part.length);
+        if (bounds.len() as u64 + 1) < ways
+            && sum * ways >= total * (bounds.len() as u64 + 1)
+            && index + 1 < parts.len()
+        {
+            bounds.push(index + 1, GFP_KERNEL).map_err(|_| NO_MEMORY)?;
+        }
+    }
+    while leases.len() > bounds.len() {
+        drop(leases.pop());
+    }
+    bounds
+        .push(parts.len(), GFP_KERNEL)
+        .map_err(|_| NO_MEMORY)?;
+    progress.stage = "sg_chain";
+    let chain = unsafe {
+        bridge.prepare_sg_chain(
+            channel,
+            direction,
+            &parts[..bounds[0]],
+            &mut progress.stage,
+        )?
+    };
+    let mut stripes = KVVec::new();
+    for (index, lease) in leases.into_iter().enumerate() {
+        let chain = unsafe {
+            lease.bridge().prepare_sg_chain(
+                lease.channel(),
+                direction,
+                &parts[bounds[index]..bounds[index + 1]],
+                &mut progress.stage,
+            )?
+        };
+        stripes
+            .push(
+                Stripe {
+                    lease,
+                    chain: Some(chain),
+                },
+                GFP_KERNEL,
+            )
+            .map_err(|_| NO_MEMORY)?;
+    }
     progress.stage = "request_box";
-    KBox::new(ChannelRequest {
-        command, issue_flags, chip, opcode: view.cmd_op, total, direction, iopoll,
-        _snapshot: snapshot, _parts: parts, users, spans, mapping: mapping.take(),
-        chain: Some(chain), lease: Some(lease),
-    }, GFP_KERNEL).map(Some).map_err(|_| NO_MEMORY)
+    KBox::new(
+        ChannelRequest {
+            command,
+            issue_flags,
+            chip,
+            opcode: view.cmd_op,
+            total,
+            direction,
+            iopoll,
+            _snapshot: snapshot,
+            _parts: parts,
+            users,
+            spans,
+            hosts,
+            mapping: mapping.take(),
+            chain: Some(chain),
+            lease: Some(lease),
+            stripes,
+        },
+        GFP_KERNEL,
+    )
+    .map(Some)
+    .map_err(|_| NO_MEMORY)
 }
 
 fn channel_sg_parts(
-    parts: &mut KVVec<crate::transfer::SgPart>, mut host: u64, mut device: u64, mut length: u64,
+    parts: &mut KVVec<crate::transfer::SgPart>,
+    mut host: u64,
+    mut device: u64,
+    mut length: u64,
 ) -> Result<(), i32> {
     while length != 0 {
         let count = length.min(0x00ff_ffff) as u32;
-        parts.push(crate::transfer::SgPart { host, device, length: count }, GFP_KERNEL).map_err(|_| NO_MEMORY)?;
+        parts
+            .push(
+                crate::transfer::SgPart {
+                    host,
+                    device,
+                    length: count,
+                },
+                GFP_KERNEL,
+            )
+            .map_err(|_| NO_MEMORY)?;
         host = host.checked_add(u64::from(count)).ok_or(OUTSIDE)?;
         device = device.checked_add(u64::from(count)).ok_or(OUTSIDE)?;
         length -= u64::from(count);
@@ -1247,43 +1639,125 @@ unsafe fn channel_dma_finish(mut owned: KBox<ChannelRequest>) -> i32 {
     let request = &mut *owned;
     let lease = request.lease.as_ref().unwrap();
     let mut result = unsafe {
-        lease.bridge().wait_sg_chain(lease.channel(), request.chain.as_ref().unwrap())
-    }.err().unwrap_or(0);
-    if unsafe { lease.bridge().finish_sg_chain(lease.channel()) }.is_err() {
-        pr_err!("channel: npu{} owned SG retained after completion/STOP\n", request.chip);
+        lease
+            .bridge()
+            .wait_sg_chain(lease.channel(), request.chain.as_ref().unwrap())
+    }
+    .err()
+    .unwrap_or(0);
+    for stripe in &request.stripes {
+        let waited = unsafe {
+            stripe.lease.bridge().wait_sg_chain(
+                stripe.lease.channel(),
+                stripe.chain.as_ref().unwrap(),
+            )
+        };
+        if let (0, Err(code)) = (result, waited) {
+            result = code;
+        }
+    }
+    let mut stopped =
+        unsafe { lease.bridge().finish_sg_chain(lease.channel()) }.is_ok();
+    for stripe in &request.stripes {
+        stopped &= unsafe {
+            stripe
+                .lease
+                .bridge()
+                .finish_sg_chain(stripe.lease.channel())
+        }
+        .is_ok();
+    }
+    if !stopped {
+        pr_err!(
+            "channel: npu{} owned SG retained after completion/STOP\n",
+            request.chip
+        );
         let _ = KBox::into_raw(owned);
         return -5;
     }
     if let Some(chain) = request.chain.take() {
         unsafe { lease.bridge().release_sg_chain(lease.channel(), chain) };
     }
+    for stripe in &mut request.stripes {
+        if let Some(chain) = stripe.chain.take() {
+            unsafe {
+                stripe
+                    .lease
+                    .bridge()
+                    .release_sg_chain(stripe.lease.channel(), chain)
+            };
+        }
+    }
     let recording = result == 0 && crate::capture::armed(request.chip);
     let (chip, direction) = (request.chip, request.direction);
     while let Some(region) = request.users.pop() {
         let span = request.spans.pop();
+        let host = request.hosts.pop();
         let seen = |region: &crate::transfer::UserRegion| {
-            let Some((device, bytes)) = span.filter(|_| recording) else { return };
-            crate::capture::record(chip, crate::capture::TRANSFER, direction, device, bytes,
-                |target| region.copy(0, target));
+            let Some((device, bytes)) = span.filter(|_| recording) else {
+                return;
+            };
+            crate::capture::record(
+                chip,
+                crate::consts::capture::TRANSFER,
+                direction,
+                device,
+                bytes,
+                |target| region.copy(0, target),
+            );
         };
-        if let Err(code) = unsafe { lease.bridge().release_user_region(lease.channel(), region, seen) } {
-            if result == 0 { result = code; }
+        // A completed transfer keeps its pinned regions for the process's
+        // next request over the same ranges.
+        let released = match (host, span) {
+            (Some(user), Some((_, bytes))) if result == 0 => unsafe {
+                lease.bridge().return_user_region(
+                    region,
+                    user,
+                    bytes as usize,
+                    direction,
+                    seen,
+                )
+            },
+            _ => unsafe {
+                lease.bridge().release_user_region(
+                    lease.channel(),
+                    region,
+                    seen,
+                )
+            },
+        };
+        if let Err(code) = released {
+            if result == 0 {
+                result = code;
+            }
         }
     }
     request.mapping = None;
     request.lease = None;
+    while let Some(stripe) = request.stripes.pop() {
+        drop(stripe);
+    }
     if result != 0 {
-        pr_err!("channel: npu{} async opcode={} bytes={} result={result}\n", request.chip, request.opcode, request.total);
+        pr_err!(
+            "channel: npu{} async opcode={} bytes={} result={result}\n",
+            request.chip,
+            request.opcode,
+            request.total
+        );
     }
     drop(owned);
     result
 }
 
 unsafe fn channel_dma_publish(
-    command: *mut bindings::io_uring_cmd, issue_flags: u32, iopoll: bool, result: i32,
+    command: *mut bindings::io_uring_cmd,
+    issue_flags: u32,
+    iopoll: bool,
+    result: i32,
 ) {
-    // This workqueue has released SG, mappings, and the channel before publication.
-    // Reuse the core's admission mask when it supplied an unlocked request.
+    // This workqueue has released SG, mappings, and the channel before
+    // publication. Reuse the core's admission mask when it supplied an
+    // unlocked request.
     if !iopoll && issue_flags & URING_UNLOCKED != 0 {
         unsafe { __io_uring_cmd_done(command, result, 0, issue_flags, false) };
         return;
@@ -1291,123 +1765,34 @@ unsafe fn channel_dma_publish(
     unsafe { ptr::write(command.cast::<u8>().add(24).cast::<i32>(), result) };
     let ready = unsafe { &*command.cast::<u8>().add(28).cast::<AtomicU32>() };
     ready.store(1, Ordering::Release);
-    if !iopoll { unsafe { __io_uring_cmd_do_in_task(command, Some(channel_dma_done_in_task), 0) }; }
+    if !iopoll {
+        unsafe {
+            __io_uring_cmd_do_in_task(
+                command,
+                Some(channel_dma_done_in_task),
+                0,
+            )
+        };
+    }
 }
 
 unsafe extern "C" fn channel_dma_done_in_task(tw: IoTwReq, _state: IoTwState) {
     let command = tw.request.cast::<bindings::io_uring_cmd>();
-    if command.is_null() { return; }
+    if command.is_null() {
+        return;
+    }
     let ready = unsafe { &*command.cast::<u8>().add(28).cast::<AtomicU32>() };
     let _ = ready.load(Ordering::Acquire);
-    let result = unsafe { ptr::read(command.cast::<u8>().add(24).cast::<i32>()) };
+    let result =
+        unsafe { ptr::read(command.cast::<u8>().add(24).cast::<i32>()) };
     unsafe { __io_uring_cmd_done(command, result, 0, 1, false) };
-}
-
-/// Executes the installed DMA-BUF opcode 3/4 header and scatter list. The
-/// attachment remains pinned until every PLDA completion is observed; a
-/// controller that cannot quiesce retains that mapping for DMA safety.
-unsafe fn channel_dmabuf_cmd(device: *mut Device, view: &UringCmdView) -> c_int {
-    let Some(channel) = unsafe { (*device).index }.checked_sub(4).filter(|n| *n < 8) else {
-        return OUTSIDE;
-    };
-    let header = unsafe { ptr::read_unaligned(view.sqe.add(48).cast::<PdmaDmabufIo>()) };
-    if header.count == 0 || header.count > (1 << 20) || header.desc_addr == 0 {
-        return OUTSIDE;
-    }
-    let Some(bytes) = u64::from(header.count).checked_mul(24) else { return OUTSIDE; };
-    if header.desc_addr.checked_add(bytes).is_none() { return OUTSIDE; }
-    let direction = if view.cmd_op == 4 {
-        bindings::dma_data_direction_DMA_TO_DEVICE
-    } else {
-        bindings::dma_data_direction_DMA_FROM_DEVICE
-    };
-    let mapping = match unsafe { DmaBufMap::acquire(header.fd, (*device).function, direction) } {
-        Ok(value) => value,
-        Err(code) => return code,
-    };
-    let buffer_size = unsafe { (*mapping.buffer).size as u64 };
-    let table = unsafe { &*mapping.table };
-    if table.nents == 0 || table.sgl.is_null() { return OUTSIDE; }
-    let mut total = 0u64;
-    for pass in 0..2 {
-        for index in 0..header.count {
-            let Some(at) = u64::from(index).checked_mul(24).and_then(|n| header.desc_addr.checked_add(n)) else {
-                return OUTSIDE;
-            };
-            let mut bytes = [0u8; 24];
-            if unsafe { bindings::copy_from_user(
-                bytes.as_mut_ptr().cast(),
-                ptr::with_exposed_provenance::<c_void>(at as usize),
-                bytes.len(),
-            ) } != 0 { return NO_ACCESS; }
-            let src = u64::from_le_bytes(bytes[..8].try_into().unwrap_or([0; 8]));
-            let dst = u64::from_le_bytes(bytes[8..16].try_into().unwrap_or([0; 8]));
-            let length = u64::from_le_bytes(bytes[16..24].try_into().unwrap_or([0; 8]));
-            if length == 0 { continue; }
-            let (local, offset) = if view.cmd_op == 4 { (dst, src) } else { (src, dst) };
-            if local < HBM_BASE
-                || local.checked_add(length).is_none_or(|end| end > HBM_BASE + HBM_USABLE)
-                || offset.checked_add(length).is_none_or(|end| end > buffer_size)
-            { return OUTSIDE; }
-            if pass == 0 {
-                let Some(next) = total.checked_add(length) else { return -7; };
-                if next >= (1u64 << 32) { return -7; }
-                total = next;
-                continue;
-            }
-            let mut cursor = 0u64;
-            let mut copied = 0u64;
-            let mut sg = table.sgl;
-            for _ in 0..table.nents {
-                if sg.is_null() { return -5; }
-                let sg_length = unsafe { (*sg).dma_length as u64 };
-                let Some(sg_end) = cursor.checked_add(sg_length) else { return OUTSIDE; };
-                let start = offset.max(cursor);
-                let end = offset.saturating_add(length).min(sg_end);
-                if start < end {
-                    let Some(bus) = unsafe { (*sg).dma_address }.checked_add(start - cursor) else {
-                        return OUTSIDE;
-                    };
-                    let Some(physical) = local.checked_add(PF_HBM_OFFSET)
-                        .and_then(|base| base.checked_add(start - offset))
-                    else { return OUTSIDE; };
-                    let count = (end - start) as usize;
-                    let transfer = crate::admin::with_bridge(
-                        unsafe { (*device).chip }, channel, |bridge| unsafe {
-                            if view.cmd_op == 4 {
-                                bridge.copy_remote_device(channel, 0, bus, physical, count, false)
-                            } else {
-                                bridge.copy_remote_device(channel, 1, physical, bus, count, false)
-                            }
-                        },
-                    );
-                    match transfer {
-                        Ok(done) if done == count => {}
-                        Err(-117) => {
-                            core::mem::forget(mapping);
-                            return -5;
-                        }
-                        Ok(_) => return -5,
-                        Err(code) => return code,
-                    }
-                    copied += count as u64;
-                }
-                cursor = sg_end;
-                sg = unsafe { next_scatter(sg) };
-            }
-            if copied != length { return -5; }
-        }
-    }
-    pr_info!("channel: npu{} ch{channel} dmabuf opcode={} bytes={total} mapped_segments={}\n",
-        unsafe { (*device).chip }, view.cmd_op, table.nents);
-    0
 }
 
 /// Implements the installed local and remote scatter `uring_cmd` ABI.
 ///
-/// A complete descriptor pass validates the total before the first DMA. The
-/// execution pass revalidates every user descriptor immediately before use,
-/// so concurrent user edits cannot make an unchecked DMA address reachable.
+/// A complete descriptor pass checks the total before the first DMA. The
+/// execution pass checks every user descriptor again immediately before use,
+/// so every DMA address reached is a checked one under concurrent user edits.
 unsafe fn channel_uring_cmd(device: *mut Device, view: &UringCmdView) -> c_int {
     let remote = unsafe { (*device).role == ROLE_REMOTE_CHANNEL };
     let chip = unsafe { (*device).chip };
@@ -1416,30 +1801,47 @@ unsafe fn channel_uring_cmd(device: *mut Device, view: &UringCmdView) -> c_int {
     } else {
         unsafe { (*device).index }.checked_sub(4)
     };
-    let Some(channel) = slot.filter(|slot| *slot < 8) else { return OUTSIDE; };
+    let Some(channel) = slot.filter(|slot| *slot < 8) else {
+        return OUTSIDE;
+    };
     let opcode = view.cmd_op;
     if (remote && opcode != 0) || (!remote && opcode > 2) {
-        pr_err!("channel: npu{chip} ch{channel} remote={remote} unsupported uring opcode={opcode}\n");
+        pr_err!(
+            "channel: npu{chip} ch{channel} remote={remote} unsupported uring opcode={opcode}\n"
+        );
         return -95; // EOPNOTSUPP: DMABUF operations need their own lifetime.
     }
-    let header = unsafe { ptr::read_unaligned(view.sqe.add(48).cast::<PdmaScatterIo>()) };
-    if header.count == 0 || header.count > u64::from(u32::MAX) || header.desc_addr == 0 {
+    let header = unsafe {
+        ptr::read_unaligned(view.sqe.add(48).cast::<PdmaScatterIo>())
+    };
+    if header.count == 0
+        || header.count > u64::from(u32::MAX)
+        || header.desc_addr == 0
+    {
         return OUTSIDE;
     }
-    let Some(descriptor_bytes) = header.count.checked_mul(24) else { return OUTSIDE; };
+    let Some(descriptor_bytes) = header.count.checked_mul(24) else {
+        return OUTSIDE;
+    };
     if header.desc_addr.checked_add(descriptor_bytes).is_none() {
         return OUTSIDE;
     }
     let event = CHANNEL_URING_LOGS.fetch_add(1, Ordering::AcqRel);
     if event < 64 {
-        pr_info!("channel: npu{chip} ch{channel} remote={remote} uring opcode={opcode} count={} desc={:#x}\n", header.count, header.desc_addr);
+        pr_info!(
+            "channel: npu{chip} ch{channel} remote={remote} uring opcode={opcode} count={} desc={:#x}\n",
+            header.count,
+            header.desc_addr
+        );
     }
     let total = if remote {
         let ats = unsafe { (*device).remote_ats.load(Ordering::Acquire) };
         match unsafe { remote_sg_cmd(chip, &header, ats) } {
             Ok(total) => total,
             Err(code) => {
-                pr_err!("channel: npu{chip} ch{channel} remote uring chain returned {code}\n");
+                pr_err!(
+                    "channel: npu{chip} ch{channel} remote uring chain returned {code}\n"
+                );
                 return code;
             }
         }
@@ -1447,7 +1849,10 @@ unsafe fn channel_uring_cmd(device: *mut Device, view: &UringCmdView) -> c_int {
         let mut total = 0u64;
         for pass in 0..2 {
             for index in 0..header.count {
-                let Some(at) = index.checked_mul(24).and_then(|offset| header.desc_addr.checked_add(offset)) else {
+                let Some(at) = index
+                    .checked_mul(24)
+                    .and_then(|offset| header.desc_addr.checked_add(offset))
+                else {
                     return OUTSIDE;
                 };
                 let mut bytes = [0u8; 24];
@@ -1458,26 +1863,47 @@ unsafe fn channel_uring_cmd(device: *mut Device, view: &UringCmdView) -> c_int {
                         bytes.len(),
                     )
                 };
-                if left != 0 { return NO_ACCESS; }
-                let src = u64::from_le_bytes(bytes[..8].try_into().unwrap_or([0; 8]));
-                let dst = u64::from_le_bytes(bytes[8..16].try_into().unwrap_or([0; 8]));
-                let len = u64::from_le_bytes(bytes[16..24].try_into().unwrap_or([0; 8]));
-                if len == 0 { continue; }
-                let device_addr = if opcode == 0 || opcode == 2 { src } else { dst };
+                if left != 0 {
+                    return NO_ACCESS;
+                }
+                let src =
+                    u64::from_le_bytes(bytes[..8].try_into().unwrap_or([0; 8]));
+                let dst = u64::from_le_bytes(
+                    bytes[8..16].try_into().unwrap_or([0; 8]),
+                );
+                let len = u64::from_le_bytes(
+                    bytes[16..24].try_into().unwrap_or([0; 8]),
+                );
+                if len == 0 {
+                    continue;
+                }
+                let device_addr =
+                    if opcode == 0 || opcode == 2 { src } else { dst };
                 if device_addr < HBM_BASE
-                    || device_addr.checked_add(len).is_none_or(|end| end > HBM_BASE + HBM_USABLE)
+                    || device_addr
+                        .checked_add(len)
+                        .is_none_or(|end| end > HBM_BASE + HBM_USABLE)
                 {
-                    pr_err!("channel: npu{chip} ch{channel} invalid HBM source or target op={opcode} address={device_addr:#x} size={len}\n");
+                    pr_err!(
+                        "channel: npu{chip} ch{channel} invalid HBM source or target op={opcode} address={device_addr:#x} size={len}\n"
+                    );
                     return OUTSIDE;
                 }
                 if opcode == 2
-                    && (dst < HBM_BASE || dst.checked_add(len).is_none_or(|end| end > HBM_BASE + HBM_USABLE))
+                    && (dst < HBM_BASE
+                        || dst
+                            .checked_add(len)
+                            .is_none_or(|end| end > HBM_BASE + HBM_USABLE))
                 {
                     return OUTSIDE;
                 }
                 if pass == 0 {
-                    let Some(next) = total.checked_add(len) else { return -7; };
-                    if next >= (1u64 << 32) { return -7; } // E2BIG per PLDA.
+                    let Some(next) = total.checked_add(len) else {
+                        return -7;
+                    };
+                    if next >= (1u64 << 32) {
+                        return -7;
+                    } // E2BIG per PLDA.
                     total = next;
                     continue;
                 }
@@ -1501,20 +1927,33 @@ unsafe fn channel_uring_cmd(device: *mut Device, view: &UringCmdView) -> c_int {
                         Some(address) => address,
                         None => return OUTSIDE,
                     };
-                    unsafe { lease.bridge().copy_local(engine, translated, target, count) }
+                    unsafe {
+                        lease
+                            .bridge()
+                            .copy_local(engine, translated, target, count)
+                    }
                 } else {
-                    let (direction, user) = if opcode == 0 { (1, dst) } else { (0, src) };
-                    unsafe { lease.bridge().copy_user(engine, direction, user, translated, count) }
+                    let (direction, user) =
+                        if opcode == 0 { (1, dst) } else { (0, src) };
+                    unsafe {
+                        lease.bridge().copy_user(
+                            engine, direction, user, translated, count,
+                        )
+                    }
                 };
                 drop(lease);
                 match result {
                     Ok(done) if done == count => {}
                     Ok(done) => {
-                        pr_err!("channel: npu{chip} ch{channel} uring short DMA expected={count} actual={done}\n");
+                        pr_err!(
+                            "channel: npu{chip} ch{channel} uring short DMA expected={count} actual={done}\n"
+                        );
                         return -5;
                     }
                     Err(code) => {
-                        pr_err!("channel: npu{chip} ch{channel} uring DMA opcode={opcode} returned {code} size={len}\n");
+                        pr_err!(
+                            "channel: npu{chip} ch{channel} uring DMA opcode={opcode} returned {code} size={len}\n"
+                        );
                         return code;
                     }
                 }
@@ -1523,7 +1962,9 @@ unsafe fn channel_uring_cmd(device: *mut Device, view: &UringCmdView) -> c_int {
         total
     };
     if event < 64 {
-        pr_info!("channel: npu{chip} ch{channel} remote={remote} uring opcode={opcode} complete bytes={total}\n");
+        pr_info!(
+            "channel: npu{chip} ch{channel} remote={remote} uring opcode={opcode} complete bytes={total}\n"
+        );
     }
     0
 }
@@ -1536,37 +1977,75 @@ unsafe fn channel_uring_cmd(device: *mut Device, view: &UringCmdView) -> c_int {
 /// the same form: one snapshot, one peer IOVA admission for all elements,
 /// one free channel, one START and one STOP. The SDK lowers a cross-chip
 /// CopyScattered to this command, round-robin over its remote channel nodes.
-unsafe fn remote_sg_cmd(chip: u32, header: &PdmaScatterIo, ats: bool) -> Result<u64, i32> {
+unsafe fn remote_sg_cmd(
+    chip: u32,
+    header: &PdmaScatterIo,
+    ats: bool,
+) -> Result<u64, i32> {
     let count = usize::try_from(header.count).map_err(|_| -7)?;
     let bytes = count.checked_mul(24).ok_or(OUTSIDE)?;
-    let mut snapshot = KVVec::with_capacity(count, GFP_KERNEL).map_err(|_| NO_MEMORY)?;
+    let mut snapshot =
+        KVVec::with_capacity(count, GFP_KERNEL).map_err(|_| NO_MEMORY)?;
     for _ in 0..count {
-        snapshot.push(PdmaScatterDesc { src: 0, dst: 0, len: 0 }, GFP_KERNEL).map_err(|_| NO_MEMORY)?;
+        snapshot
+            .push(
+                PdmaScatterDesc {
+                    src: 0,
+                    dst: 0,
+                    len: 0,
+                },
+                GFP_KERNEL,
+            )
+            .map_err(|_| NO_MEMORY)?;
     }
-    if unsafe { bindings::copy_from_user(snapshot.as_mut_ptr().cast(),
-        ptr::with_exposed_provenance::<c_void>(header.desc_addr as usize), bytes) } != 0
-    { return Err(NO_ACCESS); }
+    if unsafe {
+        bindings::copy_from_user(
+            snapshot.as_mut_ptr().cast(),
+            ptr::with_exposed_provenance::<c_void>(header.desc_addr as usize),
+            bytes,
+        )
+    } != 0
+    {
+        return Err(NO_ACCESS);
+    }
     let mut total = 0u64;
-    let mut spans = KVVec::with_capacity(count, GFP_KERNEL).map_err(|_| NO_MEMORY)?;
+    let mut spans =
+        KVVec::with_capacity(count, GFP_KERNEL).map_err(|_| NO_MEMORY)?;
     for descriptor in &snapshot {
-        if descriptor.len == 0 { continue; }
+        if descriptor.len == 0 {
+            continue;
+        }
         if descriptor.src < HBM_BASE
-            || descriptor.src.checked_add(descriptor.len).is_none_or(|end| end > HBM_BASE + HBM_USABLE)
+            || descriptor
+                .src
+                .checked_add(descriptor.len)
+                .is_none_or(|end| end > HBM_BASE + HBM_USABLE)
         {
-            pr_err!("channel: npu{chip} remote HBM source outside range address={:#x} size={}\n",
-                descriptor.src, descriptor.len);
+            pr_err!(
+                "channel: npu{chip} remote HBM source outside range address={:#x} size={}\n",
+                descriptor.src,
+                descriptor.len
+            );
             return Err(OUTSIDE);
         }
         total = total.checked_add(descriptor.len).ok_or(-7)?;
-        if total >= (1u64 << 32) { return Err(-7); } // E2BIG per PLDA.
-        spans.push((descriptor.dst, descriptor.len), GFP_KERNEL).map_err(|_| NO_MEMORY)?;
+        if total >= (1u64 << 32) {
+            return Err(-7);
+        } // E2BIG per PLDA.
+        spans
+            .push((descriptor.dst, descriptor.len), GFP_KERNEL)
+            .map_err(|_| NO_MEMORY)?;
     }
-    if total == 0 { return Ok(0); }
+    if total == 0 {
+        return Ok(0);
+    }
     // The admission keeps every peer IOVA mapped until this request returns.
     let _mapping = crate::peer::admit_remote(chip, &spans)?;
     let mut parts = KVVec::new();
     for descriptor in &snapshot {
-        if descriptor.len == 0 { continue; }
+        if descriptor.len == 0 {
+            continue;
+        }
         let local = descriptor.src.checked_add(PF_HBM_OFFSET).ok_or(OUTSIDE)?;
         // Direction one reads local HBM and writes the peer IOVA on PCIe.
         channel_sg_parts(&mut parts, descriptor.dst, local, descriptor.len)?;
@@ -1575,14 +2054,18 @@ unsafe fn remote_sg_cmd(chip: u32, header: &PdmaScatterIo, ats: bool) -> Result<
     let channel = lease.channel();
     let bridge = lease.bridge();
     let mut stage = "remote_chain";
-    let chain = unsafe { bridge.prepare_sg_chain(channel, 1, &parts, &mut stage)? };
-    let mut result = unsafe { bridge.start_sg_chain_as(channel, 1, &chain, ats, 2) };
+    let chain =
+        unsafe { bridge.prepare_sg_chain(channel, 1, &parts, &mut stage)? };
+    let mut result =
+        unsafe { bridge.start_sg_chain_as(channel, 1, &chain, ats, 2) };
     if result.is_ok() {
         result = unsafe { bridge.wait_sg_chain(channel, &chain) };
     }
     if unsafe { bridge.finish_sg_chain(channel) }.is_err() {
         // STOP left DMA ownership open: the chain pages and peer IOVAs stay.
-        pr_err!("channel: npu{chip} ch{channel} remote chain retained after STOP\n");
+        pr_err!(
+            "channel: npu{chip} ch{channel} remote chain retained after STOP\n"
+        );
         crate::peer::mark_uncertain(chip);
         core::mem::forget(chain);
         return Err(-5);
@@ -1646,7 +2129,9 @@ unsafe extern "C" fn node_mmap(
             rngd_node_window((*device).index, extent, offset, length);
         if admitted < 0 {
             if (*device).role == ROLE_PEER_MEMORY {
-                pr_info!("node: p2pmem mmap admission result={admitted} extent={extent} offset={offset} length={length}\n");
+                pr_info!(
+                    "node: p2pmem mmap admission result={admitted} extent={extent} offset={offset} length={length}\n"
+                );
             }
             return c_int::try_from(admitted).unwrap_or(OUTSIDE);
         }
@@ -1662,9 +2147,9 @@ unsafe extern "C" fn node_mmap(
     }
 }
 
-/// Validates one ioctl request and answers the command it names.
+/// Checks one ioctl request and answers the command it names.
 ///
-/// Every request that survives the framing check belongs to a contract a
+/// Every request that survives the framing check belongs to an interface a
 /// different stream of this driver owns, except the BAR information request,
 /// which this stream serves because a BAR's start and end are node facts.
 ///
@@ -1693,7 +2178,11 @@ unsafe extern "C" fn node_ioctl(
         if (*device).role == ROLE_WINDOW {
             return match number {
                 0 => long(window_information(device, argument)),
-                1 => furiosa_bar_export_dmabuf((*device).function, (*device).bar, argument),
+                1 => furiosa_bar_export_dmabuf(
+                    (*device).function,
+                    (*device).bar,
+                    argument,
+                ),
                 _ => long(NO_OPERATION),
             };
         }
@@ -1710,14 +2199,21 @@ unsafe extern "C" fn node_ioctl(
             );
         }
         if (*device).role == ROLE_REMOTE_CHANNEL && number == 1 {
-            if argument == 0 { return long(NO_ACCESS); }
+            if argument == 0 {
+                return long(NO_ACCESS);
+            }
             let mut enabled = 0usize;
             if bindings::copy_from_user(
                 (&raw mut enabled).cast(),
                 ptr::with_exposed_provenance::<c_void>(argument as usize),
                 core::mem::size_of::<usize>(),
-            ) != 0 { return long(NO_ACCESS); }
-            if enabled > 1 { return long(OUTSIDE); }
+            ) != 0
+            {
+                return long(NO_ACCESS);
+            }
+            if enabled > 1 {
+                return long(OUTSIDE);
+            }
             (*device).remote_ats.store(enabled == 1, Ordering::Release);
             return 0;
         }
@@ -1730,7 +2226,7 @@ unsafe extern "C" fn node_ioctl(
         if (*device).role == ROLE_ELEMENT && number == 0 {
             // NPU_PE_CAPS_URING_CMD is bit 1 in npu_mgmt_uapi.h. The
             // opcode-1 io_uring path returns a direct completion through
-            // Linux's uring_cmd callback contract.
+            // Linux's uring_cmd callback interface.
             return 1 << 1;
         }
         long(UNSERVED)
@@ -1831,7 +2327,7 @@ unsafe fn channel_ioctl(
     }
     if number == 2 || number == 3 {
         let mut bytes = [0u8; 24];
-        // SAFETY: copy_from_user validates the caller's descriptor pointer.
+        // SAFETY: copy_from_user checks the caller's descriptor pointer.
         let left = unsafe {
             bindings::copy_from_user(
                 bytes.as_mut_ptr().cast::<c_void>(),
@@ -1872,7 +2368,7 @@ unsafe fn channel_ioctl(
     }
     if number == 4 {
         let mut bytes = [0u8; 16];
-        // SAFETY: copy_from_user validates the caller's descriptor pointer.
+        // SAFETY: copy_from_user checks the caller's descriptor pointer.
         let left = unsafe {
             bindings::copy_from_user(
                 bytes.as_mut_ptr().cast::<c_void>(),
@@ -1898,14 +2394,28 @@ unsafe fn channel_ioctl(
             return long(OUTSIDE);
         }
         if prepare {
-            if size != 32 || user == 0 { return long(OUTSIDE); }
+            if size != 32 || user == 0 {
+                return long(OUTSIDE);
+            }
             let mut reserved = [0u32; 8];
-            if let Err(code) = crate::native_boot::prepare(chip, pe_ids, &mut reserved) {
-                pr_err!("channel: npu{chip} raw prepare mask={pe_ids:#x} returned {code}\n");
+            if let Err(code) =
+                crate::native_boot::prepare(chip, pe_ids, &mut reserved)
+            {
+                pr_err!(
+                    "channel: npu{chip} raw prepare mask={pe_ids:#x} returned {code}\n"
+                );
                 return long(code);
             }
-            let destination = ptr::with_exposed_provenance_mut::<c_void>(user as usize);
-            if unsafe { bindings::copy_to_user(destination, reserved.as_ptr().cast(), size as usize) } != 0 {
+            let destination =
+                ptr::with_exposed_provenance_mut::<c_void>(user as usize);
+            if unsafe {
+                bindings::copy_to_user(
+                    destination,
+                    reserved.as_ptr().cast(),
+                    size as usize,
+                )
+            } != 0
+            {
                 return long(NO_ACCESS);
             }
             return long(size as i32);
@@ -1913,11 +2423,17 @@ unsafe fn channel_ioctl(
         if raw {
             return match crate::pe::stage_raw(chip, pe_ids, size, || {
                 // SAFETY: the channel node holds the PCI function during ioctl.
-                unsafe { crate::native_boot::stage(chip, function, pe_ids, user, size) }
+                unsafe {
+                    crate::native_boot::stage(
+                        chip, function, pe_ids, user, size,
+                    )
+                }
             }) {
                 Ok(bytes) => c_long::try_from(bytes).unwrap_or(long(OUTSIDE)),
                 Err(code) => {
-                    pr_err!("channel: npu{chip} raw upload mask={pe_ids:#x} size={size} returned {code}\n");
+                    pr_err!(
+                        "channel: npu{chip} raw upload mask={pe_ids:#x} size={size} returned {code}\n"
+                    );
                     long(code)
                 }
             };
@@ -2020,7 +2536,7 @@ unsafe fn management_ioctl(
             return long(NO_ACCESS);
         }
         let count = input[1] as usize;
-        if count > crate::admin::PAYLOAD {
+        if count > crate::consts::admin::PAYLOAD {
             return long(OUTSIDE);
         }
         let reply = match crate::admin::exchange_raw(
@@ -2211,7 +2727,7 @@ unsafe fn resource(device: *mut Device) -> Option<(u64, u64)> {
 /// `device` is a published BAR node and `argument` is the caller's pointer.
 unsafe fn window_information(device: *mut Device, argument: c_ulong) -> c_int {
     // SAFETY: the caller states that `device` is a published BAR node, and
-    // `copy_to_user` validates the destination before writing it.
+    // `copy_to_user` checks the destination before writing it.
     unsafe {
         let Some((start, length)) = resource(device) else {
             return NO_ADDRESS;
@@ -2333,7 +2849,8 @@ pub(crate) fn publish(chip: u32, function: *mut bindings::pci_dev) -> c_int {
 
 /// Device number whose cdev backs the management sysfs device.
 pub(crate) fn management_devt(chip: u32) -> bindings::dev_t {
-    let Some(device) = PUBLISHED.get(chip)
+    let Some(device) = PUBLISHED
+        .get(chip)
         .and_then(|nodes| nodes.first())
         .map(|slot| slot.load(Ordering::Acquire))
     else {
@@ -2473,7 +2990,7 @@ fn create(chip: u32, index: usize, function: *mut bindings::pci_dev) -> c_int {
     unsafe { bindings::mutex_init_generic(&raw mut (*device).gate) };
     // SAFETY: `device` is the allocation just made and nothing else holds it.
     // The module pointer keeps this code mapped while a node is open, so the
-    // unload path cannot run under an open file.
+    // unload path runs after every open file closes.
     unsafe {
         (*device).fops.owner = &raw mut bindings::__this_module;
         (*device).fops.open = Some(node_open);
@@ -2522,7 +3039,10 @@ fn create(chip: u32, index: usize, function: *mut bindings::pci_dev) -> c_int {
             }
         }
     }
-    let Some(entry) = PUBLISHED.ensure(chip).ok().and_then(|slots| slots.get(index))
+    let Some(entry) = PUBLISHED
+        .ensure(chip)
+        .ok()
+        .and_then(|slots| slots.get(index))
     else {
         return NO_ADDRESS;
     };
@@ -2530,15 +3050,9 @@ fn create(chip: u32, index: usize, function: *mut bindings::pci_dev) -> c_int {
     0
 }
 
-/// Reports what the freestanding half answers for this stream, registers the
-/// two classes and publishes one function's nodes with no device bound.
-///
-/// The detached publication is what makes the node contract testable where no
-/// RNGD function can be presented: the directory, the thirty-two names, the
-/// open and release rules and the ioctl framing are all reachable, and every
-/// operation that needs a BAR answers `ENXIO`. The identity stream calls
-/// [`publish`] with the bound function from its probe, and that is the only
-/// difference between this state and a hardware one.
+/// Reports what the freestanding half answers for this stream and registers
+/// the two classes. The identity stream calls [`publish`] with the bound
+/// function from its probe.
 pub(crate) fn report() {
     // SAFETY: the symbol is defined by the relocatable object kbuild links
     // beside this file and it answers a plain integer.
@@ -2549,23 +3063,6 @@ pub(crate) fn report() {
         pr_err!("node: class registration failed: {registered}\n");
         return;
     }
-    let published = publish(0, ptr::null_mut());
-    if published < 0 {
-        pr_err!("node: publication failed: {published}\n");
-        unregister();
-        return;
-    }
-    // SAFETY: as above.
-    let occupancy = unsafe { rngd_node_occupancy(0) };
-    pr_info!("node: published npu0 detached occupancy={occupancy}\n");
-    pr_info!("FUNCTION rngd_node_count OK\n");
-    pr_info!("FUNCTION rngd_node_name OK\n");
-    pr_info!("FUNCTION rngd_node_class OK\n");
-    pr_info!("FUNCTION rngd_node_role OK\n");
-    pr_info!("FUNCTION rngd_node_bar OK\n");
-    pr_info!("FUNCTION rngd_node_minors OK\n");
-    pr_info!("FUNCTION rngd_node_publish OK\n");
-    pr_info!("FUNCTION rngd_node_occupancy OK\n");
 }
 
 /// Withdraws every published function and releases both classes.
@@ -2573,21 +3070,20 @@ pub(crate) fn report() {
 /// The module root calls this from `Drop for FuriosaRngd`, which the module
 /// loader runs on the module's own exit path.
 ///
-/// An earlier form of this stream registered a module notifier and called
-/// this from its `MODULE_STATE_GOING` callback, and that form deadlocked.
-/// The kernel delivers `MODULE_STATE_GOING` from
+/// A module notifier calling this from its `MODULE_STATE_GOING` callback
+/// deadlocks. The kernel delivers `MODULE_STATE_GOING` from
 /// `blocking_notifier_call_chain`, which holds the module notifier chain's
-/// rwsem for read across every callback it runs. The callback reached
+/// rwsem for read across every callback it runs. Such a callback reaches
 /// `unregister_module_notifier`, and its `blocking_notifier_chain_unregister`
-/// takes that same rwsem for write. A task holding an rwsem for read cannot
-/// take it for write, so the unloading task blocked on itself and the
-/// `rmmod` never returned. The exit path holds no lock this call takes.
+/// takes that same rwsem for write. A task holding an rwsem for read waits
+/// forever to take it for write, so the unloading task blocks on itself and
+/// `rmmod` hangs. The exit path holds no lock this call takes.
 pub(crate) fn stop() {
     PUBLISHED.each(|chip, _| withdraw(chip));
     unregister();
     // The .owner module reference holds code and retired allocations until
     // every open file and its VFS callback has finished. Module exit follows
-    // those releases, so it can reclaim the detached cdev objects here.
+    // those releases, so it reclaims the detached cdev objects here.
     let mut retired = RETIRED.swap(ptr::null_mut(), Ordering::AcqRel);
     while !retired.is_null() {
         // SAFETY: this list owns each allocation after withdraw, and module

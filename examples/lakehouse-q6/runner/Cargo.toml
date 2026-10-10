@@ -1,28 +1,34 @@
 [package]
 name = "wasm-direct-example-lakehouse-q6"
-workspace = "../../.."
 
-edition.workspace = true
-rust-version.workspace = true
-version.workspace = true
+authors = { workspace = true }
+description = { workspace = true }
+documentation = { workspace = true }
+edition = { workspace = true }
+include = { workspace = true }
+keywords = { workspace = true }
+license = { workspace = true }
+readme = { workspace = true }
+repository = { workspace = true }
+rust-version = { workspace = true }
+version = { workspace = true }
+
+[lints]
+workspace = true
 
 [features]
 default = ["wasmtime"]
-# `std` gates no item and is never enabled by default: this host runner
-# draws on `wasm-direct-core` through the per-functionality features
-# listed in `[dependencies]`, and `clap` is pinned to its own `std`
-# outright.  The `wasm-direct-core` `std` suite is never forwarded.
-polyasm = [
-    "dep:polyasm",
-    "dep:polytime",
-    "dep:wasm-direct-dylib-polytime",
-]
+# The PolyASM engine: the guest container opens on the lane
+# `wasm-direct-dylib-polytime` declares.
+polyasm = ["dep:wasm-direct-dylib-polytime"]
+# `std` gates zero items: this host runner draws on `wasm-direct-core`
+# through the per-functionality features listed in `[dependencies]`, and
+# `clap` carries its own `std` outright.
 std = []
+# The Wasmtime engine.
 wasmtime = ["wasm-direct-core/dylib-wasm-wasmtime"]
 
 [dependencies]
-arrow-array = { workspace = true }
-arrow-schema = { workspace = true }
 clap = { workspace = true, features = [
     "color",
     "derive",
@@ -34,18 +40,18 @@ clap = { workspace = true, features = [
     "unicode",
     "usage",
 ] }
-parquet = { workspace = true, features = ["arrow", "snap", "std"] }
-polyasm = { workspace = true, optional = true }
-polytime = { workspace = true, optional = true, features = [
-    "runtime-portable",
-] }
 wasm-direct-core = { workspace = true, features = [
-    "tracing",
+    "builtins-clock",
     "builtins-fs",
     "builtins-socket",
+    "builtins-time",
     "clap",
     "edma-io-uring",
     "opentelemetry",
+    "tracing",
 ] }
-wasm-direct-dylib-polytime = { workspace = true, optional = true }
+wasm-direct-dylib-polytime = { workspace = true, optional = true, features = [
+    "clap",
+] }
 wasm-direct-example-base = { workspace = true }
+wasm-direct-fs = { workspace = true, features = ["store"] }

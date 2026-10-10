@@ -1,3 +1,4 @@
+use crate::console::doom_print;
 pub use crate::consts::r_main::{
     DBITS, DISTMAP, FIELDOFVIEW, LIGHTLEVELS, LIGHTSCALESHIFT, LIGHTSEGSHIFT,
     LIGHTZSHIFT, MAXLIGHTSCALE, MAXLIGHTZ, NUMCOLORMAPS,
@@ -54,9 +55,9 @@ pub type ColormapId = i32;
 
 // scalelight/zlight rows are picked by light level (see execute_set_view_size/
 // init_light_tables); walllights/spritelights instead reference *which* row
-// to use, since setup_frame can redirect them at scalelightfixed when the
+// to use, since setup_frame redirects them at scalelightfixed when the
 // player has a fixed colormap active (invulnerability/light-amp goggles).
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 pub enum LightRow48 {
     Normal(usize),
     Fixed,
@@ -64,7 +65,7 @@ pub enum LightRow48 {
 
 /// The column drawer the renderer picks per detail level and sprite kind.
 /// A `match` dispatches it, so every drawer stays a direct call.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum ColumnDrawer {
     Column,
     ColumnLow,
@@ -90,7 +91,7 @@ impl ColumnDrawer {
 }
 
 /// The span drawer the renderer picks per detail level.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum SpanDrawer {
     Span,
     SpanLow,
@@ -426,11 +427,15 @@ pub fn init_texture_mapping(r_draw: &RDrawState, r_main: &mut RMainState) {
         r_main.xtoviewangle[x.idx()] =
             Angle((i << ANGLETOFINESHIFT).cast_unsigned()) - ANG90;
     }
-    for i in 0..(FINEANGLES / 2) as usize {
-        if r_main.viewangletox[i] == -1 {
-            r_main.viewangletox[i] = 0;
-        } else if r_main.viewangletox[i] == r_draw.viewwidth + 1 {
-            r_main.viewangletox[i] = r_draw.viewwidth;
+    for angletox in r_main
+        .viewangletox
+        .iter_mut()
+        .take((FINEANGLES / 2) as usize)
+    {
+        if *angletox == -1 {
+            *angletox = 0;
+        } else if *angletox == r_draw.viewwidth + 1 {
+            *angletox = r_draw.viewwidth;
         }
     }
     r_main.clipangle = r_main.xtoviewangle[0];
@@ -439,7 +444,11 @@ pub fn init_light_tables(r_main: &mut RMainState) {
     for i in 0..LIGHTLEVELS {
         let startmap: i32 =
             (LIGHTLEVELS - 1 - i) * 2 * NUMCOLORMAPS / LIGHTLEVELS;
-        for j in 0..MAXLIGHTZ {
+        for (j, zlight) in r_main.zlight[i.idx()]
+            .iter_mut()
+            .enumerate()
+            .take(MAXLIGHTZ)
+        {
             let mut scale: Fixed = fixed_div(
                 SCREENWIDTH / 2 * FRACUNIT,
                 Fixed((j as i32 + 1) << LIGHTZSHIFT),
@@ -452,7 +461,7 @@ pub fn init_light_tables(r_main: &mut RMainState) {
             if level >= NUMCOLORMAPS {
                 level = NUMCOLORMAPS - 1;
             }
-            r_main.zlight[i.idx()][j] = level;
+            *zlight = level;
         }
     }
 }
@@ -591,8 +600,14 @@ pub fn setup_frame(state: &mut GameState, player_id: PlayerId) {
         let colormap = fixedcolormap;
         state.render.r_main.fixedcolormap = Some(colormap);
         state.render.r_segs.walllights = LightRow48::Fixed;
-        for i in 0..MAXLIGHTSCALE {
-            state.render.r_main.scalelightfixed[i] = colormap;
+        for scalelight in state
+            .render
+            .r_main
+            .scalelightfixed
+            .iter_mut()
+            .take(MAXLIGHTSCALE)
+        {
+            *scalelight = colormap;
         }
     } else {
         state.render.r_main.fixedcolormap = None;

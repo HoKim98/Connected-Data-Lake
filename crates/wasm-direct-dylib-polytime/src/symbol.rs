@@ -2,8 +2,8 @@
 //!
 //! # Why a name is read off a record
 //!
-//! A work's numeric identity is a hash of its namespace and its name, so the
-//! table holds the identity alone. A manifest is what the guest declares
+//! A work's numeric identity is folded one-way from its namespace and name, so
+//! the table holds the identity alone. A manifest is what the guest declares
 //! about a work (a route pattern, for the works a gateway serves), so the
 //! record name is the one place the pair stands.
 //!

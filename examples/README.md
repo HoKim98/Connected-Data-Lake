@@ -25,7 +25,7 @@ JavaScript는 웹의 브라우저 코드에 쓰고, 서버·CLI·빌드 runner�
 SQL은 각 예제의 `sql/`에 둡니다. 예제의 자동화는 Rust runner 명령으로
 구현합니다.
 
-구조 검사: `python3 hack/hygiene/examples.py`
+구조 검사는 `hack/`의 정렬 스크립트가 `examples` 경로를 인자로 받아 맡습니다.
 
 [WebSocket 블록 I/O와 요청 추적](web/block-websocket/README.md)은 브라우저·CLI의
 블록 읽기·쓰기·flush를 전용 파일 이미지에 연결하는 기능 예제입니다.
@@ -37,17 +37,17 @@ SQL은 각 예제의 `sql/`에 둡니다. 예제의 자동화는 Rust runner 명
 | 명령                                                                                                         | 설명                                                                                                          | runner                                           |
 | ------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------- | ------------------------------------------------ |
 | `just example polyasm-examples`                                                                              | 기본 체크섬 데모 및 PolyASM 툴체인 컴파일 실행                                                                | [소스](polyasm-examples/runner/)                 |
-| `just example ai-inference/qwen2.5-0.5b ask --server <host:port> --model <name> --prompt <ids>`              | 공식 serve 와 Qwen2.5-0.5B guest gateway 응답의 단계별 token id·log-probability 비트 비교                     | [소스](ai-inference/qwen2.5-0.5b/runner/)        |
 | `just example base`                                                                                          | 공통 clap 설정, guest 빌드와 설정 템플릿 렌더링                                                               | [소스](base/runner/)                             |
 | `just example connectable-connected-experiment`                                                              | 생성한 로그로 로컬 connected 실행 실험                                                                        | [소스](connectable-connected-experiment/runner/) |
-| `just example cxl`                                                                                           | 실제 장치 없이 mmap 수명과 해제 동작 확인                                                                     | [소스](cxl/runner/)                              |
+| `just example cxl`                                                                                           | mmap 매핑의 수명과 해제 동작 확인                                                                             | [소스](cxl/runner/)                              |
 | `just example cxl-experiments`                                                                               | 소켓 쌍의 왕복 지연 측정 및 CXL 실험 도구                                                                     | [소스](cxl-experiments/runner/)                  |
 | `just example furiosa-npu-driver-rngd`                                                                       | wasm-direct-core 기반 RNGD 커널 드라이버를 빌드하고 QEMU guest 에서 적재                                      | [소스](furiosa-npu-driver-rngd/runner/)          |
 | `just example hello-world`                                                                                   | Wasm guest를 빌드하고 기본 작업 실행                                                                          | [소스](hello-world/runner/)                      |
 | `just example lakehouse-q6`                                                                                  | 생성한 Parquet 입력으로 Q6 guest 실행                                                                         | [소스](lakehouse-q6/runner/)                     |
-| `just example placement-cost`                                                                                | 변경되는 두 관계의 조인을 pull·offload·sync 배치로 실행하고 주기별 시간·바이트 측정                           | [소스](placement-cost/runner/)                   |
-| `just example placement-cost-parquet`                                                                        | 생성 관계를 Parquet로 쓰고 key·value 열을 투영해 조인 스냅샷 작성                                             | [소스](placement-cost-parquet/runner/)           |
-| `just example placement-online`                                                                              | 다섯 질의 흐름에서 pull·offload·sync·myopic·credit 배치의 바이트·시간과 오프라인 최소 대비 비율 측정          | [소스](placement-online/runner/)                 |
+| `just example operators`                                                                                     | 연산자 행 하나를 PolyASM guest 로 Polytime lane 에서 실행하고 결과 행을 wasm-direct-fs 저장소에 기록          | [소스](operators/runner/)                        |
+| `just example placement-cost`                                                                                | 변경되는 두 관계의 조인을 pull·offload·sync 세 방법으로 답하고 주기마다 옮긴 바이트와 시간 측정               | [소스](placement-cost/runner/)                   |
+| `just example placement-cost-parquet`                                                                        | Parquet 관계의 key·value 열을 투영해 placement-cost snapshot 작성                                             | [소스](placement-cost-parquet/runner/)           |
+| `just example placement-online`                                                                              | 다섯 질의 흐름에서 pull·offload·sync와 Rent(myopic·credit) 배치의 바이트와 오프라인 최소 대비 비율 측정       | [소스](placement-online/runner/)                 |
 | `just example polyasm-atomic`                                                                                | 원자적 카운터 증가                                                                                            | [소스](polyasm-atomic/runner/)                   |
 | `just example polyasm-bench`                                                                                 | guest를 native·Wasmtime·PolyASM 엔진으로 빌드하고 시나리오별 실행 시간 측정                                   | [소스](polyasm-bench/runner/)                    |
 | `just example polyasm-checksum`                                                                              | 기본 문자열 또는 입력 문자열의 체크섬                                                                         | [소스](polyasm-checksum/runner/)                 |
@@ -66,7 +66,7 @@ SQL은 각 예제의 `sql/`에 둡니다. 예제의 자동화는 Rust runner 명
 | `just example python-openai-stream --gateway <fs-root>`                                                      | AsyncOpenAI 스트리밍 chat 응답을 조각마다 출력                                                                | [소스](python-openai-stream/guest/main.py)       |
 | `just example python-urllib --gateway <fs-root>`                                                             | 표준 라이브러리 `urllib.request` 로 chat completion 요청                                                      | [소스](python-urllib/guest/main.py)              |
 | `just example retention-copy`                                                                                | 생성한 버퍼의 유지·복사 정책 비교                                                                             | [소스](retention-copy/runner/)                   |
-| `just example tensor`                                                                                        | 기본 텐서·신경망·attention 계산 실행                                                                          | [소스](tensor/runner/)                           |
+| `just example tensor`                                                                                        | 텐서 커널·SwiGLU·attention work를 `wasm-direct bench`로 측정하고 runtime이 work마다 machine 배치              | [소스](tensor/runner/)                           |
 | `just example-web polyverse`                                                                                 | 같은 Rust GUI guest를 브라우저 WebGPU canvas에 표시. 뒤에 `gradient`, `curve`, `pulse` 선택 가능              | [소스](web/polyverse/runner/)                    |
 | `just example-web base`                                                                                      | 공통 HTTP 라이브러리의 로컬 서버                                                                              | [소스](web/base/runner/)                         |
 | `just example-web block-websocket`                                                                           | 생성한 디스크 이미지의 WebSocket 블록 I/O 서버                                                                | [소스](web/block-websocket/runner/)              |
@@ -98,7 +98,7 @@ just example polyasm-xdp
 just example polyasm-atomic
 ```
 
-각 runner는 guest 소스를 평범한 Rust 함수로 호출하고 결과를 출력합니다.
+각 runner는 guest 를 실행하고 결과를 출력합니다.
 
 ## 2. PolyASM 만들기
 
@@ -121,7 +121,7 @@ env CARGO_TARGET_DIR=target/example-polyasm-checksum \
   --target polyasm32-unknown-unknown -p wasm-direct-example-polyasm-checksum-guest
 ```
 
-성공하면 각 대상의 `release` 디렉터리에 `.poly` 파일이 생깁니다. 세 소스는 `require_always`로 진입 함수의 대상 machine을 표시하고, PolyASM 컴파일은 표시 범위의 모든 명령을 그 machine이 지원할 때 성공합니다.
+성공하면 각 대상의 `release` 디렉터리에 `.poly` 파일이 생깁니다. 세 소스는 평범한 Rust 이고, runtime placement 가 각 진입 함수를 실행할 machine 을 고릅니다.
 
 ## 3. Linux XDP 진입점
 
@@ -143,6 +143,6 @@ just example polyverse-pulse
 PolyASM 툴체인과 데스크톱 디스플레이가 필요합니다. `--software`는 소프트웨어 GPU를,
 `--frames 3`은 3프레임 표시 후 종료를 선택합니다. `--width`와 `--height`로 창 크기를 바꿉니다.
 
-GUI 예제는 소스의 `require_always::<Accelerator, arch::Gpu, _>`로 진입 함수를 GPU에 배치합니다.
+GUI 예제의 guest 는 평범한 Rust 이고, runtime 이 진입 함수를 GPU shader machine 에 배치합니다.
 
 기본 runner 구조는 [hello-world](hello-world), [CXL](cxl), [PolyASM 벤치마크](polyasm-bench)입니다.

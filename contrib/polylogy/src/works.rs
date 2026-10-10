@@ -6,25 +6,27 @@
 //! and `control-plane` report each heartbeat or changed pass as a tracing
 //! event.
 
-use alloc::{format, string::String};
+use alloc::{format, string::String, vec::Vec};
 use core::time::Duration;
 
 use polylogy_control::{Action, process};
 use polylogy_graph::{Demand, Format};
-use polylogy_kube::{api::Ctx, clock::Instant, control};
-use serde::Deserialize;
+use serde::{
+    Deserialize, Serialize,
+    de::{DeserializeOwned, IgnoredAny},
+};
 use serde_json::json;
 use wasm_direct_core::{builtins, export, result::Result};
 use wasm_direct_http::{HttpHandle, HttpResponse, LazyHttpHandle, offload};
 
-use crate::consts::works::CLOCK_TICKS;
 use crate::{
     Fault, Namespace,
-    agent::{Agent, sync::api_fault},
+    agent::{Agent, sync},
+    consts::works::CLOCK_TICKS,
     io,
     node::{
-        CalibrateRequest, GraphQuery, LeaseRequest, PlaceRequest, VmRequest,
-        WorkRequest,
+        CalibrateRequest, GraphQuery, LeaseRequest, Node, PlaceRequest,
+        VmRequest, WorkRequest,
     },
     settings::Settings,
 };
@@ -39,7 +41,7 @@ struct LeaseRef {
 #[derive(Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 struct ActRequest {
-    actions: alloc::vec::Vec<Action>,
+    actions: Vec<Action>,
 }
 
 #[derive(Default, Deserialize)]
@@ -48,182 +50,142 @@ struct StopRequest {
     name: String,
 }
 
+/// Runs one work over the node the request names and the request as `T`,
+/// and prints its answer.
+async fn serve<T, R>(
+    work: impl AsyncFnOnce(Node, T) -> crate::Result<R>,
+) -> Result<()>
+where
+    T: DeserializeOwned,
+    R: Serialize,
+{
+    let result = async {
+        let input = io::input().await?;
+        let request = input.parse()?;
+        work(input.node().await?, request).await
+    }
+    .await;
+    crate::namespace::return_dropped().await;
+    io::print(result).await
+}
+
 /// `discover`: the topology fragment of this machine and its summary;
 /// `{"classes": [...]}` names classes in place of those on file with their
 /// names.
 #[export(namespace = "polylogy", name = "discover")]
 pub async fn discover() -> Result<()> {
-    let result = async {
-        let graph = io::input().await?.node().await?.discover().await?;
+    serve(async |node, _: IgnoredAny| {
+        let graph = node.discover().await?;
         Ok(json!({ "summary": graph.summary(), "graph": graph }))
-    }
-    .await;
-    io::print(result).await
+    })
+    .await
 }
 
 /// `status`: the availability of every function of this machine;
 /// `{"openProbe": true}` reads VFIO groups by opening their devices.
 #[export(namespace = "polylogy", name = "status")]
 pub async fn status() -> Result<()> {
-    let result = async {
-        let input = io::input().await?;
-        let query: GraphQuery = input.parse()?;
-        let local = input.node().await?.status(query.open_probe).await?;
+    serve(async |node, query: GraphQuery| {
+        let local = node.status(query.open_probe).await?;
         Ok(json!({ "status": local.status, "summary": local.graph.summary() }))
-    }
-    .await;
-    io::print(result).await
+    })
+    .await
 }
 
 /// `network`: the SNMP crawl from this machine and its graph fragment.
 #[export(namespace = "polylogy", name = "network")]
 pub async fn network() -> Result<()> {
-    let result = async {
-        let (crawl, graph) = io::input().await?.node().await?.network().await?;
-        Ok(json!({ "crawl": crawl, "summary": graph.summary(), "graph": graph }))
-    }
-    .await;
-    io::print(result).await
+    serve(async |node, _: IgnoredAny| {
+        let (crawl, graph) = node.network().await?;
+        Ok(json!({
+            "crawl": crawl,
+            "summary": graph.summary(),
+            "graph": graph,
+        }))
+    })
+    .await
 }
 
 /// `graph`: this machine's graph merged with every peer's.
 #[export(namespace = "polylogy", name = "graph")]
 pub async fn graph() -> Result<()> {
-    let result = async {
-        let input = io::input().await?;
-        let query: GraphQuery = input.parse()?;
-        input.node().await?.cluster(&query).await
-    }
-    .await;
-    io::print(result).await
+    serve(async |node, query: GraphQuery| node.cluster(&query).await).await
 }
 
 /// `place`: the placement of one demand.
 #[export(namespace = "polylogy", name = "place")]
 pub async fn place() -> Result<()> {
-    let result = async {
-        let input = io::input().await?;
-        let request: PlaceRequest = input.parse()?;
-        input.node().await?.place(&request).await
-    }
-    .await;
-    io::print(result).await
+    serve(async |node, request: PlaceRequest| node.place(&request).await).await
 }
 
 /// `lease`: a lease on the placed cards.
 #[export(namespace = "polylogy", name = "lease")]
 pub async fn lease() -> Result<()> {
-    let result = async {
-        let input = io::input().await?;
-        let request: LeaseRequest = input.parse()?;
-        input.node().await?.lease(&request).await
-    }
-    .await;
-    io::print(result).await
+    serve(async |node, request: LeaseRequest| node.lease(&request).await).await
 }
 
 /// `leases`: every lease on file.
 #[export(namespace = "polylogy", name = "leases")]
 pub async fn leases() -> Result<()> {
-    let result =
-        async { io::input().await?.node().await?.leases().await }.await;
-    io::print(result).await
+    serve(async |node, _: IgnoredAny| node.leases().await).await
 }
 
 /// `renew`: `{lease, ttlMs?}` extended from now.
 #[export(namespace = "polylogy", name = "renew")]
 pub async fn renew() -> Result<()> {
-    let result = async {
-        let input = io::input().await?;
-        let request: LeaseRef = input.parse()?;
-        input
-            .node()
-            .await?
-            .renew(&request.lease, request.ttl_ms)
-            .await
-    }
-    .await;
-    io::print(result).await
+    serve(async |node, request: LeaseRef| {
+        node.renew(&request.lease, request.ttl_ms).await
+    })
+    .await
 }
 
 /// `release`: `{lease}` back to the previous bindings.
 #[export(namespace = "polylogy", name = "release")]
 pub async fn release() -> Result<()> {
-    let result = async {
-        let input = io::input().await?;
-        let request: LeaseRef = input.parse()?;
-        input.node().await?.release(&request.lease).await
-    }
-    .await;
-    io::print(result).await
+    serve(async |node, request: LeaseRef| node.release(&request.lease).await)
+        .await
 }
 
 /// `act`: `{actions}` applied in order.
 #[export(namespace = "polylogy", name = "act")]
 pub async fn act() -> Result<()> {
-    let result = async {
-        let input = io::input().await?;
-        let request: ActRequest = input.parse()?;
-        input.node().await?.act(&request.actions).await
-    }
-    .await;
-    io::print(result).await
+    serve(async |node, request: ActRequest| node.act(&request.actions).await)
+        .await
 }
 
 /// `vm`: `{lease, spec?, stop?}` starts or stops the VM of a VFIO lease.
 #[export(namespace = "polylogy", name = "vm")]
 pub async fn vm() -> Result<()> {
-    let result = async {
-        let input = io::input().await?;
-        let request: VmRequest = input.parse()?;
-        input.node().await?.vm(&request).await
-    }
-    .await;
-    io::print(result).await
+    serve(async |node, request: VmRequest| node.vm(&request).await).await
 }
 
 /// `calibrate`: samples, edges and measuring tools folded into
 /// `<state>/calibration.json`.
 #[export(namespace = "polylogy", name = "calibrate")]
 pub async fn calibrate() -> Result<()> {
-    let result = async {
-        let input = io::input().await?;
-        let request: CalibrateRequest = input.parse()?;
-        input.node().await?.calibrate(&request).await
-    }
-    .await;
-    io::print(result).await
+    serve(async |node, request: CalibrateRequest| {
+        node.calibrate(&request).await
+    })
+    .await
 }
 
 /// `launch`: one launch here or on the machine a peer serves.
 #[export(namespace = "polylogy", name = "launch")]
 pub async fn launch() -> Result<()> {
-    let result = async {
-        let input = io::input().await?;
-        let request: WorkRequest = input.parse()?;
-        input.node().await?.launch(&request).await
-    }
-    .await;
-    io::print(result).await
+    serve(async |node, request: WorkRequest| node.launch(&request).await).await
 }
 
 /// `works`: every launch on file.
 #[export(namespace = "polylogy", name = "works")]
 pub async fn works() -> Result<()> {
-    let result = async { io::input().await?.node().await?.works().await }.await;
-    io::print(result).await
+    serve(async |node, _: IgnoredAny| node.works().await).await
 }
 
 /// `stop`: `{name}` stops one launch.
 #[export(namespace = "polylogy", name = "stop")]
 pub async fn stop() -> Result<()> {
-    let result = async {
-        let input = io::input().await?;
-        let request: StopRequest = input.parse()?;
-        input.node().await?.stop(&request.name).await
-    }
-    .await;
-    io::print(result).await
+    serve(async |node, request: StopRequest| node.stop(&request.name).await)
+        .await
 }
 
 /// `agent`: the node agent (the kubelet role); the request's fields
@@ -254,23 +216,10 @@ pub async fn agent() -> Result<()> {
 
 /// One control-plane pass; answers the store sequence before and after and
 /// what the controllers left undone.
-async fn pass(
-    settings: &Settings,
-) -> crate::Result<(u64, u64, alloc::vec::Vec<String>)> {
-    let now = Instant::now().await?;
-    let ctx = Ctx {
-        settings: &settings.kube,
-        now,
-    };
-    let mut store = polylogy_kube::api::open(ctx, true)
-        .await
-        .map_err(api_fault)?;
+async fn pass(settings: &Settings) -> crate::Result<(u64, u64, Vec<String>)> {
+    let (mut store, ctx) = sync::open(settings, true).await?;
     let before = store.seq;
-    let problems = control::reconcile(&mut store, ctx)
-        .await
-        .into_iter()
-        .map(|problem| String::from(api_fault(problem).message()))
-        .collect();
+    let problems = sync::reconcile(&mut store, ctx).await;
     let after = store.seq;
     store.commit().await?;
     Ok((before, after, problems))
@@ -290,17 +239,36 @@ pub async fn control_plane() -> Result<()> {
         let input = io::input().await?;
         let limit: Passes = input.parse()?;
         let settings = input.settings().await?;
-        let period = Duration::from_millis(settings.kube.kube.reconcile_ms.max(10));
-        ::wasm_direct_core::tracing::info!("{}", json!({ "store": settings.kube.store_dir(), "periodMs": settings.kube.kube.reconcile_ms }));
+        let reconcile_ms = settings.kube.kube.reconcile_ms;
+        let period = Duration::from_millis(reconcile_ms.max(10));
+        ::wasm_direct_core::tracing::info!(
+            "{}",
+            json!({
+                "store": settings.kube.store_dir(),
+                "periodMs": reconcile_ms,
+            })
+        );
         let mut count = 0u64;
         loop {
             match pass(&settings).await {
-                Ok((before, after, problems)) if after != before || !problems.is_empty() => {
-                    ::wasm_direct_core::tracing::info!("{}", json!({ "pass": count, "seq": [before, after], "problems": problems }));
+                Ok((before, after, problems))
+                    if after != before || !problems.is_empty() =>
+                {
+                    ::wasm_direct_core::tracing::info!(
+                        "{}",
+                        json!({
+                            "pass": count,
+                            "seq": [before, after],
+                            "problems": problems,
+                        })
+                    );
                 }
                 Ok(_) => {}
                 Err(failure) => {
-                    ::wasm_direct_core::tracing::warn!("{}", json!({ "pass": count, "error": io::error(&failure) }));
+                    ::wasm_direct_core::tracing::warn!(
+                        "{}",
+                        json!({ "pass": count, "error": io::error(&failure) })
+                    );
                 }
             }
             count = count.saturating_add(1);
@@ -348,24 +316,32 @@ async fn cpu_ms(procfs: &str) -> Option<u64> {
 /// return.
 #[export(namespace = "polylogy", name = "claim")]
 pub async fn claim() -> Result<()> {
-    let result = async {
-        let input = io::input().await?;
-        let request: ClaimWork = input.parse()?;
+    serve(async |node, request: ClaimWork| {
         let start = process::now_ms().await?;
-        let namespace = Namespace::over(input.node().await?).await?;
+        let namespace = Namespace::over(node).await?;
         let opened = process::now_ms().await?;
         let claim = namespace.claim(request.demand).await?;
         let claimed = process::now_ms().await?;
         let lease = claim.lease().id.clone();
-        ::wasm_direct_core::tracing::info!("{}", json!({ "claimed": lease, "machine": claim.lease().machine, "devices": claim.devices(), "outcomes": claim.outcomes().len() }));
+        ::wasm_direct_core::tracing::info!(
+            "{}",
+            json!({
+                "claimed": lease,
+                "machine": claim.lease().machine,
+                "devices": claim.devices(),
+                "outcomes": claim.outcomes().len(),
+            })
+        );
         if request.hold_ms > 0 {
-            builtins::time::sleep(Duration::from_millis(request.hold_ms)).await?;
+            builtins::time::sleep(Duration::from_millis(request.hold_ms))
+                .await?;
         }
         let procfs = namespace.node().settings.control.procfs.clone();
         let cpu_held = cpu_ms(&procfs).await;
         let held = process::now_ms().await?;
         let report = if request.drop {
             drop(claim);
+            crate::namespace::return_dropped().await;
             None
         } else {
             Some(claim.release().await?)
@@ -373,7 +349,10 @@ pub async fn claim() -> Result<()> {
         let returned = process::now_ms().await?;
         let cpu_returned = cpu_ms(&procfs).await;
         let on_file = namespace.node().ledger().lease(&lease).await.is_ok();
-        Ok::<_, Fault>(json!({
+        let cpu_return = cpu_held
+            .zip(cpu_returned)
+            .map(|(held, returned)| returned.saturating_sub(held));
+        Ok(json!({
             "lease": lease,
             "by": if request.drop { "drop" } else { "release" },
             "leaseOnFile": on_file,
@@ -383,13 +362,10 @@ pub async fn claim() -> Result<()> {
                 "claim": since(opened, claimed),
                 "return": since(held, returned),
             },
-            "cpuMs": {
-                "return": cpu_held.zip(cpu_returned).map(|(held, returned)| returned.saturating_sub(held)),
-            },
+            "cpuMs": { "return": cpu_return },
         }))
-    }
-    .await;
-    io::print(result).await
+    })
+    .await
 }
 
 #[derive(Default, Deserialize)]
@@ -403,15 +379,12 @@ struct PathWork {
 /// the namespace, each hop with its line.
 #[export(namespace = "polylogy", name = "path")]
 pub async fn path() -> Result<()> {
-    let result = async {
-        let input = io::input().await?;
-        let request: PathWork = input.parse()?;
-        let namespace = Namespace::over(input.node().await?).await?;
+    serve(async |node, request: PathWork| {
+        let namespace = Namespace::over(node).await?;
         let path = namespace.path(&request.from, &request.to)?;
-        Ok::<_, Fault>(json!({ "solid": path.solid(), "dotted": path.dotted(), "text": path.text(), "path": path }))
-    }
-    .await;
-    io::print(result).await
+        Ok(io::path_answer(&path))
+    })
+    .await
 }
 
 #[derive(Default, Deserialize)]
@@ -434,9 +407,7 @@ pub async fn render() -> Result<()> {
     }
     .await;
     match result {
-        Ok((true, text)) => {
-            io::write_stdout(text.as_bytes()).await.map_err(Into::into)
-        }
+        Ok((true, text)) => io::write_stdout(text.as_bytes()).await,
         Ok((false, text)) => io::print(Ok(json!({ "text": text }))).await,
         Err(failure) => io::print::<()>(Err(failure)).await,
     }

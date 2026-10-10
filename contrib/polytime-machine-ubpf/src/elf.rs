@@ -26,7 +26,7 @@ pub struct DataSymbol<'a> {
     pub section: &'a str,
     /// The ELF symbol spelling.
     pub name: &'a str,
-    /// Its guest address, never a native pointer.
+    /// Its guest address, apart from every native pointer.
     pub address: u64,
 }
 
@@ -116,7 +116,8 @@ impl Elf<'_> {
     ///
     /// The returned program begins at the selected function. Local call
     /// displacements, including calls without ELF relocations, are recomputed
-    /// after entry placement. A failed link never publishes a machine record.
+    /// after entry placement. A failed link leaves the machine records
+    /// untouched.
     pub fn link(self, output: &mut [Insn]) -> Result<&[Insn]> {
         let header = span(Span {
             bytes: self.bytes,
@@ -248,7 +249,7 @@ impl Elf<'_> {
             .ok_or_else(|| {
                 error!(
                     InvalidData,
-                    "ELF section names do not name a string table"
+                    "ELF section names point outside every string table"
                 )
             })?;
         for section in sections {
@@ -329,7 +330,7 @@ impl Elf<'_> {
                         .ok_or_else(|| {
                             error!(
                                 InvalidData,
-                                "the entry function is not executable"
+                                "the entry function lies outside an executable section"
                             )
                         })?;
                     if entry.is_some()
@@ -372,7 +373,7 @@ impl Elf<'_> {
             }
         }
         let entry = entry.ok_or_else(|| {
-            error!(NotFound, "the ELF entry function was not found")
+            error!(NotFound, "the ELF entry function is missing")
         })?;
         for (section_index, section) in sections
             .iter()
@@ -473,7 +474,7 @@ impl Elf<'_> {
                 if !offset.is_multiple_of(8) || offset >= target.bytes.len() {
                     bail!(
                         InvalidData,
-                        "a relocation does not name an instruction"
+                        "a relocation names a byte outside every instruction"
                     )
                 }
                 let information = u64::from_le_bytes(field::<8>(Field {
@@ -636,7 +637,7 @@ impl Elf<'_> {
                     }
                     _ => bail!(
                         InvalidData,
-                        "the executable ELF relocation type is not supported"
+                        "the executable ELF relocation type lies outside the supported set"
                     ),
                 }
             }

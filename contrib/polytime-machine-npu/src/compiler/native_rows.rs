@@ -732,7 +732,7 @@ fn emit(
 
 /// Leaf lowering of the table gathers, table scatters, row fills and
 /// strided row copies of each marked closure, selected by structure.
-pub struct RowLeaves;
+pub(crate) struct RowLeaves;
 
 impl LeafLowering for RowLeaves {
     fn name(&self) -> &str {

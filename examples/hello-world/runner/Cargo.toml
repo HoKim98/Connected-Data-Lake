@@ -16,19 +16,6 @@ version = { workspace = true }
 [lints]
 workspace = true
 
-[features]
-# `src/main.rs` builds with an engine named, and `polytime` takes the run
-# when both are named.
-#
-# `wasmtime` is the default because it is the half that links. The `polytime`
-# half reaches `wasm-direct-dylib-polytime`, whose `LinkedCoreAbi` names host
-# symbols (`wasm-direct::interface::time::sleep-raw` and its siblings) that
-# only the benchmarker's own binary defines; a build supplying those host
-# symbols asks for `--no-default-features --features polytime`.
-default = ["wasmtime"]
-polytime = ["dep:polytime", "dep:wasm-direct-dylib-polytime"]
-wasmtime = ["wasm-direct-core/dylib-wasm-wasmtime"]
-
 [dependencies]
 clap = { workspace = true, features = [
     "color",
@@ -41,19 +28,10 @@ clap = { workspace = true, features = [
     "unicode",
     "usage",
 ] }
-polytime = { workspace = true, optional = true, features = [
-    "runtime-portable",
-] }
 wasm-direct-core = { workspace = true, features = [
-    "builtins-clock",
-    "builtins-fs",
-    "builtins-pipe",
-    "builtins-socket",
+    "clap",
     "edma-blocking",
-    "macros",
-    "mmap",
-    "runtime",
-    "std",
+    "opentelemetry",
+    "tracing",
 ] }
-wasm-direct-dylib-polytime = { workspace = true, optional = true }
 wasm-direct-example-base = { workspace = true }
