@@ -1,2 +1,449 @@
 \chapter{Theory of Operation}
 \label{ch:theory-of-operation}
+
+The PolyASM Python interface serves Python programs that run as PolyASM guests of a host.
+The interface provides the call submission and completion paths of one interpreter guest.
+It includes support for every Python program through one guest image.
+This interface also includes support for the store, the standard streams, sockets, clocks and device programs.
+
+The interface has the following key attributes:
+\begin{itemize}
+\item One guest image runs every Python program.
+\item One thread runs in each guest, and every call of that thread completes in place.
+\item The guest reaches every host service through the rings of the host.
+\item Every Python path names an object of one store.
+\item The request line on standard input carries all information to start a program.
+\item Device programs for the software development kits of a device run with their source text intact.
+\end{itemize}
+
+This specification defines a set of request keys that configure the program and its store.
+The guest reads these keys from the first line of standard input.
+The request defines the following functionality:
+\begin{itemize}
+\item The location of the store on the host.
+\item The program arguments, with the path of the program first.
+\item The module search path of the interpreter.
+\item The environment and the working directory of the program.
+\end{itemize}
+
+This specification defines two models for communication between the guest and the host.
+The two models comprise a blocking ring model and a polled call model.
+The guest relies on the host for reliable call and data delivery.
+A ring kind names the protocol layer of the host that serves the rings.
+Figure~\ref{fig:theory-taxonomy} shows a taxonomy of host services, along with examples.
+Each host service follows the blocking ring model or the polled call model.
+The polled call model has two subtypes, the polled subtype and the polled and buffered subtype.
+
+In the blocking ring model, each call moves its data through one ring call that completes in place.
+A clock reading and a store read follow this model.
+In the polled call model, each pipe or socket call asks for the bytes one call moves.
+A wait in this model becomes an immediate call followed by a pause.
+The two subtypes differ by where the data waits for the program.
+Data of the polled subtype moves straight between the rings and the program.
+In the polled and buffered subtype, data waits in a guest buffer per descriptor.
+
+The host keeps one store for the guest under one host directory.
+The guest presents that store to the program through Python paths.
+
+\begin{specdrawing}{Taxonomy of Host Services\label{fig:theory-taxonomy}}
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0,0) rectangle (468,179.47);
+  \node[anchor=base,font=\bfseries\fontsize{10.44bp}{12.5bp}\selectfont] at (220.41,11.84) {PolyASM Python Host Services};
+  \draw[spectree] (220.41,21.44) -- (220.41,55.29);
+  \draw[spectree] (206.91,22.59) -- (62.54,57.41);
+  \draw[spectree] (233.90,22.59) -- (383.05,52.91);
+  \begin{scope}[every node/.style={anchor=base,inner sep=0pt}]
+    \node[font=\bfseries\fontsize{10.44bp}{12.5bp}\selectfont] at (59.31,70.06) {Ring};
+    \node[font=\fontsize{9.1bp}{11bp}\selectfont] at (59.31,81.36) {Calls, Responses \& Data};
+    \node[font=\fontsize{9.08bp}{11bp}\selectfont] at (59.31,92.23) {Complete in Place};
+    \node[font=\bfseries\fontsize{10.44bp}{12.5bp}\selectfont] at (220.41,67.96) {Polled};
+    \node[font=\fontsize{9.08bp}{11bp}\selectfont] at (220.41,79.26) {Calls Ask for the Bytes};
+    \node[font=\fontsize{9.1bp}{11bp}\selectfont] at (220.41,90.11) {One Call Moves};
+    \node[font=\bfseries\fontsize{10.44bp}{12.5bp}\selectfont] at (384.17,67.96) {Polled / Buffered};
+    \node[font=\fontsize{9.08bp}{11bp}\selectfont] at (384.17,79.26) {Calls Ask for the Bytes};
+    \node[font=\fontsize{9.1bp}{11bp}\selectfont] at (384.17,90.11) {One Call Moves, Data Waits};
+    \node[font=\fontsize{9.08bp}{11bp}\selectfont] at (384.17,100.98) {in Guest Buffers};
+    \node[font=\bfseries\itshape\fontsize{10.44bp}{12.5bp}\selectfont] at (59.31,149.40) {Example Services};
+    \node[font=\fontsize{9.1bp}{11bp}\selectfont,text=specsteel] at (59.31,162.06) {Clock, Store};
+    \node[font=\bfseries\itshape\fontsize{10.44bp}{12.5bp}\selectfont] at (220.41,149.40) {Example Services};
+    \node[font=\fontsize{9.08bp}{11bp}\selectfont,text=specsteel] at (220.41,160.70) {Standard Streams};
+    \node[font=\fontsize{9.08bp}{11bp}\selectfont,text=specsteel] at (220.41,172.93) {Socket Writes};
+    \node[font=\bfseries\itshape\fontsize{10.44bp}{12.5bp}\selectfont] at (384.17,149.40) {Example Services};
+    \node[font=\fontsize{9.08bp}{11bp}\selectfont,text=specsteel] at (384.17,160.70) {Socket Reads};
+    \node[font=\fontsize{10.44bp}{12.5bp}\selectfont,text=specsteel] at (384.17,172.93) {(Read Buffers per Socket)};
+  \end{scope}
+  \draw[spectree] (59.31,98.17) -- (59.31,136.55);
+  \draw[spectree] (220.41,98.17) -- (220.41,136.55);
+  \draw[spectree] (384.17,104.97) -- (384.17,136.55);
+\end{tikzpicture}
+\end{specdrawing}
+
+The request line carries the capabilities and settings that apply to a program.
+Refer to section~\ref{ch:data-structures} for the layout of the request line.
+
+A store holds a set of stored objects that the guest reads and writes.
+Each stored object has a store name that the guest uses to access that object.
+The File Operation Set operates on the store.
+The program creates and deletes stored objects through the File Operation Set.
+
+The PolyASM Python interface rests on a paired submission ring and completion ring mechanism.
+The guest places calls into a submission ring.
+The host places completions into the associated completion ring.
+
+PolyASM Python defines Work operations, I/O operations, and Gateway operations.
+Figure~\ref{fig:theory-sets} shows these three operation types.
+
+\begin{specdrawing}{Types of PolyASM Python Operation Sets\label{fig:theory-sets}}
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0,0) rectangle (468,121.22);
+  \filldraw[specset,fill=specdeepnavy] (58.24,1.69) rectangle (413.72,37.35);
+  \filldraw[specset,fill=specmidblue] (57.55,38.47) rectangle (156.75,74.13);
+  \filldraw[specset,fill=specmidblue] (156.75,38.47) rectangle (313.82,74.13);
+  \filldraw[specset,fill=specmidblue] (314.51,38.47) rectangle (413.72,74.13);
+  \filldraw[specset,fill=specpaleblue] (156.75,74.13) rectangle (194.80,127.63);
+  \filldraw[specset,fill=specpaleblue] (196.76,74.13) rectangle (234.31,127.63);
+  \filldraw[specset,fill=specpaleblue] (236.26,74.13) rectangle (273.81,127.63);
+  \filldraw[specset,fill=specpaleblue] (275.77,74.13) rectangle (313.82,127.63);
+  \begin{scope}[every node/.style={anchor=base,inner sep=0pt,text=white,font=\fontsize{11.5bp}{13.8bp}\selectfont}]
+    \node at (235.98,22.92) {PolyASM Python Operation Sets};
+    \node at (107.15,52.71) {Work}; \node at (107.15,67.03) {Operation Set};
+    \node at (235.29,52.71) {I/O}; \node at (235.29,67.03) {Operation Sets};
+    \node at (364.12,52.71) {Gateway}; \node at (364.12,67.03) {Operation Set};
+  \end{scope}
+  \begin{scope}[every node/.style={anchor=base,inner sep=0pt,font=\fontsize{8.64bp}{10.4bp}\selectfont}]
+    \node at (175.78,98.39) {Socket}; \node at (175.78,109.14) {Set};
+    \node at (215.54,98.39) {File}; \node at (215.54,109.14) {Set};
+    \node at (255.04,98.39) {Stream}; \node at (255.04,109.14) {Set};
+    \node at (294.80,98.39) {Clock}; \node at (294.80,109.14) {Set};
+  \end{scope}
+\end{tikzpicture}
+\end{specdrawing}
+
+The Work Operation Set covers program management and control.
+Its operations read the request line, start the interpreter, and end the work.
+The work runs these operations before the program starts and after the program ends.
+
+An I/O operation set works with a ring pair.
+This specification defines the I/O operation sets in sections~\ref{ch:socket-operation-set} to~\ref{ch:clock-operation-set}.
+The I/O operation sets in Figure~\ref{fig:theory-sets} comprise the Socket, File, Stream, and Clock Operation Sets.
+
+The Gateway Operation Set serves device programs.
+Its operations include completions, chat completions, and the device list of the host.
+The gateway of the host serves each Gateway operation.
+Each Gateway operation reaches that gateway through the Socket Operation Set.
+
+\section{Blocking Ring Model}
+\label{sec:theory-blocking-ring-model}
+
+In the blocking ring model, the guest and the host share the memory of the rings.
+The host serves one ring pair for each host service of the guest.
+Each ring call completes in place inside the guest.
+The guest blocks on the call, and the blocking ring kind finishes it on the calling thread.
+Figure~\ref{fig:theory-rings} provides a graphical representation of the ring pair mechanism.
+It shows a 1:1 mapping between submission rings and completion rings.
+
+\begin{specdrawing}{Ring Pair Example, 1:1 Mapping\label{fig:theory-rings}}
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0,0) rectangle (468,176.61);
+  \filldraw[fill=specpanel,draw=black,line width=0.54bp] (0.81,0.97) rectangle (467.15,116.09);
+  \node[anchor=base,inner sep=0pt,text=white,font=\bfseries\itshape\fontsize{12.92bp}{15.5bp}\selectfont] at (233.98,16.34) {Guest};
+  \fill[specpanelA] (8.61,25.33) rectangle (117.26,113.15);
+  \fill[specpanelB] (122.64,25.33) rectangle (231.29,113.15);
+  \fill[specpanelC] (236.67,25.33) rectangle (344.78,113.15);
+  \fill[specpanelD] (350.16,25.33) rectangle (458.81,113.15);
+  \node[specpanel,anchor=base,text=black] at (62.94,36.22) {Store};
+  \node[specpanel,anchor=base] at (176.97,36.22) {Streams};
+  \node[specpanel,anchor=base] at (290.73,36.22) {Sockets};
+  \node[specpanel,anchor=base] at (404.49,36.22) {Clock};
+  % One ring: \specq{<left>}{<right>}{<1 for slots at the bottom, 0 at the top>}.
+  \def\specq#1#2#3{\filldraw[fill=white,draw=black,line width=1.07bp] (#1,77.28) rectangle (#2,101.91);
+    \ifnum#3=1 \foreach \y in {91.73,94.95,98.69} \draw[line width=1.07bp] (#1,\y) -- (#2,\y);
+    \else \foreach \y in {81.02,84.24,87.99} \draw[line width=1.07bp] (#1,\y) -- (#2,\y); \fi}
+  \specq{36.58}{45.72}{1}\specq{83.91}{92.52}{0}
+  \specq{151.15}{159.75}{1}\specq{196.87}{206.01}{0}
+  \specq{264.64}{273.24}{1}\specq{310.36}{318.96}{0}
+  \specq{377.59}{386.74}{1}\specq{424.39}{433.53}{0}
+  \begin{scope}[every node/.style={anchor=base,inner sep=0pt,font=\spectahomafont\fontsize{8.07bp}{9.7bp}\selectfont}]
+    \node at (41.15,55.41) {Store}; \node at (41.15,64.55) {Submission}; \node at (41.15,74.21) {Ring};
+    \node at (88.22,55.41) {Store}; \node at (88.22,64.55) {Completion}; \node at (88.22,74.21) {Ring};
+    \begin{scope}[every node/.append style={text=white}]
+      \node at (155.45,55.41) {Stream}; \node at (155.45,64.55) {Submission}; \node at (155.45,74.21) {Ring};
+      \node at (201.44,55.41) {Stream}; \node at (201.44,64.55) {Completion}; \node at (201.44,74.21) {Ring};
+      \node at (268.94,55.41) {Socket}; \node at (268.94,64.55) {Submission}; \node at (268.94,74.21) {Ring};
+      \node at (314.66,55.41) {Socket}; \node at (314.66,64.55) {Completion}; \node at (314.66,74.21) {Ring};
+      \node at (382.17,55.41) {Clock}; \node at (382.17,64.55) {Submission}; \node at (382.17,74.21) {Ring};
+      \node at (428.96,55.41) {Clock}; \node at (428.96,64.55) {Completion}; \node at (428.96,74.21) {Ring};
+    \end{scope}
+  \end{scope}
+  \filldraw[fill=specbar,draw=black,line width=0.54bp] (0.81,140.73) rectangle (467.15,176.60);
+  \node[anchor=base,inner sep=0pt,font=\bfseries\itshape\fontsize{12.92bp}{15.5bp}\selectfont] at (233.98,170.75) {Host};
+  \foreach \x in {41.69,155.18,269.21,383.24} \draw[specsignal] (\x,104.85) -- (\x,140.73);
+  \foreach \x in {87.41,201.44,315.47,428.96} \draw[specsignal] (\x,140.73) -- (\x,104.85);
+\end{tikzpicture}
+\end{specdrawing}
+
+A submission ring holds a circular buffer of call entries.
+The guest submits calls through it for execution by the host.
+The host fetches the entries of a submission ring in order.
+A completion ring holds a circular buffer of completion entries.
+The host posts the status of each completed call into it.
+The guest reads that status before it submits its next call.
+
+\section{Polled Call Model}
+\label{sec:theory-polled-call-model}
+
+The polled call model has the following differences from the blocking ring model:
+\begin{itemize}
+\item Each pipe or socket call asks for the bytes one call moves.
+\item The blocking ring kind finishes each such call in place with the bytes it moved.
+\item The guest asks for partial counts, because a whole count waits on a local work of the host.
+\item A wait of the program becomes an immediate call followed by a pause.
+\item The pause runs on the Clock Operation Set, and the immediate call repeats after it.
+\item A read of standard input or of a socket fills a guest buffer first.
+\item A poll of descriptors repeats immediate calls and pauses until a descriptor turns ready.
+\item Socket pairs and open files complete inside guest memory with zero ring calls per transfer.
+\end{itemize}
+
+\subsection{Rings and Hosts}
+\label{sec:theory-rings-and-hosts}
+
+PolyASM Python follows the protocol layering in Figure~\ref{fig:theory-layers}.
+This specification defines the core aspects of the architecture that hold for every ring kind.
+The host defines how each ring kind serves the rings.
+The host also defines how the services of the guest map onto the host.
+The operating system services of the host serve the rings below the ring kind.
+The specification of the host defines those services.
+
+\begin{specdrawing}{PolyASM Python Layering\label{fig:theory-layers}}
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0,0) rectangle (468,381.43);
+  \filldraw[specstack,fill=speclayerA] (166.87,15.10) rectangle (412.74,69.74);
+  \filldraw[specstack,fill=speclayerB] (166.87,69.74) rectangle (412.74,124.37);
+  \filldraw[specstack,fill=speclayerC] (166.87,124.37) rectangle (412.74,179.01);
+  \filldraw[specstack,fill=speclayerD] (166.87,179.01) rectangle (412.74,233.65);
+  \filldraw[specstack,fill=speclayerE] (165.73,234.48) rectangle (411.60,289.12);
+  \filldraw[specstack,fill=speclayerF] (165.73,315.97) rectangle (411.60,370.60);
+  \begin{scope}[every node/.style={anchor=base,inner sep=0pt,font=\fontsize{10.83bp}{13bp}\selectfont}]
+    \begin{scope}[every node/.append style={text=white}]
+      \node at (289.81,32.64) {Python Program, Standard Library};
+      \node at (289.81,45.40) {Work, I/O \& Gateway Operation Sets,};
+      \node at (289.81,58.17) {Request Keys};
+      \node at (289.81,93.74) {Interpreter Guest,};
+      \node at (289.81,106.51) {One Guest Image, One Thread};
+      \node at (289.81,154.85) {Host Seam of the Guest};
+    \end{scope}
+    \begin{scope}[every node/.append style={text=specdark}]
+      \node at (289.81,209.56) {eDMA Rings};
+      \node at (288.67,258.71) {Ring Kind};
+      \node at (288.67,271.48) {(Blocking)};
+      \node at (288.67,340.32) {Host};
+      \node at (288.67,353.09) {(Store, Streams, Sockets, Clock, Gateway)};
+    \end{scope}
+    \node at (109.68,32.64) {PolyASM Python};
+    \node at (109.68,45.40) {(Polled Call};
+    \node at (109.68,58.17) {Model)};
+    \node at (109.68,121.10) {Interpreter};
+    \node at (109.68,133.87) {Guest};
+    \node at (109.68,209.56) {eDMA Rings};
+    \node at (109.68,305.67) {Host};
+  \end{scope}
+  \foreach \y in {15.10,69.74,179.01,233.65} \draw[draw=speclayerrule,line width=0.57bp] (68.70,\y) -- (150.66,\y);
+  \draw[draw=speclayerrule,line width=0.57bp] (69.15,371.74) -- (151.10,371.74);
+  \foreach \x in {279.54,288.66,297.78} \fill (\x,303.76) circle[radius=1.8bp];
+\end{tikzpicture}
+\end{specdrawing}
+
+\subsection{Descriptors}
+\label{sec:theory-descriptors}
+
+The guest presents a collection of descriptors to the program.
+The program uses them to access files, directories, streams, and sockets.
+A descriptor names one open entry of the guest.
+Descriptors 0, 1, and 2 name the standard streams of the program.
+The guest numbers each further descriptor from 3 upward, taking the lowest free number.
+
+A socket descriptor of the guest holds one descriptor of the host.
+The guest maps each socket call on it to the socket ring of the host.
+A socket pair joins two descriptors of the guest through two guest buffers.
+A file descriptor names a guest buffer that holds the bytes of one stored object.
+A directory descriptor names one directory of the guest tree.
+
+\subsection{Request and Program Transfer}
+\label{sec:theory-request-and-program-transfer}
+
+A request forms the unit of information exchange that starts a Python program.
+The standard input of the work carries the request line first.
+The standard input of the program follows that line.
+The request line holds one object of request keys, and a line feed ends it.
+The bytes after the line feed form the standard input of the program.
+Figure~\ref{fig:theory-request} shows the format of the standard input of the work.
+
+\begin{specdrawing}{Work Standard Input Format\label{fig:theory-request}}
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0,0) rectangle (468,85.61);
+  \filldraw[draw=white,line width=0.99bp,rounded corners=3.4bp,fill=specmidblue] (33.06,18.65) rectangle (162.29,62.99);
+  \filldraw[draw=white,line width=0.99bp,rounded corners=3.4bp,fill=specnavy] (163.40,18.65) rectangle (440.79,62.99);
+  \begin{scope}[every node/.style={inner sep=0pt,font=\specnarrowfont\fontsize{11.95bp}{14.3bp}\selectfont}]
+    \node[anchor=base,text=white] at (97.68,44.73) {Request Line};
+    \node[anchor=base,text=white] at (302.10,44.73) {Standard Input of the Program (if present)};
+  \end{scope}
+  \begin{scope}[every node/.style={anchor=base west,inner sep=0pt,font=\specnarrowfont\fontsize{11.21bp}{13.5bp}\selectfont}]
+    \node at (21.90,14.87) {Byte 0};
+    \node at (140.63,13.89) {\textit{L}-1};
+    \node at (166.48,13.89) {\textit{L}};
+    \node at (427.59,14.16) {(\textit{N}-1)};
+    \node at (168.29,89.12) {Work Standard Input of Size N Bytes};
+  \end{scope}
+  \draw[line width=0.74bp] (33.29,71.86) -- (33.29,81.20);
+  \draw[line width=0.74bp] (443.02,71.63) -- (443.02,80.96);
+  \draw[line width=0.74bp] (33.06,76.29) -- (443.02,76.29);
+\end{tikzpicture}
+\end{specdrawing}
+
+The guest reads standard input through the end of the request line before the interpreter starts.
+It keeps the bytes after that line as the first bytes of program input.
+The work completes when the program exits with status 0.
+Any other exit status and any trap end the run of the host with status 101.
+A Python error prints its stack trace on standard error before the work ends.
+
+\subsection{Standard Streams}
+\label{sec:theory-standard-streams}
+
+PolyASM Python defines a stream mechanism between the program and the caller of the work.
+The standard streams provide the program with the following capabilities:
+\begin{itemize}
+\item The ability to read standard input through descriptor 0.
+\item The ability to write standard output through descriptor 1.
+\item The ability to write standard error through descriptor 2.
+\item The ability to poll standard input through immediate reads into a guest buffer.
+\item The ability to switch standard input between blocking and immediate reads.
+\end{itemize}
+
+Each standard stream maps to one pipe of the work.
+The guest keeps these pipes open through every close call of the program.
+A write to standard output asks for the bytes one call moves.
+The blocking ring kind finishes that write in place.
+
+\section{Python Storage Model}
+\label{sec:theory-python-storage-model}
+
+This section describes the storage model of the interpreter guest.
+
+\subsection{Storage Entities}
+\label{sec:theory-storage-entities}
+
+The Python storage model includes the following entities:
+\begin{itemize}
+\item The store, one per work.
+\item Store names, one per stored object.
+\item Stored objects, one per file.
+\item The guest tree, one per guest.
+\item Open file buffers, one per open file.
+\end{itemize}
+
+These entities nest as Figure~\ref{fig:theory-hierarchy} shows:
+\begin{itemize}
+\item The store holds every stored object of the work.
+\item The host keeps the store under one directory of its file system.
+\item Each store name maps one Python path to one stored object.
+\item The guest drops the leading slash of an absolute path to form its store name.
+\item A relative path joins the working directory first.
+\item The guest tree holds the names of every file and directory of the store.
+\item Each open file buffer holds the bytes of one stored object in guest memory.
+\end{itemize}
+
+\begin{specdrawing}{Python Storage Hierarchy\label{fig:theory-hierarchy}}
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0,0) rectangle (468,288.05);
+  \filldraw[specnest,fill=specouter] (143.10,0.62) rectangle (328.35,294.88);
+  \filldraw[specnest,fill=specdomain] (161.56,37.40) rectangle (309.76,271.89);
+  \filldraw[specnest,fill=specgroup] (180.15,96.25) rectangle (291.30,248.90);
+  \filldraw[specnest,fill=specset] (190.68,103.15) rectangle (280.77,230.51);
+  \filldraw[specnest,fill=white] (198.74,121.25) rectangle (272.71,212.12);
+  \begin{scope}[every node/.style={anchor=base,inner sep=0pt}]
+    \node[font=\speccalibrifont\fontsize{9.25bp}{11.1bp}\selectfont] at (235.72,169.61) {Stored Object 1};
+    \node[font=\speccalibrifont\fontsize{9.25bp}{11.1bp}\selectfont] at (235.72,223.89) {Directory 2};
+    \node[font=\speccalibrifont\fontsize{9.23bp}{11.1bp}\selectfont] at (235.72,242.31) {Directory 1};
+    \node[font=\speccalibrifont\fontsize{9.23bp}{11.1bp}\selectfont] at (235.72,265.32) {Root Directory};
+    \node[font=\speccalibrifont\fontsize{12.31bp}{14.8bp}\selectfont] at (235.72,287.42) {Store};
+  \end{scope}
+\end{tikzpicture}
+\end{specdrawing}
+
+The program acts as the one writer of the store while it runs.
+Every write, unlink, and rename of the program changes the guest tree.
+Every directory creation and directory removal of the program changes it too.
+Every path call of the program reads the guest tree.
+Opening a file reads its stored object into an open file buffer.
+A sync or a close of the file writes a changed buffer back to the store.
+A path call on the same name writes that buffer back first.
+Every path call thus reads each byte the program has written into the buffer.
+
+\subsection{Operation Sets}
+\label{sec:theory-operation-sets}
+
+I/O operations act on descriptors, and each descriptor belongs to one I/O operation set.
+For example, File operations access the bytes of a stored object through a file descriptor.
+Socket operations access the byte stream of a host socket through a socket descriptor.
+
+The guest fixes the operation set of a descriptor when the program opens it.
+The descriptor keeps that operation set until the program closes it.
+The program issues calls to a descriptor.
+The guest serves those calls through the operation set of that descriptor.
+
+\subsection{Storage Examples}
+\label{sec:theory-storage-examples}
+
+Figure~\ref{fig:theory-single} illustrates a store that has a single instance of each storage entity.
+
+\begin{specdrawing}{Single-File Store\label{fig:theory-single}}
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0,0) rectangle (468,288.05);
+  \filldraw[specnest,fill=specouter] (143.10,0.62) rectangle (328.35,294.88);
+  \filldraw[specnest,fill=specdomain] (161.56,37.40) rectangle (309.76,271.89);
+  \draw[specnest] (235.70,28.21) -- (235.70,54.87);
+  \filldraw[specnest,fill=specrose] (180.15,46.60) rectangle (291.30,74.18);
+  \filldraw[specnest,fill=specgroup] (180.15,96.25) rectangle (291.30,248.90);
+  \filldraw[specnest,fill=specset] (190.68,103.15) rectangle (280.77,230.51);
+  \filldraw[specnest,fill=white] (198.74,121.25) rectangle (272.71,212.12);
+  \draw[specnest] (235.73,74.18) -- (235.73,121.26);
+  \filldraw[specnest,fill=specset] (206.93,0.62) rectangle (264.52,28.21);
+  \begin{scope}[every node/.style={anchor=base,inner sep=0pt}]
+    \node[font=\speccalibrifont\fontsize{10.46bp}{12.6bp}\selectfont] at (235.72,17.50) {Descriptor};
+    \node[font=\speccalibrifont\fontsize{10.46bp}{12.6bp}\selectfont] at (235.72,63.53) {Open File Buffer};
+    \node[font=\speccalibrifont\fontsize{9.25bp}{11.1bp}\selectfont] at (235.72,169.61) {Stored Object 1};
+    \node[font=\speccalibrifont\fontsize{9.25bp}{11.1bp}\selectfont] at (235.72,223.89) {Directory 2};
+    \node[font=\speccalibrifont\fontsize{9.23bp}{11.1bp}\selectfont] at (235.72,242.31) {Directory 1};
+    \node[font=\speccalibrifont\fontsize{9.23bp}{11.1bp}\selectfont] at (235.72,265.32) {Store};
+    \node[font=\speccalibrifont\fontsize{12.31bp}{14.8bp}\selectfont] at (235.72,287.42) {Guest};
+  \end{scope}
+\end{tikzpicture}
+\end{specdrawing}
+
+\begin{itemize}
+\item The guest holds a single descriptor and a single store.
+\item The descriptor names an open file buffer.
+\item The open file buffer holds the bytes of one stored object.
+\item All directories of the store nest in one chain below the store root.
+\item The innermost directory holds a single stored object.
+\end{itemize}
+
+A program that opens two files holds two descriptors and two open file buffers.
+
+\section{Extended Capabilities Theory}
+\label{sec:theory-extended-capabilities-theory}
+
+This section describes the extended capabilities of the interpreter guest.
+
+\subsection{Device Programs over the Gateway}
+\label{sec:theory-device-programs-over-the-gateway}
+
+This section provides an overview of device programs over the gateway.
+A device program refers to a Python program written for the software development kits of a device.
+One example targets the kits of a Neural Processing Unit (NPU).
+The guest runs such a program with its source text intact.
+The module search path holds packages with the signatures of those kits.
+The calls of these packages reach the gateway of the host through the Socket Operation Set.
+The gateway serves completions, chat completions, and the device list of the host.
+The guest itself carries zero device commands, and the gateway runs each call on a device of the host.
+Two or more guests share one gateway, each through sockets of its own.

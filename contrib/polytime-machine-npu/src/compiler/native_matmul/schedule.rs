@@ -1478,15 +1478,6 @@ pub(crate) fn stationary(
     // transfer on, and each pass loads its TRF from the buffer it holds.
     let kept = panels.len() == 2 && !staged;
     let mut holds = [kept.then_some(0), None];
-    if resident {
-        schedule.wait_dma(1);
-        if partial {
-            schedule.wait_dma(2);
-        }
-        pending = false;
-        schedule.load_trf(trf[0])?;
-        schedule.exec(true, 0x141);
-    }
     let (mut final_pending, mut high_pending) = (false, false);
     // A block of `max_rows` rows per PE: every PE's rows, or PE p's
     // `[p·max_rows, (p + 1)·max_rows)` of the block where the PEs part the
@@ -1533,8 +1524,19 @@ pub(crate) fn stationary(
     };
     // A resident panel takes block b + 1's rows once block b's DPE pass
     // leaves the input buffer, and block b's stores run beside that pass.
-    if resident && let Some(&first_block) = blocks.first() {
-        input(schedule, &mut shared, first_block)?;
+    // The first block's rows enter beside the panel's weight transfers, on
+    // a tag of their own, ahead of the TRF load.
+    if resident {
+        if let Some(&first_block) = blocks.first() {
+            input(schedule, &mut shared, first_block)?;
+        }
+        schedule.wait_dma(1);
+        if partial {
+            schedule.wait_dma(2);
+        }
+        pending = false;
+        schedule.load_trf(trf[0])?;
+        schedule.exec(true, 0x141);
     }
     // Block b + 1's rows enter once the last panel of block b leaves the
     // input buffer, beside that panel's gather and stores.

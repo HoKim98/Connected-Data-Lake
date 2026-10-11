@@ -1699,8 +1699,34 @@ pub(crate) fn attend(
     // the tail flit.
     let full = keys - keys % TAIL_KEYS;
     let real = keys - full;
+    // Keys off whole flits of one query read on into the next flit of rows
+    // where every KV head's K and V rows run that far before the next KV
+    // head's: the products take the padded keys whole, and an FP32 additive
+    // run (the mask's entries, MASKED past the keys) stands in for the
+    // tail flit's staged keys, values and products.
+    let padded = full + TAIL_KEYS;
+    let pad = real > 0
+        && sinks.is_none()
+        && queries == 1
+        && batch == 1
+        && kv > 1
+        && positions.is_none()
+        && lengths.is_none()
+        && !causal
+        && window == 0
+        && [k, v].iter().all(|view| {
+            view.strides[1] > 0
+                && view.strides[2] >= padded as i64 * view.strides[1]
+        });
+    let (full, real) = if pad { (padded, 0) } else { (full, real) };
     let tail = real > 0 || sinks.is_some();
-    let width = if tail { full + TAIL_KEYS } else { keys };
+    let width = if pad {
+        padded
+    } else if tail {
+        full + TAIL_KEYS
+    } else {
+        keys
+    };
     if width > MAX_KEYS || (per_query && (group > 16 || queries > 16)) {
         return Err(format!(
             "Attend of {queries} queries, {group} heads a KV head, {keys} keys, window {window}"
@@ -1904,7 +1930,7 @@ pub(crate) fn attend(
     let posts = usize::from(scale != 1.0)
         + usize::from(by_position)
         + usize::from(by_length)
-        + usize::from(mask.is_some());
+        + usize::from(mask.is_some() || pad);
     if posts > 3 {
         return Err(String::from(
             "Attend of more than three steps over its scores",
@@ -2094,6 +2120,23 @@ pub(crate) fn attend(
         }
         post
     };
+    // The padded keys' additive run: +0 over the keys (a BF16 mask entry
+    // the high half of its FP32 entry), MASKED past them.
+    let combined = pad.then(|| base.offset(space.masks as i64));
+    if let Some(run) = combined {
+        schedule::mask_table(&mut plan.schedule, run, padded, &[(0, keys)])?;
+        if let Some(at) = mask_run(0, 0) {
+            schedule::copy_runs(
+                &mut plan.schedule,
+                at,
+                mask_bytes as u64,
+                run.offset(4 - mask_bytes),
+                4,
+                keys,
+                mask_bytes as u64,
+            )?;
+        }
+    }
     for b in 0..batch {
         // The image's runs move together, then one WAIT.
         let before = staged.get();
@@ -2114,10 +2157,13 @@ pub(crate) fn attend(
                 let position = placed
                     .get(query as usize)
                     .map(|&at| Run::Channels { at, wide: true });
-                let masked = mask_run(b, query).map(|at| Run::Channels {
-                    at,
-                    wide: mask_bytes == 4,
-                });
+                let masked = combined
+                    .map(|at| (at, 4))
+                    .or_else(|| mask_run(b, query).map(|at| (at, mask_bytes)))
+                    .map(|(at, bytes)| Run::Channels {
+                        at,
+                        wide: bytes == 4,
+                    });
                 for g in 0..kv {
                     let input = Matrix::of(
                         q_at(b, query, g * group),

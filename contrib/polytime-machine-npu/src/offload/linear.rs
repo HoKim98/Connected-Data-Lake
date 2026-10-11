@@ -473,12 +473,15 @@ pub(crate) struct LinearModule {
 static REGISTERED: Mutex<Vec<Weak<LinearExecution>>> = Mutex::new(Vec::new());
 
 /// Binds the call sites of `callees` and starts their deployment; `wait`
-/// holds each call until the deployment serves.
+/// holds each call until the deployment serves. `registers` names a lane
+/// whose call sites hand every argument register and the guest stack
+/// pointer (the linear call protocol).
 pub(crate) fn open(
     poly: &[u8],
     image: &polytime_core::ir::Image,
     callees: &[crate::compiler::trace::Candidate],
     wait: bool,
+    registers: bool,
 ) -> Result<LinearModule, String> {
     let heap_end =
         polytime_core::geometry::stack_base_for(image.pointer_width())
@@ -528,7 +531,7 @@ pub(crate) fn open(
                 caller_record: site.caller_record,
                 call_pc: site.call_pc,
                 callee_record: site.callee_record,
-                entry: self::entry_word(),
+                entry: self::entry_word(registers),
                 context: core::ptr::from_ref::<LinearContext>(&context)
                     .expose_provenance()
                     .to_u64(),
@@ -536,7 +539,7 @@ pub(crate) fn open(
                 host_access_pages: 0,
                 host_access_base: 0,
                 host_access_page_count: 0,
-                linear: false,
+                linear: registers,
             });
             contexts.push(context);
         }
@@ -2007,15 +2010,21 @@ impl LinearExecution {
     }
 }
 
-/// The address of [`linear_call`], as the word a binding hands the emitted
-/// image.
+/// The address of the call-site entry of the protocol the lane hands, as
+/// the word a binding hands the emitted image: [`linear_call`] where
+/// `registers` names the linear call protocol, [`linear_source_call`] for
+/// the source call protocol.
 #[expect(
     clippy::as_conversions,
     reason = "a function item reaches its entry address through a pointer \
               cast alone"
 )]
-fn entry_word() -> u64 {
-    (linear_source_call as *const ()).addr().to_u64()
+fn entry_word(registers: bool) -> u64 {
+    if registers {
+        (linear_call as *const ()).addr().to_u64()
+    } else {
+        (linear_source_call as *const ()).addr().to_u64()
+    }
 }
 
 /// The call-site entry of the source call protocol: `file` is the guest

@@ -7,14 +7,15 @@
 //!
 //! # Which steps stand here
 //!
-//! Fifty-four, and the registry says which. A vector row whose operand schema
+//! Fifty-five, and the registry says which. A vector row whose operand schema
 //! the registry leaves unsettled carries zero statements of its operands, and a
 //! decoder stops one before a walk sees it, so those stand outside this module.
 //! Thirty-six of the rest are twelve operations at each of three widths;
 //! thirteen are the vector file's own move and the twelve rows that carry one
 //! lane between a vector register and a scalar file; five are declared at the
 //! narrowest width alone (the four byte-lane order comparisons and the
-//! whole-vector exclusive or), and [`named`] is the whole list.
+//! whole-vector exclusive or); one places the constant its row carries, and
+//! [`named`] is the whole list.
 //!
 //! Each of those five is a declared row this walk answers: the registry carries
 //! their operands, their banks and their schema, three machines write them, and
@@ -152,6 +153,9 @@ pub enum Operation {
 
     /// One lane takes a register of a scalar file, the rest unchanged.
     InsertLane,
+
+    /// The whole register takes the constant its own row carries.
+    Constant,
 }
 
 /// One vector step: what it does, and how wide the register it names is.
@@ -280,6 +284,7 @@ pub fn named(opcode: Opcode) -> Option<Shape> {
         Opcode::VectorShiftRightSigned8X512 => {
             (Operation::ShiftRightSigned, Opcode::VectorLoadX512)
         }
+        Opcode::Vconst128 => (Operation::Constant, Opcode::VectorLoadX128),
         _ => return None,
     };
     Some(Shape {
@@ -690,6 +695,16 @@ where
             let answer = shuffled(&left, &right, order);
             place(environment, shape, step, VALUE_SLOT, &answer)
         }
+        Operation::Constant => {
+            let Some(value) = bodies.mask_of(step) else {
+                bail!(
+                    InvalidData,
+                    "a vector constant names no value, and this step invents \
+                     none"
+                )
+            };
+            place(environment, shape, step, VALUE_SLOT, &value.to_le_bytes())
+        }
         Operation::ShiftLeft
         | Operation::ShiftRightUnsigned
         | Operation::ShiftRightSigned => {
@@ -1037,6 +1052,7 @@ fn lane(operation: Operation, first: u8, second: u8) -> Option<u8> {
         Operation::CompareLessUnsignedBytes => filled(first < second),
         Operation::CompareLessOrEqualUnsignedBytes => filled(first <= second),
         Operation::Bitmask
+        | Operation::Constant
         | Operation::ExtractLane
         | Operation::InsertLane
         | Operation::Load
@@ -1158,6 +1174,7 @@ fn lane_shifted(lane: u8, count: u64, operation: Operation) -> Option<u8> {
         | Operation::CompareLessOrEqualUnsignedBytes
         | Operation::CompareLessSignedBytes
         | Operation::CompareLessUnsignedBytes
+        | Operation::Constant
         | Operation::ExtractLane
         | Operation::InsertLane
         | Operation::Load

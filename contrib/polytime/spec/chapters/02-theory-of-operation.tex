@@ -1,2 +1,917 @@
-\chapter{Theory of Operation}
-\label{ch:theory-of-operation}
+\chapter{Theory of Operation}\label{ch:theory-of-operation}
+The Polytime composition addresses the needs of guest programs on heterogeneous devices.
+The composition provides optimized paths from each source to each target.
+It includes support for parallel operation by placing records across any count of Machines.
+Polytime stands on three layers of Polytime: a driver, a compiler, and offload with serving.
+The driver and the compiler carry the hard work, and offload with serving places what both build.
+
+The composition has the following key attributes:
+\begin{itemize}
+\item Requires zero devices, device programs, device commands, or placements in a guest.
+\item Requires zero manual steps by a person or by AI from model conversion through serving.
+\item Support for any count of Machines on any topology.
+\item Placement of each record through a defined placement mechanism.
+\item All information to place a record comes from the record and from a walk over the steps.
+\item Efficient and general operation sets.
+\item Performance at or beyond the reference of each model, with zero model changes.
+\item Support for every combination of a Frontend, a Backend form, and a Machine target.
+\item Support for two or more Frontends that each act as a source and as a target.
+\item Efficient support for devices in physical, virtual, and container form.
+\item Error reporting that names the guard, the record, and the step.
+\item Support for placement of the records of a program across two or more Machines.
+\end{itemize}
+
+This specification defines a general set of capabilities for each Machine to report on the target.
+These capabilities have a Machine specific mechanism for reporting.
+For example, the Machine of a processor reports the instruction set of that processor.
+The Machine of a Neural Processing Unit (NPU) reports the engines of that device.
+The following list gives examples of facts that the capabilities carry:
+\begin{itemize}
+\item The architecture, the byte order, and the memory ordering of the Machine.
+\item The instruction classes of the Machine: atomic, vector, floating point, and division.
+\item The widest access to memory the Machine accepts in a single instruction.
+\item The Plugin roles the emission of the Machine stands on.
+\end{itemize}
+
+Polytime defines two models for each Frontend: the source model plus the target model.
+Every Frontend carries both models, and PolyASM IR joins the two models.
+Each Frontend forms an abstract role that holds zero device properties.
+Figure~\ref{fig:to-roles} shows a taxonomy of Polytime roles, along with examples.
+The target model has two parts: the form part plus the Machine part.
+
+In the source model, a Frontend reads a source in the language of that Frontend into PolyASM IR\@.
+For example, the Low Level Virtual Machine (LLVM) Frontend reads the IR of LLVM into PolyASM IR\@.
+In the target model, the same Frontend carries PolyASM IR all the way to the target.
+The Backend defines the form of that target, and the Machine acts as that target.
+The two parts of the target model differ in what each role decides.
+In the form part, the Backend decides the form of the target.
+In the Machine part, the Machine decides the device, the registers, the memory, and the code.
+This specification names both parts the target model where a description applies to both parts.
+
+A Runtime binds a Frontend, a Plugin, a Backend, and a Placement as types.
+Polytime forms a composition of these separate roles.
+Every description reads Polytime as that composition.
+A Runtime runs on the Machines the caller hands over at the call.
+Those Machines take the records of a program from the Runtime.
+A Plugin holds a single guard or a chain of two Plugins.
+A Placement chooses a Machine for each record, and every record has a place.
+
+\begin{specdrawing}{Taxonomy of Polytime Roles\label{fig:to-roles}}
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0, 0) rectangle (468, 179.47);
+  \node[anchor=base, font=\bfseries\fontsize{10.44bp}{12.5bp}\selectfont] at (220.41, 11.84) {Polytime Roles};
+  \draw[spectree] (220.41, 21.44) -- (220.41, 55.29);
+  \draw[spectree] (206.91, 22.59) -- (62.54, 57.41);
+  \draw[spectree] (233.90, 22.59) -- (383.05, 52.91);
+  \begin{scope}[nodes={anchor=base, inner sep=0pt}]
+    \node[font=\bfseries\fontsize{10.44bp}{12.5bp}\selectfont] at (59.31, 70.06) {Frontend};
+    \node[font=\fontsize{9.1bp}{11bp}\selectfont] at (59.31, 81.36) {Source to PolyASM IR,};
+    \node[font=\fontsize{9.08bp}{11bp}\selectfont] at (59.31, 92.23) {PolyASM IR to Target};
+    \node[font=\bfseries\fontsize{10.44bp}{12.5bp}\selectfont] at (220.41, 67.96) {Backend};
+    \node[font=\fontsize{9.08bp}{11bp}\selectfont] at (220.41, 79.26) {Defines the Form};
+    \node[font=\fontsize{9.1bp}{11bp}\selectfont] at (220.41, 90.11) {of the Target};
+    \node[font=\bfseries\fontsize{10.44bp}{12.5bp}\selectfont] at (384.17, 67.96) {Machine};
+    \node[font=\fontsize{9.08bp}{11bp}\selectfont] at (384.17, 79.26) {Acts as the Target,};
+    \node[font=\fontsize{9.1bp}{11bp}\selectfont] at (384.17, 90.11) {Registers, Memory,};
+    \node[font=\fontsize{9.08bp}{11bp}\selectfont] at (384.17, 100.98) {and Instructions};
+    \node[font=\bfseries\itshape\fontsize{10.44bp}{12.5bp}\selectfont] at (59.31, 149.40) {Example Frontends};
+    \node[font=\fontsize{9.1bp}{11bp}\selectfont, text=specsteel] at (59.31, 162.06) {LLVM, Cranelift};
+    \node[font=\fontsize{9.1bp}{11bp}\selectfont, text=specsteel] at (59.31, 172.93) {C, PolyASM};
+    \node[font=\bfseries\itshape\fontsize{10.44bp}{12.5bp}\selectfont] at (220.41, 149.40) {Example Backends};
+    \node[font=\fontsize{9.08bp}{11bp}\selectfont, text=specsteel] at (220.41, 160.70) {Ahead-of-Time, Just-in-Time};
+    \node[font=\fontsize{9.08bp}{11bp}\selectfont, text=specsteel] at (220.41, 172.93) {Interpret, Pulley};
+    \node[font=\bfseries\itshape\fontsize{10.44bp}{12.5bp}\selectfont] at (384.17, 149.40) {Example Machines};
+    \node[font=\fontsize{9.08bp}{11bp}\selectfont, text=specsteel] at (384.17, 160.70) {Host, GPU, NPU, Linux};
+    \node[font=\fontsize{10.44bp}{12.5bp}\selectfont, text=specsteel] at (384.17, 172.93) {(eBPF, Wasm, Verilog)};
+  \end{scope}
+  \draw[spectree] (59.31, 98.17) -- (59.31, 136.55);
+  \draw[spectree] (220.41, 98.17) -- (220.41, 136.55);
+  \draw[spectree] (384.17, 104.97) -- (384.17, 136.55);
+\end{tikzpicture}
+\end{specdrawing}
+
+The Machine itself reports the capabilities and settings that apply to that Machine.
+Section~\ref{ch:machine-operation-set} defines the capabilities of each Machine.
+
+A record holds a body of PolyASM IR steps for a caller to enter from outside the body.
+Each record has an associated ordinal, and the program names that record by the ordinal.
+The body consists of steps, each an opcode with the operands of that opcode.
+
+Each record carries attributes and an offload request from the image producer.
+A program holds every record the source defines.
+The Frontend creates the records of a program when the Frontend reads a source.
+A walk over the steps of a record establishes the demands of that particular record.
+Section~\ref{sec:to-admission} describes those demands.
+
+The Polytime composition rests on the binding of a Frontend, a Plugin, a Backend, and a Placement.
+The caller names the Frontend, the Plugin, the Backend, and the Placement as the types of a Runtime.
+The caller then hands the Machines to the Runtime at the call.
+
+Polytime defines three kinds of operation sets: the Runtime set, the role sets, and the Machine set.
+Figure~\ref{fig:to-sets} shows these kinds of operation sets.
+
+\begin{specdrawing}{Types of Polytime Operation Sets\label{fig:to-sets}}
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0, 0) rectangle (468, 121.22);
+  \filldraw[specset, fill=specdeepnavy] (19.31, 1.69) rectangle (449.38, 37.35);
+  \filldraw[specset, fill=specmidblue] (19.31, 38.47) rectangle (118.51, 74.13);
+  \filldraw[specset, fill=specmidblue] (118.51, 38.47) rectangle (349.49, 74.13);
+  \filldraw[specset, fill=specmidblue] (350.18, 38.47) rectangle (449.38, 74.13);
+  \filldraw[specset, fill=specpaleblue] (118.51, 74.13) rectangle (174.51, 127.63);
+  \filldraw[specset, fill=specpaleblue] (176.51, 74.13) rectangle (232.51, 127.63);
+  \filldraw[specset, fill=specpaleblue] (234.51, 74.13) rectangle (290.51, 127.63);
+  \filldraw[specset, fill=specpaleblue] (292.51, 74.13) rectangle (349.49, 127.63);
+  \begin{scope}[nodes={anchor=base, inner sep=0pt, text=white, font=\fontsize{11.5bp}{13.8bp}\selectfont}]
+    \node at (234.35, 22.92) {Polytime Operation Sets};
+    \node at (68.91, 52.71) {Runtime}; \node at (68.91, 67.03) {Operation Set};
+    \node at (234.00, 52.71) {Role}; \node at (234.00, 67.03) {Operation Sets};
+    \node at (399.78, 52.71) {Machine}; \node at (399.78, 67.03) {Operation Set};
+  \end{scope}
+  \begin{scope}[nodes={anchor=base, inner sep=0pt, font=\fontsize{8.64bp}{10.4bp}\selectfont}]
+    \node at (146.51, 93.01) {Frontend}; \node at (146.51, 103.76) {Operation}; \node at (146.51, 114.51) {Set};
+    \node at (204.51, 93.01) {Plugin}; \node at (204.51, 103.76) {Operation}; \node at (204.51, 114.51) {Set};
+    \node at (262.51, 93.01) {Backend}; \node at (262.51, 103.76) {Operation}; \node at (262.51, 114.51) {Set};
+    \node at (321.00, 93.01) {Placement}; \node at (321.00, 103.76) {Operation}; \node at (321.00, 114.51) {Set};
+  \end{scope}
+\end{tikzpicture}
+\end{specdrawing}
+
+The Runtime operation set serves composition management and control.
+Examples include the binding of the roles, the run of a program, and the placement of records.
+A caller reaches each component through the component itself, the role operations, and the Runtime.
+
+A role operation set applies to a role the Runtime binds.
+This specification defines the operations common to each role.
+The role operation sets in Figure~\ref{fig:to-sets} cover the Frontend, the Plugin, the Backend, and the Placement.
+Section~\ref{ch:frontend-operation-set} defines the Frontend operation set.
+The Backend operation set follows in Section~\ref{ch:backend-operation-set}.
+Section~\ref{ch:plugin-operation-set} defines the Plugin operation set.
+The Placement operation set follows in Section~\ref{ch:placement-operation-set}.
+
+The Machine operation set applies to the target alone.
+Machine operations hold the memory and the registers of a running record.
+These operations also enter records and emit the instructions the device runs.
+Each Machine runs the records the Placement assigns to that Machine.
+Machine operations run on the Machines from the caller, outside the types of the Runtime.
+
+\section{Source Model}\label{sec:to-source-model}
+In the source model, each Frontend reads sources in the language of that Frontend.
+The caller hands each source to the Frontend that names the language of the source.
+The language of the source decides the Frontend a Runtime binds.
+For example, a guest compiled through LLVM reaches the LLVM Frontend.
+A source in C reaches the C Frontend.
+Figure~\ref{fig:to-directions} provides a graphical representation of the Frontend mechanism.
+That figure shows a 1:1 mapping of source directions to target directions.
+Each Frontend in that figure carries a source direction and a target direction.
+The example Frontends read the IR of LLVM, Cranelift IR, C and C++, and PolyASM bytecode.
+
+\begin{specdrawing}{Frontend Direction Example, 1:1 Mapping\label{fig:to-directions}}
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0, 0) rectangle (468, 176.61);
+  \filldraw[fill=specpanel, draw=black, line width=0.54bp] (0.81, 0.97) rectangle (467.15, 116.09);
+  \node[anchor=base, inner sep=0pt, text=white, font=\bfseries\itshape\fontsize{12.92bp}{15.5bp}\selectfont] at (233.98, 16.34) {Frontends};
+  \fill[specpanelA] (8.61, 25.33) rectangle (117.26, 113.15);
+  \fill[specpanelB] (122.64, 25.33) rectangle (231.29, 113.15);
+  \fill[specpanelC] (236.67, 25.33) rectangle (344.78, 113.15);
+  \fill[specpanelD] (350.16, 25.33) rectangle (458.81, 113.15);
+  \node[specpanel, anchor=base, text=black] at (62.94, 36.22) {LLVM};
+  \node[specpanel, anchor=base] at (176.97, 36.22) {Cranelift};
+  \node[specpanel, anchor=base] at (290.73, 36.22) {C};
+  \node[specpanel, anchor=base] at (404.49, 36.22) {PolyASM};
+  \def\specq#1#2#3{\filldraw[fill=white, draw=black, line width=1.07bp] (#1, 77.28) rectangle (#2, 101.91);
+    \ifnum#3=1 \foreach \y in {91.73, 94.95, 98.69} \draw[line width=1.07bp] (#1, \y) -- (#2, \y);
+    \else \foreach \y in {81.02, 84.24, 87.99} \draw[line width=1.07bp] (#1, \y) -- (#2, \y); \fi}
+  \specq{36.58}{45.72}{1}\specq{83.91}{92.52}{0}
+  \specq{151.15}{159.75}{1}\specq{196.87}{206.01}{0}
+  \specq{264.64}{273.24}{1}\specq{310.36}{318.96}{0}
+  \specq{377.59}{386.74}{1}\specq{424.39}{433.53}{0}
+  \begin{scope}[nodes={anchor=base, inner sep=0pt, font=\spectahomafont\fontsize{8.07bp}{9.7bp}\selectfont}]
+    \node at (41.15, 55.41) {Source}; \node at (41.15, 64.55) {Direction}; \node at (41.15, 74.21) {LLVM IR};
+    \node at (88.22, 55.41) {Target}; \node at (88.22, 64.55) {Direction}; \node at (88.22, 74.21) {via LLVM};
+    \begin{scope}[nodes={text=white}]
+      \node at (155.45, 55.41) {Source}; \node at (155.45, 64.55) {Direction}; \node at (155.45, 74.21) {Cranelift IR};
+      \node at (201.44, 55.41) {Target}; \node at (201.44, 64.55) {Direction}; \node at (201.44, 74.21) {via Cranelift};
+      \node at (268.94, 55.41) {Source}; \node at (268.94, 64.55) {Direction}; \node at (268.94, 74.21) {C, C++};
+      \node at (314.66, 55.41) {Target}; \node at (314.66, 64.55) {Direction}; \node at (314.66, 74.21) {C Code};
+      \node at (382.17, 55.41) {Source}; \node at (382.17, 64.55) {Direction}; \node at (382.17, 74.21) {Bytecode};
+      \node at (428.96, 55.41) {Target}; \node at (428.96, 64.55) {Direction}; \node at (428.96, 74.21) {Bytecode};
+    \end{scope}
+  \end{scope}
+  \filldraw[fill=specbar, draw=black, line width=0.54bp] (0.81, 140.73) rectangle (467.15, 176.60);
+  \node[anchor=base, inner sep=0pt, font=\bfseries\itshape\fontsize{12.92bp}{15.5bp}\selectfont] at (233.98, 170.75) {PolyASM IR};
+  \foreach \x in {41.69, 155.18, 269.21, 383.24} \draw[specsignal] (\x, 104.85) -- (\x, 140.73);
+  \foreach \x in {87.41, 201.44, 315.47, 428.96} \draw[specsignal] (\x, 140.73) -- (\x, 104.85);
+\end{tikzpicture}
+\end{specdrawing}
+
+A source holds a unit of input in a single language, and the caller hands the source to a Frontend.
+The Frontend reads the source bytes and answers a program in PolyASM IR\@.
+The Frontend keeps the encoded bytes of the program where the source carries those bytes.
+
+Each record of the program holds a body of steps.
+Each step holds an opcode, registers, immediate values, and a branch destination.
+Section~\ref{ch:data-structures} defines the layout of the programs, the records, and the steps.
+
+A target holds what a Frontend delivers from PolyASM IR for a Machine.
+The record ordinal and the step index together identify each step of a program.
+That numbering holds on every Machine.
+PolyASM IR stays the same for every source language and for every target.
+Plugins read and rewrite the steps, and each Machine reads the steps of every record it receives.
+
+A guest holds plain Rust source, agnostic of every device.
+The guest names zero devices, zero device programs, and zero device commands.
+The guest also names zero packet filter programs, zero placements, and zero Runtime.
+Device code belongs to the Machine and reaches the device through the Runtime.
+Offload belongs to the Runtime and requires zero changes to the guest.
+The runtime environment runs the guest, and the Placement chooses the Machine for each record.
+The Frontend carries PolyASM IR to the target, and the Backend defines the form of that target.
+The Machine acts as that target.
+A guest keeps a single form for every device set, including a set of zero devices.
+
+Another AI service converts model definitions into Rust source for the PolyASM guest target.
+The definitions come as papers, as network exchange files, or as framework programs.
+The converted source enters serving with zero changes.
+The path from conversion to offload takes zero manual steps by a person or by AI\@.
+The guests enter as plain Rust in the structure of the reference.
+Compiler hints in a guest stay optional.
+The compiler and the Runtime find, lower, and place the computation of each guest.
+The numeric format, the shape, and the cost from the device description guide that work.
+
+Machine-translated model code compiles to the 32-bit or 64-bit PolyASM target as translated.
+That code runs in the translated form, and Polytime optimizes the program for each device.
+The guest source stays as translated during that optimization.
+A model with a reference keeps a structure identical to that reference.
+The guest source carries zero optimization of the model.
+Every gain comes from the compiler, the Runtime, the driver, and the Placement.
+Model design belongs to the designers of the model.
+Model code from a person or from the converter stays model code.
+
+Guests reach specialized instructions through the math interface of the core library.
+Converted model code calls that math interface, and the interface lowers to PolyASM instructions.
+That interface eases guest code writing and guest code translation.
+Every guest depends on the core library and uses the interfaces of the core library.
+
+An interpreter compiled to PolyASM bytecode runs as a guest.
+Each source file the interpreter reads runs as a guest as written.
+Python source written for the NPU runs as written.
+Such a guest carries zero C library and reaches the runtime environment through eDMA\@.
+
+Polytime serves every program that runs as a guest, with zero handling written for a single guest.
+Every guest keeps equal or better function and performance on every Machine.
+A guest runs as written, and the performance comes from Polytime and the Runtime.
+Each use takes two parts: a guest with the program, and a runner to start the guest.
+
+\section{Target Model}\label{sec:to-target-model}
+The target model of a Frontend has the following differences from the source model:
+\begin{itemize}
+\item The target direction starts at PolyASM IR and ends at the target. Each Frontend carries this direction beside the source direction.
+\item The Backend defines the form of the target. The Frontend delivers the target in that form.
+\item The Machine acts as the target. Section~\ref{ch:machine-operation-set} defines the Machines.
+\item An inner language of a Frontend, such as the IR of LLVM, stays a step within that Frontend.
+\item The answer of the Frontend holds the target. The source model answers PolyASM IR\@.
+\item The Placement chooses the Machine for each record ahead of the target direction. This requires the demands of each record before placement.
+\item The C Frontend carries PolyASM IR to C code. The PolyASM Frontend carries PolyASM IR to PolyASM bytecode.
+\end{itemize}
+
+\subsection{Frontends and Targets}\label{sec:to-frontends-and-targets}
+Each Frontend carries PolyASM IR to the target through the layering in Figure~\ref{fig:to-layering}.
+This specification defines core aspects of the composition that apply to every target.
+The Frontend operation set describes the target specific specialization of each Frontend.
+That set also describes how the services of the composition map onto each target.
+The device driver and device physical layers of Figure~\ref{fig:to-layering} belong to the Machine.
+The Machine drives the device through the Polytime driver.
+
+\begin{specdrawing}{Polytime Target Layering\label{fig:to-layering}}
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0, 0) rectangle (468, 381.43);
+  \filldraw[specstack, fill=speclayerA] (166.87, 15.10) rectangle (412.74, 69.74);
+  \filldraw[specstack, fill=speclayerB] (166.87, 69.74) rectangle (412.74, 124.37);
+  \filldraw[specstack, fill=speclayerC] (166.87, 124.37) rectangle (412.74, 179.01);
+  \filldraw[specstack, fill=speclayerD] (166.87, 179.01) rectangle (412.74, 233.65);
+  \filldraw[specstack, fill=speclayerE] (165.73, 234.48) rectangle (411.60, 289.12);
+  \filldraw[specstack, fill=speclayerF] (165.73, 315.97) rectangle (411.60, 370.60);
+  \begin{scope}[nodes={anchor=base, inner sep=0pt, font=\fontsize{10.83bp}{13bp}\selectfont}]
+    \begin{scope}[nodes={text=white}]
+      \node at (289.81, 32.64) {Polytime Architecture, PolyASM IR};
+      \node at (289.81, 45.40) {Frontend, Plugin, Backend \& Placement};
+      \node at (289.81, 58.17) {Operation Sets};
+      \node at (289.81, 93.74) {Backend Form of the Target,};
+      \node at (289.81, 106.51) {Target Specific Steps/Specialization};
+      \node at (289.81, 154.85) {Frontend Target Direction};
+    \end{scope}
+    \begin{scope}[nodes={text=specdark}]
+      \node at (289.81, 209.56) {Machine};
+      \node at (288.67, 258.71) {Device Driver};
+      \node at (288.67, 271.48) {(Polytime driver of each device)};
+      \node at (288.67, 340.32) {Device Physical};
+      \node at (288.67, 353.09) {(processors, GPU, NPU, drives)};
+    \end{scope}
+    \node at (109.68, 32.64) {Polytime};
+    \node at (109.68, 45.40) {(Target};
+    \node at (109.68, 58.17) {Model)};
+    \node at (109.68, 121.10) {Frontend Operation};
+    \node at (109.68, 133.87) {Set};
+    \node at (109.68, 209.56) {Machine};
+    \node at (109.68, 305.67) {Device};
+  \end{scope}
+  \foreach \y in {15.10, 69.74, 179.01, 233.65} \draw[draw=speclayerrule, line width=0.57bp] (68.70, \y) -- (150.66, \y);
+  \draw[draw=speclayerrule, line width=0.57bp] (69.15, 371.74) -- (151.10, 371.74);
+  \foreach \x in {279.54, 288.66, 297.78} \fill (\x, 303.76) circle[radius=1.8bp];
+\end{tikzpicture}
+\end{specdrawing}
+
+The Frontends carry PolyASM IR to the following targets:
+\begin{itemize}
+\item The LLVM Frontend carries PolyASM IR through LLVM all the way to the target.
+\item The Cranelift Frontend carries PolyASM IR through Cranelift all the way to the target.
+\item The C Frontend carries PolyASM IR to C code.
+\item The PolyASM Frontend carries PolyASM IR to PolyASM bytecode.
+\end{itemize}
+
+LLVM lives in the LLVM Frontend alone, and every caller reaches LLVM through that Frontend alone.
+Cranelift likewise lives in the Cranelift Frontend alone.
+The Ahead-of-Time Backend defines the ahead-of-time form, and LLVM stays outside every Backend.
+LLVM also stays outside every Machine.
+
+\subsection{Machines for Targets}\label{sec:to-machines-for-targets}
+A Runtime presents a collection of Machines to run the records of a program.
+The availability from the caller associates the Machines with the Runtime.
+A Machine acts as a target interface of a Runtime to a device.
+A Machine holds a collection of device engines that together act as a single target.
+When a device carries two or more engines, the engines of that device make up a single Machine.
+For example, the NPU Machine holds the matrix engines, the vector engines, and the tensor engines.
+
+A Runtime holds a single Machine or more.
+Each Machine holds an index in the order the caller gives the Machines.
+The Placement answers with that index or with the interpreted form for each record.
+Once placed, each record belongs to a single Machine.
+Two records of a program reach different Machines through the same Runtime.
+
+Each Machine runs on a real device.
+The Machines span heterogeneous devices across nodes, such as the following:
+\begin{itemize}
+\item Central processors.
+\item Graphics Processing Units (GPU).
+\item Neural processors.
+\item Memory devices on Compute Express Link.
+\item Data processors.
+\item Storage drives.
+\end{itemize}
+
+Each device takes offloaded work in physical form on bare metal, in virtual form, or in a container.
+Work placed on an NPU runs on the compute engines of the NPU itself.
+Every function with acceleration on the NPU runs through the commands of the NPU\@.
+The processor attached to the NPU carries zero share of that work.
+Polytime generates the device code of each Machine directly and drives the device from user space.
+The Runtime loads and unloads the Polytime driver of a device during the run.
+
+\subsection{Placement Service}\label{sec:to-placement-service}
+Polytime defines a placement mechanism for a Runtime to determine the Machine for each record.
+The Placement provides a Runtime with the following capabilities:
+\begin{itemize}
+\item Choice of a Machine for each record from the Machines of the availability.
+\item Weighing of the demands a walk over each record establishes.
+\item Ordering of the search over the Machines by the offload request of the record.
+\item Weighing of the boundary a call crosses from the Machine of the calling record.
+\item The interpreted form for a record every offered Machine leaves.
+\end{itemize}
+
+A Placement chooses Machines alone and answers a Machine for every record.
+The Placement emits zero instructions and rewrites zero steps.
+
+The caller hands over availability and settings alone.
+Polylogy reports the availability of each device from the topology graph.
+The graph gives the device counts, positions, chips, processing elements, and links.
+Placement serves any device count and any topology with zero changes.
+The availability holds zero fixed device addresses and zero fixed slot lists.
+Every device on a node serves the work.
+
+\subsection{Records and Program Transfer}\label{sec:to-records}
+A record forms the Polytime unit of placement in the target model.
+A record forms either the entry record or a called record.
+The entry record holds the body where a program starts, and optionally an offload request.
+A called record holds a body for another record to enter, and optionally an offload request.
+The program covers all PolyASM IR the Frontend hands to the Machines.
+That PolyASM IR holds the records, the constants, and the entry of the program.
+A record stays separate from every target unit, such as a device kernel.
+A record maps onto a single target unit or more.
+
+Offload requests travel from the image producer to the Placement.
+The offload request holds the requested attributes and the architecture of a record.
+The size of an offload request comes to two bytes.
+Figure~\ref{fig:to-request} shows the format of an offload request.
+
+\begin{specdrawing}{Offload Request Format\label{fig:to-request}}
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0, 0) rectangle (468, 85.61);
+  \filldraw[draw=white, line width=0.99bp, rounded corners=3.4bp, fill=specmidblue] (33.06, 18.65) rectangle (237.00, 62.99);
+  \filldraw[draw=white, line width=0.99bp, rounded corners=3.4bp, fill=specnavy] (238.11, 18.65) rectangle (440.79, 62.99);
+  \begin{scope}[nodes={inner sep=0pt, font=\specnarrowfont\fontsize{11.95bp}{14.3bp}\selectfont}]
+    \node[anchor=base, text=white] at (135.03, 44.73) {Requested Attributes};
+    \node[anchor=base, text=white] at (339.45, 44.73) {Architecture};
+  \end{scope}
+  \begin{scope}[nodes={anchor=base west, inner sep=0pt, font=\specnarrowfont\fontsize{11.21bp}{13.5bp}\selectfont}]
+    \node at (21.90, 14.87) {Byte 0};
+    \node at (240.48, 13.89) {1};
+    \node at (168.29, 89.12) {Offload Request of Size 2 Bytes};
+  \end{scope}
+  \draw[line width=0.74bp] (33.29, 71.86) -- (33.29, 81.20);
+  \draw[line width=0.74bp] (443.02, 71.63) -- (443.02, 80.96);
+  \draw[line width=0.74bp] (33.06, 76.29) -- (443.02, 76.29);
+\end{tikzpicture}
+\end{specdrawing}
+
+A compiler hint gives the offload request of a record.
+A developer places a compiler hint on a function or on a closure.
+The hint gives properties and placement for the body and selects zero instructions.
+The compiler writes the hint as offload request metadata on each call of that function.
+A call with zero offload metadata keeps the call local or leaves the choice to the Runtime.
+The same function takes a placement per call from that metadata.
+A change of the device kind in the hint moves the work to that device kind.
+For example, a change of the hint from NPU to GPU moves the acceleration onto the GPU\@.
+The guest code stays the same for every device kind.
+
+An offload request carries zero trust.
+The image producer writes the request, and any holder of the image rewrites the request.
+The Placement reads the request to order the search over the Machines.
+The Placement decides on the demands a walk establishes.
+A forged attribute moves a Machine ahead in the search and leaves the answer to the walk.
+
+The Backend defines when a record turns runnable.
+The ahead-of-time form opens every record at load.
+The form compiled at entry opens each record when a caller enters that record.
+For a walk, the Backend reports the count of opened records and issued directives.
+The Backend also reports the directives of the widest record.
+
+\subsection{Admission}\label{sec:to-admission}
+Polytime supports record admission over the steps of a record and step admission at each step.
+A Machine requires record admission, step admission, or both.
+The capabilities of a Machine name the Plugin roles the emission of that Machine stands on.
+The Runtime requires the bound Plugin chain to name every such role.
+A Machine accepts records once the bound Plugin chain names every role the Machine requires.
+
+The Runtime runs an adversarial walk over every offload request before any compilation for a device.
+A function goes to the requested device once the walk establishes portability to that device.
+Section~\ref{ch:plugin-operation-set} defines the Plugin operations of that walk.
+
+A Plugin establishes the demands of a record by reading the steps of that record.
+A Placement relies on these established demands.
+The image carries requested attributes, and the Plugin carries the result of the walk.
+With the identity Plugin, a walk establishes zero demands.
+Every record then lands on the Host Machine.
+
+The guards of a Plugin answer the following questions:
+\begin{itemize}
+\item Entry of a record, before the first step of that record lowers.
+\item Appearance of an opcode in a body.
+\item Each memory read and each memory write.
+\item A call at the depth of that call.
+\item Another step after a count of steps.
+\item A body running with zero metering.
+\item A division.
+\end{itemize}
+
+A stop names the guard, the question, the record, and the step.
+
+\section{Polytime Composition Model}\label{sec:to-composition-model}
+This section describes the entities of a Polytime composition and the relations of those entities.
+
+\subsection{Composition Entities}\label{sec:to-composition-entities}
+The Polytime composition model includes the following entities:
+\begin{itemize}
+\item Runtime.
+\item Availability.
+\item Nodes.
+\item Machines.
+\item Guests.
+\item Images.
+\item Programs.
+\item Records.
+\item Steps.
+\end{itemize}
+
+The following relations hold for these entities:
+\begin{itemize}
+\item A single Runtime holds the availability.
+\item The availability holds each node, and each node holds a single Machine or more.
+\item A single guest holds each image, and a single image holds each program.
+\item A single program holds each record, and a single record holds each step.
+\item The Placement places each record on a single Machine or in the interpreted form.
+\end{itemize}
+
+Each record consists of steps, and each step holds an opcode and operands.
+Section~\ref{ch:data-structures} defines the steps.
+For clarity, the examples of this section show steps in Figure~\ref{fig:to-program} alone.
+
+The roles of a composition hold the following relations:
+\begin{itemize}
+\item The Frontend carries the source through PolyASM IR to the target.
+\item The Backend defines the form of that target.
+\item The Machine acts as that target.
+\item The Plugin guards and rewrites PolyASM IR for the Frontend, the Backend, and the Placement.
+\item The Placement chooses the Machine for each record from the capabilities of the Machines.
+\item The Runtime binds the Frontend, the Plugin, the Backend, and the Placement as types.
+\item The Runtime runs on the Machines the caller hands over.
+\end{itemize}
+
+Figure~\ref{fig:to-program} shows the hierarchical relationships of these entities within a basic guest.
+That guest has the following parts:
+\begin{itemize}
+\item A single image.
+\item A single program.
+\item A single record.
+\item A single step.
+\end{itemize}
+
+\begin{specdrawing}{Basic Polytime Program Hierarchy\label{fig:to-program}}
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0, 0) rectangle (468, 247.20);
+  \filldraw[specnest, fill=specouter] (143.10, 0.62) rectangle (328.35, 246.58);
+  \filldraw[specnest, fill=specdomain] (161.56, 14.40) rectangle (309.76, 223.59);
+  \filldraw[specnest, fill=specgroup] (180.15, 34.05) rectangle (291.30, 200.60);
+  \filldraw[specnest, fill=specset] (190.68, 44.15) rectangle (280.77, 182.21);
+  \filldraw[specnest, fill=white] (198.74, 62.25) rectangle (272.71, 163.82);
+  \begin{scope}[nodes={anchor=base, inner sep=0pt}]
+    \node[font=\speccalibrifont\fontsize{9.25bp}{11.1bp}\selectfont] at (235.72, 115.61) {Step 0};
+    \node[font=\speccalibrifont\fontsize{9.25bp}{11.1bp}\selectfont] at (235.72, 175.59) {Record 0};
+    \node[font=\speccalibrifont\fontsize{9.23bp}{11.1bp}\selectfont] at (235.72, 194.01) {Program};
+    \node[font=\speccalibrifont\fontsize{9.23bp}{11.1bp}\selectfont] at (235.72, 217.02) {Image};
+    \node[font=\speccalibrifont\fontsize{12.31bp}{14.8bp}\selectfont] at (235.72, 239.12) {Guest};
+  \end{scope}
+\end{tikzpicture}
+\end{specdrawing}
+
+Figure~\ref{fig:to-one-machine} shows the hierarchical relationships in a basic Runtime.
+That Runtime has the following parts:
+\begin{itemize}
+\item A single availability.
+\item A single node.
+\item A single Machine.
+\item A single program with records placed on the single Machine.
+\end{itemize}
+
+The Placement directs the placement of each record of a program to a Machine.
+Section~\ref{ch:placement-operation-set} defines that placement.
+
+\begin{specdrawing}{Basic Placement Hierarchy with One Machine\label{fig:to-one-machine}}
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0, 0) rectangle (468, 255.50);
+  \filldraw[specnest, fill=specouter] (127.30, 4.56) rectangle (340.70, 254.76);
+  \filldraw[specnest, fill=specdomain] (148.90, 30.66) rectangle (319.10, 228.66);
+  \filldraw[specnest, fill=specgroup] (172.30, 60.36) rectangle (295.70, 211.56);
+  \filldraw[specnest, fill=specset] (189.40, 69.36) rectangle (278.60, 192.66);
+  \filldraw[specnest, fill=white] (172.30, 104.46) rectangle (295.70, 141.36);
+  \begin{scope}[nodes={anchor=base, inner sep=0pt, font=\speccalibrifont\fontsize{8.3bp}{10bp}\selectfont}]
+    \node at (234.00, 126.31) {Program};
+    \node at (234.00, 175.86) {Machine};
+    \node at (234.00, 186.66) {0};
+    \node at (234.00, 204.06) {Node 0};
+    \node at (234.00, 222.66) {Availability};
+    \node[font=\speccalibrifont\fontsize{11.1bp}{13.3bp}\selectfont] at (234.00, 249.06) {Runtime};
+  \end{scope}
+\end{tikzpicture}
+\end{specdrawing}
+
+Figure~\ref{fig:to-machines} shows the hierarchical relationships in a basic Runtime with four Machines.
+That Runtime has the following parts:
+\begin{itemize}
+\item A single availability.
+\item A single node.
+\item Four Machines.
+\item A single program with records placed on each Machine.
+\end{itemize}
+
+The Placement directs the placement of each record of a program to a Machine.
+Section~\ref{ch:placement-operation-set} defines that placement.
+
+\begin{specdrawing}{Basic Placement Hierarchy with Four Machines\label{fig:to-machines}}
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0, 0) rectangle (468, 255.50);
+  \filldraw[specnest, fill=specouter] (27.00, 4.56) rectangle (422.10, 254.76);
+  \filldraw[specnest, fill=specdomain] (51.30, 30.66) rectangle (403.20, 228.66);
+  \filldraw[specnest, fill=specgroup] (75.60, 60.36) rectangle (391.50, 211.56);
+  \foreach \l/\r in {90.00/145.80, 166.50/223.20, 243.90/300.60, 321.30/378.00}
+    \filldraw[specnest, fill=specset] (\l, 69.36) rectangle (\r, 192.66);
+  \filldraw[specnest, fill=white] (104.40, 104.46) rectangle (350.10, 141.36);
+  \begin{scope}[nodes={anchor=base, inner sep=0pt, font=\speccalibrifont\fontsize{8.3bp}{10bp}\selectfont}]
+    \node at (226.80, 126.31) {Program};
+    \node at (117.90, 175.86) {Machine}; \node at (117.90, 186.66) {0};
+    \node at (194.85, 175.86) {Machine}; \node at (194.85, 186.66) {1};
+    \node at (272.25, 175.86) {Machine}; \node at (272.25, 186.66) {2};
+    \node at (349.65, 175.86) {Machine}; \node at (349.65, 186.66) {3};
+    \node at (233.55, 204.06) {Node 0};
+    \node at (227.25, 222.66) {Availability};
+    \node[font=\speccalibrifont\fontsize{11.1bp}{13.3bp}\selectfont] at (224.55, 249.06) {Runtime};
+  \end{scope}
+\end{tikzpicture}
+\end{specdrawing}
+
+\subsection{Operation Sets}\label{sec:to-operation-sets}
+Role operations act on records, and each record belongs to a single Machine.
+For example, Frontend operations read sources into PolyASM IR and carry PolyASM IR to targets.
+Placement operations answer the Machine for a record.
+
+The creation of a component fixes the role of that component for the lifetime of the component.
+Each component performs the work of that role alone.
+Work of another role belongs to the component of that role.
+Every other holder of that work calls the component of that role.
+
+A Runtime binds a single component of each bound role.
+Machines with the capabilities a record demands take that record.
+A caller issues operations to a Runtime.
+The role of the receiving component interprets each operation.
+
+\subsection{Composition Examples}\label{sec:to-composition-examples}
+Figure~\ref{fig:to-single} illustrates a basic Runtime with a single instance of each role.
+
+\begin{specdrawing}{Single-Record Runtime\label{fig:to-single}}
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0, 0) rectangle (468, 288.05);
+  \filldraw[specnest, fill=specouter] (143.10, 0.62) rectangle (328.35, 294.88);
+  \filldraw[specnest, fill=specdomain] (161.56, 37.40) rectangle (309.76, 271.89);
+  \draw[specnest] (235.70, 28.21) -- (235.70, 54.87);
+  \filldraw[specnest, fill=specrose] (180.15, 46.60) rectangle (291.30, 74.18);
+  \filldraw[specnest, fill=specgroup] (180.15, 96.25) rectangle (291.30, 248.90);
+  \filldraw[specnest, fill=specset] (190.68, 103.15) rectangle (280.77, 230.51);
+  \filldraw[specnest, fill=white] (198.74, 121.25) rectangle (272.71, 212.12);
+  \draw[specnest] (235.73, 74.18) -- (235.73, 121.26);
+  \filldraw[specnest, fill=specset] (216.93, 0.62) rectangle (254.52, 28.21);
+  \begin{scope}[nodes={anchor=base, inner sep=0pt}]
+    \node[font=\speccalibrifont\fontsize{10.46bp}{12.6bp}\selectfont] at (235.72, 17.50) {Source};
+    \node[font=\speccalibrifont\fontsize{10.46bp}{12.6bp}\selectfont] at (235.72, 63.53) {LLVM Frontend};
+    \node[font=\speccalibrifont\fontsize{9.25bp}{11.1bp}\selectfont] at (235.72, 169.61) {Record 0};
+    \node[font=\speccalibrifont\fontsize{9.25bp}{11.1bp}\selectfont] at (235.72, 223.89) {Ahead-of-Time Form};
+    \node[font=\speccalibrifont\fontsize{9.23bp}{11.1bp}\selectfont] at (235.72, 242.31) {Host Machine};
+    \node[font=\speccalibrifont\fontsize{9.23bp}{11.1bp}\selectfont] at (235.72, 265.32) {Runtime};
+    \node[font=\speccalibrifont\fontsize{12.31bp}{14.8bp}\selectfont] at (235.72, 287.42) {Node};
+  \end{scope}
+\end{tikzpicture}
+\end{specdrawing}
+
+\begin{itemize}
+\item The node consists of a single source and a single Runtime.
+\item The Runtime binds the LLVM Frontend and runs on the Host Machine.
+\item The whole target on that Machine takes the ahead-of-time form of the Ahead-of-Time Backend.
+\item The LLVM Frontend carries PolyASM IR through LLVM to that target.
+\item That target holds the body of a single record.
+\end{itemize}
+
+PolyASM IR in this composition runs with the performance of native code.
+
+Figure~\ref{fig:to-two} shows a Runtime with two records.
+
+\begin{specdrawing}{Two-Record Runtime\label{fig:to-two}}
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0, 0) rectangle (468, 288.05);
+  \filldraw[specnest, fill=specouter] (102.60, 0.62) rectangle (368.85, 294.88);
+  \filldraw[specnest, fill=specdomain] (121.06, 37.40) rectangle (350.26, 271.89);
+  \draw[specnest] (235.70, 28.21) -- (235.70, 54.87);
+  \filldraw[specnest, fill=specrose] (180.15, 46.60) rectangle (291.30, 74.18);
+  \filldraw[specnest, fill=specgroup] (139.65, 96.25) rectangle (331.80, 248.90);
+  \filldraw[specnest, fill=specset] (150.18, 103.15) rectangle (321.27, 230.51);
+  \filldraw[specnest, fill=white] (158.24, 121.25) rectangle (232.21, 212.12);
+  \filldraw[specnest, fill=white] (239.24, 121.25) rectangle (313.21, 212.12);
+  \draw[specnest] (235.73, 74.18) -- (235.73, 96.25);
+  \draw[specnest] (195.23, 96.25) -- (195.23, 121.26);
+  \draw[specnest] (276.23, 96.25) -- (276.23, 121.26);
+  \draw[specnest] (195.23, 96.25) -- (276.23, 96.25);
+  \filldraw[specnest, fill=specset] (216.93, 0.62) rectangle (254.52, 28.21);
+  \begin{scope}[nodes={anchor=base, inner sep=0pt}]
+    \node[font=\speccalibrifont\fontsize{10.46bp}{12.6bp}\selectfont] at (235.72, 17.50) {Source};
+    \node[font=\speccalibrifont\fontsize{10.46bp}{12.6bp}\selectfont] at (235.72, 63.53) {LLVM Frontend};
+    \node[font=\speccalibrifont\fontsize{9.25bp}{11.1bp}\selectfont] at (195.23, 169.61) {Record 0};
+    \node[font=\speccalibrifont\fontsize{9.25bp}{11.1bp}\selectfont] at (276.23, 169.61) {Record 1};
+    \node[font=\speccalibrifont\fontsize{9.25bp}{11.1bp}\selectfont] at (235.72, 223.89) {Ahead-of-Time Form};
+    \node[font=\speccalibrifont\fontsize{9.23bp}{11.1bp}\selectfont] at (235.72, 242.31) {Host Machine};
+    \node[font=\speccalibrifont\fontsize{9.23bp}{11.1bp}\selectfont] at (235.72, 265.32) {Runtime};
+    \node[font=\speccalibrifont\fontsize{12.31bp}{14.8bp}\selectfont] at (235.72, 287.42) {Node};
+  \end{scope}
+\end{tikzpicture}
+\end{specdrawing}
+
+A Runtime holds a single component for each bound role and a single Machine or more.
+A Runtime of a different Frontend reads a different source language.
+A Runtime of a different Backend delivers the target in a different form.
+A Runtime on a different Machine set reaches different targets.
+For example, a Runtime of the PolyASM Frontend and the Interpret Backend steps each record.
+Every other combination of a Frontend, a Backend form, and a Machine composes a working Runtime.
+
+\section{Extended Capabilities Theory}\label{sec:to-extended}
+This section describes the capabilities of a Runtime with two or more Machines.
+
+\subsection{Multi-Machine Placement}\label{sec:to-multi-machine}
+This section provides an overview of multi-Machine placement.
+Multi-Machine placement places the records of a single program on two or more separate Machines.
+It requires a Runtime with two or more Machines.
+Each Runtime composition with multi-Machine placement also supports heterogeneous Machine behavior.
+Section~\ref{sec:to-heterogeneous} describes that behavior.
+
+Figure~\ref{fig:to-machine-records} shows a Runtime with a single Machine and a single source.
+A Runtime with a single Machine associates that Machine with index 0.
+A Machine supports two or more records.
+The Machine in Figure~\ref{fig:to-machine-records} holds Body X and Body Y as two record bodies.
+Record 1 belongs to Body X, and Record 2 belongs to Body Y in that Machine.
+The program references a specific record by that ordinal.
+The ordinal stays distinct from the record itself.
+A Frontend and a Machine name a record in a call by that ordinal.
+Both bodies run on the same Machine, and this configuration places every record on that Machine.
+
+\begin{specdrawing}{Machine with Two Records\label{fig:to-machine-records}}
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0, 0) rectangle (468, 152.00);
+  \draw[line width=0.75bp, dash pattern=on 5.26bp off 3.75bp, rounded corners=3bp] (182.70, 36.25) rectangle (285.30, 151.26);
+  \draw[draw=specport, line width=2.15bp, {Triangle[length=7.17bp, width=7.17bp]}-{Triangle[length=7.17bp, width=7.17bp]}] (233.63, 13.83) -- (233.63, 49.70);
+  \node[anchor=base, inner sep=0pt, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] at (233.63, 9.55) {Source};
+  \begin{scope}[draw=white, line width=1bp]
+    \filldraw[fill=specnavy, rounded corners=1bp] (188.79, 49.70) rectangle (278.47, 94.54);
+    \filldraw[fill=specnavy, rounded corners=1bp] (188.79, 94.54) rectangle +(44.84, 15.70);
+    \filldraw[fill=specnavy, rounded corners=1bp] (233.63, 94.54) rectangle +(44.84, 15.70);
+    \filldraw[fill=specteal, rounded corners=1bp] (188.79, 110.24) rectangle (233.63, 141.63);
+    \filldraw[fill=specorange, rounded corners=1bp] (233.63, 110.24) rectangle (278.47, 141.63);
+  \end{scope}
+  \begin{scope}[nodes={anchor=base, inner sep=0pt, text=white, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont}]
+    \node[font=\specnarrowfont\bfseries\fontsize{8.99bp}{10.8bp}\selectfont] at (233.63, 69.70) {Machine 0};
+    \node[font=\specnarrowfont\fontsize{8.99bp}{10.8bp}\selectfont] at (233.63, 80.51) {Host Machine};
+    \node at (211.21, 105.18) {Record 1}; \node at (256.05, 105.18) {Record 2};
+    \node at (211.21, 124.03) {Body}; \node at (211.21, 133.60) {X};
+    \node at (256.05, 124.03) {Body}; \node at (256.05, 133.60) {Y};
+  \end{scope}
+\end{tikzpicture}
+\end{specdrawing}
+
+Figure~\ref{fig:to-two-machines} shows a Runtime with a single source and two Machines.
+Machine 0 holds the Host Machine, and Machine 1 holds the GPU Machine.
+Each Machine holds the body of a private record and reaches Program Y, the shared program.
+The ordinal of a record stays the same on every Machine with access to the shared program.
+In this example, both Machines use Record 2 to reach the shared program.
+
+\begin{specdrawing}{Runtime with Two Machines and One Source\label{fig:to-two-machines}}
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0, 0) rectangle (468, 210.67);
+  \draw[line width=0.75bp, dash pattern=on 5.26bp off 3.75bp, rounded corners=3bp] (130.49, 36.25) rectangle (336.76, 211.13);
+  \draw[draw=specport, line width=2.15bp, {Triangle[length=7.17bp, width=7.17bp]}-{Triangle[length=7.17bp, width=7.17bp]}] (233.63, 13.83) -- (233.63, 49.70);
+  \node[anchor=base, inner sep=0pt, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] at (233.63, 9.55) {Source};
+  \draw[speclink] (204.48, 116.96) -- (204.48, 161.81);
+  \draw[speclink] (305.37, 116.96) -- (305.37, 161.81);
+  \draw[speclink] (193.27, 161.81) -- (318.82, 161.81);
+  \draw[speclink] (256.05, 161.81) -- (256.05, 175.26);
+  \begin{scope}[draw=white, line width=1bp]
+    \filldraw[fill=specnavy, rounded corners=2bp] (137.22, 58.67) -- (137.22, 49.70) -- (327.79, 49.70) -- (327.79, 58.67) [sharp corners] -- cycle;
+    \filldraw[fill=specnavy, rounded corners=1bp] (137.22, 58.67) rectangle (226.90, 103.51);
+    \filldraw[fill=specnavy, rounded corners=1bp] (238.11, 58.67) rectangle (327.79, 103.51);
+    \foreach \x in {137.22, 182.06, 238.11, 282.95} \filldraw[fill=specnavy, rounded corners=1bp] (\x, 103.51) rectangle +(44.84, 15.70);
+    \filldraw[fill=specteal, rounded corners=1bp] (137.22, 119.21) rectangle (182.06, 150.60);
+    \filldraw[fill=specsteel, rounded corners=1bp] (238.11, 119.21) rectangle (282.95, 150.60);
+    \filldraw[fill=specorange, rounded corners=1bp] (233.63, 170.77) rectangle (278.47, 202.16);
+  \end{scope}
+  \begin{scope}[nodes={anchor=base, inner sep=0pt, text=white, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont}]
+    \node[font=\specnarrowfont\bfseries\fontsize{8.99bp}{10.8bp}\selectfont] at (182.06, 78.67) {Machine 0};
+    \node[font=\specnarrowfont\fontsize{8.99bp}{10.8bp}\selectfont] at (182.06, 89.48) {Host Machine};
+    \node[font=\specnarrowfont\bfseries\fontsize{8.99bp}{10.8bp}\selectfont] at (282.95, 78.67) {Machine 1};
+    \node[font=\specnarrowfont\fontsize{8.99bp}{10.8bp}\selectfont] at (282.95, 89.48) {GPU Machine};
+    \node at (159.64, 114.15) {Record 1}; \node at (204.48, 114.15) {Record 2};
+    \node at (260.53, 114.15) {Record 3}; \node at (305.37, 114.15) {Record 2};
+    \node at (159.64, 133.00) {Body}; \node at (159.64, 142.57) {X};
+    \node at (260.53, 133.00) {Body}; \node at (260.53, 142.57) {Z};
+    \node at (256.05, 184.72) {Program}; \node at (256.05, 194.32) {Y};
+  \end{scope}
+\end{tikzpicture}
+\end{specdrawing}
+
+Each Machine reports a set of capabilities.
+Section~\ref{ch:machine-operation-set} defines that report.
+Machines with access to a shared program read the same steps for each record of that program.
+The record ordinal belongs to the record itself and names the record on every Machine.
+
+Machines with access to a shared program run the records of that program concurrently.
+A call from a record on a Machine into a record on another Machine crosses a boundary.
+The Placement weighs that boundary as part of the cost of the called record.
+
+Figure~\ref{fig:to-two-nodes} illustrates a Runtime with two nodes, each with an associated Machine.
+Each node in this example stands apart and runs a Polytime driver of that node.
+A loss of a node affects the Machine of that node alone, together with the records on that Machine.
+The other Machine keeps the shared program, along with the records on that Machine.
+The functional behavior of this example matches the behavior in Figure~\ref{fig:to-two-machines} in every other respect.
+
+\begin{specdrawing}{Runtime with Two Machines on Two Nodes\label{fig:to-two-nodes}}
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0, 0) rectangle (468, 210.67);
+  \draw[line width=0.75bp, dash pattern=on 5.26bp off 3.75bp, rounded corners=3bp] (130.49, 36.25) rectangle (336.76, 211.13);
+  \foreach \x in {182.06, 282.95}
+    \draw[draw=specport, line width=2.15bp, {Triangle[length=7.17bp, width=7.17bp]}-{Triangle[length=7.17bp, width=7.17bp]}] (\x, 13.83) -- (\x, 58.67);
+  \node[anchor=base, inner sep=0pt, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] at (182.06, 9.55) {Node \textit{x}};
+  \node[anchor=base, inner sep=0pt, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] at (282.95, 9.55) {Node \textit{y}};
+  \draw[speclink] (204.48, 116.96) -- (204.48, 161.81);
+  \draw[speclink] (305.37, 116.96) -- (305.37, 161.81);
+  \draw[speclink] (193.27, 161.81) -- (318.82, 161.81);
+  \draw[speclink] (256.05, 161.81) -- (256.05, 175.26);
+  \begin{scope}[draw=white, line width=1bp]
+    \filldraw[fill=specnavy, rounded corners=1bp] (137.22, 58.67) rectangle (226.90, 103.51);
+    \filldraw[fill=specnavy, rounded corners=1bp] (238.11, 58.67) rectangle (327.79, 103.51);
+    \foreach \x in {137.22, 182.06, 238.11, 282.95} \filldraw[fill=specnavy, rounded corners=1bp] (\x, 103.51) rectangle +(44.84, 15.70);
+    \filldraw[fill=specteal, rounded corners=1bp] (137.22, 119.21) rectangle (182.06, 150.60);
+    \filldraw[fill=specsteel, rounded corners=1bp] (238.11, 119.21) rectangle (282.95, 150.60);
+    \filldraw[fill=specorange, rounded corners=1bp] (233.63, 170.77) rectangle (278.47, 202.16);
+  \end{scope}
+  \begin{scope}[nodes={anchor=base, inner sep=0pt, text=white, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont}]
+    \node[font=\specnarrowfont\bfseries\fontsize{8.99bp}{10.8bp}\selectfont] at (182.06, 78.67) {Machine 0};
+    \node[font=\specnarrowfont\fontsize{8.99bp}{10.8bp}\selectfont] at (182.06, 89.48) {Host Machine};
+    \node[font=\specnarrowfont\bfseries\fontsize{8.99bp}{10.8bp}\selectfont] at (282.95, 78.67) {Machine 1};
+    \node[font=\specnarrowfont\fontsize{8.99bp}{10.8bp}\selectfont] at (282.95, 89.48) {NPU Machine};
+    \node at (159.64, 114.15) {Record 1}; \node at (204.48, 114.15) {Record 2};
+    \node at (260.53, 114.15) {Record 3}; \node at (305.37, 114.15) {Record 2};
+    \node at (159.64, 133.00) {Body}; \node at (159.64, 142.57) {X};
+    \node at (260.53, 133.00) {Body}; \node at (260.53, 142.57) {Z};
+    \node at (256.05, 184.72) {Program}; \node at (256.05, 194.32) {Y};
+  \end{scope}
+\end{tikzpicture}
+\end{specdrawing}
+
+The two nodes in Figure~\ref{fig:to-two-nodes} share a single topology graph or span two graphs.
+Offload spans nodes, and the guest names zero nodes.
+
+The examples in this section illustrate concepts and cover a subset of the configurations.
+For example, a Runtime contains two or more nodes with two or more Machines on each node.
+
+\subsection{Heterogeneous Machine Behavior}\label{sec:to-heterogeneous}
+In a Runtime with heterogeneous Machine behavior, the cost of a record varies by the following:
+\begin{itemize}
+\item The capabilities of each Machine of the Runtime.
+\item The Machine of the caller of that record, such as a caller on another node.
+\end{itemize}
+
+A Runtime with heterogeneous Machine behavior places records by cost.
+Section~\ref{ch:placement-operation-set} describes that placement.
+
+\subsection{Device Optimization}\label{sec:to-optimization}
+This section provides an overview of device optimization.
+Optimization belongs to Polytime, and Polytime optimizes the program for every device.
+Polytime finds computational patterns in PolyASM IR, such as the following:
+\begin{itemize}
+\item Contractions and matrix products.
+\item Attention.
+\item Normalization and the normalized exponential.
+\item Rotary position embedding.
+\item Gating and activations.
+\item Gathers and scatters.
+\item Writes of cached values.
+\item Routing.
+\item Expansion of quantized values.
+\end{itemize}
+
+Polytime lowers each pattern to the native engines of each device.
+The lowering applies tiling and fusion, and the lowering partitions the work across the engines.
+Production compilers of devices lower these patterns likewise.
+Patterns form general computations keyed by the operation, the numeric format, and the shape.
+The pattern Polytime finds in the program selects the device kernel.
+Zero selection keys on a model name.
+
+Polytime optimizes common functions and operations for every model on every device.
+Examples include the rectified linear unit, the root-mean-square normalization, and the convolution.
+The rule of generality covers code for a single model alone.
+
+Every model and every compilation stays general.
+The code of Polytime holds zero model names, dimensions, layer counts, or bucket lists.
+That code also holds zero branches for a single model.
+Every value derives from the description of the model itself and from the device.
+An optimization for a single model or a single architecture breaks the rule of generality.
+Each optimization attaches to the general operations, data kinds, and shapes of the model graph.
+
+Polytime registers a frequent operation with device acceleration as a PolyASM instruction.
+A registered operation names itself, and Polytime reaches that operation with zero pattern search.
+
+Polytime runs any model at or beyond the performance of the reference, with zero changes.
+That rule covers public models, private models, and synthetic models alike.
+The rule holds at any device count and on any topology.
+Two runs of the same model take the same duration, and a gap in duration marks two different models.
+The identity of the output binaries decides the sameness of a compiled model and the reference.
+
+Offload and acceleration serve work beyond machine learning, such as a game on the NPU\@.
+The same general placement serves that work with zero code for a single workload.
+
+\subsection{Model Serving}\label{sec:to-serving}
+A served model consists of a single service with the machine-translated model code.
+That service offers a single web request handler with the offload marker.
+The model library holds the code that translation repeats.
+The same service serves every target as generated, with zero changes for any route.
+
+A single image of PolyASM bytecode carries the model as a function.
+When the gateway instantiates the image, the model function offloads to the NPU\@.
+This section describes the procedure for serving a model through the gateway:
+\begin{steps}
+\item The gateway instantiates the image of PolyASM bytecode.
+\item The Runtime finds each marker that calls a function on the NPU\@.
+\item The Runtime runs an adversarial walk over that function for portability to the NPU\@.
+\item The Polytime compiler compiles the marked part once the walk establishes that portability.
+\item The compiler compiles each part into a program element in the official format of the device.
+\item The compiler packs the program elements into the native model binary of the device.
+\item The Runtime takes a loaded NPU with free capacity where the availability holds such an NPU\@.
+\item With zero such NPU, the Runtime initializes a free NPU and loads the Polytime driver live.
+\item The Runtime loads the model binary during the warm-up, and the function stays resident on the NPU\@.
+\item The gateway serves the model.
+\end{steps}
+
+After this procedure, the gateway serves the model function from the NPU\@.
+The serving route carries zero vendor software.
+The gateway takes the place of the vendor serving tool.
+In every other respect, serving through the gateway matches serving through the Polytime driver.

@@ -15,7 +15,9 @@
 //! reaches its callee through a stub of this mapping, an address read
 //! through the global offset table reads a slot of this mapping, and a
 //! thread-local symbol of this process is read at the offset from the thread
-//! pointer the process placed it at.
+//! pointer the process placed it at. A general-dynamic thread-local sequence
+//! is relaxed into the initial-exec one, the way a linker relaxes it for an
+//! executable, so it reads the same slot.
 
 use ::alloc::{
     collections::BTreeMap, ffi::CString, string::String, sync::Arc, vec::Vec,
@@ -41,7 +43,8 @@ use ::wasm_direct_core::{
 };
 
 use crate::consts::target::{
-    GOT_BYTES, PAGE_BYTES, STUB_BYTES, STUB_JUMP, STUB_PADDING,
+    GOT_BYTES, PAGE_BYTES, STUB_BYTES, STUB_JUMP, STUB_PADDING, TLS_GD_CALL,
+    TLS_GD_LEAD, TLS_GET_ADDR, TLS_IE,
 };
 
 /// Every symbol the loaded image defines, by name, at its address in this
@@ -260,7 +263,7 @@ fn load(parts: &[&[u8]]) -> Result<Loaded> {
                         let next = slots.len();
                         slots.entry((named, Slot::Address)).or_insert(next);
                     }
-                    elf::R_X86_64_GOTTPOFF => {
+                    elf::R_X86_64_GOTTPOFF | elf::R_X86_64_TLSGD => {
                         let next = slots.len();
                         slots
                             .entry((named, Slot::ThreadOffset))
@@ -269,6 +272,7 @@ fn load(parts: &[&[u8]]) -> Result<Loaded> {
                     elf::R_X86_64_PLT32 | elf::R_X86_64_PC32 => {
                         if let Named::Global(name) = &named
                             && !parts_read.globals.contains_key(name)
+                            && name != TLS_GET_ADDR
                         {
                             let next = stubs.len();
                             stubs.entry(named).or_insert(next);
@@ -431,6 +435,11 @@ fn load(parts: &[&[u8]]) -> Result<Loaded> {
                             &(target(&named)? + addend - here).to_le_bytes(),
                         )?;
                     }
+                    elf::R_X86_64_PC32 | elf::R_X86_64_PLT32
+                        if matches!(
+                            &named,
+                            Named::Global(name) if name == TLS_GET_ADDR
+                        ) => {}
                     elf::R_X86_64_PC32 | elf::R_X86_64_PLT32 => {
                         let value = called(&named)? + addend - here;
                         self::write(
@@ -456,6 +465,14 @@ fn load(parts: &[&[u8]]) -> Result<Loaded> {
                             place,
                             &self::narrow(value)?.to_le_bytes(),
                         )?;
+                    }
+                    elf::R_X86_64_TLSGD => {
+                        self::relaxed(Relaxing {
+                            image: &mut *image,
+                            place,
+                            slot: slot(Slot::ThreadOffset)?,
+                            origin,
+                        })?;
                     }
                     elf::R_X86_64_32 | elf::R_X86_64_32S => {
                         let value = target(&named)? + addend;
@@ -597,6 +614,64 @@ fn write(image: &mut [u8], place: usize, bytes: &[u8]) -> Result<()> {
         bail!(InvalidData, "a relocation lands past the image")
     };
     into.copy_from_slice(bytes);
+    Ok(())
+}
+
+/// One general-dynamic thread-local sequence, and the slot it reads once it
+/// is relaxed.
+struct Relaxing<'a> {
+    /// The image the sequence stands in.
+    image: &'a mut [u8],
+    /// Where the sequence's `R_X86_64_TLSGD` field stands in the image.
+    place: usize,
+    /// The address of the slot holding the symbol's offset from the thread
+    /// pointer.
+    slot: i64,
+    /// Where the image stands in this process.
+    origin: usize,
+}
+
+/// Relaxes one general-dynamic thread-local sequence into the initial-exec
+/// one.
+///
+/// The sequence is `data16 lea rdi, [rip + x@tlsgd]` followed by
+/// `data16 data16 rex.W call __tls_get_addr`, sixteen bytes that answer the
+/// symbol's address in `rax`. The initial-exec sequence `mov rax, fs:[0]`
+/// followed by `add rax, [rip + x@gottpoff]` answers the same address in the
+/// same sixteen bytes, reading the symbol's offset from the thread pointer
+/// out of its slot, so the call and its relocation stand unused.
+fn relaxed(relaxing: Relaxing<'_>) -> Result<()> {
+    let Relaxing {
+        image,
+        place,
+        slot,
+        origin,
+    } = relaxing;
+    let (Some(start), Some(end)) = (
+        place.checked_sub(TLS_GD_LEAD.len()),
+        place.checked_add(
+            size_of::<u32>() + TLS_GD_CALL.len() + size_of::<u32>(),
+        ),
+    ) else {
+        bail!(InvalidData, "a thread-local sequence lands past the image")
+    };
+    let Some(sequence) = image.get_mut(start..end) else {
+        bail!(InvalidData, "a thread-local sequence lands past the image")
+    };
+    let call = TLS_GD_LEAD.len() + size_of::<u32>();
+    if sequence[..TLS_GD_LEAD.len()] != TLS_GD_LEAD
+        || sequence[call..call + TLS_GD_CALL.len()] != TLS_GD_CALL
+    {
+        bail!(
+            Unsupported,
+            "a TLSGD field stands outside the general-dynamic sequence"
+        )
+    }
+    let displacement = sequence.len() - size_of::<u32>();
+    let next = (origin + end).to_i64();
+    sequence[..TLS_IE.len()].copy_from_slice(&TLS_IE);
+    sequence[displacement..]
+        .copy_from_slice(&self::narrow(slot - next)?.to_le_bytes());
     Ok(())
 }
 

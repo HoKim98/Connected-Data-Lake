@@ -51,7 +51,7 @@ mod arch;
 pub mod consts;
 pub mod executable;
 pub mod file;
-pub mod fixed;
+mod fixed;
 pub mod global;
 #[cfg(feature = "kernels")]
 pub mod kernels;
@@ -63,41 +63,25 @@ mod private;
 pub mod raw;
 pub mod record;
 pub mod sys;
-pub mod syscall;
-pub mod value;
-
-pub use ::polytime_core::{
-    Result,
-    environment::Environment,
-    machine::{Emitter, Machine},
-};
+mod syscall;
+mod value;
 
 cfg_select! {
     target_arch = "x86_64" => {
-        /// The emitter of the architecture this process runs on.
-        ///
-        /// Every line of what it is stands under [`arch`], so the layers
-        /// above name the native emitter and leave the chip to this alias.
-        pub type NativeEmitter<'lent> = self::arch::x86_64::Emitter<'lent>;
-
         /// The machine of the architecture this process runs on.
         ///
-        /// The same type as [`NativeEmitter`]: a machine is an emitter that
-        /// has also been asked about a program, so the half that answers rows
-        /// and the half that walks a record are one value.
+        /// Every line of what it is stands under [`arch`], so the layers
+        /// above name the native machine and leave the chip to this alias. A
+        /// machine is an emitter that has also been asked about a program, so
+        /// the half that answers rows and the half that walks a record are
+        /// one value.
         pub type NativeMachine<'lent> = self::arch::x86_64::Machine<'lent>;
     }
     target_arch = "aarch64" => {
-        /// The emitter of the architecture this process runs on.
-        pub type NativeEmitter<'lent> = self::arch::aarch64::Emitter<'lent>;
-
         /// The machine of the architecture this process runs on.
         pub type NativeMachine<'lent> = self::arch::aarch64::Machine<'lent>;
     }
     target_arch = "riscv64" => {
-        /// The emitter of the architecture this process runs on.
-        pub type NativeEmitter<'lent> = self::arch::riscv64::Emitter<'lent>;
-
         /// The machine of the architecture this process runs on.
         pub type NativeMachine<'lent> = self::arch::riscv64::Machine<'lent>;
     }

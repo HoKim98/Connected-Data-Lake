@@ -88,13 +88,13 @@ pub const PROGRESS_EVERY: usize = 1_000;
 
 /// The most records one image carries.
 ///
-/// Sixty-five thousand five hundred and thirty-six bounds the index a caller
-/// sizes before the first record is opened. `demo-guest-epipe-fs` defines
-/// 4217 records of the 4228 its image names, and
-/// `wasm-direct-example-polyasm-bench-guest` defines 5582 of 5588, so this
-/// ceiling stands an order of magnitude above every guest measured here: a
-/// malformed image stops at it and a real one passes.
-pub const RECORD_CAPACITY: u32 = 65_536;
+/// Two to the twentieth bounds the index a caller sizes before the first
+/// record is opened. `wasm-direct-example-polyasm-bench-guest` defines 5582
+/// records of the 5588 its image names, and `wasm-direct-python` on the
+/// Cranelift lane names 96740, so this ceiling stands an order of magnitude
+/// above every guest measured here: a malformed image stops at it and a real
+/// one passes.
+pub const RECORD_CAPACITY: u32 = 1 << 20;
 
 /// Bytes of scratch one record's compilation is given.
 ///

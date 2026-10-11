@@ -63,7 +63,7 @@ use crate::consts::compiler::lower::rngd::replay::{
     FOLD_MAX, FOLD_SUM, I32, I64, INDEXING_ELEMENTWISE, INDEXING_TAKE,
     LIVE_BLOCK, LIVE_FUSED_BLOCKS, NARROW_OUTPUTS, ONEHOT_DEPTH, OUTSIDE_FAULT,
     POSITION_SPAN, ROLE_READ, ROLE_WRITE, RUNNING_SUM, SELECTING_COORDINATES,
-    SELECTING_POSITIONS,
+    SELECTING_POSITIONS, SELECTION_FLIT, SELECTION_ROW_ALIGN,
 };
 
 /// What a replayed address counts from.
@@ -1544,32 +1544,36 @@ impl Planned {
                         let copy = self.arena(
                             extents.iter().product::<u64>() * width as u64,
                         );
-                        rows.push(row_event(
-                            Opcode::Convert,
-                            &[
-                                (
-                                    0,
-                                    record(
-                                        view.encoding,
-                                        &extents,
-                                        &key.3,
-                                        ROLE_READ,
+                        let selected = self
+                            .selection(&view, view_at, &walking, copy, index);
+                        rows.push(selected.unwrap_or_else(|| {
+                            row_event(
+                                Opcode::Convert,
+                                &[
+                                    (
+                                        0,
+                                        record(
+                                            view.encoding,
+                                            &extents,
+                                            &key.3,
+                                            ROLE_READ,
+                                        ),
+                                        view_at,
                                     ),
-                                    view_at,
-                                ),
-                                (
-                                    1,
-                                    record(
-                                        view.encoding,
-                                        &extents,
-                                        &dense,
-                                        ROLE_WRITE,
+                                    (
+                                        1,
+                                        record(
+                                            view.encoding,
+                                            &extents,
+                                            &dense,
+                                            ROLE_WRITE,
+                                        ),
+                                        copy,
                                     ),
-                                    copy,
-                                ),
-                            ],
-                            &[0],
-                        ));
+                                ],
+                                &[0],
+                            )
+                        }));
                         copies.push((key, copy, index));
                         made += 1;
                         copy
@@ -1599,6 +1603,196 @@ impl Planned {
         }
         self.splice(replacements);
         made
+    }
+
+    /// The dense copy of a strided BF16 view as one matrix row `Y = X · S`:
+    /// X is the view's rows over a window of whole flits from the 32-byte
+    /// boundary at or before each row's first element, S the constant
+    /// selection matrix with one 1.0 per output column at the window column
+    /// its element sits in. Every output element is one exact product, so
+    /// the copy keeps each bit, and the matrix body moves the window rows in
+    /// whole fragments where the vector units gather the elements a fragment
+    /// each. Every window byte holds a write of a row ahead of event
+    /// `before`, so the zeros of S meet finite bytes. `None` where the
+    /// view's place, its row geometry or its width leaves the window outside
+    /// one arena allocation's written bytes or the matrix body's rules.
+    fn selection(
+        &mut self,
+        view: &Operand,
+        at: At,
+        walking: &[usize],
+        copy: At,
+        before: usize,
+    ) -> Option<Event> {
+        if view.encoding & 0xff != BF16 || at.index.is_some() {
+            return None;
+        }
+        let Place::Fresh(fresh) = at.place else {
+            return None;
+        };
+        let Some(&Slot::Arena(bytes)) = self.slots.get(fresh as usize) else {
+            return None;
+        };
+        let (rows, pitch, inner) = match *walking {
+            [inner] => (1, 0, inner),
+            [outer, inner]
+                if view.strides[outer] > view.strides[inner]
+                    && (view.strides[outer] * 2)
+                        .unsigned_abs()
+                        .is_multiple_of(SELECTION_ROW_ALIGN) =>
+            {
+                (
+                    view.extents[outer],
+                    view.strides[outer].unsigned_abs(),
+                    inner,
+                )
+            }
+            _ => return None,
+        };
+        let (columns, step) =
+            (view.extents[inner], view.strides[inner].unsigned_abs());
+        let origin = u64::try_from(at.offset).ok()?;
+        if !columns.is_multiple_of(SELECTION_FLIT)
+            || step <= 1
+            || !origin.is_multiple_of(2)
+        {
+            return None;
+        }
+        let lead = (origin % SELECTION_ROW_ALIGN) / 2;
+        let start = origin - 2 * lead;
+        let depth =
+            (lead + (columns - 1) * step + 1).next_multiple_of(SELECTION_FLIT);
+        if depth > DEPTH_PART
+            || start + 2 * ((rows - 1) * pitch + depth) > bytes
+        {
+            return None;
+        }
+        let written = self.written_bytes(at.place, before, bytes)?;
+        let window = |row: u64| {
+            let from = (start + 2 * row * pitch) as usize;
+            written
+                .get(from..from + 2 * depth as usize)
+                .is_some_and(|run| run.iter().all(|&flag| flag))
+        };
+        if !(0..rows).all(window) {
+            return None;
+        }
+        // S as [columns, depth] rows: column j's 1.0 at window column
+        // `lead + j·step`, read as B [depth, columns] at unit stride along K.
+        let mut matrix = vec![0_u8; (2 * columns * depth) as usize];
+        for column in 0..columns {
+            let place = (2 * (column * depth + lead + column * step)) as usize;
+            matrix[place..place + 2].copy_from_slice(&0x3f80_u16.to_le_bytes());
+        }
+        let selector = self.constant_at(matrix);
+        let window = At {
+            place: at.place,
+            offset: i64::try_from(start).ok()?,
+            index: None,
+        };
+        Some(row_event(
+            Opcode::Gemm,
+            &[
+                (
+                    0,
+                    record(
+                        view.encoding,
+                        &[rows, depth],
+                        &[pitch as i64, 1],
+                        ROLE_READ,
+                    ),
+                    window,
+                ),
+                (
+                    1,
+                    record(
+                        view.encoding,
+                        &[depth, columns],
+                        &[1, depth as i64],
+                        ROLE_READ,
+                    ),
+                    selector,
+                ),
+                (
+                    2,
+                    record(
+                        view.encoding,
+                        &[rows, columns],
+                        &[columns as i64, 1],
+                        ROLE_WRITE,
+                    ),
+                    copy,
+                ),
+            ],
+            &[],
+        ))
+    }
+
+    /// The bytes of `place` (an allocation of `bytes` bytes) that rows
+    /// ahead of event `before` write, a flag a byte. `None` for an
+    /// allocation past one MiB.
+    fn written_bytes(
+        &self,
+        place: Place,
+        before: usize,
+        bytes: u64,
+    ) -> Option<Vec<bool>> {
+        if bytes > 1 << 20 {
+            return None;
+        }
+        let mut covered = vec![false; usize::try_from(bytes).ok()?];
+        for (row, slots, writes) in self.touching(place, usize::MAX) {
+            if row >= before || !writes {
+                continue;
+            }
+            let Some((_, words, _)) = self.row(row) else {
+                continue;
+            };
+            for &slot in &slots {
+                let (Some(held), Some(at)) =
+                    (operand(words, slot), self.address(row, slot))
+                else {
+                    continue;
+                };
+                if held.role == ROLE_READ {
+                    continue;
+                }
+                let Some(width) = element(held.encoding) else {
+                    continue;
+                };
+                let mut index = [0_u64; RANK];
+                'elements: loop {
+                    let offset = at.offset
+                        + width
+                            * (0..held.rank)
+                                .map(|axis| {
+                                    index[axis] as i64 * held.strides[axis]
+                                })
+                                .sum::<i64>();
+                    for byte in offset..offset + width {
+                        if let Some(flag) = usize::try_from(byte)
+                            .ok()
+                            .and_then(|byte| covered.get_mut(byte))
+                        {
+                            *flag = true;
+                        }
+                    }
+                    let mut axis = held.rank;
+                    loop {
+                        if axis == 0 {
+                            break 'elements;
+                        }
+                        axis -= 1;
+                        index[axis] += 1;
+                        if index[axis] < held.extents[axis] {
+                            break;
+                        }
+                        index[axis] = 0;
+                    }
+                }
+            }
+        }
+        Some(covered)
     }
 
     /// The row that alone writes `place`.

@@ -218,8 +218,7 @@ pub(crate) fn open(
         let mut machine = RngdMachine::default();
         machine.source = Arc::from(bytes);
         machine.lazy = lazy;
-        let _ = linear;
-        machine.linear = true;
+        machine.linear = linear;
         machine.wait = wait;
         // A call site a native kernel serves stays with it.
         machine.served = native

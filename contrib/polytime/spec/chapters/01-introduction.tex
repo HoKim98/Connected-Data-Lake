@@ -1,2 +1,352 @@
-\chapter{Introduction}
-\label{ch:introduction}
+\chapter{Introduction}\label{ch:introduction}
+This section describes Polytime and the scope of this specification. The section then defines the conventions of this specification together with every term. The last section lists the documents that this specification names.
+
+Polytime runs a guest on a set of heterogeneous Machines with zero change to the guest. Polytime consists of roles that the Runtime binds together as types. Every reader takes Polytime as that composition of roles.
+
+The text of this specification defines the whole of Polytime. Every rule of Polytime stands in this specification as a binding rule. A component follows this text, and this text governs every component. Polytime stands as an object of respect and learning for every component and every reader. Each component learns the role it fills from the definitions of this specification. A component differing from a definition returns to the role that this specification defines. The other roles keep the shape that this specification gives them.
+
+\section{Overview}
+The Polytime interface lets a caller run a guest on a set of heterogeneous Machines. This interface serves every device through the Machine of that device. The GPU Machine serves a Graphics Processing Unit, and the NPU Machine serves a Neural Processing Unit. The DPU Machine serves a Data Processing Unit. The Machine Operation Set maps the operations of this document to a specific Machine. Section~\ref{ch:machine-operation-set} defines the NPU Machine within that operation set.
+
+Polytime stands on a driver and a compiler of Polytime itself. The driver and the compiler carry the work of each device. The offload and serving of Polytime places the work of the driver and the compiler.
+
+\subsection{Polytime Specification Family}
+Figure~\ref{fig:family} shows the Polytime operation sets within the Polytime family.
+
+\begin{specdrawing}{Polytime Family of Specifications\label{fig:family}}
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0,0) rectangle (468,199.24);
+  \draw[specframe] (1.61,0.36) rectangle (478.77,198.88);
+  \filldraw[specfamily, fill=specfamilygold] (114.79,19.52) rectangle (371.81,65.69);
+  \filldraw[specfamily, fill=specfamilyblue] (114.79,79.54) rectangle (371.81,125.71);
+  \filldraw[specfamily, fill=specfamilygray] (114.79,139.56) rectangle (371.81,185.73);
+  \filldraw[specfamily, fill=specfamilygreen] (14.42,19.52) rectangle (95.85,185.73);
+  \filldraw[specfamily, fill=specfamilygreen] (388.06,19.52) rectangle (469.49,185.73);
+  \begin{scope}[nodes={anchor=base, inner sep=0pt}]
+    \node[font=\fontsize{14.55bp}{17.5bp}\selectfont] at (243.30,39.96) {Frontend Operation Set};
+    \node[font=\fontsize{9.95bp}{12bp}\selectfont] at (243.30,54.48) {(LLVM, Cranelift, C, PolyASM)};
+    \node[font=\fontsize{18.36bp}{22bp}\selectfont] at (243.30,97.13) {Polytime Base};
+    \node[font=\fontsize{18.36bp}{22bp}\selectfont] at (243.30,119.37) {Specification};
+    \node[font=\fontsize{14.52bp}{17.4bp}\selectfont] at (243.30,160.46) {Machine Operation Set};
+    \node[font=\fontsize{9.95bp}{12bp}\selectfont] at (243.30,174.97) {(GPU, NPU, DPU)};
+    \begin{scope}[nodes={rotate=90, font=\speccalibrifont\fontsize{14.5bp}{17.4bp}\selectfont}]
+      \node at (42.79,101.10) {Polytime};
+      \node at (59.70,101.10) {Backend};
+      \node at (76.62,101.10) {Operation Set};
+      \node at (425.45,102.80) {Plugin and Placement};
+      \node at (442.37,102.80) {Operation Sets};
+    \end{scope}
+  \end{scope}
+\end{tikzpicture}
+\end{specdrawing}
+
+The structure in Figure~\ref{fig:family} shows how each Polytime operation set applies to the others. The structure shows a composition of roles that the Runtime binds as types.
+
+The Polytime Base Specification, this specification, defines a composition for running a guest on Machines. The Runtime Operation Set of this specification binds the roles into a Runtime.
+
+The Polytime Backend Operation Set defines the form of the target for every Frontend.
+
+Each Frontend takes the operations and status values of the Polytime Frontend Operation Set. Through them, a Frontend reads a source into PolyASM IR and carries PolyASM IR to a target.
+
+The Polytime Machine Operation Set binds the Polytime operations to a specific Machine. That binding covers the properties of each Machine.
+
+The Polytime Plugin Operation Set defines the guards and rewrites of PolyASM IR code. The Polytime Placement Operation Set defines the choice of the Machine for each record.
+
+\subsection{Polytime Roles}
+Polytime consists of separate roles that the Runtime binds together as types. Each role does the work of that role alone. The next paragraphs give the place of each role.
+
+Each Frontend governs everything from source to target. As a source, a Frontend reads the language of the Frontend into PolyASM IR code. As a target, a Frontend carries PolyASM IR all the way to the target. A Backend defines the form that the target takes. The Machine stands as the target, in the form the Backend defines.
+
+Every Plugin adds guards and rewrites to PolyASM IR code. A Placement picks the Machine for each record. The Runtime binds a Frontend and a Plugin together with a Backend and a Placement. Then the Runtime runs on the Machines that a caller hands over.
+
+Every Frontend composes a working Runtime with every Backend form on every Machine target. The Frontend carries a source through PolyASM IR to the target. This specification reads Polytime as that composition of roles in every section.
+
+\section{Scope}
+This specification defines a set of roles with operations that make up the interface of a Runtime. Each component provides these operations for the part of Polytime that the component owns. This specification also defines the common aspects of the operation sets of every Frontend.
+
+Polytime holds five roles, as Section~\ref{ch:architecture} defines:
+\begin{enumerate}
+\item Frontends.
+\item Plugins.
+\item Backends.
+\item Placements.
+\item Machines.
+\end{enumerate}
+
+This document writes the generic term component for a member of any role that the context names.
+
+Polytime offloads every guest, programs beyond model serving included. A game on the NPU Machine offloads by the same rules as a model. A single general compilation serves every model at every count of devices and on every topology. The compilation holds zero values fixed to a single model.
+
+Polytime optimizes the common functions and operations of a guest for each device. Matrix products and attention take that optimization, as do normalization and activation functions. This optimization applies to every model alike.
+
+A model written as a paper converts automatically into a guest. A model in an Open Neural Network Exchange graph or in a PyTorch program converts the same way. The guest enters the Runtime as converted, with zero manual step by a person or a program.
+
+\section{Outside Scope}
+The role interfaces define the interface to the Machines, separate from the design of a model. Thus, this specification leaves the design of each model with the makers of that model. Polytime runs the model it receives. A model with a reference keeps the same structure as that reference. The guest of such a model carries zero optimization specific to that model. An identical model in an identical environment reaches at least the performance of the reference.
+
+This specification defines requirements and behaviors that hold for every implementation. Each component carries the implementation of these requirements and behaviors. For example, a Machine following this specification runs on a central processor or on a graphics processor. Another Machine runs on a neural processor or on a packet path within a kernel.
+
+This interface stands over device management such as command submission and memory mapping. The Machine of each device holds every command and management task of that device. Polytime controls every device through a driver and a compiler of Polytime itself. Polytime uses zero drivers and zero compilers of a device vendor. The same holds for the tools and the libraries of a device vendor.
+
+The Machine of each device keeps the caching algorithms and techniques of that device.
+
+Other published specifications that this specification names stay with their owners. For example, LLVM and the C language follow specifications of their own. The same holds for Peripheral Component Interconnect Express. The rule covers the device specifications that the Machine Operation Set names.
+
+\section{Conventions}
+This section defines the conventions that every section of this specification follows. Role names such as Frontend and Backend begin with a capital letter. The name Runtime begins with a capital letter as well. Generic nouns such as record and image stay in lowercase. An operation name consists of English words with capitals, as in the Translate operation. Tables and drawings both serve as figures of this specification. Each figure carries a caption at the top, with a number counted through the whole book. The text names a figure by the word Figure with the figure number. The text names a section by the word Section with the section number. A figure prints a field name in bold, followed by the abbreviation of the field. Bit ranges run from the high bit to the low bit, as in 31:16. The subsections that follow define the keywords and the numeric descriptions. The last subsection gives the units of data.
+
+\subsection{Keywords}
+This specification uses five keywords to differentiate the levels of requirements.
+
+\subsubsection{Optional}
+A keyword that describes features that this specification leaves to the choice of each component. A component providing an optional feature builds that feature as this specification defines.
+
+\subsubsection{R for Reserved}
+A figure writes “R” as an abbreviation for the word reserved when the full word overflows a cell of the figure.
+
+\subsubsection{Required}
+A keyword indicating items that a component builds as this specification defines them.
+
+\subsubsection{Reserved}
+A keyword for bits and fields that this specification sets aside, opcode values included. A reserved bit or field holds the value zero, and a reserved register does the same. The recipient of an operation reads the defined bits and fields alone. A component receiving a reserved coded value in a defined field reports the value as an error. A reserved coded value in a Machine property field yields results specific to that Machine.
+
+\subsubsection{Shall}
+A keyword indicating a required item. Designers build every such item for each component to work with the other components of a Runtime. A rule with this keyword names a subject and an action. A condition comes first: if the condition holds, then the subject acts. Each rule gives the action in positive form. A limit takes the form of the positive rule that the limit keeps. Every rule of Polytime stands in this specification with this keyword. Each rule binds the Runtime and every component in full. A component differing from a single rule differs from the whole specification. This specification gives each rule once, in the section of the subject of the rule. Every other section names the section that holds the rule. A reader finds every rule of a role in the operation set of that role. A rule covers every component of the role it names. The rules of the Runtime cover every composition of the roles.
+
+\subsection{Numeric Descriptions}
+A zero-based value uses a numbering scheme where the number 0 represents the value 1 in that scheme. The number 1 then represents the value 2 in the same scheme. Values in this specification start at 1 and stand for themselves as written. Ordinals of records and registers start at 0 for the first item.
+
+This specification writes the \textasciicircum{} operator for the power raising a number or an expression.
+
+Every name in Polytime uses the 8-bit Unicode Transformation Format. Such a name carries the byte values 32 through 126 and 128 through 191 alone. A letter of two or more bytes starts with a byte in the range 194 through 244 as well. Sections 1 to 3 of Request for Comments 3629 define these values. In the string “Copyright” the letter “C” occupies the first byte. Each name carries the length of the name in bytes and ends at that length.
+
+The hexadecimal value 7Eh shows the lowercase “h” suffix of hexadecimal numbers. A hexadecimal value of nine or more digits carries an underscore after each group of eight.
+
+The binary value 1001b shows the lowercase “b” suffix of binary numbers. A binary value of five or more digits carries an underscore after each group of four. The number 1000\_0101\_0010b shows that form.
+
+All other numbers use the decimal base. A decimal number such as 175 consists of the Western Arabic numerals 0 to 9 with zero suffix letter. A dot separates the integer part of a decimal number from the fraction. A comma separates groups of three digits in the integer part. The fraction carries zero commas.
+
+\subsection{Byte to Double Word Relationships}
+Figure~\ref{fig:grid} shows how bytes build words and how words build double words. A quadruple word holds four words of data. A register of PolyASM IR holds a quadruple word. Figure~\ref{fig:grid} draws the units up to the double word for space. This specification places the least significant byte of a value at the lowest address. Each Machine reports the byte order of the target in the Machine capabilities.
+
+\begin{specdrawing}{Byte, Word, and Dword Relationships\label{fig:grid}}
+\begin{tikzpicture}[spec, line width=0.48bp, nodes={inner sep=0pt, font=\fontsize{8.04bp}{9.2bp}\selectfont}]
+  \useasboundingbox (0,0) rectangle (468,423.44);
+  \foreach \i in {0, 1, 2, 3, 4, 5, 6, 7}{%
+    \draw (320.47+\i*13.50,23.70) rectangle +(13.50,46.20);
+    \pgfmathtruncatemacro\b{7-\i}
+    \node[anchor=base] at (327.22+\i*13.50,21.78) {\b};
+  }
+  \node[anchor=base west] at (433.90,52.74) {byte};
+  \foreach \i in {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15}{%
+    \draw (212.45+\i*13.50,110.01) rectangle +(13.50,46.08);
+    \pgfmathtruncatemacro\b{15-\i}
+    \pgfmathtruncatemacro\t{\b/10}
+    \pgfmathtruncatemacro\u{\b-10*\t}
+    \node[anchor=base] at (219.20+\i*13.50,98.85) {\t};
+    \node[anchor=base] at (219.20+\i*13.50,108.09) {\u};
+  }
+  \node[anchor=base west] at (433.90,138.93) {word};
+  \draw (212.45,171.81) rectangle (320.47,217.89);
+  \draw (320.47,171.81) rectangle (428.50,217.89);
+  \node[anchor=base] at (266.46,200.73) {byte 1};
+  \node[anchor=base] at (374.48,200.73) {byte 0};
+  \foreach \i in {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31}{%
+    \draw (0.02+\i*13.39,257.99) rectangle +(13.39,46.08);
+    \pgfmathtruncatemacro\b{31-\i}
+    \pgfmathtruncatemacro\t{\b/10}
+    \pgfmathtruncatemacro\u{\b-10*\t}
+    \node[anchor=base] at (6.71+\i*13.39,246.83) {\t};
+    \node[anchor=base] at (6.71+\i*13.39,256.07) {\u};
+  }
+  \node[anchor=base west] at (433.90,287.03) {dword};
+  \draw (0.02,319.79) rectangle (214.26,365.87);
+  \draw (214.26,319.79) rectangle (428.50,365.87);
+  \node[anchor=base] at (107.14,348.83) {word 1};
+  \node[anchor=base] at (321.38,348.83) {word 0};
+  \foreach \i/\n in {0/3, 1/2, 2/1, 3/0}{%
+    \draw (0.02+\i*107.12,381.59) rectangle +(107.12,46.11);
+    \node[anchor=base] at (53.58+\i*107.12,410.51) {byte \n};
+  }
+\end{tikzpicture}
+\end{specdrawing}
+
+\section{Definitions}
+This section defines the terms of this specification in alphabetical order.
+
+\subsection{Availability}
+The set of Machines that Polylogy reports as ready to take records, with the topology joining them. A Placement picks the Machine for each record from the availability. Every device enters a Runtime through the availability. A Runtime holds zero fixed device addresses and zero fixed slot lists. Section~\ref{ch:placement-operation-set} defines the availability.
+
+\subsection{Backend}
+The role that defines the form a target takes. Four Backends define four forms. The Ahead-of-Time Backend compiles every record before the run. A second Backend compiles each record upon entry into that record. The Interpret Backend steps through PolyASM IR code. The Pulley Backend defines the Pulley bytecode form. A Backend walks PolyASM IR record by record and asks the Placement for the Machine of each record. The Backend then directs that Machine. Section~\ref{ch:backend-operation-set} defines the Backends.
+
+\subsection{Caller}
+The program composing a Runtime. A caller hands the Runtime the Machines and the availability, with settings as values. A caller reads environment variables and command line options through a single structure. Every component takes the settings as parameters. Components read zero environment variables and zero command lines in every form.
+
+\subsection{Capabilities}
+The description of a target that a Machine reports as values. The capabilities name the architecture and the byte order of the target. The same values name the caches and the memory ordering of the target. These values also name the Plugin roles that the emission of the Machine stands on. A Plugin reads the target through the capabilities alone.
+
+\subsection{Compiler Hint}
+A placement marker on a function or on a closure. A compiler hint names the properties of the body it marks, with the placement of that body. A compiler hint selects zero instructions. A change of the device kind named by a compiler hint moves the body to that device kind. For example, a change from the NPU Machine to the GPU Machine moves the body to the GPU Machine.
+
+\subsection{Component}
+An implementation of a role such as the Frontend role. A component presents a single entity to the users of the component. That entity carries the implementation of the role interface. The component keeps every other entity private. The settings of a component live in fields of that entity. A component performs the work of the role of the component alone. The work of another role belongs to the component of that role. A copy of a component within another component becomes a call of the owning component.
+
+\subsection{Composition}
+The binding of the roles into a Runtime, written as types. Polytime consists of separate roles bound into a composition. Every description of Polytime reads Polytime as that composition. Every Frontend composes a working Runtime with every Backend form on every Machine target.
+
+\subsection{Demands}
+The conditions that a record needs from a Machine. A Plugin establishes the demands of a record from the steps of the record. A Placement picks a Machine whose capabilities meet the demands.
+
+\subsection{Directive}
+An instruction that a Backend issues to a Machine for a step of PolyASM IR code. The Backend issues directives as the Backend walks a record. The Machine spells each directive as instructions of the target.
+
+\subsection{Emission}
+The writing of target instructions that a Machine performs for each directive.
+
+\subsection{Entry}
+The record where a program begins. Each image names an entry.
+
+\subsection{Environment}
+The running data of a guest on a Machine. An environment holds the linear memory and the registers of the guest. It enters records and carries the calls going out of the guest. A Machine serves as an environment that also emits instructions. The Interpret Backend runs on an environment.
+
+\subsection{Extent}
+The demand that a walk of a program places on a Machine under the policy of a Backend. The extent of a walk counts the records that the walk opens. It also counts the directives that the walk issues. The largest count of directives of a single record completes the extent.
+
+\subsection{Form}
+The shape that a target takes, as a Backend defines it. Polytime defines four forms. The ahead-of-time form compiles every record before the run. A second form compiles each record upon entry. The stepping form steps through PolyASM IR, and the Pulley form runs Pulley bytecode.
+
+\subsection{Frontend}
+The role that governs everything from source to target. As a source, a Frontend reads the language of the Frontend into PolyASM IR code. As a target, a Frontend carries PolyASM IR all the way to the target. The Frontend carries PolyASM IR in the form the Backend defines, for the Machine. Every Frontend acts as both a source and a target. Polytime holds four Frontends. The LLVM Frontend and the Cranelift Frontend read the intermediate code of a compiler. The C Frontend reads C and C++, and the PolyASM Frontend reads PolyASM bytecode. Section~\ref{ch:frontend-operation-set} defines the Frontends.
+
+\subsection{Guard}
+The read half of a Plugin. A Backend asks the guard of a Plugin a question at each place of a record it lowers. The answer settles if the Machine emits a guard into the body at that place. The run settles the outcome of an emitted guard.
+
+\subsection{Guest}
+A program that a caller hands to the Runtime. A guest holds plain Rust source compiled to PolyASM bytecode. A guest names zero devices and zero device programs. A guest also names zero placements. The Runtime offloads a guest with zero change to the guest source. A guest keeps the same shape for every set of devices present.
+
+\subsection{Identity Component}
+The component of a role that adds zero work. The identity Frontend reads zero languages, and the identity Plugin rewrites zero steps. An identity Backend directs zero Machines. An identity Placement moves zero records. A caller naming zero components of a role receives the identity component of that role.
+
+\subsection{Image}
+A finished container of PolyASM bytecode. A Runtime reads an image as the PolyASM IR that the bytecode spells, with links resolved. A single image reaches every Machine present. Each record of the image runs on the Machine picked by the Placement for that record. Each image carries the pointer width the image runs at.
+
+\subsection{Immediate Value}
+A value that a step carries within the encoding of the step.
+
+\subsection{Linear Memory}
+The memory that a guest addresses. The Machine holds linear memory as a contiguous range of bytes.
+
+\subsection{Machine}
+The role standing as the target. A Machine holds the linear memory and the registers of a guest. A Machine runs a record and turns each directive into instructions of the target. Each Machine runs on a real device. Thirteen Machines exist, and Section~\ref{ch:machine-operation-set} defines each Machine.
+
+\subsection{Machine Set}
+The set of Machines that a Backend directs in a compilation. The types of a Machine set fix the Machines that a compilation holds.
+
+\subsection{Offload}
+The run of a record on the Machine picked by the Placement. The guest stays as written for every offload. This work belongs to the Runtime. The Runtime runs the guest, and the Placement selects the Machine. The Frontend carries PolyASM IR to the target, and the Backend defines the form of the target. The Machine stands as the target.
+
+\subsection{Offload Request}
+The claims of an image for a record, together with the requested architecture. The claims name the conditions the record meets. The architecture names the Machine the record asks to run on. A Placement reads an offload request to order the search. The demands of the record then settle the Machine.
+
+\subsection{Opcode}
+The value naming the operation of a step.
+
+\subsection{Operation}
+An action defined by a role or by the Runtime, as the Translate operation of a Frontend.
+
+\subsection{Operation Set}
+The operations of a single role, defined together in a section of this specification.
+
+\subsection{Placement}
+The role that picks the Machine for each record. A Placement matches the demands of a record to the capabilities of each available Machine. A Placement answers for every record with a Machine or with the stepping form. The Polylogy Placement serves as the Placement of Polytime. Section~\ref{ch:placement-operation-set} defines the Placement.
+
+\subsection{Plugin}
+The role that adds guards and rewrites to PolyASM IR code. A Plugin rewrites PolyASM IR before a Backend reads the program. A Plugin also answers the guard questions of the Backend. The Admission Plugin and the Bounds Plugin add guards to the program. The Cost Plugin and the Fuel Plugin add guards as well. The Loops Plugin completes the five Plugins. A Plugin names zero Machines and reads the target through the capabilities alone. Section~\ref{ch:plugin-operation-set} defines the Plugins.
+
+\subsection{PolyASM}
+The instruction set architecture of Polytime guests. PolyASM serves as a Complex Instruction Set Computer for single-threaded programs. Those programs span heterogeneous devices over a set of nodes. PolyASM names the language and the bytecode. The name PolyASM covers a family of three targets. The first target leaves the pointer width open. The other two targets fix the pointer width at 32 bits and at 64 bits. A guest compiled for the open target ports to both fixed targets. Every guest instantiates on all three targets within the limits of memory. A device operation in common use becomes a PolyASM instruction. Polytime then reaches that operation with zero pattern search.
+
+\subsection{PolyASM bytecode}
+The encoded form of PolyASM IR in an image. The PolyASM Frontend reads PolyASM bytecode into PolyASM IR code. As a target, the PolyASM Frontend carries PolyASM IR back to PolyASM bytecode. PolyASM bytecode carries zero hardware detail beyond the compiler hints at calls.
+
+\subsection{PolyASM IR}
+The representation in the middle of Polytime. Every source ends in PolyASM IR, and every target begins from PolyASM IR code. A Frontend reads the source into PolyASM IR, and a Plugin guards and rewrites the code. A Backend walks PolyASM IR record by record. This specification names the representation PolyASM IR in every section.
+
+\subsection{Polylogy}
+The topology graph of the devices and links of every node. Polylogy holds the availability of each device. Every control of hardware goes through Polylogy. A request for a device under given conditions answers a device. Releasing the holding entity returns the device to Polylogy.
+
+\subsection{Reach}
+The part of a program that a Backend makes runnable. The loaded reach covers a loaded program, with every record ready for entry. The entered reach covers a single entered record, with a body ready on the Machine.
+
+\subsection{Record}
+A body of PolyASM IR that a caller enters from outside the body. A record makes up the smallest unit entered from elsewhere. Each record also serves as the unit of placement. A Placement picks a Machine for each record, and the program follows the records.
+
+\subsection{Register}
+A storage location of a guest, holding a quadruple word. Steps name registers by number.
+
+\subsection{Register File}
+The registers of a guest held by a Machine. The Machine fixes the count of registers in the file.
+
+\subsection{Role}
+A share of the work composed by Polytime, defined by a role interface. Polytime holds five roles. The Runtime binds four roles as types and runs on the Machines a caller hands over.
+
+\subsection{Role Interface}
+The operations that a role defines and that each component of the role provides.
+
+\subsection{Runtime}
+The composition of four roles bound as types. A Runtime binds a Frontend and a Plugin together with a Backend and a Placement. The Runtime runs on the Machines a caller hands over. A caller reaches a component through three paths alone. The first path leads through the implementation of the component. The second path leads through the role interface, and the third through the Runtime. A caller hands over availability and settings alone. Section~\ref{ch:runtime-operation-set} defines the Runtime.
+
+\subsection{Site}
+A place in a guest program that a Machine acts for. A place names a record with a program counter within that record. A Backend asks the guard of the Plugin at each such place that the Backend lowers. Every stop that a Machine raises names the place of the stop.
+
+\subsection{Source}
+The language that a Frontend reads into PolyASM IR code. The LLVM Frontend reads the intermediate code of the Low Level Virtual Machine compiler. The Cranelift Frontend reads the intermediate code of Cranelift. The C Frontend reads C and C++, and the PolyASM Frontend reads PolyASM bytecode.
+
+\subsection{Step}
+An instruction of PolyASM IR code. A step holds an opcode with registers and immediate values. A step also holds a transfer target.
+
+\subsection{Target}
+The end to which a Frontend carries PolyASM IR, in the form the Backend defines. The Machine stands as the target. The LLVM Frontend carries PolyASM IR through LLVM all the way to the code of the target. The intermediate code of LLVM stays within the LLVM Frontend as a stage of that work. The Cranelift Frontend carries PolyASM IR through Cranelift to the code of the target. The C Frontend carries PolyASM IR to C code. The PolyASM Frontend carries PolyASM IR to PolyASM bytecode. LLVM lives in the LLVM Frontend alone. A caller reaches LLVM through the operations of the LLVM Frontend alone.
+
+\subsection{Transfer Target}
+The destination record or program counter of a control transfer by a step.
+
+\subsection{Warm-Up}
+The run that steps every work of an image once, in the stepping form, before a compilation. During the warm-up, a Machine reads the calls that each record takes. A Machine lowering a record whole uses those calls. A device program compiles once and loads once within the warm-up. The program then stays resident on the device for every call that follows.
+
+\subsection{Work}
+A function that an image publishes for a caller to call. The compiler records every work of an image in the work table of the image. An image publishes a function through the export marker alone. The offload extension of the export marker marks the work to offload. Every other piece of offload data extends the offload extension. Compile time and load time add zero other publications and zero other symbols. A developer marks each function to offload with a compiler hint. The hint places offload data at each call of that function. A call with zero offload data keeps the function local or leaves the choice to the Placement. A served model publishes a single work: the handler of the web requests of the model. The offload extension marks that handler. The same image serves every target with zero change. The warm-up steps every work of an image once before the compilation that follows.
+
+\section{References}
+Cranelift IR Reference. Available from \url{https://github.com/bytecodealliance/wasmtime}.
+
+Institute of Electrical and Electronics Engineers, Standard 754 for Floating-Point Arithmetic. Available from \url{https://standards.ieee.org}.
+
+Institute of Electrical and Electronics Engineers, Standard 1364 for the Verilog Hardware Description Language. Available from \url{https://standards.ieee.org}.
+
+Intel 64 and IA-32 Architectures Software Developer Manuals. Available from \url{https://www.intel.com}.
+
+International Standard 9899 for the C Programming Language. Available from \url{https://www.iso.org}.
+
+International Standard 14882 for the C++ Programming Language. Available from \url{https://www.iso.org}.
+
+LLVM Language Reference Manual. Available from the LLVM Project.
+
+Open Neural Network Exchange Specification. Available from \url{https://onnx.ai}.
+
+Peripheral Component Interconnect Express Base Specification. Available from \url{https://www.pcisig.com}.
+
+Pulley Interpreter. Available from \url{https://github.com/bytecodealliance/wasmtime}.
+
+PyTorch Documentation. Available from \url{https://pytorch.org/docs}.
+
+Request for Comments 3629. Available from \url{https://www.rfc-editor.org/info/rfc3629}.
+
+Request for Comments 9669, Berkeley Packet Filter Instruction Set Architecture. Available from \url{https://www.rfc-editor.org/info/rfc9669}.
+
+The Linux Kernel Documentation. Available from \url{https://docs.kernel.org}.
+
+The Rust Reference. Available from \url{https://doc.rust-lang.org/reference}.
+
+WebAssembly Core Specification. Available from \url{https://www.w3.org/TR/wasm-core}.

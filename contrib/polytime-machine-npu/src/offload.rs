@@ -348,10 +348,11 @@ pub(crate) fn open(
 ) -> Result<Option<OffloadModule>, String> {
     let image = crate::compiler::decode_image(bytes)?;
     let started = std::time::Instant::now();
-    // The host lane enters every bound call site with its whole register
-    // file, the guest stack pointer among it (the source call protocol);
-    // `linear` admits the linear class over that protocol.
-    let lane_registers = false;
+    // A `linear` lane hands every argument register the callee reads and
+    // the guest stack pointer; the host lane enters every bound call site
+    // with its whole register file, the guest stack pointer among it (the
+    // source call protocol). The linear class runs over either protocol.
+    let lane_registers = linear;
     // A bound call site keeps its callers' frames in guest memory: after a
     // deployment of this executable served zero buckets of the image, only
     // hinted calls bind.
@@ -374,7 +375,7 @@ pub(crate) fn open(
     let stored = cache::read_profile(bytes);
     let (inclusive, outer) =
         stored.as_ref().map(profile::stored).unwrap_or_default();
-    let discovery = discover::discover(&image, &tracer, &inclusive, linear)?;
+    let discovery = discover::discover(&image, &tracer, &inclusive, true)?;
     let discover::Discovery {
         candidates,
         work,
@@ -444,8 +445,8 @@ pub(crate) fn open(
             ports.len()
         );
     }
-    let linear = (linear && !held.is_empty())
-        .then(|| linear::open(bytes, &image, &held, wait))
+    let linear = (!held.is_empty())
+        .then(|| linear::open(bytes, &image, &held, wait, lane_registers))
         .transpose()?;
     if ports.is_empty() && linear.is_none() {
         return Ok(None);
@@ -571,6 +572,7 @@ pub(crate) fn open(
         phases: Mutex::new(Vec::new()),
         served: AtomicU64::new(0),
         declined: AtomicU64::new(0),
+        held: (0..ports.len()).map(|_| AtomicBool::new(false)).collect(),
         served_report: Mutex::new([0; 5]),
         covered_named: Mutex::new(BTreeSet::new()),
         answered: Mutex::new(BTreeMap::new()),
@@ -1455,6 +1457,9 @@ struct Execution {
     /// ran their CPU bodies.
     served: AtomicU64,
     declined: AtomicU64,
+    /// Per candidate ordinal: a served stage holds the callee. A bound call
+    /// of every other candidate runs its CPU body at once.
+    held: Box<[AtomicBool]>,
     /// What the last served-work report held: answers, device calls, CPU
     /// calls, read-only and other host-to-device bytes.
     served_report: Mutex<[u64; 5]>,
@@ -1475,6 +1480,15 @@ impl Execution {
     fn enter(&self, phase: u8) {
         self.phase.store(phase, Ordering::Release);
         self.record_phase();
+    }
+
+    /// Publish the callees `served` holds to the bound calls: a candidate a
+    /// served stage holds enters the device path, every other one its CPU
+    /// body at once.
+    fn hold(&self, served: &BTreeSet<u32>) {
+        for (held, record) in self.held.iter().zip(&self.profile.records) {
+            held.store(served.contains(record), Ordering::Release);
+        }
     }
 
     /// Store the phase record: every phase entered so far and, while
@@ -4648,6 +4662,7 @@ fn npu_deployment(execution: &Arc<Execution>) -> Result<(), String> {
         })
         .collect();
     let served = shapes.keys().copied().collect::<BTreeSet<u32>>();
+    execution.hold(&served);
     let guarded = plans
         .iter()
         .enumerate()
@@ -4838,6 +4853,7 @@ fn answered(execution: &Execution, callee: u32) {
         && let Ok(mut served) = deployed.served.write()
         && served.remove(&callee)
     {
+        execution.hold(&served);
         ::wasm_direct_core::tracing::warn!(
             "Polytime callee {callee} runs its CPU body from here: its stage \
              answered {ANSWERED_CALLS} calls in a row with the CPU body"
@@ -6213,12 +6229,10 @@ unsafe fn resident(
         return polytime_machine_host::library::OFFLOAD_DECLINED;
     }
     // A callee no served stage holds runs its CPU body at once.
-    let held = execution.deployed.get().is_some_and(|deployed| {
-        deployed
-            .served
-            .read()
-            .is_ok_and(|served| served.contains(&context.callee))
-    });
+    let held = execution
+        .held
+        .get(context.ordinal)
+        .is_some_and(|held| held.load(Ordering::Acquire));
     if !held {
         execution.declined.fetch_add(1, Ordering::Relaxed);
         return polytime_machine_host::library::OFFLOAD_DECLINED;

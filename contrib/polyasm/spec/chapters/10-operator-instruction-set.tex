@@ -150,7 +150,7 @@ Figure~\ref{fig:oi-gemm-status} defines the status values specific to this instr
 
 \begin{specvalues}{General Matrix Multiply – Instruction Specific Status Values}\label{fig:oi-gemm-status}
 
-2 & \textbf{Operation Out of Reach:} an encoding beyond the body.
+2 & \textbf{Operation Beyond Reach:} an encoding beyond the body.
 The answering body writes zero values of the output encoding.
 \tabularnewline\cline{1-2}
 3 & \textbf{Extent Conflict:} the extents of the matrices differ.
@@ -247,7 +247,7 @@ Figure~\ref{fig:oi-grouped-status} defines the status values specific to this in
 
 \begin{specvalues}{Grouped General Matrix Multiply – Instruction Specific Status Values}\label{fig:oi-grouped-status}
 
-2 & \textbf{Operation Out of Reach:} an encoding beyond the body.
+2 & \textbf{Operation Beyond Reach:} an encoding beyond the body.
 The answering body writes zero values of the output encoding.
 \tabularnewline\cline{1-2}
 3 & \textbf{Extent Conflict:} the extents of the operands differ.
@@ -344,7 +344,7 @@ Figure~\ref{fig:oi-convolution-status} defines the status values specific to thi
 
 1 & \textbf{Descriptor Layout Error:} the Spatial Axes word holds a count outside the range of 1 to 3 axes.
 \tabularnewline\cline{1-2}
-2 & \textbf{Operation Out of Reach:} an encoding beyond the body.
+2 & \textbf{Operation Beyond Reach:} an encoding beyond the body.
 The answering body writes zero values of the output encoding.
 \tabularnewline\cline{1-2}
 3 & \textbf{Extent Conflict:} the extents of the operands differ.
@@ -443,7 +443,7 @@ Figure~\ref{fig:oi-pooling-status} defines the status values specific to this in
 
 1 & \textbf{Descriptor Layout Error:} the Spatial Axes word holds a count outside the range of 1 to 3 axes.
 \tabularnewline\cline{1-2}
-2 & \textbf{Operation Out of Reach:} a reserved Window Fold word.
+2 & \textbf{Operation Beyond Reach:} a reserved Window Fold word.
 An output encoding beyond the reach of the answering body takes this status as well.
 \tabularnewline\cline{1-2}
 3 & \textbf{Extent Conflict:} the input rank differs from the Spatial Axes count plus 2 axes.
@@ -539,11 +539,11 @@ The row reads a First Scalar of 0 as the scale 1 for this operation.
 17 & \textbf{Tangent Gaussian Error Linear Unit:} the value $x (1 + \tanh u) / 2$ of the input.
 The term $u$ equals $\sqrt{2 / \pi} (x + 0.044715 x^{3})$ for the input.
 \tabularnewline\cline{1-2}
-18 & \textbf{Rectified Linear Unit:} the input where the input exceeds 0, and 0 elsewhere.
+18 & \textbf{Rectified Linear Unit:} the input where the input exceeds 0, and 0 for each remaining input.
 \tabularnewline\cline{1-2}
-19 & \textbf{Leaky Rectified Linear Unit:} the input from 0 upward, and the input times $a$ elsewhere.
+19 & \textbf{Leaky Rectified Linear Unit:} the input from 0 upward, and $a$ times each remaining input.
 \tabularnewline\cline{1-2}
-20 & \textbf{Exponential Linear Unit:} the input where the input exceeds 0, and the value $a (e^{x} - 1)$ elsewhere.
+20 & \textbf{Exponential Linear Unit:} the input where the input exceeds 0, and $a (e^{x} - 1)$ for each remaining input.
 \tabularnewline\cline{1-2}
 21 & \textbf{Soft Rectifier:} the value $\ln(1 + e^{a x}) / a$ of the input.
 Where $a x$ exceeds $b$, the row writes the input.
@@ -579,7 +579,7 @@ A scalar whose exponent bits all hold `1' and whose fraction differs from 0 open
 35 & \textbf{Complement:} the complement of each bit of an integer code.
 A float or a truth value of 0 gives 1, and every remaining float or truth value gives 0 in the result.
 \tabularnewline\cline{1-2}
-36 & \textbf{Sign:} 1 for an input over 0, the value $-1$ for an input below 0, and the input elsewhere.
+36 & \textbf{Sign:} 1 for an input over 0, the value $-1$ for an input below 0, and the input for each remaining value.
 \tabularnewline\cline{1-2}
 37 & \textbf{Square:} the value $x^{2}$ of the input.
 \tabularnewline\cline{1-2}
@@ -611,7 +611,7 @@ Figure~\ref{fig:oi-single-status} defines the status values specific to this ins
 
 \begin{specvalues}{Map Single – Instruction Specific Status Values}\label{fig:oi-single-status}
 
-2 & \textbf{Operation Out of Reach:} a reserved operation code.
+2 & \textbf{Operation Beyond Reach:} a reserved operation code.
 An output encoding beyond the reach of the answering body takes this status as well.
 \tabularnewline\cline{1-2}
 3 & \textbf{Extent Conflict:} an input extent differs from 1 and from the output extent.
@@ -670,7 +670,8 @@ The row reads the word 0 as the scale 1 for the second input.
 \end{spectable}
 
 In Figure~\ref{fig:oi-binary-codes}, $a$ and $b$ name the 2 input elements of each pair.
-The symbol $\gamma$ names the Second Scale, and each comparison writes 1 where the relation holds and 0 elsewhere.
+The symbol $\gamma$ names the Second Scale.
+Each comparison writes 1 for a pair that meets the relation and 0 for each remaining pair.
 
 \begin{specvalues}{Map Binary – Operation Codes}[Operation]\label{fig:oi-binary-codes}
 
@@ -707,14 +708,14 @@ The angle runs from $-\pi$ to $\pi$ in the result.
 \tabularnewline\cline{1-2}
 15 & \textbf{Higher or Equal:} the relation $a \ge b$ of the pair.
 \tabularnewline\cline{1-2}
-16 & \textbf{And:} the bit by bit result for integer codes.
-A float pair gives 1 where both elements differ from 0, and 0 elsewhere.
+16 & \textbf{And:} the result of each bit pair for integer codes.
+A float pair gives 1 where both elements differ from 0, and 0 for each remaining pair.
 \tabularnewline\cline{1-2}
-17 & \textbf{Or:} the bit by bit result for integer codes.
-A float pair gives 1 where either element differs from 0, and 0 elsewhere.
+17 & \textbf{Or:} the result of each bit pair for integer codes.
+A float pair gives 1 where either element differs from 0, and 0 for each remaining pair.
 \tabularnewline\cline{1-2}
-18 & \textbf{Exclusive Or:} the bit by bit result for integer codes.
-A float pair gives 1 where a single element of the pair holds 0, and 0 elsewhere.
+18 & \textbf{Exclusive Or:} the result of each bit pair for integer codes.
+A float pair gives 1 where a single element of the pair holds 0, and 0 for each remaining pair.
 \tabularnewline\cline{1-2}
 19 & \textbf{Shift Left:} the first element shifted toward the high bits by $b$ bits, for integer codes.
 \tabularnewline\cline{1-2}
@@ -748,7 +749,7 @@ Figure~\ref{fig:oi-binary-status} defines the status values specific to this ins
 
 \begin{specvalues}{Map Binary – Instruction Specific Status Values}\label{fig:oi-binary-status}
 
-2 & \textbf{Operation Out of Reach:} a reserved operation code.
+2 & \textbf{Operation Beyond Reach:} a reserved operation code.
 An integer division by 0 takes this status, as does each shift of a float pair.
 The Power operation and the Arc Tangent of Quotient operation on the integer path take this status too.
 An output encoding beyond the reach of the answering body takes this status as well.
@@ -844,7 +845,7 @@ Figure~\ref{fig:oi-ternary-status} defines the status values specific to this in
 
 \begin{specvalues}{Map Ternary – Instruction Specific Status Values}\label{fig:oi-ternary-status}
 
-2 & \textbf{Operation Out of Reach:} a reserved operation code.
+2 & \textbf{Operation Beyond Reach:} a reserved operation code.
 An output encoding beyond the reach of the answering body takes this status as well.
 \tabularnewline\cline{1-2}
 3 & \textbf{Extent Conflict:} an input extent differs from 1 and from the output extent.
@@ -909,7 +910,7 @@ Figure~\ref{fig:oi-select-status} defines the status values specific to this ins
 
 \begin{specvalues}{Select – Instruction Specific Status Values}\label{fig:oi-select-status}
 
-2 & \textbf{Operation Out of Reach:} an encoding beyond the body.
+2 & \textbf{Operation Beyond Reach:} an encoding beyond the body.
 The answering body writes zero values of the output encoding.
 \tabularnewline\cline{1-2}
 3 & \textbf{Extent Conflict:} an extent of the condition or of a choice differs from 1 and from the output extent.
@@ -1007,7 +1008,7 @@ Figure~\ref{fig:oi-gated-status} defines the status values specific to this inst
 
 \begin{specvalues}{Gated – Instruction Specific Status Values}\label{fig:oi-gated-status}
 
-2 & \textbf{Operation Out of Reach:} a reserved activation code.
+2 & \textbf{Operation Beyond Reach:} a reserved activation code.
 An output encoding beyond the reach of the answering body takes this status as well.
 \tabularnewline\cline{1-2}
 3 & \textbf{Extent Conflict:} an extent of the gate or of the up projection differs from 1 and from the output extent.
@@ -1104,7 +1105,7 @@ Figure~\ref{fig:oi-normalize-status} defines the status values specific to this 
 
 \begin{specvalues}{Normalize – Instruction Specific Status Values}\label{fig:oi-normalize-status}
 
-2 & \textbf{Operation Out of Reach:} a reserved Kind word.
+2 & \textbf{Operation Beyond Reach:} a reserved Kind word.
 An output encoding beyond the reach of the answering body takes this status as well.
 \tabularnewline\cline{1-2}
 3 & \textbf{Extent Conflict:} the output extents or the residual extents differ from the input extents.
@@ -1189,7 +1190,7 @@ Figure~\ref{fig:oi-exponential-status} defines the status values specific to thi
 
 \begin{specvalues}{Normalized Exponential – Instruction Specific Status Values}\label{fig:oi-exponential-status}
 
-2 & \textbf{Operation Out of Reach:} an encoding beyond the body.
+2 & \textbf{Operation Beyond Reach:} an encoding beyond the body.
 The answering body writes zero values of the output encoding.
 \tabularnewline\cline{1-2}
 3 & \textbf{Extent Conflict:} the output extents differ from the input extents.
@@ -1251,9 +1252,9 @@ Figure~\ref{fig:oi-reduce-codes} defines the codes.
 \tabularnewline\cline{1-2}
 5 & \textbf{Sum of Squares:} the sum of the squared elements.
 \tabularnewline\cline{1-2}
-6 & \textbf{Any:} 1 where an element differs from 0, and 0 elsewhere.
+6 & \textbf{Any:} 1 where an element of the fold differs from 0, and 0 for every remaining fold.
 \tabularnewline\cline{1-2}
-7 & \textbf{All:} 1 where every element differs from 0, and 0 elsewhere.
+7 & \textbf{All:} 1 where every element of the fold differs from 0, and 0 for every remaining fold.
 \tabularnewline\cline{1-2}
 8 & \textbf{Index of Largest:} the row-major position of the first largest element.
 \tabularnewline\cline{1-2}
@@ -1289,7 +1290,7 @@ Figure~\ref{fig:oi-reduce-status} defines the status values specific to this ins
 
 \begin{specvalues}{Reduce – Instruction Specific Status Values}\label{fig:oi-reduce-status}
 
-2 & \textbf{Operation Out of Reach:} a reserved Reduction word.
+2 & \textbf{Operation Beyond Reach:} a reserved Reduction word.
 An output encoding beyond the reach of the answering body takes this status as well.
 \tabularnewline\cline{1-2}
 3 & \textbf{Extent Conflict:} the output rank differs from the input rank.
@@ -1367,7 +1368,7 @@ Figure~\ref{fig:oi-top-status} defines the status values specific to this instru
 
 \begin{specvalues}{Top K – Instruction Specific Status Values}\label{fig:oi-top-status}
 
-2 & \textbf{Operation Out of Reach:} an encoding beyond the body.
+2 & \textbf{Operation Beyond Reach:} an encoding beyond the body.
 The answering body writes zero values of the output encoding.
 \tabularnewline\cline{1-2}
 3 & \textbf{Extent Conflict:} K exceeds the innermost width of the input.
@@ -1471,7 +1472,7 @@ Figure~\ref{fig:oi-scan-status} defines the status values specific to this instr
 
 1 & \textbf{Descriptor Layout Error:} the Axis word exceeds the address width of the Machine.
 \tabularnewline\cline{1-2}
-2 & \textbf{Operation Out of Reach:} a reserved Running Fold word.
+2 & \textbf{Operation Beyond Reach:} a reserved Running Fold word.
 An output encoding beyond the reach of the answering body takes this status as well.
 \tabularnewline\cline{1-2}
 3 & \textbf{Extent Conflict:} the Axis names an axis at the input rank or higher.
@@ -1563,7 +1564,7 @@ Figure~\ref{fig:oi-rotate-status} defines the status values specific to this ins
 
 \begin{specvalues}{Rotate – Instruction Specific Status Values}\label{fig:oi-rotate-status}
 
-2 & \textbf{Operation Out of Reach:} a reserved Pair Layout word.
+2 & \textbf{Operation Beyond Reach:} a reserved Pair Layout word.
 An output encoding beyond the reach of the answering body takes this status as well.
 \tabularnewline\cline{1-2}
 3 & \textbf{Extent Conflict:} the output extents differ from the input extents.
@@ -1618,7 +1619,7 @@ The attribute words follow in Figure~\ref{fig:oi-gather-attributes}.
 \tabularnewline\cline{1-2}
 1 & \textbf{Clamp:} the index moves to the nearest position on the axis.
 \tabularnewline\cline{1-2}
-2 & \textbf{Fault:} the row ends with the Index Out of Range status.
+2 & \textbf{Fault:} the row ends with the Index Beyond Range status.
 \tabularnewline\cline{1-2}
 3 and higher & Reserved
 \tabularnewline\cline{1-2}
@@ -1648,7 +1649,7 @@ The output extents follow the index, and each index replaces the coordinate on t
 An index below 0 counts back from the end of the axis.
 The Outside Policy word names the answer for an index outside the axis.
 The Zero policy writes 0, and the Clamp policy moves the index to the nearest position.
-The Fault policy ends the row with the Index Out of Range status.
+The Fault policy ends the row with the Index Beyond Range status.
 A table and an output of the same encoding with zero block scales copy the bytes of each element.
 Every remaining element moves through a float value and narrows once into the output encoding.
 A device with a transfer engine runs the gather on that engine.
@@ -1663,13 +1664,13 @@ Figure~\ref{fig:oi-gather-status} defines the status values specific to this ins
 
 1 & \textbf{Descriptor Layout Error:} the Axis word exceeds the address width of the Machine.
 \tabularnewline\cline{1-2}
-2 & \textbf{Operation Out of Reach:} an encoding beyond the body.
+2 & \textbf{Operation Beyond Reach:} an encoding beyond the body.
 The answering body writes zero values of the output encoding.
 \tabularnewline\cline{1-2}
 3 & \textbf{Extent Conflict:} the Axis names an axis at the table rank or higher.
 An output rank differing from the rank of the Form takes this status as well.
 \tabularnewline\cline{1-2}
-4 & \textbf{Index Out of Range:} an index names a position outside the axis under the Fault policy.
+4 & \textbf{Index Beyond Range:} an index names a position outside the axis under the Fault policy.
 \tabularnewline\cline{1-2}
 \end{specvalues}
 
@@ -1683,7 +1684,7 @@ Output & Each element holds the table element that the index names at that eleme
 \end{spectable}
 
 The Descriptor Layout Error and Extent Conflict statuses stand before the first write of the row.
-The Index Out of Range status ends the row at that index.
+The Index Beyond Range status ends the row at that index.
 The elements before that index hold their results.
 
 % ---------------------------------------------------------------------------
@@ -1735,7 +1736,7 @@ The Per Element form writes a single source element for each index element.
 The source extents then follow the index, and each index replaces the coordinate on the Axis.
 
 An index below 0 counts back from the end of the axis.
-An index outside the axis ends the row with the Index Out of Range status.
+An index outside the axis ends the row with the Index Beyond Range status.
 The Combine word names the fold of a source element into the table element.
 The row walks the source in row-major order.
 For the Assign combine, the last source element of a shared position holds that position.
@@ -1753,13 +1754,13 @@ Figure~\ref{fig:oi-scatter-status} defines the status values specific to this in
 
 1 & \textbf{Descriptor Layout Error:} the Axis word exceeds the address width of the Machine.
 \tabularnewline\cline{1-2}
-2 & \textbf{Operation Out of Reach:} a reserved Combine word.
+2 & \textbf{Operation Beyond Reach:} a reserved Combine word.
 A table encoding beyond the reach of the answering body takes this status as well.
 \tabularnewline\cline{1-2}
 3 & \textbf{Extent Conflict:} the Axis names an axis at the table rank or higher.
 A source rank differing from the rank of the Form takes this status as well.
 \tabularnewline\cline{1-2}
-4 & \textbf{Index Out of Range:} an index names a position outside the axis.
+4 & \textbf{Index Beyond Range:} an index names a position outside the axis.
 \tabularnewline\cline{1-2}
 \end{specvalues}
 
@@ -1774,7 +1775,7 @@ Each remaining element keeps the bytes of the table.
 \end{spectable}
 
 The Descriptor Layout Error and Extent Conflict statuses stand before the first write of the row.
-The Index Out of Range status ends the row at that index.
+The Index Beyond Range status ends the row at that index.
 The elements before that index hold their results.
 
 % ---------------------------------------------------------------------------
@@ -1823,7 +1824,7 @@ Figure~\ref{fig:oi-convert-status} defines the status values specific to this in
 
 \begin{specvalues}{Convert – Instruction Specific Status Values}\label{fig:oi-convert-status}
 
-2 & \textbf{Operation Out of Reach:} an encoding beyond the body.
+2 & \textbf{Operation Beyond Reach:} an encoding beyond the body.
 The answering body writes zero values of the output encoding.
 \tabularnewline\cline{1-2}
 3 & \textbf{Extent Conflict:} an input extent differs from 1 and from the output extent.
@@ -1901,7 +1902,7 @@ Figure~\ref{fig:oi-fill-status} defines the status values specific to this instr
 
 \begin{specvalues}{Fill – Instruction Specific Status Values}\label{fig:oi-fill-status}
 
-2 & \textbf{Operation Out of Reach:} a reserved Form word.
+2 & \textbf{Operation Beyond Reach:} a reserved Form word.
 An output encoding beyond the reach of the answering body takes this status as well.
 \tabularnewline\cline{1-2}
 \end{specvalues}
@@ -1915,7 +1916,7 @@ Output & Each element holds the narrowed value of the Form for the position of t
 \tabularnewline\cline{1-2}
 \end{spectable}
 
-The Operation Out of Reach status stands before the first write of the row.
+The Operation Beyond Reach status stands before the first write of the row.
 Each operand then keeps every byte, and the guest reads the status word to learn the outcome.
 The Fill instruction reads zero input operands, and the row writes the output alone.
 
@@ -2001,7 +2002,7 @@ Figure~\ref{fig:oi-attend-status} defines the status values specific to this ins
 
 \begin{specvalues}{Attend – Instruction Specific Status Values}\label{fig:oi-attend-status}
 
-2 & \textbf{Operation Out of Reach:} an encoding beyond the body.
+2 & \textbf{Operation Beyond Reach:} an encoding beyond the body.
 The answering body writes zero values of the output encoding.
 \tabularnewline\cline{1-2}
 3 & \textbf{Extent Conflict:} an operand of slots 0 to 3 whose rank differs from the 4 axes of the layout.
@@ -2101,7 +2102,7 @@ Figure~\ref{fig:oi-quantize-status} defines the status values specific to this i
 
 \begin{specvalues}{Quantize – Instruction Specific Status Values}\label{fig:oi-quantize-status}
 
-2 & \textbf{Operation Out of Reach:} a reserved Scaling word.
+2 & \textbf{Operation Beyond Reach:} a reserved Scaling word.
 An encoding beyond the reach of the answering body takes this status as well.
 \tabularnewline\cline{1-2}
 3 & \textbf{Extent Conflict:} the code extents differ from the input extents.
@@ -2187,7 +2188,7 @@ Figure~\ref{fig:oi-compact-status} defines the status values specific to this in
 
 \begin{specvalues}{Compact – Instruction Specific Status Values}\label{fig:oi-compact-status}
 
-2 & \textbf{Operation Out of Reach:} a reserved Selection code.
+2 & \textbf{Operation Beyond Reach:} a reserved Selection code.
 An output encoding beyond the reach of the answering body takes this status as well.
 \tabularnewline\cline{1-2}
 3 & \textbf{Extent Conflict:} an output rank differing from the rank of the Selection.
@@ -2223,6 +2224,7 @@ At the end of the record, the same register holds the status word.
 A Machine answers each operator row in either of 2 forms.
 In the engine form, an engine of the Machine answers the descriptor.
 In the record form, the Machine enters the portable body record with the descriptor address.
+Section~\ref{sec:oi-portable-procedure} describes the procedure of the engine form.
 
 \subsection{Portable Body Record}\label{sec:oi-portable-record}
 
@@ -2231,6 +2233,17 @@ Section~\ref{sec:ds-record-operands} defines that ordinal.
 A Machine enters the record as the Call with 1 Argument instruction enters a record.
 Section~\ref{sec:bi-control} defines that instruction.
 The descriptor address travels as the first argument, and the status word returns as the first answer.
+Figure~\ref{fig:oi-portable-register} defines register 0 of the integer file at the entry and at the return of the record.
+
+\begin{spectable}{Portable Body Record – Register 0 of the Integer File}{|L{100bp}|D{346.48bp}|}{\spechd{Point} & \spechd{Contents}}\label{fig:oi-portable-register}
+
+Entry & \textbf{Descriptor Address:} the guest address of the descriptor.
+The register holds that address at the pointer width of the image.
+\tabularnewline\cline{1-2}
+Return & \textbf{Status Word:} the operator status word of the row.
+Figure~\ref{fig:ds-osw} defines the status word.
+\tabularnewline\cline{1-2}
+\end{spectable}
 
 The record reads the descriptor and every operand through linear memory.
 Each portable body computes the arithmetic of the row by the rules of this paragraph.
@@ -2308,8 +2321,99 @@ The run of an operand spans the bytes from the lowest element offset to the high
 A signed stride below 0 moves the lowest offset below the Address field.
 A Machine reads the runs in slot order, with the run of the descriptor first.
 The Role field of each operand names the direction of the run of that operand.
+Figure~\ref{fig:oi-portable-runs} defines the byte runs of a descriptor.
+
+\begin{spectable}{Descriptor Byte Runs}{|C{35.4bp}|C{70bp}|D{330.28bp}|}{\spechd{Run} & \spechd{Direction} & \spechd{Description}}\label{fig:oi-portable-runs}
+
+0 & Read & \textbf{Descriptor:} the head word, the operand records, and the attribute words.
+The run starts at the address in the Descriptor Register and spans 8 bytes for each word.
+\tabularnewline\cline{1-3}
+1 to 8 & Role field & \textbf{Operand:} a run for each present operand, in slot order.
+The run spans the bytes from the lowest element offset to the highest element offset of the operand.
+\tabularnewline\cline{1-3}
+\end{spectable}
+
+The run of an encoding with 2 elements in each byte covers each whole byte that holds an element of the operand.
+The run of a block encoding covers each full block that holds an element of the operand.
+Figure~\ref{fig:ds-codes} defines the bytes of each encoding.
+
+The descriptor run spans 8 bytes for the head word and 128 bytes for each operand record.
+The attribute words follow the last operand record, with 8 bytes for each attribute word.
+Figure~\ref{fig:oi-descriptor-run} shows the format of the run of a descriptor.
+
+\def\oidrawrun{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0, 0) rectangle (468, 85.61);
+  \filldraw[draw=white, line width=0.99bp, rounded corners=3.4bp, fill=specmidblue] (33.06, 18.65) rectangle (162.29, 62.99);
+  \filldraw[draw=white, line width=0.99bp, rounded corners=3.4bp, fill=specnavy] (163.40, 18.65) rectangle (440.79, 62.99);
+  \begin{scope}[nodes={inner sep=0pt, anchor=base, text=white, font=\specnarrowfont\fontsize{11.95bp}{14.3bp}\selectfont}]
+    \node at (97.68, 44.73) {Head Word};
+    \node at (302.10, 44.73) {Operand Records and Attribute Words};
+  \end{scope}
+  \begin{scope}[nodes={inner sep=0pt, anchor=base west, font=\specnarrowfont\fontsize{11.21bp}{13.5bp}\selectfont}]
+    \node at (21.90, 14.87) {Byte 0};
+    \node at (153.72, 13.89) {7};
+    \node at (166.48, 13.89) {8};
+    \node at (427.59, 14.16) {(\textit{N}-1)};
+    \node at (168.29, 89.12) {Descriptor Run of Size N Bytes};
+  \end{scope}
+  \draw[line width=0.74bp] (33.29, 71.86) -- (33.29, 81.20);
+  \draw[line width=0.74bp] (443.02, 71.63) -- (443.02, 80.96);
+  \draw[line width=0.74bp] (33.06, 76.29) -- (443.02, 76.29);
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Descriptor Run Format\label{fig:oi-descriptor-run}}
+\oidrawrun%
+\end{specdrawing}
 
 The bounds of the guest, the placement of the row, and the transfers of a device read the same runs.
 Each reader thus names the bytes that the row touches.
 A run that leaves the lent memory takes the Memory Bounds Exceeded status before the answer reads a byte.
 Section~\ref{sec:ds-status} defines that status.
+
+\subsection{Operator Answer Procedure}\label{sec:oi-portable-procedure}
+
+This section describes the procedure for answering an operator instruction.
+An engine of the Machine follows this procedure in the engine form.
+Upon issue of an operator instruction, the Machine answers the descriptor in these steps:
+
+\begin{steps}
+\item The Machine reads the head word at the address in the Descriptor Register.
+A head word outside the lent memory takes the Memory Bounds Exceeded status.
+\item The Machine reads the counts of the head word:
+
+\begin{steps}
+\item A head word with a set bit in bits 63:32 takes the Descriptor Layout Error status.
+\item An Operand Count over 8 records takes the Descriptor Layout Error status.
+\item An Attribute Count over 16 words takes the Descriptor Layout Error status.
+\end{steps}
+\item The Machine reads the run of the descriptor, as Figure~\ref{fig:oi-descriptor-run} shows.
+A descriptor run outside the lent memory takes the Memory Bounds Exceeded status.
+\item The Machine reads each operand record up to the Operand Count:
+
+\begin{steps}
+\item A reserved Role field takes the Descriptor Layout Error status.
+\item A reserved Rank field takes the same status.
+\item A reserved Rounding field takes the same status.
+\item A reserved Code field takes the same status in a record with a reading or writing role.
+\item A record with the Idle Slot role leaves the slot of that record idle.
+\end{steps}
+\item The Machine lends the run of each present operand in slot order:
+
+\begin{steps}
+\item An operand of zero elements names zero bytes, and the Machine lends zero bytes for it.
+\item The Machine lends each remaining run for the direction that the Role field names.
+\item An operand run outside the lent memory takes the Memory Bounds Exceeded status.
+\end{steps}
+\item The Machine selects the body of the row by the Row Tag field of the head word.
+A Row Tag outside Figure~\ref{fig:oi-opcodes} takes the Descriptor Layout Error status.
+\item The engine of the Machine computes the row by the section of that instruction.
+That section defines the instruction specific status values of the row.
+\item The Machine writes the status word into register 0 of the integer file.
+\end{steps}
+
+After performing these steps, register 0 of the integer file holds the status word of the row.
+The guest continues at the instruction that follows the operator instruction.
+A status of steps 1 to 6 stands before the first write of the row.
+Linear memory then holds every byte as the bytes stood.
+The record form gives the same status word and operand bytes through the portable body.

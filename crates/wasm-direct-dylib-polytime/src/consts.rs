@@ -58,6 +58,7 @@ pub(crate) const CORE_IDS: &[Id] = &[
     Id::ClockWallClockNowRaw,
     Id::TimeSleepRaw,
     Id::ClockFillRandomRaw,
+    Id::EpipeSpawnRaw,
     Id::ProcessSpawnRaw,
     Id::ProcessStatus,
     Id::ProcessWait,
@@ -95,6 +96,13 @@ pub(crate) const LLVM_TARGET_FLAG: &str = "--llvm-target";
 
 /// The target both compiled lanes carry a container into: this host.
 pub(crate) const LLVM_HOST_TARGET: &str = "x86_64-unknown-linux-gnu";
+
+/// The program name the Cranelift frontend's settings are read under.
+pub(crate) const CRANELIFT_FRONTEND: &str = "polytime-frontend-cranelift";
+
+/// The Cranelift frontend's setting that carries a container on into a
+/// target's code.
+pub(crate) const CRANELIFT_TARGET_FLAG: &str = "--cranelift-target";
 
 /// Bytes of instruction room one directive takes at most.
 ///

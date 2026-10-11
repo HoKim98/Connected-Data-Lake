@@ -133,11 +133,14 @@ impl<'a> Ledger<'a> {
     pub async fn classes(&self) -> Result<Vec<AcceleratorClass>> {
         let dir = self.config.state_path("classes");
         let mut classes = Vec::new();
-        for name in attr::names(&dir)
-            .await?
-            .iter()
-            .filter(|name| name.ends_with(".json"))
-        {
+        let names = match attr::names(&dir).await {
+            Ok(names) => names,
+            Err(error) if *error.kind() == ErrorKind::NotFound => {
+                return Ok(classes);
+            }
+            Err(error) => return Err(error),
+        };
+        for name in names.iter().filter(|name| name.ends_with(".json")) {
             let bytes = attr::read(&format!("{dir}/{name}")).await?;
             classes.push(::serde_json::from_slice(&bytes)?);
         }

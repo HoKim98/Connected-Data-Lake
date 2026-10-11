@@ -1048,6 +1048,15 @@ pub(crate) mod compiler {
                 /// whole.
                 pub(crate) const NARROW_OUTPUTS: u64 = 128;
 
+                /// Columns of one flit of a BF16 matrix row: the window of a
+                /// selection product (`Planned::selection`) spans whole
+                /// flits, and its output columns whole slices of them.
+                pub(crate) const SELECTION_FLIT: u64 = 16;
+
+                /// The boundary each window row of a selection product
+                /// starts on: the matrix body's narrowest fragment.
+                pub(crate) const SELECTION_ROW_ALIGN: u64 = 32;
+
                 pub(crate) const I32: u64 = 10;
 
                 pub(crate) const I64: u64 = 11;

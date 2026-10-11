@@ -86,6 +86,7 @@ polylogy-graph = { workspace = true }
 polytime = { workspace = true, features = [
     "backend-aot",
     "backend-interpret",
+    "frontend-cranelift",
     "frontend-llvm",
     "runtime-portable",
 ] }

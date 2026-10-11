@@ -33,7 +33,8 @@ use ::wasm_direct_core::{
 
 use crate::{
     consts::{
-        LLVM_FRONTEND, LLVM_HOST_TARGET, LLVM_TARGET_FLAG,
+        CRANELIFT_FRONTEND, CRANELIFT_TARGET_FLAG, LLVM_FRONTEND,
+        LLVM_HOST_TARGET, LLVM_TARGET_FLAG,
         MACHINE_HOST_CODE_BYTES_PER_DIRECTIVE,
         MACHINE_HOST_CODE_BYTES_PER_RECORD,
         MACHINE_HOST_PENDING_ENTRIES_PER_RECORD, MACHINE_HOST_REGISTERS,
@@ -236,17 +237,34 @@ pub(crate) fn compile_shared_object(
 
 /// Compiles one `.poly` into the shared object a run loads, through the
 /// runtime the host's ahead-of-time lane composes: `polytime-frontend-llvm`
-/// translates the container into the host's code, `polytime-backend-aot`
-/// links every record into one object ahead of entry, and
-/// `polytime-machine-host` is the target.
+/// (or `polytime-frontend-cranelift`, where the settings name it) translates
+/// the container into the host's code, `polytime-backend-aot` links every
+/// record into one object ahead of entry, and `polytime-machine-host` is the
+/// target.
 #[cfg(target_arch = "x86_64")]
 fn compile_through_llvm(
     poly: &::std::path::Path,
     out: &::std::path::Path,
 ) -> ::wasm_direct_core::result::Result<()> {
     let bytes = ::std::fs::read(poly)?;
+    let object = if crate::settings::settings().cranelift_target {
+        self::compiled(self::cranelift_frontend()?, &bytes)?
+    } else {
+        self::compiled(self::host_frontend()?, &bytes)?
+    };
+    ::std::fs::write(out, object)?;
+    Ok(())
+}
+
+/// Answers the shared object `frontend` and the ahead-of-time form make of
+/// one container for this host.
+#[cfg(target_arch = "x86_64")]
+fn compiled<F>(frontend: F, bytes: &[u8]) -> Result<Vec<u8>>
+where
+    F: ::polytime_core::frontend::Frontend<Output = Image>,
+{
     let runtime = ::polytime::Runtime::new(
-        self::host_frontend()?,
+        frontend,
         (),
         ::polytime_backend_aot::AotBackend::new(
             JitBackend::default().composed::<(NativeMachine<'_>,), ()>(),
@@ -254,22 +272,36 @@ fn compile_through_llvm(
         ),
         (),
     );
-    let program = runtime.translate(&bytes)?;
-    let compiled = runtime.compile(&program, &mut (self::host_machine()?,))?;
-    ::std::fs::write(out, compiled.object)?;
-    Ok(())
+    let program = runtime.translate(bytes)?;
+    Ok(runtime
+        .compile(&program, &mut (self::host_machine()?,))?
+        .object)
 }
 
 /// Loads one `.poly` into this process, through the runtime the host's
-/// just-in-time lane composes: `polytime-frontend-llvm` translates the
+/// just-in-time lane composes: `polytime-frontend-llvm` (or
+/// `polytime-frontend-cranelift`, where the settings name it) translates the
 /// container into the host's code, `polytime-backend-jit` loads every part
 /// into this process's memory when the container is reached, and
 /// `polytime-machine-host` is the target. Answers every symbol of the image
 /// at its address, and the image that keeps them standing.
 #[cfg(target_arch = "x86_64")]
 pub(crate) fn load_through_llvm(bytes: &[u8]) -> Result<crate::image::Memory> {
+    if crate::settings::settings().cranelift_target {
+        return self::loaded(self::cranelift_frontend()?, bytes);
+    }
+    self::loaded(self::host_frontend()?, bytes)
+}
+
+/// Loads what `frontend` and the just-in-time form make of one container
+/// into this process.
+#[cfg(target_arch = "x86_64")]
+fn loaded<F>(frontend: F, bytes: &[u8]) -> Result<crate::image::Memory>
+where
+    F: ::polytime_core::frontend::Frontend<Output = Image>,
+{
     let runtime = ::polytime::Runtime::new(
-        self::host_frontend()?,
+        frontend,
         (),
         JitBackend::default().composed::<(NativeMachine<'_>,), ()>(),
         (),
@@ -299,6 +331,30 @@ fn host_frontend() -> Result<::polytime::frontend_llvm::LlvmFrontend> {
     }
 }
 
+/// The Cranelift frontend set to carry a container on into this host's code.
+#[cfg(target_arch = "x86_64")]
+fn cranelift_frontend()
+-> Result<::polytime::frontend_cranelift::CraneliftFrontend> {
+    use ::clap::{Args, FromArgMatches};
+    use ::polytime::frontend_cranelift::CraneliftFrontend;
+
+    match CraneliftFrontend::augment_args(::clap::Command::new(
+        CRANELIFT_FRONTEND,
+    ))
+    .try_get_matches_from([
+        CRANELIFT_FRONTEND,
+        CRANELIFT_TARGET_FLAG,
+        LLVM_HOST_TARGET,
+    ])
+    .and_then(|matches| CraneliftFrontend::from_arg_matches(&matches))
+    {
+        Err(error) => {
+            bail!(InvalidInput, "the Cranelift frontend reads {error}")
+        }
+        Ok(frontend) => Ok(frontend),
+    }
+}
+
 /// The host machine, the target both compiled lanes name: its capabilities
 /// choose the code a program carries, and it writes zero directives here.
 #[cfg(target_arch = "x86_64")]
@@ -317,6 +373,13 @@ fn host_machine() -> Result<NativeMachine<'static>> {
 
 /// [`compile_shared_object`] with the resident call sites `offloads` names
 /// bound to their stubs; an `arm` host emits none.
+///
+/// On an x86-64 host `polytime-frontend-llvm` carries the resident call
+/// sites into the host's code, each handing the argument registers its
+/// callee reads and the guest stack pointer to its resident entry (the
+/// linear call protocol); under the Cranelift target, and on every other
+/// host, the host machine's own lowering binds them over the whole register
+/// file (the source call protocol).
 pub(crate) fn compile_with_offloads(
     poly: &::std::path::Path,
     out: &::std::path::Path,
@@ -330,7 +393,26 @@ pub(crate) fn compile_with_offloads(
                 ::wasm_direct_core::error::ErrorKind::Unsupported,
             ))
         }
+        target_arch = "x86_64" => {
+            if !self::linear_offloads() {
+                return emit_with_offloads(poly, out, shape, offloads);
+            }
+            let bytes = ::std::fs::read(poly)?;
+            let mut frontend = self::host_frontend()?;
+            frontend.extend(offloads.iter().copied());
+            ::std::fs::write(out, self::compiled(frontend, &bytes)?)?;
+            Ok(())
+        }
         _ => emit_with_offloads(poly, out, shape, offloads),
+    }
+}
+
+/// Whether [`compile_with_offloads`] hands every resident call site the
+/// linear call protocol: the LLVM target of an x86-64 host does.
+pub(crate) fn linear_offloads() -> bool {
+    cfg_select! {
+        target_arch = "x86_64" => !crate::settings::settings().cranelift_target,
+        _ => false,
     }
 }
 

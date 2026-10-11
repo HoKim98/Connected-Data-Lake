@@ -460,10 +460,9 @@ impl PolytimeLane {
         // device until a guest access or a later call reads them;
         // `--polytime-lazy=false` brings every output back as its call
         // returns.
-        // The linear class runs on a lane with the linear call protocol;
-        // the machine-host lane keeps the source call protocol, so the class
-        // stays with the hinted roots here.
-        let linear = false;
+        // The LLVM target hands every resident call site the linear call
+        // protocol; the machine-host lane keeps the source call protocol.
+        let linear = crate::emitter::linear_offloads();
         let lazy = crate::settings::settings().lazy;
         let offloads = match crate::offload::open(
             bytes,

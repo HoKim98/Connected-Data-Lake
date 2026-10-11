@@ -52,13 +52,39 @@ use crate::consts::target::root::{
     SLOTS_SYMBOL,
 };
 
-/// 칸 표 전역과 그 주소를 돌려주는 진입점의 모듈 문장.
+/// 칸 표에 넣을 값. 묶음 `i` 는 `i * SLOT_FIELDS` 부터 진입점, 문맥, 접근 관문
+/// 진입점, 쪽 표 포인터 칸 주소, 쪽 표 기준 칸 주소, 쪽 수 칸 주소를 차례로
+/// 둔다.
+pub(crate) fn offload_slots(offloads: &[OffloadBinding]) -> Vec<u64> {
+    offloads
+        .iter()
+        .flat_map(|binding| {
+            [
+                binding.entry,
+                binding.context,
+                binding.host_access_entry,
+                binding.host_access_pages,
+                binding.host_access_base,
+                binding.host_access_page_count,
+            ]
+        })
+        .collect()
+}
+
+/// 칸 표 전역과 그 주소를 돌려주는 진입점의 모듈 문장. 표의 초기값이
+/// [`offload_slots`] 값이다: 번역하는 프로세스가 묶음을 연 프로세스이고, 그
+/// 프로세스가 객체를 연다.
 pub(crate) fn slot_table(offloads: &[OffloadBinding]) -> String {
     if offloads.is_empty() {
         return String::new();
     }
+    let words = self::offload_slots(offloads)
+        .into_iter()
+        .map(|word| ::std::format!("i64 {}", word.cast_signed()))
+        .collect::<Vec<_>>()
+        .join(", ");
     ::std::format!(
-        "{SLOTS} = internal global [{} x i64] zeroinitializer, align 8\n\
+        "{SLOTS} = internal global [{} x i64] [{words}], align 8\n\
          define ptr @{SLOTS_SYMBOL}() #1 {{\nentry:\n  ret ptr {SLOTS}\n}}\n\n",
         offloads.len() * SLOT_FIELDS
     )
@@ -83,13 +109,18 @@ pub(crate) struct Translating<'a> {
     pub(crate) container: &'a [u8],
     /// 조율 값.
     pub(crate) tuning: &'a tune::Tuning,
+    /// 상주 실행이 받는 호출 자리 묶음.
+    pub(crate) offloads: &'a [OffloadBinding],
 }
 
 /// 컨테이너 한 개를 대상 객체 여럿으로 옮긴다. 조각마다 객체 하나다.
 #[allow(clippy::too_many_lines)]
 pub(crate) fn translate(translating: &Translating<'_>) -> Result<Vec<Vec<u8>>> {
-    let &Translating { container, tuning } = translating;
-    let offloads: &[OffloadBinding] = &[];
+    let &Translating {
+        container,
+        tuning,
+        offloads,
+    } = translating;
     let started = Instant::now();
     let native =
         ::polytime_machine_host::options::NativeMachineOptions::default();
@@ -118,8 +149,9 @@ pub(crate) fn translate(translating: &Translating<'_>) -> Result<Vec<Vec<u8>>> {
     // 여러 스레드가 조각으로 컴파일해 둔 객체를 그대로 연다. 두 방식의 결과는
     // 같은 프로그램이다. 스레드가 적으면 사본이 늘리는 일이 나눠 얻는 시간보다
     // 크다: 모듈 한 개로 컴파일한다.
+    // 묶음의 값은 칸 표의 초기값이므로 열쇠에 모두 든다.
     let choices = ::std::format!(
-        "{}|{}|{}|{}|{}|{}|{}|{}|{:?}|{:?}|{:?}|{:?}|{:?}|{}|{}|{:?}",
+        "{}|{}|{}|{}|{}|{}|{}|{}|{:?}|{:?}|{:?}|{:?}|{:?}|{}|{}|{:?}|{:?}",
         codegen::REVISION,
         tuning.triple,
         cpu.name,
@@ -147,6 +179,7 @@ pub(crate) fn translate(translating: &Translating<'_>) -> Result<Vec<Vec<u8>>> {
         tuning.describe(),
         split.describe(),
         tuning.explain.is_some(),
+        offloads,
     );
     if available < MIN_SPLIT_THREADS {
         split.enabled = false;
@@ -167,8 +200,15 @@ pub(crate) fn translate(translating: &Translating<'_>) -> Result<Vec<Vec<u8>>> {
         return Ok(held);
     }
 
+    // 설정 필드의 `from_ir` 는 방출한 IR 파일을 그대로 입력으로 쓴다. 상주
+    // 호출 묶음이 있는 이미지는 언제나 이미지에서 옮긴다.
+    let from_ir = if offloads.is_empty() {
+        tuning.from_ir.as_ref()
+    } else {
+        None
+    };
     // (레코드 수, 옮긴 프레임 수, 특수화 수, 작업 수)
-    let (text, counts, decoded, lowered) = if let Some(path) = &tuning.from_ir {
+    let (text, counts, decoded, lowered) = if let Some(path) = from_ir {
         let text = fs::read_to_string(path).map_err(|failure| {
             error!(
                 InvalidData,

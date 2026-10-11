@@ -402,6 +402,7 @@ pub(super) fn admit(
     }
     if let Ok(mut served) = deployed.served.write() {
         *served = table.keys().map(|(callee, _)| *callee).collect();
+        execution.hold(&served);
     }
     ::wasm_direct_core::tracing::warn!(
         "Polytime admission: {admitted} stages admitted, {kept} keep their CPU \

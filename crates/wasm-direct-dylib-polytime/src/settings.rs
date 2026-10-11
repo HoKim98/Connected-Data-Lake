@@ -238,6 +238,21 @@ pub struct PolytimeSettings {
         )
     )]
     pub eager_reads: bool,
+
+    /// Carry a container on into this host's code through the Cranelift
+    /// frontend in place of the LLVM frontend
+    #[cfg_attr(
+        feature = "clap",
+        arg(
+            long = "polytime-cranelift-target",
+            env = "POLYTIME_CRANELIFT_HOST_TARGET",
+            value_name = "BOOL",
+            value_parser = ::clap::builder::BoolishValueParser::new(),
+            action = ::clap::ArgAction::Set,
+            default_value_t = false,
+        )
+    )]
+    pub cranelift_target: bool,
 }
 
 impl Default for PolytimeSettings {
@@ -261,6 +276,7 @@ impl Default for PolytimeSettings {
             resident_whole: true,
             opened_pages: true,
             eager_reads: true,
+            cranelift_target: false,
         }
     }
 }

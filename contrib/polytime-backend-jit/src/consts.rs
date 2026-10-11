@@ -235,6 +235,27 @@ pub(crate) mod target {
 
     /// `int3`, which fills a stub past its address.
     pub(crate) const STUB_PADDING: u8 = 0xcc;
+
+    /// The symbol the general-dynamic thread-local sequence calls, which
+    /// answers a thread-local symbol's address on the calling thread.
+    pub(crate) const TLS_GET_ADDR: &str = "__tls_get_addr";
+
+    /// Bytes of the general-dynamic sequence ahead of its `R_X86_64_TLSGD`
+    /// field: `data16 lea rdi, [rip + disp32]` up to its displacement.
+    pub(crate) const TLS_GD_LEAD: [u8; 4] = [0x66, 0x48, 0x8d, 0x3d];
+
+    /// Bytes of the general-dynamic sequence after its `R_X86_64_TLSGD`
+    /// field and ahead of the call's displacement: `data16 data16 rex.W
+    /// call`.
+    pub(crate) const TLS_GD_CALL: [u8; 4] = [0x66, 0x66, 0x48, 0xe8];
+
+    /// The initial-exec sequence the general-dynamic one is relaxed into, up
+    /// to its displacement: `mov rax, fs:[0]` and `add rax, [rip + disp32]`.
+    /// Sixteen bytes in all with the displacement, exactly the span of the
+    /// general-dynamic sequence.
+    pub(crate) const TLS_IE: [u8; 12] = [
+        0x64, 0x48, 0x8b, 0x04, 0x25, 0x00, 0x00, 0x00, 0x00, 0x48, 0x03, 0x05,
+    ];
 }
 
 pub(crate) mod walk {

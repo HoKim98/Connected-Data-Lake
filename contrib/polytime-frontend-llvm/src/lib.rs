@@ -31,7 +31,9 @@
 //! the target's code, and the answer carries each part object as one target
 //! section of the container. The ahead-of-time or just-in-time form that code
 //! takes is the backend's, and the machine a runtime composes this frontend
-//! with is the target itself.
+//! with is the target itself. The resident call sites a runtime opened for a
+//! container reach the target direction through [`Extend`], and the target
+//! code enters each resident entry at its call site.
 //!
 //! Errors are `wasm_direct_core`'s, and every tuning choice is a field of
 //! [`LlvmFrontend`], with zero literals in the lowering. Everything said goes
@@ -107,6 +109,29 @@ pub struct LlvmFrontend {
     /// this order before it is lowered.
     #[arg(id = "llvm-link", long = "llvm-link")]
     link: Vec<::std::path::PathBuf>,
+
+    /// Resident call sites the target code enters in place of their callees,
+    /// handed over through [`Extend`] by the runtime that opened them.
+    #[arg(skip)]
+    offloads: Vec<::polytime_machine_host::library::OffloadBinding>,
+}
+
+/// The target direction takes the resident call sites one container's
+/// runtime opened.
+///
+/// Each binding names one call step and the resident entry that answers it,
+/// and the target code enters that entry in place of the callee; a call the
+/// entry declines enters the callee as an ordinary call.
+impl Extend<::polytime_machine_host::library::OffloadBinding> for LlvmFrontend {
+    #[inline]
+    fn extend<
+        I: IntoIterator<Item = ::polytime_machine_host::library::OffloadBinding>,
+    >(
+        &mut self,
+        bindings: I,
+    ) {
+        self.offloads.extend(bindings);
+    }
 }
 
 /// One unresolved address field carried by a data object.
@@ -857,6 +882,7 @@ impl LlvmFrontend {
         let objects = target::translate(&target::Translating {
             container: &bytes,
             tuning: &tuning,
+            offloads: &self.offloads,
         })?;
         let ::polytime_core::portable::container::ExecutableContainer {
             header,

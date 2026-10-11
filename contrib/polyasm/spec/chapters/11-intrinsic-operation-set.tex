@@ -1,2 +1,1181 @@
-\chapter{Intrinsic Operation Set}
-\label{ch:intrinsic-operation-set}
+\chapter{Intrinsic Operation Set}\label{ch:intrinsic-operation-set}
+\def\ionoteone{\textsuperscript{1}}%
+\def\ionotetwo{\textsuperscript{2}}%
+\def\ionotethree{\textsuperscript{3}}%
+\newenvironment{iobullets}{\itemize}{\enditemize}%
+\newenvironment{ioletters}{\enumerate}{\endenumerate}%
+
+The Intrinsic Operation Set defines how a guest spells each PolyASM instruction.
+The same set defines how each Machine answers that instruction.
+Section~\ref{sec:io-declaration} describes the intrinsic declaration common to all families.
+The operator family follows in Section~\ref{sec:io-operator}, and the elementary family follows in Section~\ref{sec:io-elementary}.
+Section~\ref{sec:io-bulk} describes the bulk memory family.
+The vector family follows in Section~\ref{sec:io-vector}, and the packet family follows in Section~\ref{sec:io-packet}.
+Section~\ref{sec:io-emission} describes how a Machine emits the row of each intrinsic function.
+The math library over the intrinsic functions follows in Section~\ref{sec:io-math}.
+
+Section~\ref{sec:ds-common-instruction} defines the Common Instruction Format of every row.
+The fields common to all answers follow in Section~\ref{sec:ds-common-answer}.
+This section defines the intrinsic specific parts of each family.
+Those parts cover the arguments, the answer, and the row of each intrinsic function.
+
+A guest reaches each instruction through the intrinsic function of that instruction.
+The compiler lowers each call of an intrinsic function to the instruction of that function.
+Every intrinsic function keeps a single meaning on every Machine and on every target.
+An engine that answers a row leaves that meaning whole.
+
+Figure~\ref{fig:io-families} defines all intrinsic families.
+Figure~\ref{fig:ar-intrinsic-support} defines the required and optional families of each target.
+The Combined Tags column holds the range of tags of each family in decimal form.
+The two Tag by Field columns hold the Tag Space and the Row Number, the 2 fields of each tag.
+Figure~\ref{fig:ds-tag} defines those fields.
+
+{\setlength{\LTleft}{-13.92bp}%
+\begin{spectable}{Intrinsic Families}{|C{40bp}|C{42bp}|C{30bp}|C{46bp}|C{76bp}|C{138.78bp}|C{46bp}|}{\multicolumn{2}{|c|}{\cellcolor{specshade}\textbf{Tag by Field}} & \cellcolor{specshade} & \cellcolor{specshade} & \cellcolor{specshade} & \cellcolor{specshade} & \cellcolor{specshade}\tabularnewline\cline{1-2}
+\spechd{15:12} & \spechd{11:00} & \cellcolor{specshade} & \cellcolor{specshade} & \cellcolor{specshade} & \cellcolor{specshade} & \cellcolor{specshade}\tabularnewline%
+\spechd{Tag Space} & \spechd{Row Numbers} & \multirow{-3}{=}{\centering\cellcolor{specshade}\textbf{Row Count\ionoteone}} & \multirow{-3}{=}{\centering\cellcolor{specshade}\textbf{Combined Tags\ionotetwo}} & \multirow{-3}{=}{\centering\cellcolor{specshade}\textbf{Operands\ionotethree}} & \multirow{-3}{=}{\centering\cellcolor{specshade}\textbf{Family}} & \multirow{-3}{=}{\centering\cellcolor{specshade}\textbf{Reference}}}\label{fig:io-families}
+
+0001b & 256 to 784 & 68 rows & 4352 to 4880 & Vector Forms. & Vector Intrinsic Functions. &\ref{sec:io-vector}\tabularnewline\cline{1-7}
+
+0001b & 317 to 346 & 10 rows & 4413 to 4442 & Two Registers. & Elementary Intrinsic Functions, Base Floating-Point Rows. &\ref{sec:io-elementary}\tabularnewline\cline{1-7}
+
+0001b & 1025 to 1027 & 3 rows & 5121 to 5123 & A Counted Copy, a Counted Fill, or a Counted Comparison. & Bulk Memory Intrinsic Functions. &\ref{sec:io-bulk}\tabularnewline\cline{1-7}
+
+0001b & 1058 to 1081 & 24 rows & 5154 to 5177 & Two Registers or Three Registers. & Elementary Intrinsic Functions, Elementary Rows. &\ref{sec:io-elementary}\tabularnewline\cline{1-7}
+
+0001b & 1088 to 1109 & 22 rows & 5184 to 5205 & The Call with a Register form. & Operator Intrinsic Functions. &\ref{sec:io-operator}\tabularnewline\cline{1-7}
+
+0001b & 1280 to 1300 & 21 rows & 5376 to 5396 & A Packet Absolute, a Packet Computed, a Packet Boundary, or a Packet Range. & Packet Intrinsic Functions. &\ref{sec:io-packet}\tabularnewline\cline{1-7}
+\specnotes{7}{%
+\item The Row Count column counts the registry rows that each family reaches.
+\item Each range runs from the first tag of a family up to the last tag of that family.
+Figure~\ref{fig:bi-opcodes} lists each base floating-point row.
+Figure~\ref{fig:vi-opcodes} lists the form of each vector row.
+\item Section~\ref{sec:ds-operands} defines the operand bytes of each form.}
+\end{spectable}}
+
+\section{Intrinsic Declaration}\label{sec:io-declaration}
+
+This section describes the intrinsic declaration common to all intrinsic families.
+An intrinsic function gives a guest the single spelling of a PolyASM instruction.
+The compiler provides each intrinsic function and lowers each call to a single instruction.
+Section~\ref{sec:io-place} defines the place that declares every intrinsic function.
+The spelling of each intrinsic name follows in Section~\ref{sec:io-name}.
+
+A guest written in plain Rust calls an intrinsic function as a plain function.
+The call names zero devices, zero device programs, and zero placements.
+Each argument of the call reaches a register of the row.
+After the row, the answer returns to the guest from the destination register.
+The Placement of Polytime chooses the Machine for the record of the call.
+That Machine answers the row with an engine of the Machine or with the emission default.
+Thus, the guest holds a single spelling for each instruction on every Machine.
+
+Every intrinsic family holds declarations of the same parts.
+Each family states the arguments of each declaration, the answer, and the targets.
+The operator family adds a portable answer to each declaration.
+For constant computation in the compiler, the bulk memory family adds a body to each declaration.
+Every other family states the meaning of each row in the section of that row.
+Section~\ref{sec:io-emission} describes how each Machine answers the declared rows.
+
+\subsection{Intrinsic Declaration Place}\label{sec:io-place}
+
+The declaration place holds every PolyASM instruction that a guest reaches.
+Each instruction stands there as the intrinsic function of that instruction.
+The compiler holds a single declaration place for all intrinsic families.
+Each declaration stands for a single row of the opcode registry.
+That declaration also stands for a single emission method of the Machine.
+A call of the declaration lowers to that row.
+The Machine answers the row with an emission of the Machine or with the emission default.
+Thus, a single list holds the rows of a guest together with the emission methods.
+
+Each intrinsic declaration uses the six parts of Figure~\ref{fig:io-declaration-parts}.
+All other parts of a declaration stay reserved.
+
+\begin{spectable}{Intrinsic Declaration \textendash{} Parts}{|C{40bp}|D{406.48bp}|}{\spechd{Part} & \spechd{Description}}\label{fig:io-declaration-parts}
+1 & \textbf{Intrinsic Name:} the name of the function.
+This part specifies the name of the intrinsic function.
+The name spells the registry name of the row, as Section~\ref{sec:io-name} defines.
+\tabularnewline\cline{1-2}
+2 & \textbf{Targets:} this part names the targets that hold the intrinsic function.
+The operator and bulk memory families stand on every target.
+The elementary and vector families stand on the three targets of this specification.
+The packet family stands on the 64-bit target alone.
+\tabularnewline\cline{1-2}
+3 & \textbf{Arguments:} this part specifies the values that the guest hands to the row.
+Each argument reaches a register of the operand schema of the row.
+\tabularnewline\cline{1-2}
+4 & \textbf{Answer:} this part specifies the value that the row returns to the guest.
+The answer leaves the destination register of the row.
+\tabularnewline\cline{1-2}
+5 & \textbf{Row:} this part names the registry row of the declaration.
+The row holds a single tag of Figure~\ref{fig:io-families}.
+\tabularnewline\cline{1-2}
+6 & \textbf{Portable Body:} this part holds the Rust body of the intrinsic function.
+The operator and bulk memory families carry this part.
+For every other family, the section of the row states the meaning of the row.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+\subsubsection{Single Place requirements}\label{sec:io-place-single}
+
+The declaration place states each intrinsic family once, as a table of that family.
+Each line of a family table declares a single intrinsic function.
+An added intrinsic function takes a single line in the table of the family.
+That function also takes a single row of the opcode registry.
+The function takes a single emission method with an emission default as well.
+
+The operator rows hold a second list beside the operator table of the declaration place.
+That list names the emission method of each operator row.
+The emission default of each operator row expands from the same list.
+Thus, an added operator instruction takes a line in both lists.
+
+Every other part of the compiler declares zero intrinsic functions.
+The guest declares zero intrinsic functions as well.
+A library of the guest reaches each instruction through a call of a declared intrinsic function.
+The math library of Section~\ref{sec:io-math} forms such a library.
+Thus, a reader finds every instruction of a guest in a single place.
+The same place gives every Frontend and every compiler lane the full set of intrinsic names.
+
+\subsubsection{Declaration Completion}\label{sec:io-place-completion}
+
+Upon completion of the lowering, the compiler writes a single instruction entry.
+The record of the caller holds that entry.
+The entry holds the tag of the row with the operand bytes, as Figure~\ref{fig:io-lowered-entry} shows.
+
+\begin{specbytes}{Intrinsic Call \textendash{} Lowered Instruction Entry}[40bp]\label{fig:io-lowered-entry}
+01:00 & \textbf{Tag:} this field specifies the row of the intrinsic function.
+Figure~\ref{fig:ds-tag} defines the Tag field.
+\tabularnewline\cline{1-2}
+L+1:02 & \textbf{Operand Bytes:} this field holds the L operand bytes of the row.
+Each argument of the intrinsic call reaches the register that these bytes name.
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+The instruction entry takes the place of the call in the record.
+An operator call also names the record of the portable body in the operand bytes.
+An elementary call names the source registers with the destination register.
+A packet call with an absolute load carries the displacement within the operand bytes.
+Stop reason codes specific to an intrinsic call follow in the section of each family.
+Figure~\ref{fig:ar-stop-reasons} holds the stop reason codes common to every instruction.
+
+\subsection{Intrinsic Name Spelling}\label{sec:io-name}
+
+The name of each intrinsic function spells the registry name of the row of that function.
+The name writes the words of the registry name in lowercase, with a low line joining each pair.
+Each compiler lane reads the row off the name of the intrinsic function alone.
+Thus, a lane holds zero tables for each row.
+Each Frontend of Polytime reads the row off the same name.
+The lowering writes a symbol that joins a fixed PolyASM prefix with the intrinsic name.
+The opcode registry answers the row for that symbol.
+
+Every name of the operator family follows these rules:
+
+\begin{ioletters}
+\item A capital letter of the registry name opens the next word.
+\item Each digit and each lowercase letter joins the preceding word.
+\item The name writes every letter in lowercase.
+\item A low line joins each pair of adjacent words.
+\end{ioletters}
+
+The same rules spell the names of the elementary and bulk memory families.
+The packet family joins the width of a load with the byte order into a single word.
+The vector family names each intrinsic function by the lane operation of the function.
+The width of the vector arguments then selects the row.
+
+\subsubsection{Spelling requirements}\label{sec:io-name-spelling}
+
+Every intrinsic name names a single row.
+Every row of an intrinsic family holds a single intrinsic name.
+The compiler reads the name of each call during the lowering of the call.
+The names of different families stay distinct.
+Thus, a guest spells each row through a single name on all three targets.
+
+The registry name of an elementary row carries the width of each value in decimal digits.
+The intrinsic name carries the same digits in the same place.
+A name of that family with the digits 32 names a row of single precision values.
+A name with the digits 64 names a row of double precision values.
+The words of a conversion row name the answer format first, then the source format.
+Thus, the name of a widening row starts with the word of single precision.
+The name of a narrowing row ends with the same word.
+
+An added row takes a registry name that keeps every intrinsic name distinct.
+The registry names of two rows differ in at least a letter or a digit.
+Each compiler lane and each Frontend thus read a single row off each name.
+
+\subsubsection{Name Lookup Completion}\label{sec:io-name-completion}
+
+Upon completion of the name lookup, the opcode registry answers the row of the symbol.
+The compiler lane then writes the instruction entry of Figure~\ref{fig:io-lowered-entry}.
+If the registry holds zero rows for a symbol, then the compiler ends the build at that call.
+Figure~\ref{fig:io-name-outcomes} lists the outcome of each name lookup.
+
+\begin{spectable}{Name Lookup Outcomes}{|L{110bp}|D{336.48bp}|}{\spechd{Outcome} & \spechd{Description}}\label{fig:io-name-outcomes}
+Row Found & The registry answers the row.
+The lane then writes the entry of that row.
+\tabularnewline\cline{1-2}
+Zero Rows & The compiler ends the build at the call and names the symbol.
+\tabularnewline\cline{1-2}
+Packet Name on a 32-Bit Target & The guest names a declaration of the 64-bit target alone, and the build ends at the call.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+Each build that ends at a call writes zero images.
+Each name lookup reads the registry of the compiler alone.
+The lookup reads zero tables of a Machine.
+Thus, every Machine receives the same rows for the same guest.
+A Machine learns the rows of a record from the image alone.
+
+\section{Operator Intrinsic Functions}\label{sec:io-operator}
+
+This section describes the intrinsic functions specific to the operator family.
+An operator intrinsic function issues a single operator row over a descriptor in linear memory.
+Section~\ref{ch:operator-instruction-set} defines the operator instructions.
+The descriptor follows in Section~\ref{sec:ds-descriptor}.
+Each operator intrinsic function stands on every target, together with the portable body.
+
+A common operation that a device runs on a dedicated engine holds an operator row.
+The matrix product, the normalization, and the attention form examples of such operations.
+Polytime reaches each such operation by the tag alone, with zero pattern search.
+A guest names the operands and the attributes of the operation in the descriptor.
+The intrinsic function hands the address of that descriptor to the row.
+Every Machine answers the row with an engine of the Machine or with the portable body.
+
+The operator family holds 22 intrinsic functions, a single function for each operator row.
+Every function of the family shares a single call form with a single answer.
+Section~\ref{sec:io-operator-call} defines that call form.
+The rows of the family follow in Section~\ref{sec:io-operator-rows}.
+
+\subsection{Operator Intrinsic Call}\label{sec:io-operator-call}
+
+An operator intrinsic call issues an operator row over the descriptor that the guest names.
+Each operator intrinsic function takes the descriptor address as the single argument.
+That function answers the status word of the row.
+Each operator intrinsic function also binds a portable answer to the call at compile time.
+The body of the function calls the portable answer over the same descriptor.
+Thus, the body of the function serves as the portable body of the row.
+
+The compiler emits the row together with the portable answer as the record of the row.
+The image thus carries the portable body of every row that the image spells.
+That body stays bound to the row through the intrinsic function itself.
+Figure~\ref{fig:ds-cif-op} defines the operator instruction format that names the record.
+
+An operator intrinsic call uses the two parts of Figure~\ref{fig:io-operator-arguments}.
+All other parts of the call stay reserved.
+
+\begin{spectable}{Operator Intrinsic Call \textendash{} Arguments}{|L{90bp}|D{356.48bp}|}{\spechd{Part} & \spechd{Description}}\label{fig:io-operator-arguments}
+1 & \textbf{Descriptor Address:} the address of a descriptor.
+This argument specifies the guest address of a complete descriptor.
+The Descriptor Register of the row receives this address at the pointer width.
+Section~\ref{sec:ds-descriptor} defines the descriptor.
+\tabularnewline\cline{1-2}
+Binding & \textbf{Portable Answer:} this part names the portable answer of the row.
+The portable answer reads the descriptor and answers the status word of the row.
+The Portable Body Record of the row names the record of this answer.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+\subsubsection{Descriptor Ownership requirements}\label{sec:io-operator-ownership}
+
+The Descriptor Address names a complete descriptor of the row.
+Every operand record of that descriptor names linear memory that the caller owns.
+The caller owns that memory for the direction that the role of the record names.
+That ownership lasts for the full call.
+A reading role names memory that the operator reads.
+A writing role names memory that the operator writes.
+
+Each word of a descriptor holds a 64-bit value with the least significant byte first.
+Thus, a guest writes the same descriptor bytes on all three targets.
+The descriptor register holds the address at the pointer width of the image.
+Every word of a descriptor starts at a guest address aligned to 8 bytes.
+
+The head word of the descriptor names the row of the call.
+The tag in that head word matches the row of the intrinsic function.
+The operand count and the attribute count of the head word fix the extent of the descriptor.
+The caller writes every word of the descriptor before the call.
+The row reads the descriptor during the call and writes zero descriptor words.
+
+\subsubsection{Intrinsic Completion}\label{sec:io-operator-completion}
+
+Upon completion of an operator intrinsic call, the call returns the status word of the row.
+A status word of 0 names an operator that completed.
+Each operand record with a writing role then holds the result of the operator.
+Figure~\ref{fig:io-operator-answer} defines the answer of an operator intrinsic call.
+
+\begin{specbits}{Operator Intrinsic Call \textendash{} Answer}\label{fig:io-operator-answer}
+63:08 & Reserved
+\tabularnewline\cline{1-2}
+07:00 & \textbf{Status:} the status of the operator.
+Figure~\ref{fig:ds-sv} defines the values of this field.
+\tabularnewline\cline{1-2}
+\end{specbits}
+
+The portable body and every engine of a Machine write the same status for the same descriptor.
+Thus, the answer of an operator intrinsic call keeps a single meaning on every Machine.
+A status from 1 to 5 names a condition of Figure~\ref{fig:ds-sv}.
+The guest reads the status word directly after the call.
+The math library reads the status word for the guest.
+A Memory Bounds Exceeded status leaves every byte of linear memory as the bytes stood.
+The Machine reports that status before the Machine reads an operand outside the lent memory.
+An operand of zero elements names zero bytes and reaches the operator as a whole operand.
+
+\subsection{Operator Intrinsic Rows}\label{sec:io-operator-rows}
+
+Figure~\ref{fig:io-operator-rows} lists each operator intrinsic function with the row of that function.
+Each line names the function by the operation of the row.
+Section~\ref{ch:operator-instruction-set} defines each operation in full.
+
+\begin{spectable}{Operator Intrinsic Functions}{|C{50bp}|L{120bp}|D{265.68bp}|}{\spechd{Combined Tag} & \spechd{Intrinsic Function} & \spechd{Operation}}\label{fig:io-operator-rows}
+5184 & General Matrix Product. & The scaled product of two batched matrices plus the scaled destination and a bias.
+\tabularnewline\cline{1-3}
+5185 & Grouped Matrix Product. & Products of the rows that a route sends to weight groups, combined by route weight.
+\tabularnewline\cline{1-3}
+5186 & Convolution. & A grouped convolution over 1 to 3 spatial axes.
+\tabularnewline\cline{1-3}
+5187 & Pooling. & Pooling by the largest value or by the mean over 1 to 3 spatial axes.
+\tabularnewline\cline{1-3}
+5188 & Single Source Map. & A single operation over every element of a single source.
+\tabularnewline\cline{1-3}
+5189 & Two Source Map. & A single operation over every pair of elements, with a broadcast by strides.
+\tabularnewline\cline{1-3}
+5190 & Selection. & The first choice where the condition differs from 0, and the second choice at a condition of 0.
+\tabularnewline\cline{1-3}
+5191 & Gated Product. & The activation of the clamped gate times the clamped value plus an offset.
+\tabularnewline\cline{1-3}
+5192 & Normalization. & A normalization of the innermost axis by the root-mean-square or by the layer statistics.
+Group normalization follows the same row.
+\tabularnewline\cline{1-3}
+5193 & Normalized Exponential. & The normalized exponential over the innermost axis with a mask, a sink, and a soft cap.
+\tabularnewline\cline{1-3}
+5194 & Reduction. & A single fold over the axes that the set bits of a mask name.
+\tabularnewline\cline{1-3}
+5195 & Top Selection. & The largest elements or the smallest elements of the innermost axis up to a count.
+\tabularnewline\cline{1-3}
+5196 & Scan. & A running fold or a linear recurrence along a single axis.
+\tabularnewline\cline{1-3}
+5197 & Rotation. & Rotary pairs from a table of cosines with a table of sines.
+\tabularnewline\cline{1-3}
+5198 & Gather. & The table elements that an index operand selects.
+\tabularnewline\cline{1-3}
+5199 & Scatter. & Source elements that the row writes into a table at an index operand.
+\tabularnewline\cline{1-3}
+5200 & Conversion. & Every element in another encoding or in another layout.
+\tabularnewline\cline{1-3}
+5201 & Fill. & A constant or an arithmetic sequence.
+\tabularnewline\cline{1-3}
+5202 & Attention. & Scaled dot product attention over the cached keys with the cached values.
+\tabularnewline\cline{1-3}
+5203 & Three Source Map. & A single operation over every triple of elements, with a broadcast by strides.
+\tabularnewline\cline{1-3}
+5204 & Quantization. & Elements narrowed into a quantized encoding under block scales and zero points.
+\tabularnewline\cline{1-3}
+5205 & Compaction. & The elements that a mask selects in row order, together with the count of those elements.
+\tabularnewline\cline{1-3}
+\end{spectable}
+
+\section{Elementary Intrinsic Functions}\label{sec:io-elementary}
+
+This section describes the intrinsic functions specific to the elementary family.
+An elementary intrinsic function issues a single row over registers.
+The family reaches the elementary rows of Section~\ref{ch:elementary-instruction-set}.
+Ten base floating-point rows of Section~\ref{sec:bi-float} complete the family.
+Those rows compute square roots together with integral values.
+Each lane of every Machine computes the bits of the single reference body of the row.
+
+An elementary function of the C library takes a single PolyASM instruction.
+The exponential, the logarithm, the sine, and the cosine form examples of such functions.
+The conversions to and from the narrow float formats hold instructions of the same family.
+A guest calls each such instruction as a plain function of plain Rust values.
+The compiler lowers the call to the row with zero library calls.
+Thus, every Machine reads the same row for the same function.
+
+The elementary family holds 34 intrinsic functions.
+Section~\ref{sec:io-elementary-call} defines the call form of the family.
+The rows of the family follow in Section~\ref{sec:io-elementary-rows}.
+All 34 functions stand on the three targets of this specification.
+
+\subsection{Elementary Intrinsic Call}\label{sec:io-elementary-call}
+
+The elementary intrinsic call issues a single row over a single source value or over two source values.
+Each function takes the source values as arguments and answers a single value.
+The compiler lowers the call to the row of the function.
+The source registers of the row receive the arguments.
+The declaration of each elementary intrinsic function carries zero bodies.
+The row alone states the meaning of the call.
+Section~\ref{ch:elementary-instruction-set} defines that meaning in full.
+
+An elementary intrinsic call uses the three parts of Figure~\ref{fig:io-elementary-arguments}.
+All other parts of the call stay reserved.
+
+\begin{spectable}{Elementary Intrinsic Call \textendash{} Arguments}{|L{90bp}|D{356.48bp}|}{\spechd{Part} & \spechd{Description}}\label{fig:io-elementary-arguments}
+1 & \textbf{Source Value:} the first source of the row.
+This argument specifies the first source value of the row.
+A floating-point row reads this value from a floating-point register.
+A widening row reads the bits of a narrow float from an integer register.
+\tabularnewline\cline{1-2}
+2 & \textbf{Exponent Value:} this argument specifies the exponent of a Power row.
+The Power rows alone read this argument.
+Every other row holds this part as reserved.
+\tabularnewline\cline{1-2}
+Result & \textbf{Answer Value:} this part specifies the value that the row returns to the guest.
+A narrowing row returns the bits of a narrow float in an integer register.
+Every other row returns a float in a floating-point register.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+\subsubsection{Register File requirements}\label{sec:io-elementary-files}
+
+Each argument reaches the register file that the row names for that operand slot.
+A single precision value reaches the low word of a floating-point register.
+A double precision value reaches all 64 bits of a floating-point register.
+The bits of a narrow float reach the low bits of an integer register.
+Section~\ref{sec:ar-float-file} defines the place of each value in a floating-point register.
+
+A row of single precision writes zeros into the high word of the destination register.
+A row of double precision writes all 64 bits of the destination register.
+A narrowing row writes the narrow bits into the low bits of an integer register.
+The Power rows read the base from the first source register.
+Those rows read the exponent from the second source register.
+Every other row reads a single source register.
+
+The compiler picks the registers of each call, and the guest names zero registers.
+Thus, a guest spells an elementary instruction with plain values alone.
+A Machine with a unit for the row keeps each value in the register file of the row.
+Each answer then reaches the guest as a plain value of the Rust language.
+
+\subsubsection{Intrinsic Completion}\label{sec:io-elementary-completion}
+
+Upon completion of an elementary intrinsic call, the call returns the answer of the row.
+The answer holds the bits of the reference body for the same source values.
+Thus, every Machine answers the same bits for the same call.
+Section~\ref{ch:elementary-instruction-set} defines the reference body of each row.
+Each row there also lists the fixed answers at zeros, at infinities, and at values off the number line.
+Figure~\ref{fig:io-elementary-status} defines the stop reason codes specific to these intrinsic functions.
+Figure~\ref{fig:ar-stop-reasons} holds the stop reason codes common to every instruction.
+
+\begin{specvalues}{Elementary Intrinsic Call \textendash{} Stop Reason Codes}[Description][52bp]\label{fig:io-elementary-status}
+1 & \textbf{Spelling Gap:} the Machine stops the guest.
+The Machine holds zero spellings for the row at that place.
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+A stop at the row writes zero registers.
+Each answer of single precision leaves zeros in the high word of the register.
+Each answer of double precision fills all 64 bits of the register.
+A narrowing answer holds the narrow bits in the low bits of an integer register.
+
+\subsection{Elementary Intrinsic Rows}\label{sec:io-elementary-rows}
+
+Figure~\ref{fig:io-elementary-rows} lists each elementary intrinsic function with the row of that function.
+The first 10 lines name the base floating-point rows.
+The last 24 lines name the elementary rows.
+Each line names the operand form of the row.
+
+\begin{spectable}{Elementary Intrinsic Functions}{|C{50bp}|L{200bp}|C{90bp}|C{84.88bp}|}{\spechd{Combined Tag} & \spechd{Intrinsic Function} & \spechd{Operand Form} & \spechd{Reference}}\label{fig:io-elementary-rows}
+4413 & Truncate, Single Precision. & Two Registers &\ref{sec:bi-float}\tabularnewline\cline{1-4}
+4416 & Floor, Single Precision. & Two Registers &\ref{sec:bi-float}\tabularnewline\cline{1-4}
+4419 & Ceiling, Single Precision. & Two Registers &\ref{sec:bi-float}\tabularnewline\cline{1-4}
+4422 & Nearest Even Integral, Single Precision. & Two Registers &\ref{sec:bi-float}\tabularnewline\cline{1-4}
+4423 & Square Root, Single Precision. & Two Registers &\ref{sec:bi-float}\tabularnewline\cline{1-4}
+4436 & Truncate, Double Precision. & Two Registers &\ref{sec:bi-float}\tabularnewline\cline{1-4}
+4437 & Floor, Double Precision. & Two Registers &\ref{sec:bi-float}\tabularnewline\cline{1-4}
+4438 & Ceiling, Double Precision. & Two Registers &\ref{sec:bi-float}\tabularnewline\cline{1-4}
+4439 & Nearest Even Integral, Double Precision. & Two Registers &\ref{sec:bi-float}\tabularnewline\cline{1-4}
+4442 & Square Root, Double Precision. & Two Registers &\ref{sec:bi-float}\tabularnewline\cline{1-4}
+5154 & Exponential, Single Precision. & Two Registers &\ref{sec:ei-exp}\tabularnewline\cline{1-4}
+5155 & Exponential, Double Precision. & Two Registers &\ref{sec:ei-exp}\tabularnewline\cline{1-4}
+5156 & Natural Logarithm, Single Precision. & Two Registers &\ref{sec:ei-log}\tabularnewline\cline{1-4}
+5157 & Natural Logarithm, Double Precision. & Two Registers &\ref{sec:ei-log}\tabularnewline\cline{1-4}
+5158 & Sine, Single Precision. & Two Registers &\ref{sec:ei-sin}\tabularnewline\cline{1-4}
+5159 & Sine, Double Precision. & Two Registers &\ref{sec:ei-sin}\tabularnewline\cline{1-4}
+5160 & Cosine, Single Precision. & Two Registers &\ref{sec:ei-cos}\tabularnewline\cline{1-4}
+5161 & Cosine, Double Precision. & Two Registers &\ref{sec:ei-cos}\tabularnewline\cline{1-4}
+5162 & Hyperbolic Tangent, Single Precision. & Two Registers &\ref{sec:ei-tanh}\tabularnewline\cline{1-4}
+5163 & Hyperbolic Tangent, Double Precision. & Two Registers &\ref{sec:ei-tanh}\tabularnewline\cline{1-4}
+5164 & Error Function, Single Precision. & Two Registers &\ref{sec:ei-erf}\tabularnewline\cline{1-4}
+5165 & Error Function, Double Precision. & Two Registers &\ref{sec:ei-erf}\tabularnewline\cline{1-4}
+5166 & Nearest Away Integral, Single Precision. & Two Registers &\ref{sec:ei-nearest}\tabularnewline\cline{1-4}
+5167 & Nearest Away Integral, Double Precision. & Two Registers &\ref{sec:ei-nearest}\tabularnewline\cline{1-4}
+5168 & Power, Single Precision. & Three Registers &\ref{sec:ei-pow}\tabularnewline\cline{1-4}
+5169 & Power, Double Precision. & Three Registers &\ref{sec:ei-pow}\tabularnewline\cline{1-4}
+5170 & Half Precision to Single Precision. & Two Registers &\ref{sec:ei-widening}\tabularnewline\cline{1-4}
+5171 & Single Precision to Half Precision. & Two Registers &\ref{sec:ei-narrowing}\tabularnewline\cline{1-4}
+5172 & Brain Float to Single Precision. & Two Registers &\ref{sec:ei-widening}\tabularnewline\cline{1-4}
+5173 & Single Precision to Brain Float. & Two Registers &\ref{sec:ei-narrowing}\tabularnewline\cline{1-4}
+5174 & 8-Bit Float of 4 Exponent Bits to Single Precision. & Two Registers &\ref{sec:ei-widening}\tabularnewline\cline{1-4}
+5175 & Single Precision to 8-Bit Float of 4 Exponent Bits. & Two Registers &\ref{sec:ei-narrowing}\tabularnewline\cline{1-4}
+5176 & 8-Bit Float of 5 Exponent Bits to Single Precision. & Two Registers &\ref{sec:ei-widening}\tabularnewline\cline{1-4}
+5177 & Single Precision to 8-Bit Float of 5 Exponent Bits. & Two Registers &\ref{sec:ei-narrowing}\tabularnewline\cline{1-4}
+\end{spectable}
+
+\section{Bulk Memory Intrinsic Functions}\label{sec:io-bulk}
+
+This section describes the intrinsic functions specific to the bulk memory family.
+A bulk memory intrinsic function issues a single row over counted runs of bytes in linear memory.
+The family reaches the bulk memory rows of Section~\ref{sec:bi-bulk}.
+Each bulk memory intrinsic function stands on every target.
+
+Every guest moves runs of bytes and fills runs of bytes.
+A guest also compares two runs of bytes with each other.
+Each such operation takes a single row of the opcode registry.
+The counted memory rows read every address and every count from integer registers.
+A Machine with a block memory unit answers each row with that unit.
+A Machine with zero spellings for the row stops the guest, as Section~\ref{sec:io-bulk-completion} defines.
+
+The body of each bulk memory intrinsic function states the operation for constant computation.
+The compiler runs that body when the compiler computes a constant.
+A PolyASM lowering writes the row of the function into the record.
+The bulk memory family holds 3 intrinsic functions.
+Section~\ref{sec:io-bulk-call} defines the call form of the family.
+The rows of the family follow in Section~\ref{sec:io-bulk-rows}.
+
+\subsection{Bulk Memory Intrinsic Call}\label{sec:io-bulk-call}
+
+The Move Byte Run intrinsic function copies a count of bytes to a destination run.
+That function copies across an overlapping pair of runs as well.
+The Fill Byte Run intrinsic function writes a single byte value into each byte of a run.
+Order of Byte Runs reads two runs of the same count.
+That function answers the sign of the comparison.
+
+A bulk memory intrinsic call uses the parts of Figure~\ref{fig:io-bulk-arguments}.
+All other parts of the call stay reserved.
+
+\begin{spectable}{Bulk Memory Intrinsic Call \textendash{} Arguments}{|L{90bp}|D{356.48bp}|}{\spechd{Part} & \spechd{Description}}\label{fig:io-bulk-arguments}
+1 & \textbf{Destination Address:} the written run.
+This argument specifies the guest address of the written run.
+In Order of Byte Runs, this argument names the first run.
+\tabularnewline\cline{1-2}
+2 & \textbf{Source Address or Fill Byte:} this argument specifies the read run of a move.
+A fill reads the byte value here.
+In Order of Byte Runs, this argument names the second run.
+\tabularnewline\cline{1-2}
+3 & \textbf{Count:} this argument specifies the count of bytes of each run.
+The Count Register of the row receives the count, a natural value.
+\tabularnewline\cline{1-2}
+Result & \textbf{Order Sign:} this part specifies the sign of the comparison of two runs.
+Order of Byte Runs alone returns this part.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+\subsubsection{Byte Run requirements}\label{sec:io-bulk-runs}
+
+The caller owns both runs of a move for the full count.
+A move reads the source run in full before the move writes the first destination byte.
+Thus, an overlapping pair of runs receives the source bytes as the source held them.
+The caller owns the destination run of a fill for the full count.
+The two runs of a comparison hold readable bytes for the full count.
+A count of zero leaves linear memory as the call finds that memory.
+
+Each count holds a natural value at the pointer width of the image.
+Each address holds a guest address at the same width.
+A run starts at any byte of linear memory, with zero alignment.
+The caller keeps every run within the linear memory of the guest.
+
+Order of Byte Runs reads the two runs from the first byte upward.
+That row stops reading at the first pair of bytes with different values.
+The row compares the two bytes of that pair as natural bytes.
+Thus, the sign of the answer places the first run before or after the second run.
+
+\subsubsection{Intrinsic Completion}\label{sec:io-bulk-completion}
+
+Upon completion of a move or a fill, the destination run holds the moved bytes or the filled bytes.
+A comparison returns the sign of the comparison upon completion.
+The answer holds the sign of the difference.
+A caller reads the sign of the answer alone.
+Figure~\ref{fig:io-bulk-answer} defines the answer of Order of Byte Runs.
+
+\begin{specvalues}{Order of Byte Runs Intrinsic \textendash{} Answer}[Description][100bp]\label{fig:io-bulk-answer}
+Below 0 & \textbf{First Run Lower:} the first run orders lower.
+At the first differing pair, the first run holds the lower byte.
+\tabularnewline\cline{1-2}
+0 & \textbf{Equal Runs:} every byte of the first run matches the byte of the second run.
+\tabularnewline\cline{1-2}
+Over 0 & \textbf{First Run Higher:} the first run orders higher.
+At the first differing pair, the first run holds the higher byte.
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+Figure~\ref{fig:io-bulk-status} defines the stop reason codes specific to these intrinsic functions.
+
+\begin{specvalues}{Bulk Memory Intrinsic Call \textendash{} Stop Reason Codes}[Description][52bp]\label{fig:io-bulk-status}
+1 & \textbf{Spelling Gap:} the Machine stops the guest.
+The Machine holds zero spellings for the row at that place.
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+A stop at the row writes zero bytes of linear memory.
+
+\subsection{Bulk Memory Intrinsic Rows}\label{sec:io-bulk-rows}
+
+Figure~\ref{fig:io-bulk-rows} lists each bulk memory intrinsic function with the row of that function.
+Section~\ref{sec:bi-bulk} defines the copy rows of the counted memory set as well.
+Those copy rows hold zero intrinsic functions.
+
+\begin{spectable}{Bulk Memory Intrinsic Functions}{|C{50bp}|L{110bp}|C{100bp}|L{100bp}|C{54.08bp}|}{\spechd{Combined Tag} & \spechd{Intrinsic Function} & \spechd{Operand Form} & \spechd{Answer} & \spechd{Reference}}\label{fig:io-bulk-rows}
+5121 & Move Byte Run. & Counted Copy & Zero values. &\ref{sec:bi-bulk}\tabularnewline\cline{1-5}
+5122 & Fill Byte Run. & Counted Fill & Zero values. &\ref{sec:bi-bulk}\tabularnewline\cline{1-5}
+5123 & Order of Byte Runs. & Counted Comparison & The sign of the comparison. &\ref{sec:bi-bulk}\tabularnewline\cline{1-5}
+\end{spectable}
+
+Move Byte Run and Fill Byte Run return zero values to the guest.
+Order of Byte Runs returns a signed value of 32 bits.
+The Answer Register of that row receives the sign in the integer file.
+Section~\ref{sec:ds-operands} defines the operand bytes of each form.
+The Counted Copy form names the destination, the source, and the length.
+The Counted Fill form names the destination, the fill value, and the length.
+The Counted Comparison form names the Answer Register before the two addresses and the length.
+Each form names registers of the integer file alone.
+
+\section{Vector Intrinsic Functions}\label{sec:io-vector}
+
+This section describes the intrinsic functions specific to the vector family.
+A vector intrinsic function computes on the byte vectors of PolyASM\@.
+The family reaches the vector rows of Section~\ref{ch:vector-instruction-set}.
+PolyASM publishes three widths of byte vectors, and the vector register file holds each width.
+The byte vectors of PolyASM stay distinct from the vectors of WebAssembly.
+
+A guest names the width of each vector: 16, 32, or 64 bytes.
+The compiler then writes the rows of that width.
+The ahead-of-time form of a Machine hands each width to the vector unit of a central processor.
+A Machine with zero vector units runs the portable body of each vector row.
+Thus, every vector intrinsic function keeps a single meaning on every Machine.
+
+The vector family holds five dedicated intrinsic functions together with the lane operations.
+Each lane operation stands on every target.
+The dedicated functions stand on the three targets of this specification.
+Section~\ref{sec:io-vector-types} defines the vector widths and the lane kinds.
+The dedicated functions follow in Section~\ref{sec:io-vector-call}.
+The rows of the dedicated functions follow in Section~\ref{sec:io-vector-rows}.
+Section~\ref{sec:io-vector-lanes} defines the lane operations.
+
+\subsection{Vector Classes}\label{sec:io-vector-types}
+
+The vector family declares a vector class for each width and for each lane kind.
+A vector class holds 16, 32, or 64 bytes, as Figure~\ref{fig:io-vector-types} shows.
+The lanes of a vector class hold signed integers or natural integers.
+Each lane holds 8, 16, 32, or 64 bits.
+Thus, the family declares 24 vector classes.
+
+\begin{spectable}{Vector Classes}{|L{130bp}|C{97bp}|C{97bp}|C{100.88bp}|}{\spechd{Lane Width} & \spechd{Lanes at 128 Bits} & \spechd{Lanes at 256 Bits} & \spechd{Lanes at 512 Bits}}\label{fig:io-vector-types}
+Lanes of 8 Bits. & 16 & 32 & 64\tabularnewline\cline{1-4}
+Lanes of 16 Bits. & 8 & 16 & 32\tabularnewline\cline{1-4}
+Lanes of 32 Bits. & 4 & 8 & 16\tabularnewline\cline{1-4}
+Lanes of 64 Bits. & 2 & 4 & 8\tabularnewline\cline{1-4}
+\end{spectable}
+
+A vector class of 256 bits fills 2 adjacent registers of the vector file.
+A vector class of 512 bits fills 4 adjacent registers.
+Section~\ref{sec:ar-vector-file} defines the vector register file.
+A guest builds a vector of a class from an array of lanes.
+The lanes of the array fill the vector from the low byte upward.
+Each class keeps the width of the class on every Machine.
+Every class of a width shares the vector rows of that width.
+
+\subsection{Vector Intrinsic Call}\label{sec:io-vector-call}
+
+The vector family holds five dedicated intrinsic functions.
+Each dedicated function names a vector row with a single call.
+The lane operations of Section~\ref{sec:io-vector-lanes} complete the family.
+Figure~\ref{fig:io-vector-dedicated} lists the dedicated vector intrinsic functions.
+
+\begin{spectable}{Dedicated Vector Intrinsic Functions}{|L{110bp}|D{225.68bp}|L{100bp}|}{\spechd{Intrinsic Function} & \spechd{Description} & \spechd{Rows}}\label{fig:io-vector-dedicated}
+Shift Left by a Scalar. & Shifts every lane left by a single scalar amount and shifts in zeros.
+The amount stays a single scalar, with zero analysis of an amount vector. & Byte Shift Left.\tabularnewline\cline{1-3}
+Shift Right by a Scalar. & Shifts every lane right by a single scalar amount.
+A signed lane shifts in sign bits.
+A natural lane shifts in zeros. & Byte Shift Right.\tabularnewline\cline{1-3}
+Vector Load at Any Byte. & Reads all bytes of a vector from a guest address of any byte alignment.
+The answer holds a vector from the start of the call. & Byte Vector Load.\tabularnewline\cline{1-3}
+Vector Store at Any Byte. & Writes all bytes of a vector at a guest address of any byte alignment. & Byte Vector Store.\tabularnewline\cline{1-3}
+Byte Swizzle by Register. & Gathers the 8-bit lanes of a table vector by the lane indices of an order vector. & Byte Swizzle.\tabularnewline\cline{1-3}
+\end{spectable}
+
+\subsubsection{Shift Amount and Address requirements}\label{sec:io-vector-amount}
+
+The amount of a scalar shift stays below the bit count of a lane.
+The shift row reads that amount from the integer register file.
+A load at any byte reads every byte of the vector width from the guest address.
+The caller owns those bytes for reading.
+A store at any byte writes every byte of the vector width at the guest address.
+The caller owns those bytes for writing.
+The address of each such load or store names any byte of linear memory.
+A wide load reaches 32 bytes or 64 bytes of linear memory.
+
+Lane N of a swizzle answer takes the table byte that order byte N names.
+An order byte with bit 7 set names zero table bytes, and the answer lane receives zero.
+Bits 03:00 of each remaining order byte name a byte within the same block of 16 bytes.
+A wide swizzle reads each block of 16 bytes of the table with the matching block of the order.
+Thus, a swizzle gathers each answer byte from a single block of 16 bytes.
+The 8-bit lanes of the table and of the order share a single vector class.
+
+\subsubsection{Intrinsic Completion}\label{sec:io-vector-completion}
+
+Upon completion of a vector intrinsic call, the call returns the answer vector of the row.
+A store returns zero values and leaves the written bytes in linear memory.
+Each shift returns the shifted vector in the vector register file.
+A swizzle returns the gathered vector, and the table vector keeps every byte.
+An answer of 256 bits fills 2 adjacent registers from the named register upward.
+An answer of 512 bits fills 4 adjacent registers in the same direction.
+The lowest lane of each answer holds the low bytes of the first register.
+Figure~\ref{fig:io-vector-status} defines the stop reason codes specific to these intrinsic functions.
+
+\begin{specvalues}{Vector Intrinsic Call \textendash{} Stop Reason Codes}[Description][52bp]\label{fig:io-vector-status}
+1 & \textbf{Spelling Gap:} the Machine stops the guest.
+The Machine holds zero spellings for the row at that place.
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+A stop at the row writes zero registers.
+Figure~\ref{fig:ar-stop-reasons} holds the stop reason codes common to every instruction.
+
+\subsection{Vector Intrinsic Rows}\label{sec:io-vector-rows}
+
+Figure~\ref{fig:io-vector-rows} lists each dedicated vector intrinsic function with the rows of that function.
+Each dedicated function stands for a single emission method of the Machine.
+That method carries the shape of the call beside the registers of the call.
+The emission default of the method writes the vector row of that shape.
+Section~\ref{ch:vector-instruction-set} defines each row in full.
+
+\begin{spectable}{Vector Intrinsic Functions}{|C{50bp}|L{230bp}|C{90bp}|C{54.88bp}|}{\spechd{Combined Tag} & \spechd{Intrinsic Function} & \spechd{Operand Form} & \spechd{Reference}}\label{fig:io-vector-rows}
+4801 & Vector Load at Any Byte, 128 Bits. & Offset Load &\ref{sec:vi-load}\tabularnewline\cline{1-4}
+4802 & Vector Store at Any Byte, 128 Bits. & Offset Store &\ref{sec:vi-load}\tabularnewline\cline{1-4}
+4807 & Byte Swizzle by Register, 128 Bits. & Three Registers &\ref{sec:vi-shuffle}\tabularnewline\cline{1-4}
+4808 & Shift Left by a Scalar, Byte Lanes, 128 Bits. & Three Registers &\ref{sec:vi-shift}\tabularnewline\cline{1-4}
+4809 & Shift Right by a Scalar, Natural Byte Lanes, 128 Bits. & Three Registers &\ref{sec:vi-shift}\tabularnewline\cline{1-4}
+4810 & Shift Right by a Scalar, Signed Byte Lanes, 128 Bits. & Three Registers &\ref{sec:vi-shift}\tabularnewline\cline{1-4}
+4817 & Vector Load at Any Byte, 256 Bits. & Offset Load &\ref{sec:vi-load}\tabularnewline\cline{1-4}
+4818 & Vector Store at Any Byte, 256 Bits. & Offset Store &\ref{sec:vi-load}\tabularnewline\cline{1-4}
+4823 & Byte Swizzle by Register, 256 Bits. & Three Registers &\ref{sec:vi-shuffle}\tabularnewline\cline{1-4}
+4824 & Shift Left by a Scalar, Byte Lanes, 256 Bits. & Three Registers &\ref{sec:vi-shift}\tabularnewline\cline{1-4}
+4825 & Shift Right by a Scalar, Natural Byte Lanes, 256 Bits. & Three Registers &\ref{sec:vi-shift}\tabularnewline\cline{1-4}
+4826 & Shift Right by a Scalar, Signed Byte Lanes, 256 Bits. & Three Registers &\ref{sec:vi-shift}\tabularnewline\cline{1-4}
+4833 & Vector Load at Any Byte, 512 Bits. & Offset Load &\ref{sec:vi-load}\tabularnewline\cline{1-4}
+4834 & Vector Store at Any Byte, 512 Bits. & Offset Store &\ref{sec:vi-load}\tabularnewline\cline{1-4}
+4839 & Byte Swizzle by Register, 512 Bits. & Three Registers &\ref{sec:vi-shuffle}\tabularnewline\cline{1-4}
+4840 & Shift Left by a Scalar, Byte Lanes, 512 Bits. & Three Registers &\ref{sec:vi-shift}\tabularnewline\cline{1-4}
+4841 & Shift Right by a Scalar, Natural Byte Lanes, 512 Bits. & Three Registers &\ref{sec:vi-shift}\tabularnewline\cline{1-4}
+4842 & Shift Right by a Scalar, Signed Byte Lanes, 512 Bits. & Three Registers &\ref{sec:vi-shift}\tabularnewline\cline{1-4}
+\end{spectable}
+
+The emission method of a dedicated function carries the three parts of Figure~\ref{fig:io-vector-shape}.
+All other parts of the shape stay reserved.
+
+\begin{spectable}{Dedicated Vector Intrinsic Call \textendash{} Shape}{|L{90bp}|D{356.48bp}|}{\spechd{Part} & \spechd{Description}}\label{fig:io-vector-shape}
+1 & \textbf{Register Width:} the bits of the vector register.
+This part specifies a width of 128, 256, or 512 bits.
+Every dedicated vector intrinsic call carries this part.
+\tabularnewline\cline{1-2}
+2 & \textbf{Lane Width:} the bits of each lane.
+This part specifies a lane of 8, 16, 32, or 64 bits.
+The shifts by a scalar carry this part.
+\tabularnewline\cline{1-2}
+3 & \textbf{Fill:} the bits that a right shift writes into the high end of each lane.
+A natural lane receives zeros, and a signed lane receives copies of the sign bit.
+The right shift by a scalar carries this part.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+A load at any byte writes the Byte Vector Load row of the width that the shape names.
+A store at any byte writes the Byte Vector Store row of that width.
+A swizzle writes the Byte Swizzle row of that width.
+A left shift over byte lanes writes the Byte Shift Left row of that width.
+A right shift over natural byte lanes writes the Byte Shift Right row with the zero fill.
+A right shift over signed byte lanes writes the Byte Shift Right row with the sign fill.
+
+A shift over lanes of 16, 32, or 64 bits takes a Machine whose vector unit shifts at that lane width.
+That Machine overrides the emission method of the shift.
+The override answers each shape that the vector unit of the Machine holds.
+Every other shape reaches the emission default of the method.
+Thus, a guest spells each shift through a single intrinsic function at every lane width.
+
+\subsection{Vector Lane Operations}\label{sec:io-vector-lanes}
+
+The vector family provides the lane operations of Figure~\ref{fig:io-vector-operations} for each vector class.
+Each lane operation calls a portable vector operation of the compiler.
+Every compiler lane lowers that operation to the vector rows of the width.
+Thus, the lane operations stand on every target.
+
+\begin{spectable}{Vector Lane Operations}{|L{110bp}|D{235.68bp}|L{90bp}|}{\spechd{Operation} & \spechd{Description} & \spechd{Lane Kinds}}\label{fig:io-vector-operations}
+Splat. & Answers a vector with the same scalar in every lane. & Every lane kind.\tabularnewline\cline{1-3}
+Load. & Reads all bytes of a vector from any byte address. & Every lane kind.\tabularnewline\cline{1-3}
+Store. & Writes all bytes of a vector to any byte address. & Every lane kind.\tabularnewline\cline{1-3}
+Aligned Load. & Reads a vector from an address aligned to the vector width. & Every lane kind.\tabularnewline\cline{1-3}
+Aligned Store. & Writes a vector to an address aligned to the vector width. & Every lane kind.\tabularnewline\cline{1-3}
+Conjunction. & Answers the bit conjunction of two vectors. & Every lane kind.\tabularnewline\cline{1-3}
+Disjunction. & Answers the bit disjunction of two vectors. & Every lane kind.\tabularnewline\cline{1-3}
+Exclusive Disjunction. & Answers the exclusive bit disjunction of two vectors. & Every lane kind.\tabularnewline\cline{1-3}
+Complement. & Answers the bit complement of a single vector. & Every lane kind.\tabularnewline\cline{1-3}
+Conjunction with Complement. & Answers the second vector with the set bits of the first vector cleared. & Every lane kind.\tabularnewline\cline{1-3}
+Wrapping Sum. & Answers the lane sums, wrapping at the lane width. & Every lane kind.\tabularnewline\cline{1-3}
+Wrapping Difference. & Answers the lane differences, wrapping at the lane width. & Every lane kind.\tabularnewline\cline{1-3}
+Wrapping Product. & Answers the lane products, wrapping at the lane width. & Every lane kind.\tabularnewline\cline{1-3}
+Saturating Sum. & Answers the lane sums, clamped to the range of the lane. & Every lane kind.\tabularnewline\cline{1-3}
+Saturating Difference. & Answers the lane differences, clamped to the range of the lane. & Every lane kind.\tabularnewline\cline{1-3}
+Smaller Lane. & Answers the smaller lane of each pair of lanes. & Every lane kind.\tabularnewline\cline{1-3}
+Larger Lane. & Answers the larger lane of each pair of lanes. & Every lane kind.\tabularnewline\cline{1-3}
+Shift Left. & Shifts every lane left by a scalar amount and shifts in zeros. & Every lane kind.\tabularnewline\cline{1-3}
+Shift Right. & Shifts every lane right by a scalar amount, with the fill of the lane kind. & Every lane kind.\tabularnewline\cline{1-3}
+Equal Lanes. & Answers all ones in each lane where the two vectors agree. & Every lane kind.\tabularnewline\cline{1-3}
+Different Lanes. & Answers all ones in each lane where the two vectors differ. & Every lane kind.\tabularnewline\cline{1-3}
+Lower Lanes. & Answers all ones in each lane where the first vector holds the lower value. & Every lane kind.\tabularnewline\cline{1-3}
+Lower or Equal Lanes. & Answers all ones in each lane where the first lane stays at or below the second lane. & Every lane kind.\tabularnewline\cline{1-3}
+Higher Lanes. & Answers all ones in each lane where the first vector holds the higher value. & Every lane kind.\tabularnewline\cline{1-3}
+Higher or Equal Lanes. & Answers all ones in each lane where the first lane stays at or beyond the second lane. & Every lane kind.\tabularnewline\cline{1-3}
+Selection by Mask. & Takes the first vector at each mask lane of all ones, and takes the second vector at each mask lane of zeros. & Every lane kind.\tabularnewline\cline{1-3}
+Bit Mask. & Gathers the high bit of every lane into the low bits of an integer. & Every lane kind.\tabularnewline\cline{1-3}
+Lane Read. & Answers the lane at a constant index. & Every lane kind.\tabularnewline\cline{1-3}
+Lane Replace. & Answers a copy of the vector with a single lane replaced at a constant index. & Every lane kind.\tabularnewline\cline{1-3}
+Sign Inversion. & Answers zero minus each lane, wrapping at the lane width. & Signed lanes.\tabularnewline\cline{1-3}
+Absolute Value. & Answers the absolute value of each lane. & Signed lanes.\tabularnewline\cline{1-3}
+Logical Shift Right. & Shifts every lane right by a scalar amount and shifts in zeros. & Signed lanes.\tabularnewline\cline{1-3}
+All Lanes True. & Answers true where every lane of a mask holds all ones. & Signed lanes.\tabularnewline\cline{1-3}
+Any Lane True. & Answers true where a lane of a mask holds all ones. & Signed lanes.\tabularnewline\cline{1-3}
+Rounding Average. & Answers the average of each pair of lanes, rounded upward, with zero overflow. & Natural lanes.\tabularnewline\cline{1-3}
+Byte Swizzle. & Gathers the bytes of a table vector by the indices of an order vector. & Lanes of 8 bits.\tabularnewline\cline{1-3}
+Shift In of Bytes. & Shifts the second vector up by 1, 2, or 3 bytes, filled from the top of the first vector. & Lanes of 8 bits.\tabularnewline\cline{1-3}
+Shift In within Each Block. & Shifts in the same bytes within each block of 16 bytes. & Lanes of 8 bits.\tabularnewline\cline{1-3}
+Interleave of Low Bytes. & Interleaves the low halves of each block of two vectors, byte by byte. & Lanes of 8 bits.\tabularnewline\cline{1-3}
+Interleave of High Bytes. & Interleaves the high halves of each block of two vectors, byte by byte. & Lanes of 8 bits.\tabularnewline\cline{1-3}
+Swap of Blocks. & Swaps the two blocks of 16 bytes within every block of 32 bytes. & Lanes of 8 bits in wide vectors.\tabularnewline\cline{1-3}
+Load with a Broadcast. & Reads 16 bytes at any byte address and repeats those bytes across the vector. & Lanes of 8 bits in wide vectors.\tabularnewline\cline{1-3}
+\end{spectable}
+
+Each comparison answers all ones in each lane where the relation holds.
+The comparison answers zeros in every other lane.
+The mask of a comparison holds signed lanes of the same width.
+A selection reads such a mask.
+
+\section{Packet Intrinsic Functions}\label{sec:io-packet}
+
+This section describes the intrinsic functions specific to the packet family.
+A packet intrinsic function issues a single packet row over a context that the runtime lends.
+The family reaches the packet rows of Section~\ref{ch:packet-instruction-set}.
+The packet intrinsic functions stand on the 64-bit target alone, as Section~\ref{sec:ar-type-64} defines.
+Packet storage forms an address space beside linear memory, as Section~\ref{sec:ar-packet-memory} defines.
+
+A guest on the packet path of a kernel reads each packet through these functions.
+The kernel lends each packet to the guest through a packet context.
+The Machine alone defines the layout of that context.
+A guest holds a borrowed reference to the context alone.
+Each load names a fixed origin, a fixed width, and a fixed byte order.
+A load that leaves packet storage ends the whole invocation with the result zero.
+That end runs zero unwinding steps and zero drop steps.
+
+The packet family holds 21 intrinsic functions.
+Section~\ref{sec:io-packet-call} defines the call form of the family.
+The rows of the family follow in Section~\ref{sec:io-packet-rows}.
+
+\subsection{Packet Intrinsic Call}\label{sec:io-packet-call}
+
+Each packet intrinsic function takes a single operand value of the row.
+The function answers the result of the row.
+The operand value names the borrowed packet context.
+That value also carries the displacement, the offset, or the length of the row.
+An absolute load binds the displacement to the call as a constant at compile time.
+Thus, the displacement of the row forms part of the operand value itself.
+A computed load takes the offset from an integer value of the operand.
+Each packet intrinsic function takes the operands of the row of that function alone.
+
+A packet intrinsic call uses the parts of Figure~\ref{fig:io-packet-arguments}.
+All other parts of the call stay reserved.
+
+\begin{spectable}{Packet Intrinsic Call \textendash{} Arguments}{|L{100bp}|D{346.48bp}|}{\spechd{Rows} & \spechd{Description}}\label{fig:io-packet-arguments}
+Every packet row. & \textbf{Context:} this part specifies the borrowed packet context.
+The Context Register of the row receives the context address.
+\tabularnewline\cline{1-2}
+The absolute loads. & \textbf{Displacement:} this part specifies a constant signed displacement of 32 bits.
+The displacement belongs to the operand value.
+\tabularnewline\cline{1-2}
+The computed loads. & \textbf{Offset:} this part specifies a signed offset of 64 bits from the origin of the load.
+The Offset Register of the row receives the offset.
+\tabularnewline\cline{1-2}
+Packet Data Range. & \textbf{Length:} this part specifies the constant length of a prefix of the window.
+A length beyond 32 bits ends the build at the call.
+\tabularnewline\cline{1-2}
+Packet Data Range. & \textbf{Boundaries:} this part specifies both boundaries of the window.
+The boundary rows of the same context answer both boundaries.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+\subsubsection{Context Borrow requirements}\label{sec:io-packet-borrow}
+
+A guest calls each packet intrinsic function with a borrowed context.
+The guest holds zero constructors for a context, as Section~\ref{sec:pi-context} defines.
+A load at a range beyond packet storage ends the whole invocation with the result zero.
+Thus, every reference of the guest keeps the referent of that reference.
+
+A boundary keeps the full address width together with the identity of the allocation.
+The two boundaries enclose the contiguous readable window of the context.
+A guest reads through a boundary within a borrow of the context alone.
+The guest reads the bytes of a prefix that the range predicate answers.
+
+The range predicate answers 1 where the data start plus the length stays within the window.
+The predicate answers 0 for each greater length, and the invocation continues.
+The predicate reads zero bytes and keeps every pointer.
+On the path of the answer 1, each compiler lane keeps the boundary operands.
+The same lane keeps the answered range through spills and calls as well.
+Every compiler lane also keeps the predicate itself together with the original data start.
+The loads that the predicate guards stay in program order.
+
+\subsubsection{Intrinsic Completion}\label{sec:io-packet-completion}
+
+Upon completion of a packet load, the call returns the loaded value.
+Zeros fill that value up to the complete register.
+A boundary intrinsic call returns a boundary of the context upon completion.
+A range predicate returns the answer 1 or the answer 0.
+Figure~\ref{fig:io-packet-answers} lists the answer of each group beyond packet storage.
+
+\begin{spectable}{Packet Intrinsic Call \textendash{} Answers}{|L{120bp}|D{265.68bp}|C{50bp}|}{\spechd{Group} & \spechd{Answer} & \spechd{Reference}}\label{fig:io-packet-answers}
+Packet Data Load & The loaded value.
+A range beyond storage ends the invocation with the result zero. &\ref{sec:pi-data-load}\tabularnewline\cline{1-3}
+Packet Link Load & The loaded value.
+A range beyond storage ends the invocation with the result zero. &\ref{sec:pi-mac-load}\tabularnewline\cline{1-3}
+Packet Network Load & The loaded value.
+A range beyond storage ends the invocation with the result zero. &\ref{sec:pi-network-load}\tabularnewline\cline{1-3}
+Packet Data Start & The data start of the window.
+The call reads zero bytes, and the invocation continues. &\ref{sec:pi-data-start}\tabularnewline\cline{1-3}
+Packet Data End & The data end of the window.
+The call reads zero bytes, and the invocation continues. &\ref{sec:pi-data-end}\tabularnewline\cline{1-3}
+Packet Data Range & The answer 1 or the answer 0.
+A range beyond the window answers 0, and the invocation continues. &\ref{sec:pi-data-range}\tabularnewline\cline{1-3}
+\end{spectable}
+
+\subsection{Packet Intrinsic Rows}\label{sec:io-packet-rows}
+
+Figure~\ref{fig:io-packet-rows} lists each packet intrinsic function with the row of that function.
+Section~\ref{ch:packet-instruction-set} defines each row in full.
+
+\begin{spectable}{Packet Intrinsic Functions}{|C{50bp}|L{230bp}|C{90bp}|C{54.88bp}|}{\spechd{Combined Tag} & \spechd{Intrinsic Function} & \spechd{Operand Form} & \spechd{Reference}}\label{fig:io-packet-rows}
+5376 & Packet Data Load, Byte, Absolute. & Packet Absolute &\ref{sec:pi-data-load}\tabularnewline\cline{1-4}
+5377 & Packet Data Load, Word, Absolute. & Packet Absolute &\ref{sec:pi-data-load}\tabularnewline\cline{1-4}
+5378 & Packet Data Load, Double Word, Absolute. & Packet Absolute &\ref{sec:pi-data-load}\tabularnewline\cline{1-4}
+5379 & Packet Data Load, Byte, Computed. & Packet Computed &\ref{sec:pi-data-load}\tabularnewline\cline{1-4}
+5380 & Packet Data Load, Word, Computed. & Packet Computed &\ref{sec:pi-data-load}\tabularnewline\cline{1-4}
+5381 & Packet Data Load, Double Word, Computed. & Packet Computed &\ref{sec:pi-data-load}\tabularnewline\cline{1-4}
+5382 & Packet Link Load, Byte, Absolute. & Packet Absolute &\ref{sec:pi-mac-load}\tabularnewline\cline{1-4}
+5383 & Packet Link Load, Word, Absolute. & Packet Absolute &\ref{sec:pi-mac-load}\tabularnewline\cline{1-4}
+5384 & Packet Link Load, Double Word, Absolute. & Packet Absolute &\ref{sec:pi-mac-load}\tabularnewline\cline{1-4}
+5385 & Packet Link Load, Byte, Computed. & Packet Computed &\ref{sec:pi-mac-load}\tabularnewline\cline{1-4}
+5386 & Packet Link Load, Word, Computed. & Packet Computed &\ref{sec:pi-mac-load}\tabularnewline\cline{1-4}
+5387 & Packet Link Load, Double Word, Computed. & Packet Computed &\ref{sec:pi-mac-load}\tabularnewline\cline{1-4}
+5388 & Packet Network Load, Byte, Absolute. & Packet Absolute &\ref{sec:pi-network-load}\tabularnewline\cline{1-4}
+5389 & Packet Network Load, Word, Absolute. & Packet Absolute &\ref{sec:pi-network-load}\tabularnewline\cline{1-4}
+5390 & Packet Network Load, Double Word, Absolute. & Packet Absolute &\ref{sec:pi-network-load}\tabularnewline\cline{1-4}
+5391 & Packet Network Load, Byte, Computed. & Packet Computed &\ref{sec:pi-network-load}\tabularnewline\cline{1-4}
+5392 & Packet Network Load, Word, Computed. & Packet Computed &\ref{sec:pi-network-load}\tabularnewline\cline{1-4}
+5393 & Packet Network Load, Double Word, Computed. & Packet Computed &\ref{sec:pi-network-load}\tabularnewline\cline{1-4}
+5394 & Packet Data Start. & Packet Boundary &\ref{sec:pi-data-start}\tabularnewline\cline{1-4}
+5395 & Packet Data End. & Packet Boundary &\ref{sec:pi-data-end}\tabularnewline\cline{1-4}
+5396 & Packet Data Range. & Packet Range &\ref{sec:pi-data-range}\tabularnewline\cline{1-4}
+\end{spectable}
+
+\section{Machine Emission}\label{sec:io-emission}
+
+This section describes machine emission, a capability common to all intrinsic families.
+Machine emission forms the mechanism through which each Machine answers each row of a guest.
+Each intrinsic function maps onto a single row of the opcode registry.
+That row maps onto a single emission method of the Machine.
+The emission method writes the instructions of the Machine for the row.
+Each emission method carries a default with the portable answer of the row.
+A Machine overrides the emission method with the engines of that Machine.
+
+Every Machine provides machine emission through the following parts:
+
+\begin{ioletters}
+\item An emission method for each row of the opcode registry.
+\item The emission default of each emission method.
+\item An engine emission for each row that an engine of the Machine answers.
+\end{ioletters}
+
+Figure~\ref{fig:io-emission-map} defines the mapping of each intrinsic family onto the emission methods.
+
+\begin{spectable}{Intrinsic to Emission Mapping}{|L{100bp}|C{60bp}|C{52bp}|C{52bp}|L{95.28bp}|C{44bp}|}{\spechd{Intrinsic Family} & \spechd{Combined Tags} & \multicolumn{2}{c|}{\cellcolor{specshade}\textbf{Emission Requirements\ionoteone}} & \spechd{Default Answer} & \spechd{Reference}\tabularnewline\hhline{|~|~|--|~|~|}
+\cellcolor{specshade} & \cellcolor{specshade} & \spechd{Emission Default} & \spechd{Engine Emission} & \cellcolor{specshade} & \cellcolor{specshade}}\label{fig:io-emission-map}
+Operator. & 5184 to 5205 & M & O & Enters the portable body record. &\ref{sec:io-operator}\tabularnewline\cline{1-6}
+Elementary. & 4413 to 4442 and 5154 to 5177 & M & O & Writes the reference body bits. &\ref{sec:io-elementary}\tabularnewline\cline{1-6}
+Bulk Memory. & 5121 to 5123 & M & O & Answers each counted run. &\ref{sec:io-bulk}\tabularnewline\cline{1-6}
+Vector. & 4352 to 4880 & M & O & Runs the portable vector body. &\ref{sec:io-vector}\tabularnewline\cline{1-6}
+Packet. & 5376 to 5396 & {M\ionotetwo} & O & Reads the lent packet context. &\ref{sec:io-packet}\tabularnewline\cline{1-6}
+\specnotes{6}{\item O/M definition: O = Optional, M = Required.
+\item Required for the 64-bit target.}
+\end{spectable}
+
+\subsection{Row Mapping}\label{sec:io-emission-mapping}
+
+Each intrinsic function stands for a single row, and each row stands for a single emission method.
+The name of each emission method spells the registry name of the row after a fixed prefix.
+Thus, a reader reads the row off the name of the method.
+A dedicated vector intrinsic function stands for a single emission method that carries the shape of the call.
+Section~\ref{sec:io-vector-rows} lists the rows that the emission default of each such method writes.
+
+A single method for a whole family asks a Machine to answer every row of that family.
+A method for each row asks the Machine for that row alone.
+Thus, each Machine answers each row by the units of that Machine.
+A Machine that spells three rows of a family of four answers those three rows alone.
+The compiler then names the Machine with zero spellings for the fourth row.
+
+The register file that each row writes stays part of the answer of the row.
+The emission method of the row carries that register file.
+Each emission method writes the instructions into storage of the caller.
+The method then answers the length of those instructions.
+Each emission method holds zero allocations.
+Thus, a Machine of a device with zero heaps answers each row as well.
+
+\subsection{Emission Default}\label{sec:io-emission-default}
+
+The emission default of an operator row enters the record of the portable body.
+The descriptor address reaches that record as the single argument.
+That entry takes the form of a call with a single register.
+Every Machine thus answers each operator row with zero added emission lines.
+
+For each other row, the emission default carries the portable answer of that row.
+A Machine that holds the unit of the row writes the portable answer for that unit.
+Examples of such units include the following:
+
+\begin{iobullets}
+\item A square root unit or a float rounding unit for the base floating-point rows.
+\item An elementary unit for the elementary rows.
+\item A block memory unit for the bulk memory rows.
+\item A packet window for the packet rows.
+\end{iobullets}
+
+A Machine with zero spellings for the row stops the guest with the Spelling Gap code.
+Figure~\ref{fig:ar-stop-reasons} defines that code.
+Thus, every Machine holds a defined outcome for every row.
+An added row reaches every Machine with zero added lines in each Machine.
+Each Machine overrides the default for the rows that the units of that Machine answer.
+
+\subsection{Engine Emission}\label{sec:io-emission-engine}
+
+A Machine with an engine for a row overrides the emission method of that row.
+The override answers the descriptor or the registers of the row with that engine.
+Examples of engine emission include the following:
+
+\begin{iobullets}
+\item The tensor engines, the vector engines, and the transfer engines of a neural processor.
+\item Kernels of linear algebra for a central processor.
+\item The native answer of the stepping form of a Machine.
+\end{iobullets}
+
+Every engine writes the same status for the same descriptor as the portable body.
+Thus, an engine changes the place of the work and keeps the meaning of the row.
+A specialized instruction adds a row together with the emission default of that row.
+An engine for that row then adds a single override to a single emission method.
+
+Thus, the optimization of a common operation takes the form of an override for a row.
+Polytime reaches each such operation by the tag of the row, with zero pattern search.
+Each engine function of a neural processor holds a row of the opcode registry.
+The math library gives each such row to the guest, as Section~\ref{sec:io-math} defines.
+The guest code stays the same for every Machine and for every engine.
+
+\section{Math Library Abstraction}\label{sec:io-math}
+
+This section describes the abstraction of the math library, common to all intrinsic families.
+The math library provides every specialized instruction to a guest.
+Guest code calls the math library, and the math library calls the intrinsic functions.
+A guest reaches each specialized instruction through the math library alone.
+Each engine function of a neural processor holds a PolyASM instruction.
+The math library provides each such instruction to the guest.
+
+The library covers tensor operations, linear layers, attention, and quantized values.
+The same library covers expert mixtures and embeddings.
+The library also covers sampling and decoders.
+Elementary functions and transformer blocks belong to the library as well.
+Translated model code calls the math library with zero device names.
+Thus, the same model code runs on every Machine with zero changes.
+
+Section~\ref{sec:io-math-generic} defines the generic default bodies of the library.
+The specialized bodies follow in Section~\ref{sec:io-math-specialized}.
+Section~\ref{sec:io-math-layering} shows the layers from the guest code to the emission methods.
+
+\subsection{Generic Default Bodies}\label{sec:io-math-generic}
+
+Each operation of the math library holds a generic default body.
+The default body states the portable meaning of the operation in plain Rust.
+That body answers the operation on every target, the targets outside PolyASM included.
+For an operator row, the default body matches the portable body of the row.
+The same body serves as the portable answer that the row carries.
+Thus, a Machine that enters the portable body runs the body of every other target.
+Every target thus holds a single meaning of each row.
+
+The default body reads the descriptor of the row through the same layout as the row.
+Each descriptor carries the row of the operation in the head word.
+The default body of an operation covers every row and every descriptor shape.
+That body allocates zero memory and reads the shapes of the operands before the work.
+An elementary operation of the library holds a default body over the functions of the Rust core.
+Every default body thus runs on a target with zero PolyASM rows as well.
+
+\subsection{Specialized Bodies}\label{sec:io-math-specialized}
+
+On the three targets, the library holds a specialized body for each operation with a row.
+That body calls the intrinsic function of the row.
+Rust specialization selects the specialized body over the default body.
+The math library binds each body through the Rust language alone.
+The library reaches each body through the arguments of the call and holds zero entry tables.
+
+A compiler hint on a function or on a closure marks a body for placement.
+A compiler hint selects zero instructions.
+Section~\ref{ch:compiler-hint-operation-set} defines the compiler hints.
+Thus, the guest selects each instruction through the math library and each placement through a hint.
+
+The status word of each operator row returns to the math library.
+The library reads that word for the guest.
+A specialized body and a default body answer the same status for the same descriptor.
+Every caller of the library thus reads a single meaning on every target.
+
+\subsection{Math Library Layering}\label{sec:io-math-layering}
+
+Figure~\ref{fig:io-math-layering} shows the layering of the math library over the intrinsic functions.
+Each layer reaches the layer under that layer alone.
+
+\def\iodrawlayering{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0, 0) rectangle (468, 381.43);
+  \filldraw[specstack, fill=speclayerA] (166.87, 15.10) rectangle (412.74, 69.74);
+  \filldraw[specstack, fill=speclayerB] (166.87, 69.74) rectangle (412.74, 124.37);
+  \filldraw[specstack, fill=speclayerC] (166.87, 124.37) rectangle (412.74, 179.01);
+  \filldraw[specstack, fill=speclayerD] (166.87, 179.01) rectangle (412.74, 233.65);
+  \filldraw[specstack, fill=speclayerE] (165.73, 234.48) rectangle (411.60, 289.12);
+  \filldraw[specstack, fill=speclayerF] (165.73, 315.97) rectangle (411.60, 370.60);
+  \begin{scope}[nodes={anchor=base, inner sep=0pt, font=\fontsize{10.83bp}{13bp}\selectfont}]
+    \begin{scope}[nodes={text=white}]
+      \node at (289.81, 32.64) {Guest Code in Plain Rust,};
+      \node at (289.81, 45.40) {Tensor, Linear, Attention,};
+      \node at (289.81, 58.17) {and Elementary Calls};
+      \node at (289.81, 93.74) {Math Library Generic Default Bodies,};
+      \node at (289.81, 106.51) {Portable Answers on Every Target};
+      \node at (289.81, 154.85) {Math Library Specialized Bodies};
+    \end{scope}
+    \begin{scope}[nodes={text=specdark}]
+      \node at (289.81, 209.56) {Intrinsic Functions};
+      \node at (288.67, 258.71) {Opcode Registry Rows,};
+      \node at (288.67, 271.48) {A Single Row for Each Intrinsic Function};
+      \node at (288.67, 340.32) {Emission Methods of the Machine};
+      \node at (288.67, 353.09) {Neural Processor and Central Processor Engines};
+    \end{scope}
+    \node at (109.68, 32.64) {Guest Software};
+    \node at (109.68, 45.40) {Device-Agnostic};
+    \node at (109.68, 58.17) {Code};
+    \node at (109.68, 121.10) {Math Library};
+    \node at (109.68, 133.87) {Abstraction};
+    \node at (109.68, 209.56) {Declaration Place};
+    \node at (109.68, 305.67) {Machine};
+  \end{scope}
+  \foreach \y in {15.10, 69.74, 179.01, 233.65} \draw[draw=speclayerrule, line width=0.57bp] (68.70, \y) -- (150.66, \y);
+  \draw[draw=speclayerrule, line width=0.57bp] (69.15, 371.74) -- (151.10, 371.74);
+  \foreach \x in {279.54, 288.66, 297.78} \fill (\x, 303.76) circle[radius=1.8bp];
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Math Library Layering\label{fig:io-math-layering}}
+\iodrawlayering%
+\end{specdrawing}
+
+Guest code stands in the top layer of the figure.
+The emission methods of each Machine stand in the bottom layer.
+The math library holds the two layers under the guest code.
+The declaration place holds the layer of the intrinsic functions.
+Under that layer, the opcode registry holds a single row for each intrinsic function.
+A guest thus names zero rows and zero emission methods.
+An added engine changes the bottom layer alone, and every higher layer keeps every line.
+An added specialized instruction adds a single row, a single intrinsic function, and a single default.
+The math library then gives that instruction to every guest through a specialized body.
+Every other Machine answers the row through the emission default.
