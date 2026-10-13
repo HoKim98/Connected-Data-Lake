@@ -2,25 +2,23 @@
 //! the exponent and dequantization Main images of the vector unit, and the
 //! fused grouped GEMV block.
 //!
-//! An MXFP4 value is an E2M1 code times `2^(e-127)`. The schedule's
-//! dequantization pass (`native_matmul::schedule`) moves code rows and
-//! exponent spans into slice SRAM and loads the pair table (opcode 11):
+//! Source: Furiosa NPU-patched core/quantization/ops/mxfp4.py:717,753-760.
+//! The shipped mid_tokenwise_moe_tw1.edf PE payload uses Main 0x173c0
+//! (signed exponent), 0x178e8 (exponent shift), and 0x18130 (integer
+//! dequantization). These arithmetic fields follow that sequence; SRAM
+//! addresses, broadcast spans, and BF16 packet packing follow each stage.
+//! The PE program also writes branch words after LOADSFR: 0x201 for
+//! signed exponent bytes and 0x2111 for FP32 zero/sign tags. The schedule
+//! repeats these SETSFR writes before each EXEC; the static image alone
+//! omits this part of the shipped accelerator operation.
 //!
-//! 1. The exponent Main ([`scale_main`]) fetches the exponent bytes as
-//!    Int8→Int32 lanes, keeps the low byte (Logic AND 0xff) and shifts it into
-//!    the FP32 exponent field (Logic Lshift 23): each lane holds the FP32 bits
-//!    of `2^(e-127)`, committed in order to slice SRAM and loaded into vector
-//!    register file rows (opcode 13).
-//! 2. The dequantization Main ([`dequant_main`]) fetches 32-byte code flits in
-//!    the table fetch mode; each byte becomes an E4M3 pair ([`pair_table`]),
-//!    the fetch widens E4M3 to FP32, FMA MulF multiplies every value by its
-//!    block exponent word (register-file broadcast read) and Commit rounds to
-//!    BF16.
-//! 3. The fused GEMV block ([`gemv_block`]) multiplies the BF16 rows left in
-//!    slice SRAM with the input row the TRF holds, two weight rows an EXEC.
-//!
-//! For exponents 1..=254 the BF16 rows hold the source table values exactly,
-//! and the products differ from the source only in the order of the FP32 sum.
+//! Scale bytes first become signed e-127 words, then shift left by 23.
+//! Table fetch widens each E2M1 code through E4M3. Logic AND removes its
+//! sign, FXP adds the exponent field and retains zero, Clip bounds the
+//! magnitude and restores the sign, and VRU packs BF16 rows. DPE consumes
+//! those rows through the existing grouped GEMV schedule.
+//! Full projection equality also depends on DPE accumulation and bias;
+//! the serving benchmark records that comparison.
 
 use crate::compiler::{device::NativeGroupedBf16Gemv, isa::MainSfrImage};
 pub(crate) use crate::consts::compiler::native_mxfp4::{
@@ -68,14 +66,11 @@ fn vector_main() -> Result<MainSfrImage, String> {
     m.set_u32(0x2d0, 0x0005_0000)?;
     m.set_u32(0x338, 0x0060_0000)?;
     m.set_u32(0x3f8, 0x4000)?;
-    m.set_u8(0x3f2, 1)?;
-    m.set_u8(0x3f3, 1)?;
     Ok(m)
 }
 
-/// Exponent Main: u8 exponents at `SCALE_SRAM` to FP32 `2^(e-127)` words,
-/// committed in order to `WORD_SRAM`. A pass patches the fetch flit and
-/// commit packet counts (`+0x20`, `+0x50`, `+0x110`).
+/// Signed e-127 words from exponent bytes. Furiosa EDF Main 0x173c0:
+/// FXP subtract 127 / Clip add 129 select the two signed-Int8 ranges.
 pub(crate) fn scale_main() -> Result<MainSfrImage, String> {
     let mut m = vector_main()?;
     m.set_u32(0x0c, 0x0004_0080)?; // Int8ToInt32
@@ -90,12 +85,33 @@ pub(crate) fn scale_main() -> Result<MainSfrImage, String> {
     for offset in 0x140..0x160 {
         m.set_u8(offset, 0xff)?;
     }
-    // Logic route nibble i names the source of unit i (value u + 1 for unit
-    // u, 6 for ClusterIo): AND (unit 0) ← ClusterIo, Lshift (unit 3) ← AND,
-    // ClusterIo ← Lshift.
-    m.set_u32(0x250, 0x0040_1006)?;
-    m.set_u32(0x258, 0xf000_0101)?;
-    m.set_u32(0x260, 0xff)?;
+    m.set_u32(0x230, 0x201)?; // signed byte < 0; also set after LOADSFR
+    m.set_u32(0x2d0, 0x0001_0005)?;
+    m.set_u32(0x2d8, 0x1000_0204)?;
+    m.set_u32(0x2e0, 127)?;
+    m.set_u32(0x3f8, 0x1004)?;
+    m.set_u32(0x400, 0x1100_0202)?;
+    m.set_u32(0x408, 129)?;
+    Ok(m)
+}
+
+/// Move the signed exponent delta into FP32 exponent-bit position.
+/// Furiosa EDF Main 0x178e8: Logic Lshift 23, retaining Int32 bit patterns.
+pub(crate) fn scale_shift_main() -> Result<MainSfrImage, String> {
+    let mut m = vector_main()?;
+    m.set_u32(0x0c, 0x80)?;
+    m.set_u32(0x18, WORD_SRAM as u32)?;
+    m.set_u8(0x1c, 32)?;
+    m.set_i32(0x30, 32)?;
+    m.set_u16(0x54, 4)?;
+    m.set_u32(0x108, WORD_SRAM as u32)?;
+    m.set_u8(0x10c, 32)?;
+    m.set_u8(0x10d, 32)?;
+    m.set_i32(0x120, 32)?;
+    for offset in 0x140..0x160 {
+        m.set_u8(offset, 0xff)?;
+    }
+    m.set_u32(0x250, 0x0040_6000)?;
     m.set_u32(0x2a0, 0xf000_0101)?;
     m.set_u32(0x2a8, 23)?;
     Ok(m)
@@ -121,17 +137,30 @@ pub(crate) fn dequant_main() -> Result<MainSfrImage, String> {
         m.set_u8(offset, 0xff)?;
     }
     m.set_u16(0x1c2, 0x0016)?;
-    // FP: ClusterIo → FMA → ClusterIo; MulF by the register-file operand.
-    m.set_u32(0x338, 0x0010_0006)?;
-    m.set_u32(0x340, 0x0001_0003)?;
-    m.set_u32(0x344, 0x00f0_0000)?;
-    m.set_u8(0x448, 0x0a)?; // reader 0: FpFma
+    m.set_u32(0x230, 0x2111)?; // zero/sign tags; also set after LOADSFR
+    // Furiosa EDF Main 0x18130: magnitude bits + exponent delta,
+    // zero preservation, unsigned clipping, then sign restoration.
+    m.set_u32(0x250, 0x0010_0006)?;
+    m.set_u32(0x258, 0xf000_0101)?;
+    m.set_u32(0x260, 0x7fff_ffff)?;
+    m.set_u32(0x2d0, 0x0003_0105)?;
+    m.set_u32(0x2d8, 0x0001_0002)?;
+    m.set_u32(0x2dc, 0x00f0_0000)?;
+    m.set_u32(0x308, 0x1100_0202)?;
+    m.set_u32(0x3f8, 0x1432)?;
+    m.set_u32(0x400, 0x2200_0201)?;
+    m.set_u32(0x408, 0x8000_0000)?;
+    m.set_u32(0x418, 0xf000_0101)?;
+    m.set_u32(0x430, 0xf000_0101)?;
+    m.set_u32(0x438, 0x7f7f_0000)?;
+    m.set_u8(0x448, 0x06)?; // reader 0: FxpAdd
     m.set_u8(0x450, 0x25)?; // broadcast read, access unit 2
     for axis in 0..8 {
         m.set_u16(0x468 + axis * 2, 1)?;
     }
-    m.set_u16(0x468, 2)?;
-    m.set_u16(0x46a, 4)?;
+    // FXP reads eight lanes: four reads reuse each 32-value block exponent.
+    m.set_u16(0x468, 4)?;
+    m.set_u16(0x46a, 1)?;
     m.set_u16(0x47c, 4)?;
     Ok(m)
 }

@@ -1211,6 +1211,8 @@ pub(super) struct Variant {
     /// structure fields.
     pub(crate) paths: Vec<WordPath>,
     pub(crate) values: Mask,
+    pub(crate) geometry: Mask,
+    pub(crate) address_values: Mask,
     pub(crate) addresses: Mask,
 }
 
@@ -1220,6 +1222,8 @@ impl Variant {
             protocol: trace.protocol,
             paths: trace.paths.clone(),
             values: trace.values(),
+            geometry: trace.geometry.clone(),
+            address_values: trace.address_values.clone(),
             addresses: trace.addresses(),
         }
     }
@@ -2094,6 +2098,8 @@ impl Execution {
                             .map(WordPath::json)
                             .collect::<Vec<_>>(),
                         "values": variant.values.iter().collect::<Vec<_>>(),
+                        "geometry": variant.geometry.iter().collect::<Vec<_>>(),
+                        "address_values": variant.address_values.iter().collect::<Vec<_>>(),
                         "addresses": variant
                             .addresses
                             .iter()
@@ -3609,21 +3615,44 @@ fn enclose_stop(
     }
 }
 
-/// The fewest value words in which `key` differs from a held bucket of its
-/// variant and length.
+/// Changed call-data words: operator geometry stays in the full bucket
+/// key and its guards, while shape changes take their own device plans.
+fn value_changes(first: &[u64], second: &[u64], variant: &Variant) -> usize {
+    variant
+        .values
+        .iter()
+        .zip(first.iter().skip(1).zip(second.iter().skip(1)))
+        .filter(|(word, (a, b))| {
+            !variant.geometry.contains(*word)
+                && !variant.address_values.contains(*word)
+                && a != b
+        })
+        .count()
+}
+
+/// The fewest changed call-data words from a held bucket of this variant
+/// and length.
 fn differing_values(callee: &CalleeObserved, key: &[u64]) -> Option<usize> {
+    let variant = callee.variants.get(usize::try_from(*key.first()?).ok()?)?;
     callee
         .buckets
         .keys()
         .filter(|held| held.len() == key.len() && held.first() == key.first())
-        .map(|held| held.iter().zip(key).filter(|(a, b)| a != b).count())
+        .map(|held| value_changes(held, key, variant))
         .min()
 }
 
 /// The shape families of the held buckets of `key`'s variant and length:
-/// buckets joined where two differ in one value word at most, so the calls
-/// of one family differ in their runtime word alone.
+/// buckets joined where two carry at most one changed call-data word.
+/// Operator geometry takes its own plan inside the family.
 fn families(callee: &CalleeObserved, key: &[u64]) -> usize {
+    let Some(variant) = key
+        .first()
+        .and_then(|&ordinal| usize::try_from(ordinal).ok())
+        .and_then(|ordinal| callee.variants.get(ordinal))
+    else {
+        return 0;
+    };
     let held = callee
         .buckets
         .keys()
@@ -3639,7 +3668,7 @@ fn families(callee: &CalleeObserved, key: &[u64]) -> usize {
     };
     for (first, a) in held.iter().enumerate() {
         for (second, b) in held.iter().enumerate().skip(first + 1) {
-            if a.iter().zip(b.iter()).filter(|(x, y)| x != y).count() <= 1 {
+            if value_changes(a, b, variant) <= 1 {
                 let (one, two) =
                     (root(&mut family, first), root(&mut family, second));
                 family[one] = two;
@@ -3971,7 +4000,7 @@ fn observe(
             }
             ::wasm_direct_core::tracing::info!(
                 "Polytime traced callee {} bucket {key:?}: {} protocol, {} \
-                 words, {} address words, {} value words, {} inputs, {} \
+                 words, {} address words, {} value words, {} geometry words, {} address value words, {} inputs, {} \
                  outputs, {} fresh buffers, widths {:?}, {} steps ({} \
                  evaluated) in {:.2} s",
                 context.callee,
@@ -3979,6 +4008,8 @@ fn observe(
                 variant.paths.len(),
                 bucket.trace.buffers.len(),
                 bucket.trace.values().count(),
+                variant.geometry.count(),
+                variant.address_values.count(),
                 plan.inputs.len(),
                 plan.outputs.len(),
                 bucket.trace.fresh.len(),
@@ -4522,7 +4553,26 @@ fn npu_deployment(execution: &Arc<Execution>) -> Result<(), String> {
         // body, and so does every stage of the same variant.
         let mut unscheduled = BTreeMap::new();
         for (ordinal, stage) in stages.iter().enumerate() {
-            if let Err(reason) =
+            let plan = &plans[ordinal].1;
+            // A capacity class must fit the device before its rows expand
+            // into a static command stream. Wider classes keep the captured
+            // exact buckets through the existing classed/held path below.
+            let bytes = plan
+                .inputs
+                .iter()
+                .chain(&plan.outputs)
+                .map(|port| port.capacity)
+                .chain(plan.fresh.iter().map(|port| port.capacity))
+                .fold(0_u64, u64::saturating_add);
+            if bytes > device_bytes() {
+                unscheduled.insert(
+                    ordinal,
+                    format!(
+                        "its ports hold {bytes} bytes, above the {} bytes of one card",
+                        device_bytes()
+                    ),
+                );
+            } else if let Err(reason) =
                 rngd::replay::schedulable(stage, schedule_pes())
             {
                 unscheduled.insert(ordinal, reason);
@@ -5140,6 +5190,37 @@ unsafe fn execute_with(
             memory.expose_provenance().to_u64()
                 + base.wrapping_add(fresh.offset.to_u64()),
             guest,
+        ));
+    }
+    // References to caller-owned buffers keep the caller's addresses when
+    // the device returns them. Fresh allocations above and borrowed
+    // references here share the same pointer-sized copy-back path.
+    for field in plan
+        .stage
+        .get("borrowed")
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let parts = field.as_array().ok_or("borrowed address layout")?;
+        let word = |index: usize| {
+            parts
+                .get(index)
+                .and_then(serde_json::Value::as_u64)
+                .and_then(|word| words.get(word.to_usize_or_max()))
+                .copied()
+                .ok_or("borrowed address word")
+        };
+        let offset = |index: usize| {
+            parts
+                .get(index)
+                .and_then(serde_json::Value::as_i64)
+                .ok_or("borrowed address offset")
+        };
+        held.push((
+            memory.expose_provenance().to_u64()
+                + word(0)?.wrapping_add_signed(offset(1)?),
+            word(2)?.wrapping_add_signed(offset(3)?),
         ));
     }
     mark("allocated");

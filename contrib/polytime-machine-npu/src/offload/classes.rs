@@ -166,6 +166,7 @@ fn varying(callee: &CalleeSnapshot, all: &[CalleeSnapshot]) -> Vec<u32> {
         .shape
         .values
         .iter()
+        .filter(|&word| !callee.shape.address_values.contains(word))
         .filter(|&word| {
             all.iter()
                 .filter(|other| shares(callee, other, word))
@@ -275,6 +276,7 @@ fn runtime_words(callee: &CalleeSnapshot, all: &[CalleeSnapshot]) -> Vec<u32> {
         .shape
         .values
         .iter()
+        .filter(|&index| !callee.shape.address_values.contains(index))
         .filter(|&index| {
             observation.bucket.words.get(index.to_usize()) == Some(&value)
         })

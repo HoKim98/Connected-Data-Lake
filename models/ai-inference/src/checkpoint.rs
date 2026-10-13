@@ -1,12 +1,13 @@
 //! The checkpoint one container decodes with.
 //!
 //! [`inspect`] reads `model.safetensors.index.json` (or the single
-//! `model.safetensors`) and every shard header through `dynmodel`'s JSON
-//! cursor, and records each tensor's shard, data type, shape and byte range
-//! from the headers alone. [`place`] then reads every tensor whole into
-//! resident memory by positioned reads of its own byte range, reads the
-//! tokenizer, the config and the completion-ending tokens, and binds the
-//! model; the placement stays resident for the process lifetime.
+//! `model.safetensors`, or Furiosa's `artifact.json` parameter files) and every
+//! shard header through `dynmodel`'s JSON cursor, and records each tensor's
+//! shard, data type, shape and byte range from the headers alone. [`place`]
+//! then reads every tensor whole into resident memory by positioned reads of
+//! its own byte range, reads the tokenizer, the config and the
+//! completion-ending tokens, and binds the model; the placement stays resident
+//! for the process lifetime.
 
 use alloc::{
     boxed::Box,
@@ -178,6 +179,36 @@ fn document(bytes: &[u8]) -> Result<&str, AssetError> {
 /// order.
 async fn shards(directory: &Path) -> Result<Vec<String>, AssetError> {
     let Ok(index) = open(directory, INDEX_FILE).await else {
+        // 원문 artifact.json:/model/pipelines/*/param_files/*/{format,path}.
+        // CPU: 공식 shard 경로를 읽는다. 가중치는 shard, RNGD 명령은 forward에서 정의한다.
+        if let Some(artifact) = json(directory, "artifact.json").await {
+            let mut names = Vec::new();
+            for pipeline in artifact["model"]["pipelines"]
+                .as_array()
+                .into_iter()
+                .flatten()
+            {
+                for parameter in pipeline["param_files"]
+                    .as_object()
+                    .into_iter()
+                    .flat_map(|files| files.values())
+                {
+                    if parameter["format"].as_str() == Some("safetensors") {
+                        names.push(
+                            parameter["path"]
+                                .as_str()
+                                .ok_or(AssetError::Format)?
+                                .to_string(),
+                        );
+                    }
+                }
+            }
+            names.sort();
+            names.dedup();
+            if !names.is_empty() {
+                return Ok(names);
+            }
+        }
         return Ok(alloc::vec![SINGLE_FILE.to_string()]);
     };
     let size = index.metadata.size;

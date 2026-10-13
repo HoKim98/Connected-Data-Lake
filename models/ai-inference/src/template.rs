@@ -9,6 +9,7 @@
 
 pub mod chat;
 pub mod harmony;
+pub mod llama;
 
 use alloc::string::String;
 use core::convert::Infallible;
@@ -18,6 +19,7 @@ use wasm_direct_core::math::op::View;
 pub use self::{
     chat::{ChatMl, ChatMlReader},
     harmony::{Harmony, HarmonyGrammar, HarmonyReader},
+    llama::Llama3,
 };
 use crate::{error::Rejection, request::Chat, tokenizer::Tokenizer};
 

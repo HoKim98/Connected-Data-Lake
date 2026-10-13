@@ -2894,10 +2894,11 @@ pub(crate) fn convert(
 /// `target`. Per pass every slice of the fused PEs takes R rows: the FP4 pair
 /// table (eight bytes a slice and the table command, opcode 11), the code rows
 /// and the exponent span by DMA; the exponent Main turns each exponent into the
-/// FP32 word `2^(e−127)` and the register-file load (opcode 13) places the
-/// words; the dequantization Main fetches each code byte as an E4M3 pair
-/// through the table, widens it to FP32, multiplies by its block word and
-/// rounds to BF16; one transfer per PE writes the rows out.
+/// signed word `e−127`, then Logic Lshift 23 forms its exponent delta.
+/// The register-file load (opcode 13) places those words; the dequant Main
+/// fetches each code byte as an E4M3 pair, widens it, and uses Logic/FXP/Clip
+/// to add the exponent while retaining zero and sign. SETSFR supplies the
+/// original branch tags. BF16 packets leave in one transfer per PE.
 #[allow(
     clippy::too_many_arguments,
     reason = "each argument is one independent input of this step, and a \
@@ -2979,6 +2980,10 @@ pub(crate) fn dequantize_mxfp4(
         scale.set_u16(0x20, flits)?;
         scale.set_u32(0x50, u32::from(flits))?;
         scale.set_u16(0x110, flits)?;
+        let mut shift = fp4::scale_shift_main()?;
+        shift.set_u16(0x20, flits)?;
+        shift.set_u32(0x50, u32::from(flits))?;
+        shift.set_u16(0x110, flits)?;
         let units = span.div_ceil(64);
         let mut dequant = fp4::dequant_main()?;
         let code_flits = per * k / 64;
@@ -2997,8 +3002,9 @@ pub(crate) fn dequantize_mxfp4(
         dequant.set_u16(0x46c, blocks as u16)?;
         dequant.set_u16(0x46e, per as u16)?;
         dequant.set_u16(0x47e, (scale_stride * 4) as u16)?;
-        let (scale, dequant) = (
+        let (scale, shift, dequant) = (
             schedule.place(scale.bytes(), 256),
+            schedule.place(shift.bytes(), 256),
             schedule.place(dequant.bytes(), 256),
         );
         let (mut code_slots, mut scale_slots, mut out_slots) =
@@ -3050,6 +3056,10 @@ pub(crate) fn dequantize_mxfp4(
         schedule.dma(scale_slots, 0)?;
         schedule.wait_dma(0);
         schedule.load_main(scale)?;
+        // Furiosa mxfp4.py:717,753: PE SETSFR selects signed exponent ranges.
+        schedule.set_sfr(0xff_1230, 8, 0x201)?;
+        schedule.exec(false, 0x2b);
+        schedule.load_main(shift)?;
         schedule.exec(false, 0x2b);
         schedule.push(
             TucCommand::registers(13, [0, 1, 2, 3], false)?,
@@ -3062,6 +3072,8 @@ pub(crate) fn dequantize_mxfp4(
         );
         schedule.push(TucCommand::wait(true, 0, 0), Vec::new());
         schedule.load_main(dequant)?;
+        // EDF PE 0x96ac..0x96d4: SETSFR 0x2111 supplies zero/sign tags to VAU.
+        schedule.set_sfr(0xff_1230, 8, 0x2111)?;
         schedule.exec(false, 0x2b);
         schedule.dma(out_slots, 0)?;
         schedule.wait_dma(0);
@@ -3201,6 +3213,10 @@ pub(crate) fn mxfp4_gemv(
         scale.set_u16(0x20, flits)?;
         scale.set_u32(0x50, u32::from(flits))?;
         scale.set_u16(0x110, flits)?;
+        let mut shift = fp4::scale_shift_main()?;
+        shift.set_u16(0x20, flits)?;
+        shift.set_u32(0x50, u32::from(flits))?;
+        shift.set_u16(0x110, flits)?;
         let units = span.div_ceil(64);
         let mut dequant = fp4::dequant_main()?;
         let code_flits = pass_rows * k / 64;
@@ -3224,8 +3240,9 @@ pub(crate) fn mxfp4_gemv(
             u32::try_from(fp4::ROW_SRAM + first_row * 2 * k)
                 .map_err(|_| "MXFP4 row area")?,
         )?;
-        let (scale, dequant) = (
+        let (scale, shift, dequant) = (
             schedule.place(scale.bytes(), 256),
+            schedule.place(shift.bytes(), 256),
             schedule.place(dequant.bytes(), 256),
         );
         let (mut code_slots, mut scale_slots) =
@@ -3275,6 +3292,10 @@ pub(crate) fn mxfp4_gemv(
         schedule.dma(scale_slots, 0)?;
         schedule.wait_dma(0);
         schedule.load_main(scale)?;
+        // Furiosa mxfp4.py:717,753: PE SETSFR selects signed exponent ranges.
+        schedule.set_sfr(0xff_1230, 8, 0x201)?;
+        schedule.exec(false, 0x2b);
+        schedule.load_main(shift)?;
         schedule.exec(false, 0x2b);
         schedule.push(
             TucCommand::registers(13, [0, 1, 2, 3], false)?,
@@ -3287,6 +3308,8 @@ pub(crate) fn mxfp4_gemv(
         );
         schedule.push(TucCommand::wait(true, 0, 0), Vec::new());
         schedule.load_main(dequant)?;
+        // EDF PE 0x96ac..0x96d4: SETSFR 0x2111 supplies zero/sign tags to VAU.
+        schedule.set_sfr(0xff_1230, 8, 0x2111)?;
         schedule.exec(false, 0x2b);
         first_row += pass_rows;
     }

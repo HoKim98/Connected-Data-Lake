@@ -1,0 +1,28 @@
+[package]
+name = "wasm-direct-service-ai-inference-meta-llama-3-1-8b-instruct-fp8-dynamic"
+
+authors = { workspace = true }
+description = "Furiosa dynamic FP8 Llama 8B HTTP inference service in the structure of its reference model"
+documentation = { workspace = true }
+edition = { workspace = true }
+license = { workspace = true }
+rust-version = { workspace = true }
+version = { workspace = true }
+
+[lints]
+workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[features]
+default = ["export", "unwind"]
+# Publishes the HTTP record `serve!` registers and its route manifest.
+export = []
+std = ["wasm-direct-core/std"]
+unwind = ["wasm-direct-core/unwind"]
+
+[dependencies]
+cdl-model-ai-inference = { workspace = true }
+# `alloc` holds every operator's output.
+wasm-direct-core = { workspace = true, features = ["alloc"] }

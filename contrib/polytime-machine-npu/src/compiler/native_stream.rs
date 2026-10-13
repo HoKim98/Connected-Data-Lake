@@ -3903,9 +3903,9 @@ pub(crate) fn lane_main(spec: &LaneMain) -> Result<MainSfrImage, String> {
     }
     main.set_u8(0x3f0, spec.convert.0)?;
     main.set_u8(0x3f1, spec.convert.1)?;
-    // Commit: one packet a flit at the lane's own width; narrower lanes
-    // take the VRU cast (mode | count 1 << 4): Int8 2, Int16 3, BF16 6,
-    // FP16 7, each from the lane's 32 bits (integers keep their low bits).
+    // The shipped SiLU Main narrows FP32 to BF16 in Commit (+0x100=1,
+    // +0x10c/d=32/16). BF16-input SiLU (Llama MID Main 0xeca0) keeps
+    // VRU cast 0x16; alternating runs also keep their packed output cast.
     main.set_u32(0x108, spec.target)?;
     main.set_u16(0x110, flits)?;
     let (cast, width) = match spec.out {
@@ -3915,8 +3915,12 @@ pub(crate) fn lane_main(spec: &LaneMain) -> Result<MainSfrImage, String> {
         Lane::I16 => (0x13, 16),
         Lane::I8 => (0x12, 8),
     };
-    main.set_u16(0x1c2, cast)?;
-    main.set_u8(0x10c, width)?;
+    let narrow = spec.lane == Lane::F32
+        && spec.out == Lane::Bf16
+        && !matches!(spec.operand, Operand::Runs { .. });
+    main.set_u16(0x1c2, if narrow { 0 } else { cast })?;
+    main.set_u8(0x100, u8::from(narrow))?;
+    main.set_u8(0x10c, if narrow { 32 } else { width })?;
     main.set_u8(0x10d, width)?;
     main.set_i32(0x120, i32::from(width))?;
     Ok(main)

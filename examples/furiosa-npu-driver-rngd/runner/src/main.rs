@@ -271,6 +271,8 @@ enum Work {
     /// One experiment on the NPU node: the goal's arm against the official
     /// arm on the same cards, answers compared bit for bit.
     Experiment(Box<experiment::Experiment>),
+    /// Runs prepared experiments together under one node hardware lock.
+    Batch(experiment::Batch),
     /// Lists the functions of an accelerator class as polylogy surveys
     /// them on a machine.
     Discover(experiment::Discover),
@@ -309,6 +311,7 @@ fn main() -> ExitCode {
         Work::Experiment(experiment) => {
             experiment::experiment(&layout, &experiment)
         }
+        Work::Batch(arguments) => experiment::batch(&arguments),
         Work::Discover(arguments) => experiment::discover(&arguments),
         Work::Inspect(arguments) => inspect::inspect(&arguments),
         Work::Plan(arguments) => plan::plan(&layout, &arguments),

@@ -1,0 +1,17 @@
+[package]
+name = "wasm-direct-example-furiosa-inference"
+authors = { workspace = true }
+description = "Official Furiosa models through the workspace inference services and RNGD runner"
+edition = { workspace = true }
+license = { workspace = true }
+rust-version = { workspace = true }
+version = { workspace = true }
+
+[lints]
+workspace = true
+
+[dependencies]
+clap = { workspace = true, features = ["derive", "std", "help", "usage", "error-context"] }
+serde = { workspace = true, features = ["derive", "std"] }
+serde-json = { workspace = true, features = ["std"] }
+wasm-direct-example-base = { workspace = true }

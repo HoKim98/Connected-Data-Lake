@@ -36,6 +36,7 @@ pub mod path;
 pub mod placement;
 pub mod plan;
 pub mod render;
+pub mod request;
 pub mod vertex;
 #[cfg(feature = "works")]
 mod works;

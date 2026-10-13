@@ -909,12 +909,21 @@ pub(crate) struct CallTrace {
     pub(crate) loaded: Mask,
     /// Words the call uses as values: the bucket key.
     pub(crate) values: Mask,
+    /// Value words used by operator extents, strides or rank.
+    pub(crate) geometry: Mask,
+    /// Pointer fields retained as values because the call keeps their
+    /// address without accessing its buffer.
+    pub(crate) address_values: Mask,
     /// Words the call addresses argument structures through: their fields
     /// are words of their own.
     pub(crate) structs: Mask,
     /// Address words: every word whose buffer the call accessed.
     pub(crate) buffers: BTreeMap<u32, BufferTrace>,
     pub(crate) fresh: Vec<FreshTrace>,
+    /// Borrowed guest addresses the call leaves in argument buffers:
+    /// destination word/offset and source word/offset. Device addresses in
+    /// these cells become the live guest addresses when the call returns.
+    pub(crate) borrowed: Vec<(u32, i64, u32, i64)>,
     /// Trip counts of the reductions of products the call stood in for: the
     /// contraction widths a lowering meets.
     pub(crate) widths: BTreeSet<u64>,
@@ -1549,7 +1558,41 @@ impl Tracer {
         };
         let none = BTreeSet::new();
         let mut first_held = String::new();
+        let mut geometry = BTreeSet::new();
+        // A structure field keeps its root and offset chain across walks;
+        // the indices of intermediate pointer words belong to each walk.
+        let ancestry = |paths: &[Path], mut word: u32| -> Option<Vec<Path>> {
+            let mut parts = Vec::new();
+            loop {
+                match *paths.get(word as usize)? {
+                    Path::Field {
+                        parent,
+                        offset,
+                        bytes,
+                    } => {
+                        parts.push(Path::Field {
+                            parent: 0,
+                            offset,
+                            bytes,
+                        });
+                        word = parent;
+                    }
+                    root => {
+                        parts.push(root);
+                        parts.reverse();
+                        return Some(parts);
+                    }
+                }
+            }
+        };
         let outcome = walk(&candidates, &none).and_then(|first| {
+            for source in &first.geometry_sources {
+                if let ReplayBase::Word(word) = source.at.base
+                    && let Some(path) = ancestry(&first.paths, word)
+                {
+                    geometry.insert((path, *source));
+                }
+            }
             let held = |set: &BTreeSet<ReplaySource>| {
                 set.iter()
                     .filter_map(|source| {
@@ -1648,7 +1691,7 @@ impl Tracer {
                 Err(reason) => format!("kept ({reason})"),
             }
         );
-        outcome.unwrap_or_else(|_| {
+        let mut chosen = outcome.unwrap_or_else(|_| {
             // The walk's own replay holds every buffer field at its traced
             // value: each of them keys the buckets.
             let mut walker = walker;
@@ -1658,7 +1701,19 @@ impl Tracer {
                 .copied()
                 .collect();
             walker
-        })
+        });
+        let words = (0..chosen.paths.len() as u32)
+            .filter_map(|word| {
+                ancestry(&chosen.paths, word).map(|path| (path, word))
+            })
+            .collect::<BTreeMap<_, _>>();
+        for (path, mut source) in geometry {
+            if let Some(&word) = words.get(&path) {
+                source.at.base = ReplayBase::Word(word);
+                chosen.geometry_sources.insert(source);
+            }
+        }
+        chosen
     }
 }
 
@@ -2077,6 +2132,8 @@ struct Shadow {
     /// Values a deriving walk stored that count a row-written integer:
     /// address → (bytes, the value's form).
     forms: BTreeMap<u64, (u8, Derived)>,
+    /// Entry scalars carried by stored values; used to classify geometry.
+    root_sources: BTreeMap<u64, (u8, Vec<u32>)>,
 }
 
 fn set_bits(words: &mut [u64], start: usize, count: usize, on: bool) {
@@ -2323,6 +2380,18 @@ impl Shadow {
     /// a pointer width or more below `at` keeps its pointer.
     fn untag(&mut self, at: u64, len: u64) {
         let stale = self
+            .root_sources
+            .range(
+                at.saturating_sub(size_of::<u128>() as u64 - 1)
+                    ..at.saturating_add(len),
+            )
+            .filter(|&(&address, (bytes, _))| address + u64::from(*bytes) > at)
+            .map(|(&address, _)| address)
+            .collect::<Vec<_>>();
+        for address in stale {
+            self.root_sources.remove(&address);
+        }
+        let stale = self
             .tags
             .range(at.saturating_sub(self.pointer - 1)..at.saturating_add(len))
             .map(|(&address, _)| address)
@@ -2562,9 +2631,22 @@ struct Frame {
     cells: BTreeMap<(V, u8), u32>,
     /// Values a deriving walk computes from row-written integers.
     forms: BTreeMap<V, Derived>,
+    root_sources: BTreeMap<V, Vec<u32>>,
 }
 
 impl Frame {
+    fn roots(&self, value: V) -> Vec<u32> {
+        self.root_sources.get(&value).cloned().unwrap_or_default()
+    }
+
+    fn set_roots(&mut self, value: V, roots: Vec<u32>) {
+        if roots.is_empty() {
+            self.root_sources.remove(&value);
+        } else {
+            self.root_sources.insert(value, roots);
+        }
+    }
+
     /// The form of `value`, where a row-written integer reaches it.
     fn form(&self, value: V) -> Option<Derived> {
         if self.forms.is_empty() {
@@ -2635,6 +2717,7 @@ impl Frame {
         }
         let form = self.form(from);
         self.set_form(to, form);
+        self.set_roots(to, self.roots(from));
     }
 }
 
@@ -2728,6 +2811,9 @@ struct Walker<'t> {
     narrow_fields: BTreeSet<(u32, i64, u8)>,
     /// Each field integer of a field-deriving walk and its argument word.
     field_sources: BTreeMap<ReplaySource, u32>,
+    /// Field integers used by operator extents, strides or rank.
+    geometry_sources: BTreeSet<ReplaySource>,
+    geometry_roots: BTreeSet<u32>,
     /// Field integers an address or a stored pointer reached on a
     /// field-deriving walk: they stay words.
     keyed: BTreeSet<ReplaySource>,
@@ -2807,6 +2893,7 @@ impl<'t> Walker<'t> {
                 tags: BTreeMap::new(),
                 origins: BTreeMap::new(),
                 forms: BTreeMap::new(),
+                root_sources: BTreeMap::new(),
             },
             budget: TRACE_STATEMENTS,
             skip,
@@ -2852,6 +2939,8 @@ impl<'t> Walker<'t> {
             mixed: BTreeSet::new(),
             narrow_fields: BTreeSet::new(),
             field_sources: BTreeMap::new(),
+            geometry_sources: BTreeSet::new(),
+            geometry_roots: BTreeSet::new(),
             keyed: BTreeSet::new(),
             data_parents: BTreeSet::new(),
             field_keys: BTreeSet::new(),
@@ -4523,7 +4612,15 @@ impl<'t> Walker<'t> {
         }
         lanes[stack] = STACK;
         let forms = vec![None; ir::FILE];
-        self.call(record, &arguments, &lanes, &opaque, &forms)
+        let mut roots = vec![Vec::new(); ir::FILE];
+        if entry.protocol == Protocol::Registers {
+            for register in 0..ir::REGISTERS {
+                if register != stack && lanes[register] == NONE {
+                    roots[register].push(register as u32);
+                }
+            }
+        }
+        self.call(record, &arguments, &lanes, &opaque, &forms, &roots)
             .map(|_| ())
     }
 
@@ -4546,7 +4643,8 @@ impl<'t> Walker<'t> {
         lanes: &[u32],
         opaque: &[bool],
         forms: &[Option<Derived>],
-    ) -> Result<Answer, Stop> {
+        roots: &[Vec<u32>],
+    ) -> Result<(Answer, Vec<Vec<u32>>), Stop> {
         let tracer = self.tracer;
         // An operator row stands in by the runs its descriptor names; a
         // reference walk computes it with the row's own body.
@@ -4573,7 +4671,11 @@ impl<'t> Walker<'t> {
                 if let Some(first) = kept.first_mut() {
                     *first = None;
                 }
-                return Ok((values, held, hidden, kept));
+                let mut carried = roots.to_vec();
+                if let Some(first) = carried.first_mut() {
+                    first.clear();
+                }
+                return Ok(((values, held, hidden, kept), carried));
             }
         }
         if tracer.operators.contains_key(&record) {
@@ -4596,6 +4698,25 @@ impl<'t> Walker<'t> {
         // carries. A stepping walk stands in for its whole call by the ranges
         // its arguments name; a reference walk computes its result.
         if let Some(&(leaf, output)) = tracer.contractions.get(&record) {
+            for slot in [
+                Some(leaf.rows),
+                Some(leaf.outputs),
+                Some(leaf.columns),
+                leaf.input_stride,
+                leaf.weight_stride,
+            ]
+            .into_iter()
+            .flatten()
+            {
+                if let Some(roots) = roots.get(slot as usize) {
+                    self.geometry_roots.extend(roots.iter().copied());
+                }
+                if let Some(Some(form)) = forms.get(slot as usize)
+                    && let Some(sources) = self.field_reads(*form)
+                {
+                    self.geometry_sources.extend(sources);
+                }
+            }
             let known = |slot: u32| {
                 (!opaque.get(slot as usize).copied().unwrap_or(true))
                     .then(|| {
@@ -4617,10 +4738,13 @@ impl<'t> Walker<'t> {
             };
             if done {
                 return Ok((
-                    arguments.to_vec(),
-                    lanes.to_vec(),
-                    opaque.to_vec(),
-                    forms.to_vec(),
+                    (
+                        arguments.to_vec(),
+                        lanes.to_vec(),
+                        opaque.to_vec(),
+                        forms.to_vec(),
+                    ),
+                    roots.to_vec(),
                 ));
             }
         }
@@ -4633,6 +4757,7 @@ impl<'t> Walker<'t> {
             counters: vec![0; region.loops as usize],
             cells: BTreeMap::new(),
             forms: BTreeMap::new(),
+            root_sources: BTreeMap::new(),
         };
         for (index, node) in region.nodes.iter().enumerate() {
             match *node {
@@ -4642,6 +4767,9 @@ impl<'t> Walker<'t> {
                     frame.values[index] = arguments[slot];
                     frame.lanes[index] = lanes[slot];
                     frame.opaque[index] = opaque[slot];
+                    if let Some(roots) = roots.get(slot) {
+                        frame.set_roots(index as V, roots.clone());
+                    }
                     if let Some(Some(form)) = forms.get(slot) {
                         frame.forms.insert(index as V, *form);
                     }
@@ -4652,27 +4780,35 @@ impl<'t> Walker<'t> {
         let ran = self.run(region, &region.body, &mut frame);
         self.depth -= 1;
         ran?;
+        let carried = region
+            .returns
+            .iter()
+            .map(|&value| frame.roots(value))
+            .collect();
         Ok((
-            region
-                .returns
-                .iter()
-                .map(|&value| frame.values[value as usize])
-                .collect(),
-            region
-                .returns
-                .iter()
-                .map(|&value| frame.lanes[value as usize])
-                .collect(),
-            region
-                .returns
-                .iter()
-                .map(|&value| frame.opaque[value as usize])
-                .collect(),
-            region
-                .returns
-                .iter()
-                .map(|&value| frame.form(value))
-                .collect(),
+            (
+                region
+                    .returns
+                    .iter()
+                    .map(|&value| frame.values[value as usize])
+                    .collect(),
+                region
+                    .returns
+                    .iter()
+                    .map(|&value| frame.lanes[value as usize])
+                    .collect(),
+                region
+                    .returns
+                    .iter()
+                    .map(|&value| frame.opaque[value as usize])
+                    .collect(),
+                region
+                    .returns
+                    .iter()
+                    .map(|&value| frame.form(value))
+                    .collect(),
+            ),
+            carried,
         ))
     }
 
@@ -4763,6 +4899,36 @@ impl<'t> Walker<'t> {
         // integers: an operand address counts its integer at run time, any
         // other word holds its traced value.
         let mut counted = BTreeMap::<usize, Derived>::new();
+        for (slot, operand) in (0..usize::from(count)).filter_map(|slot| {
+            descriptor.operand(slot).map(|operand| (slot, operand))
+        }) {
+            for field in operator::field::RANK..operator::field::ROLE {
+                if (operator::field::EXTENTS..operator::field::STRIDES)
+                    .contains(&field)
+                    && field - operator::field::EXTENTS >= operand.rank
+                {
+                    continue;
+                }
+                if (operator::field::STRIDES..operator::field::ROLE)
+                    .contains(&field)
+                    && (field - operator::field::STRIDES >= operand.rank
+                        || operand.extents[field - operator::field::STRIDES]
+                            <= 1)
+                {
+                    continue;
+                }
+                let address = at
+                    + 8 * (1 + slot * operator::OPERAND_WORDS + field) as u64;
+                for (&start, (bytes, roots)) in self.shadow.root_sources.range(
+                    address.saturating_sub(size_of::<u128>() as u64 - 1)
+                        ..address + 8,
+                ) {
+                    if start + u64::from(*bytes) > address {
+                        self.geometry_roots.extend(roots.iter().copied());
+                    }
+                }
+            }
+        }
         if self.derive && self.broken.is_none() {
             let addresses = (0..usize::from(count))
                 .filter(|&slot| descriptor.operand(slot).is_some())
@@ -4776,6 +4942,38 @@ impl<'t> Walker<'t> {
                 .collect::<Vec<_>>();
             for (address, (bytes, form)) in held {
                 let word = ((address - at) / 8) as usize;
+                if word > 0
+                    && word < 1 + usize::from(count) * operator::OPERAND_WORDS
+                {
+                    let slot = (word - 1) / operator::OPERAND_WORDS;
+                    let field = (word - 1) % operator::OPERAND_WORDS;
+                    if (operator::field::RANK..operator::field::ROLE)
+                        .contains(&field)
+                        && let Some(sources) = self.field_reads(form)
+                    {
+                        self.geometry_sources.extend(sources);
+                    }
+                    if let Some(operand) = descriptor.operand(slot) {
+                        // Singleton axes address one element whatever
+                        // their stride. Unused axes name no elements.
+                        if (operator::field::STRIDES..operator::field::ROLE)
+                            .contains(&field)
+                        {
+                            let axis = field - operator::field::STRIDES;
+                            if axis >= operand.rank
+                                || operand.extents[axis] <= 1
+                            {
+                                continue;
+                            }
+                        }
+                        if (operator::field::EXTENTS..operator::field::STRIDES)
+                            .contains(&field)
+                            && field - operator::field::EXTENTS >= operand.rank
+                        {
+                            continue;
+                        }
+                    }
+                }
                 let whole = (address - at).is_multiple_of(8) && bytes == 8;
                 match form {
                     Derived::Linear { .. }
@@ -5699,6 +5897,7 @@ impl<'t> Walker<'t> {
                 }
                 let kept = old_bytes.min(bytes);
                 self.attribute(lanes[0], old, kept, false, None)?;
+                self.attribute(lane, at, kept, true, None)?;
                 self.copy(lanes[0], old, at, kept)?;
                 let container = lane - FRESH;
                 let moved = self
@@ -5829,6 +6028,20 @@ impl<'t> Walker<'t> {
             })
             .map(|(&address, &held)| (address - from, held))
             .collect::<Vec<_>>();
+        let roots = self
+            .shadow
+            .root_sources
+            .range(
+                from.saturating_sub(size_of::<u128>() as u64 - 1)..from + count,
+            )
+            .filter_map(|(&address, (bytes, roots))| {
+                let start = address.max(from);
+                let end = (address + u64::from(*bytes)).min(from + count);
+                (start < end).then(|| {
+                    (start - from, ((end - start) as u8, roots.clone()))
+                })
+            })
+            .collect::<Vec<_>>();
         let pointer = self.shadow.pointer;
         let mut origins = Vec::new();
         if (to.wrapping_sub(from)).is_multiple_of(pointer)
@@ -5858,6 +6071,9 @@ impl<'t> Walker<'t> {
         }
         for (offset, held) in forms {
             self.shadow.forms.insert(to + offset, held);
+        }
+        for (offset, held) in roots {
+            self.shadow.root_sources.insert(to + offset, held);
         }
         if let Some(derived) = derived {
             for (offset, &on) in derived.iter().enumerate() {
@@ -5923,6 +6139,17 @@ impl<'t> Walker<'t> {
         for statement in statements {
             if let Kind::Def(value) = statement.kind {
                 Self::define(region, value, frame, self.tracer.pointer);
+                let node = region.nodes[value as usize];
+                if !matches!(node, Node::Entry(..)) {
+                    let mut roots = node
+                        .operands()
+                        .into_iter()
+                        .flat_map(|value| frame.roots(value))
+                        .collect::<Vec<_>>();
+                    roots.sort_unstable();
+                    roots.dedup();
+                    frame.set_roots(value, roots);
+                }
                 if !frame.forms.is_empty() {
                     let node = region.nodes[value as usize];
                     // A choice a row-written integer makes holds its traced
@@ -5984,11 +6211,44 @@ impl<'t> Walker<'t> {
                     let mut bytes = [0u8; 16];
                     let hidden = self.shadow.read(at, &mut bytes[..span]);
                     let value = eval::loaded(*mem, &bytes[..span]);
-                    let fixed = self
+                    let mut roots = self
+                        .shadow
+                        .root_sources
+                        .range(
+                            at.saturating_sub(size_of::<u128>() as u64 - 1)
+                                ..at + span as u64,
+                        )
+                        .filter(|&(&address, (bytes, _))| {
+                            address + u64::from(*bytes) > at
+                        })
+                        .flat_map(|(_, (_, roots))| roots.iter().copied())
+                        .collect::<Vec<_>>();
+                    roots.sort_unstable();
+                    roots.dedup();
+                    frame.set_roots(*result, roots);
+                    let direct = self
                         .tracer
                         .fields
                         .get(&region.record)
                         .is_some_and(|fixed| fixed.contains(&statement.at));
+                    // A scalar load from copied structure bytes reads the
+                    // original field, even when the copy passed through a
+                    // fresh vector. Its shape controls the same bucket key
+                    // as a load made directly through the argument.
+                    let origin = matches!(
+                        mem.element,
+                        ir::Element::Signed | ir::Element::Unsigned
+                    )
+                    .then(|| self.shadow.origins.get(&at).copied())
+                    .flatten()
+                    .filter(|&(parent, source_at)| {
+                        matches!(mem.bytes, 4 | 8)
+                            && u64::from(mem.bytes) <= self.shadow.pointer
+                            && Self::word_of(parent).is_some()
+                            && self.shadow.written(source_at, span as u64) == 0
+                    });
+                    let fixed = direct || origin.is_some();
+                    let (field_lane, field_at) = origin.unwrap_or((lane, at));
                     // Host bytes of an argument buffer the call's own code
                     // reads, outside the argument structures' fields.
                     let host = !fixed
@@ -6006,7 +6266,11 @@ impl<'t> Walker<'t> {
                     // on a field-deriving walk the integer takes a form as
                     // host bytes do.
                     let pointer = !hidden && self.names_memory(value as u64);
-                    let field = if fixed { Self::word_of(lane) } else { None };
+                    let field = if fixed {
+                        Self::word_of(field_lane)
+                    } else {
+                        None
+                    };
                     if let Some(word) = field
                         && !integral
                         && !pointer
@@ -6014,17 +6278,17 @@ impl<'t> Walker<'t> {
                         self.mixed.insert(word);
                         self.narrow_fields.insert((
                             word,
-                            at as i64 - self.values[word as usize] as i64,
+                            field_at as i64 - self.values[word as usize] as i64,
                             mem.bytes,
                         ));
                     }
                     let formed = field.filter(|&word| {
                         let offset =
-                            at as i64 - self.values[word as usize] as i64;
+                            field_at as i64 - self.values[word as usize] as i64;
                         integral
                             && !pointer
                             && !hidden
-                            && self.shadow.written(at, span as u64) == 0
+                            && self.shadow.written(field_at, span as u64) == 0
                             && self.field_parents.contains(&word)
                             && !self
                                 .field_keys
@@ -6032,8 +6296,8 @@ impl<'t> Walker<'t> {
                     });
                     let form = if self.derive && !hidden {
                         self.loaded_form(
-                            lane,
-                            at,
+                            field_lane,
+                            field_at,
                             *mem,
                             value,
                             host || formed.is_some(),
@@ -6058,13 +6322,43 @@ impl<'t> Walker<'t> {
                         self.unreplayable(|| format!("the call's code reads host bytes at {at:#x} (record {} pc {})",
                             site.0, site.1));
                     }
+                    if origin.is_some() {
+                        self.attribute(
+                            field_lane,
+                            field_at,
+                            span as u64,
+                            false,
+                            Some(value),
+                        )?;
+                    }
                     self.attribute(
                         lane,
                         at,
                         span as u64,
                         false,
-                        fixed.then_some(value),
+                        direct.then_some(value),
                     )?;
+                    // Fixed scalar fields retain their source word even
+                    // when the deriving walk holds their value constant.
+                    // Descriptor extents reached through copies or scalar
+                    // arithmetic classify that same word as geometry.
+                    if integral
+                        && !pointer
+                        && !hidden
+                        && let Some(parent) = field
+                        && let Some(&word) = self.by_path.get(&Path::Field {
+                            parent,
+                            offset: field_at as i64
+                                - self.values[parent as usize] as i64,
+                            bytes: mem.bytes,
+                        })
+                    {
+                        let mut roots = frame.roots(*result);
+                        roots.push(word);
+                        roots.sort_unstable();
+                        roots.dedup();
+                        frame.set_roots(*result, roots);
+                    }
                     frame.values[*result as usize] = value;
                     frame.opaque[*result as usize] = hidden;
                     frame.lanes[*result as usize] = if hidden {
@@ -6102,6 +6396,10 @@ impl<'t> Walker<'t> {
                         &bytes[..span],
                         frame.opaque[*value as usize],
                     );
+                    let roots = frame.roots(*value);
+                    if !roots.is_empty() {
+                        self.shadow.root_sources.insert(at, (mem.bytes, roots));
+                    }
                     // An integer stored as it was read replays as a copy row
                     // from where it was read.
                     let mut moved = false;
@@ -6405,6 +6703,7 @@ impl<'t> Walker<'t> {
                         && (self.shadow.derived(first, count) > 0
                             || self.shadow.derived(second, count) > 0);
                     frame.set_form(*result, derived.then_some(Derived::Other));
+                    frame.set_roots(*result, Vec::new());
                 }
                 Kind::Atomic {
                     op,
@@ -6429,6 +6728,7 @@ impl<'t> Walker<'t> {
                             || frame.form(*source).is_some()
                             || frame.form(*expected).is_some());
                     frame.set_form(*result, derived.then_some(Derived::Other));
+                    frame.set_roots(*result, Vec::new());
                     let mut bytes = [0u8; 16];
                     let hidden = self.shadow.read(at, &mut bytes[..span]);
                     let observed = eval::loaded(*mem, &bytes[..span]) as u64;
@@ -6479,18 +6779,33 @@ impl<'t> Walker<'t> {
                         .iter()
                         .map(|&value| frame.opaque[value as usize])
                         .collect::<Vec<_>>();
+                    let roots = arguments
+                        .iter()
+                        .map(|&value| frame.roots(value))
+                        .collect::<Vec<_>>();
+                    let (answer, answered_roots) =
+                        match self.tracer.allocators.get(&record) {
+                            Some(&kind) => {
+                                let answer = self.allocate(
+                                    kind, &passed, &lanes, &hidden, &forms,
+                                )?;
+                                let mut carried = roots.clone();
+                                if let Some(first) = carried.first_mut() {
+                                    first.clear();
+                                }
+                                (answer, carried)
+                            }
+                            None => self.call(
+                                record, &passed, &lanes, &hidden, &forms,
+                                &roots,
+                            )?,
+                        };
                     let (
                         answered,
                         answered_lanes,
                         answered_hidden,
                         answered_forms,
-                    ) = match self.tracer.allocators.get(&record) {
-                        Some(&kind) => self
-                            .allocate(kind, &passed, &lanes, &hidden, &forms)?,
-                        None => {
-                            self.call(record, &passed, &lanes, &hidden, &forms)?
-                        }
-                    };
+                    ) = answer;
                     if answered.len() != ir::FILE {
                         return Err(Stop::Fail(format!(
                             "record {record} leaves the traced call without a return"
@@ -6503,6 +6818,13 @@ impl<'t> Walker<'t> {
                         frame.set_form(
                             result,
                             answered_forms.get(index).copied().flatten(),
+                        );
+                        frame.set_roots(
+                            result,
+                            answered_roots
+                                .get(index)
+                                .cloned()
+                                .unwrap_or_default(),
                         );
                     }
                 }
@@ -6601,9 +6923,10 @@ impl<'t> Walker<'t> {
                         frame.opaque[value as usize],
                         frame.wide(value),
                         frame.form(value),
+                        frame.roots(value),
                     )
                 }));
-                for (&header, (value, lane, hidden, wide, form)) in
+                for (&header, (value, lane, hidden, wide, form, roots)) in
                     looped.headers.iter().zip(&next)
                 {
                     frame.values[header as usize] = *value;
@@ -6613,6 +6936,7 @@ impl<'t> Walker<'t> {
                         frame.set_wide(header, wide);
                     }
                     frame.set_form(header, *form);
+                    frame.set_roots(header, roots.clone());
                 }
                 frame.counters[looped.id as usize] += 1;
                 self.tick()?;
@@ -6735,9 +7059,36 @@ impl<'t> Walker<'t> {
         plan: &Skip,
         frame: &mut Frame,
     ) -> Result<bool, Stop> {
+        for term in plan
+            .loops
+            .iter()
+            .flat_map(|trip| [&trip.first, &trip.bound])
+            .flat_map(|form| form.terms.keys())
+        {
+            if let Term::Value(atom) = term {
+                self.geometry_roots.extend(frame.roots(*atom));
+            }
+        }
         // Row-written integers the nest's trips and index maps read hold
         // their traced values.
         if !frame.forms.is_empty() {
+            // Loop trips are the geometry of a lifted operator. Their
+            // original fields keep the same pins and bucket keys.
+            let geometry = plan
+                .loops
+                .iter()
+                .flat_map(|trip| [&trip.first, &trip.bound])
+                .flat_map(|form| form.terms.keys())
+                .filter_map(|term| match term {
+                    Term::Value(atom) => frame.form(*atom),
+                    Term::Counter(_) => None,
+                })
+                .collect::<Vec<_>>();
+            for form in geometry {
+                if let Some(sources) = self.field_reads(form) {
+                    self.geometry_sources.extend(sources);
+                }
+            }
             let atoms = plan
                 .loops
                 .iter()
@@ -8271,6 +8622,16 @@ impl<'t> Walker<'t> {
             Value,
             Unused,
         }
+        // Before scalar fields are added below, every field path comes
+        // from pointer_lane: the load already named an address.
+        let pointer_fields = self
+            .paths
+            .iter()
+            .enumerate()
+            .filter_map(|(index, path)| {
+                matches!(path, Path::Field { .. }).then_some(index)
+            })
+            .collect::<Vec<_>>();
         let lane = |index: usize, values: &[u64], walker: &Self| -> bool {
             index < walker.roots as usize && walker.names_memory(values[index])
         };
@@ -8492,6 +8853,42 @@ impl<'t> Walker<'t> {
                 other => other,
             })
             .collect::<Vec<_>>();
+        let mut geometry = Mask::new();
+        let mut address_values = Mask::new();
+        for &word in &self.geometry_roots {
+            if let Some(&word) = final_index.get(word as usize)
+                && word != u32::MAX
+            {
+                geometry.insert(word);
+            }
+        }
+        for index in pointer_fields {
+            if roles[index] == Role::Value && final_index[index] != u32::MAX {
+                address_values.insert(final_index[index]);
+            }
+        }
+        for source in &self.geometry_sources {
+            let ReplayBase::Word(source_parent) = source.at.base else {
+                continue;
+            };
+            let source_end = source.at.offset + i64::from(source.bytes);
+            // One integer load can carry adjacent fields. Keep every
+            // final value field wholly contained in its geometry source.
+            for (index, path) in self.paths.iter().enumerate() {
+                if let Path::Field {
+                    parent,
+                    offset,
+                    bytes,
+                } = *path
+                    && parent == source_parent
+                    && offset >= source.at.offset
+                    && offset + i64::from(bytes) <= source_end
+                    && final_index[index] != u32::MAX
+                {
+                    geometry.insert(final_index[index]);
+                }
+            }
+        }
         let mut buffers = BTreeMap::new();
         let (mut values, mut structs, mut loaded) =
             (Mask::new(), Mask::new(), Mask::new());
@@ -8518,6 +8915,47 @@ impl<'t> Walker<'t> {
                 Role::Struct => structs.insert(position),
                 Role::Value => values.insert(position),
                 Role::Unused => {}
+            }
+        }
+        // Only final pointer cells in written argument memory survive the
+        // call. Shadow tags follow copies and clear on overlapping writes,
+        // so an earlier pointer overwritten by a value stays a value.
+        let mut borrowed = Vec::new();
+        let pointer = u64::from(self.tracer.pointer);
+        for &index in &order {
+            let Some((lo, hi)) = self.usage[index as usize]
+                .buffer
+                .and_then(|buffer| buffer.written)
+            else {
+                continue;
+            };
+            let base = self.values[index as usize];
+            let start = base.wrapping_add_signed(lo);
+            let end = base.wrapping_add_signed(hi);
+            let tagged = self
+                .shadow
+                .tags
+                .range(start..end)
+                .map(|(&at, &lane)| (at, lane))
+                .collect::<Vec<_>>();
+            for (at, lane) in tagged {
+                let Some(source) = Self::word_of(lane) else {
+                    continue;
+                };
+                if at.saturating_add(pointer) > end
+                    || final_index[source as usize] == u32::MAX
+                {
+                    continue;
+                }
+                let mut bytes = [0u8; 8];
+                self.shadow.read(at, &mut bytes[..pointer as usize]);
+                let address = u64::from_le_bytes(bytes);
+                borrowed.push((
+                    final_index[index as usize],
+                    at.wrapping_sub(base) as i64,
+                    final_index[source as usize],
+                    address.wrapping_sub(self.values[source as usize]) as i64,
+                ));
             }
         }
         let fresh = self
@@ -8702,9 +9140,12 @@ impl<'t> Walker<'t> {
             paths,
             loaded,
             values,
+            geometry,
+            address_values,
             structs,
             buffers,
             fresh,
+            borrowed,
             widths: self.widths,
             programs: self.programs,
             staging: self.staging,
@@ -9642,6 +10083,11 @@ pub(crate) fn replay_laws(
         if bucket.trace.replay_constants != base.trace.replay_constants {
             return Err(format!("the call at {value} reads other frame bytes"));
         }
+        if bucket.trace.borrowed != base.trace.borrowed {
+            return Err(format!(
+                "the call at {value} returns a different borrowed address layout"
+            ));
+        }
         if bucket.trace.fresh.len() != base.trace.fresh.len() {
             return Err(format!(
                 "the call at {value} makes {} allocations, the call at {} {}",
@@ -10026,7 +10472,7 @@ impl StagePlan {
         let mut capacity = BTreeMap::<u32, (i64, i64)>::new();
         for bucket in buckets {
             for (&word, buffer) in &bucket.trace.buffers {
-                let (lo, hi) = extent(bucket, word, buffer);
+                let (lo, hi) = extent(buffer);
                 let held = capacity.entry(word).or_insert((lo, hi));
                 *held = (held.0.min(lo), held.1.max(hi));
             }
@@ -10256,6 +10702,33 @@ impl StagePlan {
             .collect::<Vec<_>>();
         let followed = replay_laws(word, &replayed)
             .map(|(template, laws)| (replayed[template], laws));
+        // A varying tensor dimension can change which file tensor a call
+        // reads; it cannot grow the file-backed bytes beyond the largest
+        // observed backing. The replay bound below narrows a capacity class
+        // against these real spans before allocating its replica.
+        let file_capacities = inputs
+            .iter()
+            .chain(&outputs)
+            .map(|port| {
+                if port.kind != PortKind::Constant {
+                    return None;
+                }
+                let lead = port.words.first()?.0;
+                real.iter()
+                    .filter_map(|bucket| {
+                        let file = bucket.files.get(&lead)?;
+                        let start = bucket
+                            .words
+                            .get(lead as usize)?
+                            .checked_add_signed(port.start)?;
+                        if start < file.guest.0 {
+                            return None;
+                        }
+                        file.guest.1.checked_sub(start)
+                    })
+                    .max()
+            })
+            .collect::<Vec<_>>();
         let mut plans = Vec::new();
         for &(low, high) in classes {
             // A class whose every value groups its buffers another way
@@ -10307,6 +10780,9 @@ impl StagePlan {
                 }
                 if !usable {
                     break;
+                }
+                if let Some(bytes) = file_capacities[index] {
+                    widest = widest.min(bytes / unit * unit);
                 }
                 capacities.push(widest.max(unit));
             }
@@ -10483,7 +10959,7 @@ impl StagePlan {
             .buffers
             .iter()
             .map(|(&word, buffer)| {
-                let (lo, hi) = extent(bucket, word, buffer);
+                let (lo, hi) = extent(buffer);
                 let address = bucket.words[word as usize] as i64;
                 (address + lo, address + hi, word)
             })
@@ -10511,8 +10987,7 @@ impl StagePlan {
                     words
                         .iter()
                         .map(|&word| {
-                            let (lo, hi) =
-                                extent(bucket, word, &trace.buffers[&word]);
+                            let (lo, hi) = extent(&trace.buffers[&word]);
                             (word, bucket.words[word as usize], lo, hi)
                         })
                         .collect::<Vec<_>>()
@@ -10849,6 +11324,7 @@ fn stage_json(
         "outputs": output_ports,
         "arguments": arguments,
         "fresh": fresh,
+        "borrowed": trace.borrowed,
         "allocations": allocations,
         "arena_bytes": arena,
         "scratch_bytes": 0,
@@ -10861,22 +11337,12 @@ fn stage_json(
     })
 }
 
-/// Byte extent of one address word in one bucket: the traced range, widened
-/// to the file tensor a file-backed read-only word lies in.
-fn extent(
-    bucket: &ObservedBucket,
-    word: u32,
-    buffer: &BufferTrace,
-) -> (i64, i64) {
-    let address = bucket.words[word as usize] as i64;
-    match bucket.files.get(&word) {
-        Some(file) if buffer.written.is_none() => {
-            let (start, end) =
-                (file.guest.0 as i64 - address, file.guest.1 as i64 - address);
-            (start.min(buffer.lo), end.max(buffer.hi))
-        }
-        _ => (buffer.lo, buffer.hi),
-    }
+/// Bytes a call reads or writes relative to its address word. Keep a
+/// file-backed subview at that address: widening it to its containing
+/// tensor pins the observed subview offset, so another expert shifts a
+/// full tensor-sized port and consumes a new resident allocation.
+fn extent(buffer: &BufferTrace) -> (i64, i64) {
+    (buffer.lo, buffer.hi)
 }
 
 /// Where the gateway's stages run: `pes` PEs per stage (the lease's PE

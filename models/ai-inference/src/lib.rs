@@ -21,6 +21,7 @@ pub mod config;
 pub mod consts;
 pub mod error;
 pub mod generate;
+pub mod fp8;
 pub mod layer;
 pub mod model;
 pub mod prompt;

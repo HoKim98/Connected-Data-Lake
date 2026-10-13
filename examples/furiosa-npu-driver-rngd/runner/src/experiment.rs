@@ -159,6 +159,9 @@ pub enum Role {
 /// One experiment's arguments.
 #[derive(Clone, Debug, clap::Args)]
 pub struct Experiment {
+    /// Stages this experiment on the node and writes its batch entry here.
+    #[arg(long)]
+    pub prepare: Option<PathBuf>,
     /// NPUs the run leases; the official artifact's chip count by default.
     #[arg(long)]
     pub npus: Option<usize>,
@@ -601,6 +604,16 @@ fn local(layout: &Layout, arguments: &Experiment) -> Outcome<()> {
             })?;
         scp(file, &at(&format!("files/{name}")))?;
     }
+    if let Some(prepared) = &arguments.prepare {
+        return write_json(
+            prepared,
+            &json!({
+                "node": arguments.node, "run": remote,
+                "arguments": arguments.forwarded(&remote),
+                "out": arguments.out, "keep": arguments.keep,
+            }),
+        );
+    }
     let mut line = format!("sudo -n {}", at("runner"));
     for word in arguments.forwarded(&remote) {
         line.push(' ');
@@ -620,16 +633,33 @@ fn local(layout: &Layout, arguments: &Experiment) -> Outcome<()> {
     session.push(arguments.node.clone());
     session.push(line);
     let (finished, _) = tolerate(Path::new("ssh"), &session, None, &[])?;
+    fetch(
+        &arguments.node,
+        &remote,
+        &arguments.out,
+        &arguments.keep,
+        finished,
+    )
+}
+
+fn fetch(
+    node: &str,
+    remote: &Path,
+    out: &Path,
+    keep: &Path,
+    finished: bool,
+) -> Outcome<()> {
+    let at = |name: &str| remote.join(name).display().to_string();
     let fetched = tolerate(
         Path::new("scp"),
         &[
-            format!("{}:{}", arguments.node, at("control/results.json")),
-            arguments.out.display().to_string(),
+            format!("{node}:{}", at("control/results.json")),
+            out.display().to_string(),
         ],
         None,
         &[],
     );
-    let kept = arguments.keep.join(
+    let kept = keep.join(
         remote
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
@@ -640,8 +670,8 @@ fn local(layout: &Layout, arguments: &Experiment) -> Outcome<()> {
         Path::new("scp"),
         &[
             "-r".to_owned(),
-            format!("{}:{}", arguments.node, at("control")),
-            format!("{}:{}", arguments.node, at("vm.log")),
+            format!("{node}:{}", at("control")),
+            format!("{node}:{}", at("vm.log")),
             kept.display().to_string(),
         ],
         None,
@@ -654,8 +684,11 @@ fn local(layout: &Layout, arguments: &Experiment) -> Outcome<()> {
     let _ = tolerate(
         Path::new("ssh"),
         &[
-            arguments.node.clone(),
-            format!("sudo -n rm -rf -- {}", remote.display()),
+            node.to_owned(),
+            format!(
+                "sudo -n rm -rf -- {}",
+                shell_word(&remote.display().to_string())
+            ),
         ],
         None,
         &[],
@@ -666,12 +699,185 @@ fn local(layout: &Layout, arguments: &Experiment) -> Outcome<()> {
             remote.display()
         )));
     }
-    let results = read_json(&arguments.out)?;
+    let results = read_json(out)?;
     ::wasm_direct_core::tracing::info!(
         parity = %results["comparison"]["parity"],
         "the experiment finished",
     );
     Ok(())
+}
+
+/// Prepared experiments with distinct card sets, sharing one node lock.
+#[derive(Clone, Debug, clap::Args)]
+pub struct Batch {
+    /// Local entries written by `experiment --prepare`, one per model.
+    #[arg(
+        long,
+        required_unless_present = "manifest",
+        conflicts_with = "manifest"
+    )]
+    pub prepared: Vec<PathBuf>,
+    /// The staged entries consumed by the node coordinator.
+    #[arg(long, hide = true)]
+    pub manifest: Option<PathBuf>,
+}
+
+fn entry_text<'a>(entry: &'a Value, name: &str) -> Outcome<&'a str> {
+    entry[name]
+        .as_str()
+        .ok_or_else(|| fault("batch entry", name))
+}
+
+/// A local batch ships its entries, waits for the node coordinator and
+/// collects each experiment through the single-run collection path.
+pub fn batch(arguments: &Batch) -> Outcome<()> {
+    if let Some(manifest) = &arguments.manifest {
+        return node_batch(&read_json(manifest)?);
+    }
+    let entries = arguments
+        .prepared
+        .iter()
+        .map(|path| read_json(path))
+        .collect::<Outcome<Vec<_>>>()?;
+    let first = entries
+        .first()
+        .ok_or_else(|| Fault::new("a batch names its prepared experiments"))?;
+    let node = entry_text(first, "node")?;
+    let remote = Path::new(entry_text(first, "run")?);
+    for entry in &entries {
+        if entry_text(entry, "node")? != node {
+            return Err(Fault::new("a batch shares one NPU node"));
+        }
+    }
+    let manifest = arguments.prepared[0].with_extension("batch.json");
+    write_json(&manifest, &json!(entries))?;
+    let staged = remote.join("control/batch.json");
+    run(
+        Path::new("scp"),
+        &[
+            manifest.display().to_string(),
+            format!("{node}:{}", staged.display()),
+        ],
+        None,
+        &[],
+    )?;
+    let command = format!(
+        "sudo -n {} batch --manifest {}",
+        shell_word(&remote.join("runner").display().to_string()),
+        shell_word(&staged.display().to_string())
+    );
+    let (finished, _) =
+        tolerate(Path::new("ssh"), &[node.to_owned(), command], None, &[])?;
+    let mut failures = Vec::new();
+    for entry in &entries {
+        if let Err(error) = fetch(
+            node,
+            Path::new(entry_text(entry, "run")?),
+            Path::new(entry_text(entry, "out")?),
+            Path::new(entry_text(entry, "keep")?),
+            finished,
+        ) {
+            failures.push(error.to_string());
+        }
+    }
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(Fault::new(failures.join("; ")))
+    }
+}
+
+fn node_batch(entries: &Value) -> Outcome<()> {
+    let entries = entries
+        .as_array()
+        .ok_or_else(|| Fault::new("a batch contains an array of entries"))?;
+    let mut experiments = Vec::new();
+    let mut cards = std::collections::BTreeSet::new();
+    let mut runs = std::collections::BTreeSet::new();
+    for entry in entries {
+        let words = entry["arguments"]
+            .as_array()
+            .ok_or_else(|| {
+                Fault::new("a batch entry carries its node arguments")
+            })?
+            .iter()
+            .map(|word| {
+                word.as_str()
+                    .map(str::to_owned)
+                    .ok_or_else(|| Fault::new("a node argument is a string"))
+            })
+            .collect::<Outcome<Vec<_>>>()?;
+        let command = <Experiment as clap::Args>::augment_args(
+            clap::Command::new("experiment"),
+        );
+        let matches = command
+            .try_get_matches_from(words)
+            .map_err(|error| fault("batch arguments", error))?;
+        let experiment =
+            <Experiment as clap::FromArgMatches>::from_arg_matches(&matches)
+                .map_err(|error| fault("batch arguments", error))?;
+        if experiment.role != Role::Node
+            || experiment.hold.is_some()
+            || experiment.available.is_empty()
+            || experiment.run.is_none()
+        {
+            return Err(Fault::new(
+                "each batch entry runs the node role with an explicit card set and a finite run",
+            ));
+        }
+        if !runs.insert(experiment.run.clone())
+            || experiment.available.iter().any(|&card| !cards.insert(card))
+        {
+            return Err(Fault::new(
+                "batch entries use distinct run directories and card sets",
+            ));
+        }
+        experiments.push(experiment);
+    }
+    if experiments.is_empty() {
+        return Err(Fault::new("a batch names its prepared experiments"));
+    }
+    lock()?;
+    let outcome = (|| {
+        let required = experiments
+            .iter()
+            .map(|experiment| {
+                vm_memory(experiment, experiment.run.as_deref().unwrap())
+            })
+            .sum::<u64>();
+        let available = available_vm_memory();
+        if required > available {
+            return Err(Fault::new(format!(
+                "the batch asks for {required} GiB across its VMs; {available} GiB is available"
+            )));
+        }
+        let results = std::thread::scope(|scope| {
+            let workers = experiments
+                .iter()
+                .map(|experiment| scope.spawn(move || node_locked(experiment)))
+                .collect::<Vec<_>>();
+            workers
+                .into_iter()
+                .map(|worker| {
+                    worker.join().unwrap_or_else(|_| {
+                        Err(Fault::new("a batch worker stopped"))
+                    })
+                })
+                .collect::<Vec<_>>()
+        });
+        let failures = results
+            .into_iter()
+            .filter_map(Result::err)
+            .map(|error| error.to_string())
+            .collect::<Vec<_>>();
+        if failures.is_empty() {
+            Ok(())
+        } else {
+            Err(Fault::new(failures.join("; ")))
+        }
+    })();
+    unlock();
+    outcome
 }
 
 /// Builds the gateway (`wasm-direct` with `GATEWAY_FEATURES`) under
@@ -873,6 +1079,10 @@ fn polylogy_on(
     root: &Path,
     call: &Value,
 ) -> Outcome<Value> {
+    static CONTROL: Mutex<()> = Mutex::new(());
+    let _control = CONTROL
+        .lock()
+        .map_err(|error| fault("polylogy control", error))?;
     let runtime = root.join("wasm-direct-npu").display().to_string();
     let control = root.join("polylogy_control.poly").display().to_string();
     let words = ["run", "--namespace", "polylogy", "--name", "control"];
@@ -961,6 +1171,13 @@ fn unlock() {
 }
 
 fn node(arguments: &Experiment) -> Outcome<()> {
+    lock()?;
+    let outcome = node_locked(arguments);
+    unlock();
+    outcome
+}
+
+fn node_locked(arguments: &Experiment) -> Outcome<()> {
     let run_directory = arguments
         .run
         .clone()
@@ -988,7 +1205,6 @@ fn node(arguments: &Experiment) -> Outcome<()> {
         .collect::<Vec<_>>();
     plan["class"] = class.clone();
     plan["npus"] = json!(npus);
-    lock()?;
     let outcome = (|| {
         let report = acquire(arguments, &class, npus, &exclude)?;
         let lease = report["lease"]["id"].clone();
@@ -1013,7 +1229,6 @@ fn node(arguments: &Experiment) -> Outcome<()> {
         let _ = polylogy(arguments, &json!({"op": "release", "lease": lease}));
         booted
     })();
-    unlock();
     outcome
 }
 
@@ -1671,6 +1886,18 @@ fn vm_memory(arguments: &Experiment, run_directory: &Path) -> u64 {
     bytes.div_ceil(1 << 30) + VM_BASE_GIB
 }
 
+fn available_vm_memory() -> u64 {
+    std::fs::read_to_string("/proc/meminfo")
+        .ok()
+        .and_then(|text| {
+            text.lines()
+                .find(|line| line.starts_with("MemAvailable:"))
+                .and_then(|line| line.split_whitespace().nth(1))
+                .and_then(|kib| kib.parse::<u64>().ok())
+        })
+        .map_or(u64::MAX, |kib| kib / (1 << 20) * 4 / 5)
+}
+
 /// Boots the VM of the lease through polylogy; the guest role runs inside
 /// it.
 fn boot(
@@ -1758,15 +1985,7 @@ fn boot(
     let control = run_directory.join("control");
     // The node runs other VMs as well: the VM takes at most four fifths of
     // the memory available as it boots.
-    let available = std::fs::read_to_string("/proc/meminfo")
-        .ok()
-        .and_then(|text| {
-            text.lines()
-                .find(|line| line.starts_with("MemAvailable:"))
-                .and_then(|line| line.split_whitespace().nth(1))
-                .and_then(|kib| kib.parse::<u64>().ok())
-        })
-        .map_or(u64::MAX, |kib| kib / (1 << 20) * 4 / 5);
+    let available = available_vm_memory();
     let asked = vm_memory(arguments, run_directory);
     let memory = asked.min(available);
     ::wasm_direct_core::tracing::info!(
@@ -2054,7 +2273,14 @@ fn ask(plan: &Value, prompt: &Value, max_tokens: u64) -> Outcome<Value> {
     };
     let mut answer = json!({"status": status, "ids": events.ids, "bits": bits, "units": units,
         "e2e": e2e, "ttft": events.arrivals.first(), "itl": itl});
-    if units == 0 {
+    let complete = status.starts_with("HTTP/1.1 2")
+        && if endpoint == "completions" {
+            events.done && u64::try_from(units).ok() == Some(max_tokens)
+        } else {
+            units > 0
+        };
+    answer["complete"] = json!(complete);
+    if !complete {
         answer["body"] = json!(
             String::from_utf8_lossy(&events.body)
                 .chars()
@@ -2087,7 +2313,7 @@ fn ready_official(server: &mut Child, deadline: Instant) -> Outcome<()> {
 }
 
 /// Warm-up requests until the gateway's deployment leaves its warm-up: its
-/// phase record serves or keeps the CPU bodies.
+/// phase record serves; NPU comparisons require the serving phase.
 pub(crate) fn ready_gateway(
     server: &mut Child,
     log: &Path,
@@ -2107,6 +2333,7 @@ pub(crate) fn ready_gateway(
     };
     let (lengths, decodes) =
         (list(plan, "prompt_lengths"), list(plan, "max_tokens"));
+    let require_device = matches!(plan["goal"].as_u64(), Some(2 | 3));
     while Instant::now() < deadline {
         if let Ok(Some(status)) = server.try_wait() {
             return Err(Fault::new(format!(
@@ -2115,11 +2342,23 @@ pub(crate) fn ready_gateway(
         }
         let text = std::fs::read_to_string(log).unwrap_or_default();
         let current = phase(&text);
-        if matches!(current.as_deref(), Some("serving" | "cpu")) {
-            break;
+        if current.as_deref() == Some("serving") {
+            return Ok(sent);
         }
-        if sent.len() >= 2 && !text.contains("Polytime candidate") {
-            break;
+        if current.as_deref() == Some("cpu") {
+            return if require_device {
+                Err(Fault::new(
+                    "the NPU comparison requires phase serving; the deployment chose cpu",
+                ))
+            } else {
+                Ok(sent)
+            };
+        }
+        if !require_device
+            && sent.len() >= 2
+            && !text.contains("Polytime candidate")
+        {
+            return Ok(sent);
         }
         if matches!(
             current.as_deref(),
@@ -2141,14 +2380,33 @@ pub(crate) fn ready_gateway(
             .unwrap_or(16);
         let ordinal = u64::try_from(index).unwrap_or_default();
         match ask(plan, &prompt_ids(plan, length, ordinal), decode) {
-            Ok(answer) => sent.push(answer),
+            Ok(answer) => {
+                let status = answer["status"].as_str().unwrap_or_default();
+                let body = answer["body"].as_str().unwrap_or_default();
+                if status.starts_with("HTTP/1.1 4")
+                    || body.contains("The checkpoint disagrees with the decoder shape it publishes.")
+                {
+                    return Err(Fault::new(format!(
+                        "gateway warm-up: {status}: {}", body.chars().take(2048).collect::<String>()
+                    )));
+                }
+                let ready = status.starts_with("HTTP/1.1 2");
+                sent.push(answer);
+                if !ready {
+                    std::thread::sleep(Duration::from_secs(1));
+                }
+            }
             Err(error) => {
                 sent.push(json!({"error": error.to_string()}));
                 std::thread::sleep(Duration::from_secs(1));
             }
         }
     }
-    Ok(sent)
+    let text = std::fs::read_to_string(log).unwrap_or_default();
+    Err(Fault::new(format!(
+        "gateway warm-up deadline: phase {}; phase serving is required",
+        phase(&text).as_deref().unwrap_or("unknown")
+    )))
 }
 
 /// One closed loop of `concurrency` workers over the ordinals of `range`:
@@ -2488,6 +2746,37 @@ fn hold(
     Ok((Vec::new(), Vec::new(), Vec::new()))
 }
 
+/// Returns the stopped server's local card leases through their owner.
+/// The server is killed between arms, so its `Claim::drop` never runs.
+fn release_server_leases(
+    arguments: &Experiment,
+    pid: u32,
+    functions: &[String],
+) -> Outcome<Value> {
+    let leases = polylogy(arguments, &json!({"op": "leases"}))?;
+    let mut released = Vec::new();
+    for lease in leases.as_array().into_iter().flatten() {
+        let devices = lease["devices"].as_array();
+        if lease["pid"].as_u64() == Some(u64::from(pid))
+            && lease["vm"].is_null()
+            && devices.is_some_and(|devices| {
+                !devices.is_empty()
+                    && devices.iter().all(|device| {
+                        device["bdf"].as_str().is_some_and(|bdf| {
+                            functions.iter().any(|function| function == bdf)
+                        })
+                    })
+            })
+        {
+            released.push(polylogy(
+                arguments,
+                &json!({"op": "release", "lease": lease["id"]}),
+            )?);
+        }
+    }
+    Ok(json!(released))
+}
+
 /// One block: the arm's module loaded on reset cards, its server started
 /// and answering, every shape measured, the server stopped and the module
 /// unloaded.
@@ -2597,6 +2886,23 @@ fn block(
         }
         measured
     })();
+    match outcome {
+        Ok((rows, throughput, work)) => {
+            record["rows"] = json!(rows);
+            record["throughput"] = json!(throughput);
+            record["shapes"] = json!(work);
+        }
+        Err(error) => {
+            ::wasm_direct_core::tracing::error!(
+                block = tag,
+                "the block failed: {error}",
+            );
+            record["error"] = json!(error.to_string());
+        }
+    }
+    // Keep completed answers before process and device teardown, which
+    // can outlast the block when the device stops answering.
+    write_json(&control.join(format!("{tag}.json")), &record)?;
     let _ = server.kill();
     let _ = server.wait();
     if traced && gateway {
@@ -2624,25 +2930,15 @@ fn block(
     }
     record["parameters"] = Value::Object(parameters);
     let _ = Command::new("/usr/bin/dmesg").arg("-C").status();
+    if gateway {
+        record["release"] =
+            release_server_leases(arguments, server.id(), functions)?;
+    }
     // Every block hands the cards back with the module unloaded: the
     // gateway's lease loads the own module itself.
     record["unload"] =
         act(arguments, &[json!({"op": "rmmod", "module": MODULE})])
             .unwrap_or_else(|failed| json!({"error": failed.to_string()}));
-    match outcome {
-        Ok((rows, throughput, work)) => {
-            record["rows"] = json!(rows);
-            record["throughput"] = json!(throughput);
-            record["shapes"] = json!(work);
-        }
-        Err(error) => {
-            ::wasm_direct_core::tracing::error!(
-                block = tag,
-                "the block failed: {error}",
-            );
-            record["error"] = json!(error.to_string());
-        }
-    }
     Ok(record)
 }
 
@@ -2823,7 +3119,14 @@ fn guest(arguments: &Experiment) -> Outcome<()> {
             block(arguments, &plan, &control, &functions, &tag, name)?;
         record["excluded"] = json!(index < warm);
         write_json(&control.join(format!("{tag}.json")), &record)?;
+        let stopped = record.get("error").is_some();
         blocks.push(record);
+        // A failed experimental arm still leaves the official arm its
+        // turn after unloading. A resident module keeps the remaining
+        // arms out of a device state the previous block still owns.
+        if stopped && Path::new(&format!("/sys/module/{MODULE}")).exists() {
+            break;
+        }
     }
     let comparison = compare(&plan, &blocks[warm.min(blocks.len())..]);
     // A pooling answer keeps the bits of its first values in the results;
@@ -3081,7 +3384,8 @@ fn compare(plan: &Value, blocks: &[Value]) -> Value {
         .find(|block| block["arm"] == "official")
         .and_then(|block| block["rows"].as_array().cloned())
         .unwrap_or_default();
-    let mut parity = !shapes.is_empty();
+    let mut performance_parity = !shapes.is_empty();
+    let mut output_equal = !shapes.is_empty();
     let mut cells = Vec::new();
     for current in shapes {
         let pick = |list: &[Value]| {
@@ -3143,6 +3447,17 @@ fn compare(plan: &Value, blocks: &[Value]) -> Value {
         }
         cell["ids_equal"] = json!([ids, mine.len()]);
         cell["bits_equal"] = json!([bits, mine.len()]);
+        let complete = !mine.is_empty()
+            && !theirs.is_empty()
+            && mine
+                .iter()
+                .chain(&theirs)
+                .all(|row| row["complete"] == true);
+        cell["complete"] = json!(complete);
+        cell["output_equal"] =
+            json!(complete && ids == mine.len() && bits == mine.len());
+        cell["performance_eligible"] = cell["output_equal"].clone();
+        output_equal &= cell["output_equal"] == true;
         let key = if current.2 > 1 {
             let rates = |arm: &str| {
                 blocks
@@ -3170,13 +3485,18 @@ fn compare(plan: &Value, blocks: &[Value]) -> Value {
         } else {
             "e2e"
         };
-        parity &=
-            matches!(cell[key]["verdict"].as_str(), Some("equal" | "better"));
+        performance_parity &= cell["performance_eligible"] == true
+            && matches!(
+                cell[key]["verdict"].as_str(),
+                Some("equal" | "better")
+            );
         if plan["trace"].as_bool().unwrap_or(false) {
             cell["pe"] = pe_cell(blocks, current, ours);
         }
         cells.push(cell);
     }
-    json!({"ours": ours, "baseline": "official", "cells": cells, "parity": parity,
+    json!({"ours": ours, "baseline": "official", "cells": cells,
+        "parity": output_equal && performance_parity,
+        "output_equal": output_equal, "performance_parity": performance_parity,
         "method": "verdict: ratio of the arms' block geometric means, Welch t on their logarithms, 95%; requests: Welch t on request logarithms, Bartlett lag-5 variance floor"})
 }

@@ -4082,6 +4082,7 @@ fn planned(
             }
         }
         if matrix {
+            planned.small_depth_products();
             planned.transposed = planned.transpose_factors();
             planned.stacked = planned.stack_rows();
             planned.split = planned.split_depth();
@@ -4949,6 +4950,183 @@ impl Planned {
         folded
     }
 
+    /// A BF16 matrix row of depth two forms two FP32 products and rounds
+    /// their FP32 sum to BF16. Keeping the products in FP32 preserves the
+    /// matrix row's accumulation across both depth entries.
+    fn small_depth_products(&mut self) -> usize {
+        let mut replacements = Vec::new();
+        for index in 0..self.events.len() {
+            let Some((Opcode::Gemm, words, _)) = self.row(index) else {
+                continue;
+            };
+            let alpha = attribute(words, 0);
+            if (3..8).any(|slot| operand(words, slot).is_some())
+                || (alpha != 0 && alpha != 1.0_f64.to_bits())
+                || attribute(words, 1) != 0
+            {
+                continue;
+            }
+            let (Some(mut a), Some(mut b), Some(mut y)) =
+                (operand(words, 0), operand(words, 1), operand(words, 2))
+            else {
+                continue;
+            };
+            let Event::Row { scale, .. } = &self.events[index] else {
+                continue;
+            };
+            let rank = y.rank;
+            if *scale != 1.0
+                || rank < 2
+                || a.rank != rank
+                || b.rank != rank
+                || [a.encoding, b.encoding, y.encoding]
+                    .iter()
+                    .any(|&code| code != BF16)
+                || a.extents[rank - 1] != 2
+                || b.extents[rank - 2] != 2
+                || a.extents[rank - 2] != y.extents[rank - 2]
+                || b.extents[rank - 1] != y.extents[rank - 1]
+                || (0..rank - 2).any(|axis| {
+                    (a.extents[axis] != 1 && a.extents[axis] != y.extents[axis])
+                        || (b.extents[axis] != 1
+                            && b.extents[axis] != y.extents[axis])
+                })
+            {
+                continue;
+            }
+            let (Some(a_at), Some(b_at), Some(y_at)) = (
+                self.address(index, 0),
+                self.address(index, 1),
+                self.address(index, 2),
+            ) else {
+                continue;
+            };
+            let storage = |view: &Operand| {
+                view.extents[..rank]
+                    .iter()
+                    .try_fold(4_u64, |n, &extent| n.checked_mul(extent))
+                    .filter(|&n| n <= i64::MAX as u64)
+            };
+            let (Some(a_bytes), Some(b_bytes), Some(bytes)) =
+                (storage(&a), storage(&b), storage(&y))
+            else {
+                continue;
+            };
+            a.role = ROLE_READ;
+            b.role = ROLE_READ;
+            let mut widened_a = record(
+                F32,
+                &a.extents[..rank],
+                &dense_strides(&a.extents[..rank]),
+                ROLE_WRITE,
+            );
+            let mut widened_b = record(
+                F32,
+                &b.extents[..rank],
+                &dense_strides(&b.extents[..rank]),
+                ROLE_WRITE,
+            );
+            let wide_a_at = self.arena(a_bytes);
+            let wide_b_at = self.arena(b_bytes);
+            let mut events = vec![
+                row_event(
+                    Opcode::Convert,
+                    &[(0, a, a_at), (1, widened_a, wide_a_at)],
+                    &[0, 0],
+                ),
+                row_event(
+                    Opcode::Convert,
+                    &[(0, b, b_at), (1, widened_b, wide_b_at)],
+                    &[0, 0],
+                ),
+            ];
+            widened_a.role = ROLE_READ;
+            widened_b.role = ROLE_READ;
+            a = widened_a;
+            b = widened_b;
+            let a_at = wide_a_at;
+            let b_at = wide_b_at;
+            let a_offset = a.strides[rank - 1] * 4;
+            let b_offset = b.strides[rank - 2] * 4;
+            for axis in 0..rank - 2 {
+                if a.extents[axis] == 1 {
+                    a.strides[axis] = 0;
+                }
+                if b.extents[axis] == 1 {
+                    b.strides[axis] = 0;
+                }
+            }
+            a.strides[rank - 1] = 0;
+            b.strides[rank - 2] = 0;
+            a.extents = y.extents;
+            b.extents = y.extents;
+            a.role = ROLE_READ;
+            b.role = ROLE_READ;
+            y.role = ROLE_WRITE;
+            let mut product = record(
+                F32,
+                &y.extents[..rank],
+                &dense_strides(&y.extents[..rank]),
+                ROLE_WRITE,
+            );
+            let first = self.arena(bytes);
+            let second = self.arena(bytes);
+            events.extend([
+                row_event(
+                    Opcode::MapBinary,
+                    &[(0, a, a_at), (1, b, b_at), (2, product, first)],
+                    &[BINARY_MUL, 0, 0],
+                ),
+                row_event(
+                    Opcode::MapBinary,
+                    &[
+                        (
+                            0,
+                            a,
+                            At {
+                                offset: a_offset,
+                                ..a_at
+                            },
+                        ),
+                        (
+                            1,
+                            b,
+                            At {
+                                offset: b_offset,
+                                ..b_at
+                            },
+                        ),
+                        (2, product, second),
+                    ],
+                    &[BINARY_MUL, 0, 0],
+                ),
+            ]);
+            let zero = self.constant_at(vec![0_u8; 4]);
+            let scalar = record(F32, &[1], &[1], ROLE_READ);
+            let input = Operand {
+                role: ROLE_READ,
+                ..product
+            };
+            // The matrix accumulator starts at positive zero, including
+            // when both products are negative zero.
+            events.push(row_event(
+                Opcode::MapBinary,
+                &[(0, input, first), (1, scalar, zero), (2, product, first)],
+                &[BINARY_ADD, 0, 0],
+            ));
+            product.role = ROLE_READ;
+            events.push(row_event(
+                Opcode::MapBinary,
+                &[(0, product, first), (1, product, second), (2, y, y_at)],
+                &[BINARY_ADD, 0, 0],
+            ));
+            replacements.push((index, events));
+        }
+        let rewritten = replacements.len();
+        self.splice(replacements);
+        rewritten
+    }
+
     /// A matrix row of depth one (K = 1) without bias, alpha or beta whose
     /// factors and output are FP32 is the elementwise product
     /// `y[.., m, n] = a[.., m, 0] · b[.., 0, n]`: one FP32 rounding, as the
@@ -5613,6 +5791,251 @@ impl Planned {
             rewritten += 1;
         }
         rewritten
+    }
+
+    /// A long BF16 product with fewer channels than a fused K-group tile
+    /// reads zero weight channels and bias entries up to a complete tile.
+    /// Each original channel keeps its own dot product; a final copy writes
+    /// those channels into the original output stride.
+    fn padded_channels(&mut self) -> usize {
+        let tile = SELECTION_FLIT
+            * crate::consts::compiler::native_matmul::MAX_PES as u64;
+        let mut replacements = Vec::new();
+        for index in 0..self.events.len() {
+            let Some((Opcode::Gemm, words, _)) = self.row(index) else {
+                continue;
+            };
+            let (Some(a), Some(b), Some(y)) =
+                (operand(words, 0), operand(words, 1), operand(words, 2))
+            else {
+                continue;
+            };
+            let rank = y.rank;
+            if rank < 2
+                || a.rank != rank
+                || b.rank != rank
+                || a.encoding != BF16
+                || b.encoding != BF16
+                || !matches!(y.encoding, BF16 | F32)
+                || b.extents[rank - 2] != a.extents[rank - 1]
+                || b.extents[rank - 1] != y.extents[rank - 1]
+                || (4..8).any(|slot| operand(words, slot).is_some())
+            {
+                continue;
+            }
+            let channels = y.extents[rank - 1];
+            let tile = if a.extents[rank - 1] <= DEPTH_PART {
+                SELECTION_FLIT
+            } else {
+                tile
+            };
+            if channels == 0 || channels.is_multiple_of(tile) {
+                continue;
+            }
+            let bias = operand(words, 3);
+            if bias.is_some() && self.address(index, 3).is_none() {
+                continue;
+            }
+            if bias.is_some_and(|bias| {
+                bias.rank != rank
+                    || bias.extents[rank - 2] != 1
+                    || bias.extents[rank - 1] != channels
+                    || !matches!(bias.encoding, BF16 | F32)
+            }) {
+                continue;
+            }
+            let (Some(b_at), Some(y_at)) =
+                (self.address(index, 1), self.address(index, 2))
+            else {
+                continue;
+            };
+            let Some(Event::Row {
+                row,
+                mut words,
+                mut relocations,
+                scale,
+            }) = self.events.get(index).cloned()
+            else {
+                continue;
+            };
+            let wide = channels.next_multiple_of(tile);
+            let mut built = Vec::new();
+            for (slot, original, at) in [(1, b, b_at)].into_iter().chain(
+                bias.zip(self.address(index, 3))
+                    .map(|(bias, at)| (3, bias, at)),
+            ) {
+                let mut extents = original.extents[..rank].to_vec();
+                extents[rank - 1] = wide;
+                // B's physical rows walk K, just as the published weights.
+                let mut physical = extents.clone();
+                if slot == 1 {
+                    physical.swap(rank - 2, rank - 1);
+                }
+                let mut strides = dense_strides(&physical);
+                if slot == 1 {
+                    strides.swap(rank - 2, rank - 1);
+                }
+                let padded = self.arena(
+                    extents.iter().product::<u64>()
+                        * element(original.encoding).unwrap() as u64,
+                );
+                built.push(row_event(
+                    Opcode::Fill,
+                    &[(
+                        0,
+                        record(
+                            original.encoding,
+                            &extents,
+                            &strides,
+                            ROLE_WRITE,
+                        ),
+                        padded,
+                    )],
+                    &[FILL_CONSTANT, 0.0_f64.to_bits(), 0],
+                ));
+                let mut part = extents.clone();
+                part[rank - 1] = channels;
+                built.push(row_event(
+                    Opcode::Convert,
+                    &[
+                        (0, original, at),
+                        (
+                            1,
+                            record(
+                                original.encoding,
+                                &part,
+                                &strides,
+                                ROLE_WRITE,
+                            ),
+                            padded,
+                        ),
+                    ],
+                    &[0],
+                ));
+                put(
+                    &mut words,
+                    slot,
+                    &record(original.encoding, &extents, &strides, ROLE_READ),
+                );
+                let word = (1 + slot * OPERAND_WORDS) as u32;
+                for (held, address) in &mut relocations {
+                    if *held == word {
+                        *address = padded;
+                    }
+                }
+            }
+            let mut extents = y.extents[..rank].to_vec();
+            extents[rank - 1] = wide;
+            let strides = dense_strides(&extents);
+            let output = self.arena(
+                extents.iter().product::<u64>()
+                    * element(y.encoding).unwrap() as u64,
+            );
+            put(
+                &mut words,
+                2,
+                &record(y.encoding, &extents, &strides, ROLE_WRITE),
+            );
+            for (held, address) in &mut relocations {
+                if *held == (1 + 2 * OPERAND_WORDS) as u32 {
+                    *address = output;
+                }
+            }
+            built.push(Event::Row {
+                row,
+                words,
+                relocations,
+                scale,
+            });
+            extents[rank - 1] = channels;
+            built.push(row_event(
+                Opcode::Convert,
+                &[
+                    (
+                        0,
+                        record(y.encoding, &extents, &strides, ROLE_READ),
+                        output,
+                    ),
+                    (1, y, y_at),
+                ],
+                &[0],
+            ));
+            replacements.push((index, built));
+        }
+        let padded = replacements.len();
+        self.splice(replacements);
+        padded
+    }
+
+    /// Matrix A rows sliced out of a wider tensor retain that tensor's
+    /// pitch. A dense copy places each row and batch point on a DPE flit.
+    fn aligned_factors(&mut self) -> usize {
+        let mut replacements = Vec::new();
+        for index in 0..self.events.len() {
+            let Some((Opcode::Gemm, words, _)) = self.row(index) else {
+                continue;
+            };
+            let Some(a) = operand(words, 0) else { continue };
+            let rank = a.rank;
+            if rank < 2
+                || a.encoding != BF16
+                || a.extents[..rank].contains(&0)
+                || !a.extents[rank - 1].is_multiple_of(SELECTION_FLIT)
+            {
+                continue;
+            }
+            if a.strides[rank - 1] == 1
+                && (0..rank - 1).all(|axis| {
+                    a.extents[axis] <= 1 || (2 * a.strides[axis]) % 32 == 0
+                })
+            {
+                continue;
+            }
+            let Some(source) = self.address(index, 0) else {
+                continue;
+            };
+            let Some(Event::Row {
+                row,
+                mut words,
+                mut relocations,
+                scale,
+            }) = self.events.get(index).cloned()
+            else {
+                continue;
+            };
+            let extents = &a.extents[..rank];
+            let strides = dense_strides(extents);
+            let aligned = self.arena(2 * extents.iter().product::<u64>());
+            let copy = row_event(
+                Opcode::Convert,
+                &[
+                    (0, a, source),
+                    (1, record(BF16, extents, &strides, ROLE_WRITE), aligned),
+                ],
+                &[0],
+            );
+            put(&mut words, 0, &record(BF16, extents, &strides, ROLE_READ));
+            for (word, at) in &mut relocations {
+                if *word == 1 {
+                    *at = aligned;
+                }
+            }
+            replacements.push((
+                index,
+                vec![
+                    copy,
+                    Event::Row {
+                        row,
+                        words,
+                        relocations,
+                        scale,
+                    },
+                ],
+            ));
+        }
+        let aligned = replacements.len();
+        self.splice(replacements);
+        aligned
     }
 
     /// A `Gemm` of 16-bit factors whose depth K stops inside a flit (16
@@ -6989,7 +7412,9 @@ impl Planned {
         self.split_positions();
         self.merged_reductions();
         self.padded_rows();
+        self.padded_channels();
         self.padded_depths();
+        self.aligned_factors();
         self.outer_products();
         self.narrow_constants();
         let narrowed = self.narrow_reductions();
