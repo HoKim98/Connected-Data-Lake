@@ -34,7 +34,7 @@ rustflags = [
 ]
 
 [target.wasm32-unknown-unknown]
-rustflags = ['--cfg=getrandom_backend="custom"', "-Ctarget-feature=+simd128"]
+rustflags = ['--cfg=getrandom_backend="custom"', "-Ctarget-feature=+simd128", "-Znext-solver=coherence"]
 
 [target.wasm32-wasip2]
 runner = "wasmtime"
