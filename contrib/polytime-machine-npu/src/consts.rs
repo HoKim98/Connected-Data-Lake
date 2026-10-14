@@ -4293,6 +4293,11 @@ pub(crate) mod offload {
         /// Inputs from this size on take the live-bytes comparison of
         /// [`live_constants`].
         pub(crate) const STABLE_BYTES: u64 = 1 << 16;
+
+        /// The words a device error carries where a card's PE queue stopped
+        /// (the driver's PE report): the deployment opens its cards again
+        /// before the next replay.
+        pub(crate) const STOPPED_QUEUE: &str = "PE report: ";
     }
 
     pub(crate) mod cache {

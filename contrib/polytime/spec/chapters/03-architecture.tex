@@ -289,7 +289,7 @@ The Backend hands such a Machine each record as a unit and keeps the bytes the M
 
 The caller gets the Machines for a Runtime through the availability Polylogy reports.
 Section~\ref{ch:placement-operation-set} defines the availability.
-The Runtime holds zero fixed device addresses and zero fixed slot lists.
+The Runtime holds zero fixed device addresses and zero fixed device lists.
 Every device on a node enters a Runtime through that availability.
 
 A Machine names the Plugin roles the emission of the Machine stands on.
@@ -326,7 +326,7 @@ The Plugin learns those capabilities where a rewrite happens.
 A Plugin establishes attributes of each record by reading the steps of that record.
 The Establish operation answers those attributes as the result of the Plugin.
 A build with zero Plugins establishes zero attributes.
-Each Machine demanding a condition then takes zero records.
+Each Machine requiring a condition then takes zero records.
 
 \subsubsection{Placement}\label{sec:arch-type-placement}
 
@@ -416,11 +416,11 @@ Admit Instruction & Plugin & O & Decides the presence of an opcode in a body. &\
 
 Admit Access & Plugin & O & Decides the lowering of a memory read with zero bound guards. &\ref{ch:plugin-operation-set}\tabularnewline\cline{1-5}
 
-Admit Free Turn & Plugin & O & Decides an uncharged turn of a body. &\ref{ch:plugin-operation-set}\tabularnewline\cline{1-5}
+Admit Free Turn & Plugin & O & Decides a turn of a body with zero charge. &\ref{ch:plugin-operation-set}\tabularnewline\cline{1-5}
 
 Admit Depth & Plugin & O & Decides the entry of a call at the depth of the call. &\ref{ch:plugin-operation-set}\tabularnewline\cline{1-5}
 
-Admit Step & Plugin & O & Decides the next step of a run. &\ref{ch:plugin-operation-set}\tabularnewline\cline{1-5}
+Admit Step & Plugin & O & Decides the entry of each step of a run. &\ref{ch:plugin-operation-set}\tabularnewline\cline{1-5}
 
 Admit Write & Plugin & O & Decides the right of a store to write the named cell. &\ref{ch:plugin-operation-set}\tabularnewline\cline{1-5}
 
@@ -444,7 +444,7 @@ Machine For & Placement & M & Answers the Machine or the stepping form for a rec
 A property serves as an attribute of a component for a caller to read or set.
 A component takes the settings of the component as fields of the implementation.
 A caller builds each component through a default or through the command line structure.
-That structure carries every option and environment variable of the caller as values.
+That structure carries every option and runner setting of the caller as values.
 Every component takes those values as parameters.
 
 Figure~\ref{fig:arch-property-map} describes the property map of the components.
@@ -630,7 +630,7 @@ Foreign & The record runs on another Machine, and a handshake reaches the record
 \subsection{Records}\label{sec:arch-records}
 
 A record holds a body of PolyASM IR entered from outside the body.
-A record forms the smallest unit entered from elsewhere.
+A record forms the smallest unit a caller enters.
 The record thus serves as the unit of placement.
 A Placement picks a Machine for each record, and the program follows the records of the program.
 
@@ -842,7 +842,7 @@ The Runtime processes the operations of each run in this order:
 \end{steps}
 
 Every role after the Plugin reads the answer of the Transform operation.
-The PolyASM IR from the Frontend stays upstream of the Transform operation.
+The Transform operation alone reads the PolyASM IR the Frontend answers.
 
 During the lowering of a body, the Backend asks the guard half of the Plugin in this order:
 
@@ -963,12 +963,12 @@ If the caller names zero Placements, then the Runtime binds the identity Placeme
 The identity Placement answers the default Machine for every record.
 The identity Placement reads zero demands and zero offers.
 That answer matches a compilation offering a single target.
-Every other Placement holds the identity Placement as the baseline to beat.
+Every other Placement holds the identity Placement as the reference answer.
 
-A stepping baseline trails every compilation.
+The stepping form trails every compilation.
 A Placement thus meets the lowest-cost answer of moving zero records.
 The identity Placement reports the name of the identity component in the role interface.
-A report of the policy in force then shows the baseline by that name.
+A report of the policy in force then shows the identity Placement by that name.
 
 \subsubsection{Polylogy Placement}\label{sec:arch-polylogy-placement}
 
@@ -994,7 +994,7 @@ The Runtime then steps that record in place, and the stepping form takes zero Ma
 The stepping answer issues zero directives, and a target holds zero work to stop.
 The stepping form makes every Placement total, and every record has a place.
 
-During a compilation, a stepped record stays out of every Machine.
+During a compilation, the Runtime keeps a stepped record on zero Machines.
 The compilation goes on with the other records.
 The Interpret Backend steps such a record through the central processor environment.
 Section~\ref{ch:backend-operation-set} defines the stepping form.
@@ -1189,7 +1189,7 @@ An ahead-of-time compilation answers an object.
 A compilation upon entry answers the place to enter.
 A stepping compilation answers the unit value, because stepping writes zero bytes.
 
-A stepped record stays out of every Machine.
+A stepped record runs on zero Machines.
 The compilation completes with the other records, and the Runtime steps that record at entry.
 
 \subsection{Runtime Shutdown}\label{sec:arch-runtime-shutdown}
@@ -1208,7 +1208,7 @@ An object of the ahead-of-time form outlives the compiling Runtime.
 A place to enter belongs to the holding Machine and ends with that Machine.
 A copy of a Runtime carries the same settings as the original and ends on a separate schedule.
 Each copy ends the bindings of the copy alone.
-The caller composes the next Runtime from the same or other components.
+The caller composes the next Runtime from any component of each role.
 Section~\ref{sec:arch-resets} describes the resets.
 
 \section{Resets}\label{sec:arch-resets}
@@ -1236,7 +1236,7 @@ A Runtime Level Reset consists of these actions:
 The default composition binds the identity component of each role.
 That composition translates, guards, and reaches the program of zero records.
 The same composition keeps every record on the default Machine.
-The default composition forms a runnable baseline for building every other composition.
+The default composition forms the runnable reference for building every other composition.
 
 \subsection{Role Level Reset}\label{sec:arch-role-reset}
 

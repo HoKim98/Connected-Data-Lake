@@ -2,7 +2,7 @@ use alloc::{boxed::Box, collections::{BTreeMap, BTreeSet, VecDeque}, format, str
 use core::cmp::Ordering;
 use serde::{Deserialize, Serialize};
 
-use crate::model::{encode_name, name_parts, relation_key, Catalog, Column, ResultSet, SqlError, SqlResult, StatementResult, Table, Value};
+use crate::model::{encode_name, name_parts, relation_key, Catalog, Column, Index, ResultSet, SqlError, SqlResult, StatementResult, Table, Value};
 use crate::query;
 use crate::syntax::{self, AlterColumnAction, AlterTableAction, DropBehavior, DropObject, Expr, InsertSource, Query, ReferentialAction, Select, SelectItem, SetExpr, Statement, TableAlias, TableConstraint, TableFactor, TableWithJoins};
 
@@ -23,11 +23,22 @@ struct Transaction {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+struct Prepared {
+    types: Vec<syntax::DataType>,
+    statement: Statement,
+    parameters: usize,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Engine {
     catalog: Catalog,
     committed: Catalog,
     transaction: Option<Transaction>,
     dirty: bool,
+    #[serde(default)]
+    prepared: BTreeMap<String, Prepared>,
+    #[serde(default)]
+    session_revision: u64,
 }
 
 impl Default for Engine {
@@ -36,7 +47,7 @@ impl Default for Engine {
 
 impl Engine {
     pub fn new(catalog: Catalog) -> Self {
-        Self { committed: catalog.clone(), catalog, transaction: None, dirty: false }
+        Self { committed: catalog.clone(), catalog, transaction: None, dirty: false, prepared: BTreeMap::new(), session_revision: 0 }
     }
 
     pub fn catalog(&self) -> &Catalog { &self.catalog }
@@ -47,6 +58,8 @@ impl Engine {
         self.transaction.as_ref().is_some_and(|t| t.failed)
     }
     pub fn has_changes(&self) -> bool { self.dirty }
+    pub fn has_session_state(&self) -> bool { self.in_transaction() || !self.prepared.is_empty() }
+    pub fn session_revision(&self) -> u64 { self.session_revision }
     pub fn acknowledge_commit(&mut self) { self.dirty = false; }
     pub fn abort_statement(&mut self) {
         if let Some(transaction) = &mut self.transaction { transaction.failed = true; }
@@ -82,13 +95,17 @@ impl Engine {
             return Err(SqlError::new("25P02", "restore the transaction with ROLLBACK or ROLLBACK TO SAVEPOINT"));
         }
         let before = self.clone();
-        let result = if self.transaction.as_ref().is_some_and(|t| t.read_only) && writes_catalog(statement) {
+        let mut result = if self.transaction.as_ref().is_some_and(|t| t.read_only) && writes_catalog(statement) {
             Err(SqlError::new("25006", "statement requires a read-write transaction"))
         } else if writes_catalog(statement) {
             canonical_statement(statement).and_then(|statement| self.dispatch(&statement, params))
         } else {
             self.dispatch(statement, params)
         };
+        if result.is_ok() && writes_catalog(statement) {
+            result = self.refresh_indexes(&before.catalog).and(result);
+            if result.is_ok() && self.transaction.is_none() && self.dirty { self.committed = self.catalog.clone(); }
+        }
         if result.is_err() {
             *self = before;
             if let Some(transaction) = &mut self.transaction { transaction.failed = true; }
@@ -152,13 +169,14 @@ impl Engine {
                 ensure_view_acyclic(&self.catalog, name, &mut BTreeSet::new())?;
                 Ok(self.command("CREATE VIEW", 0, None, true))
             }
-            Statement::Insert { table, columns, source, returning } => self.insert(table, columns, source, returning, params),
-            Statement::Update { table, alias, assignments, selection, returning } => {
-                self.update(table, alias.as_deref(), assignments, selection.as_ref(), returning, params)
+            Statement::Insert { table, columns, source, conflict, returning } => self.insert(table, columns, source, conflict.as_ref(), returning, params),
+            Statement::Update { table, alias, assignments, from, selection, returning } => {
+                self.update(table, alias.as_deref(), assignments, from, selection.as_ref(), returning, params)
             }
-            Statement::Delete { table, alias, selection, returning } => {
-                self.delete(table, alias.as_deref(), selection.as_ref(), returning, params)
+            Statement::Delete { table, alias, using, selection, returning } => {
+                self.delete(table, alias.as_deref(), using, selection.as_ref(), returning, params)
             }
+            Statement::Merge { table, alias, source, on, clauses } => self.merge(table, alias.as_deref(), source, on, clauses, params),
             Statement::AlterTable { name, actions } => self.alter_table(name, actions, params),
             Statement::Drop { object, names, if_exists, behavior } => self.drop_objects(*object, names, *if_exists, *behavior),
             Statement::Begin { read_only } => {
@@ -199,10 +217,88 @@ impl Engine {
                 transaction.savepoints.truncate(index + 1);
                 Ok(self.command("ROLLBACK", 0, None, false))
             }
+            Statement::CreateIndex { name, table, columns, unique, if_not_exists } => {
+                if self.catalog.indexes.contains_key(name) || self.catalog.tables.contains_key(name) || self.catalog.views.contains_key(name) {
+                    if *if_not_exists { return Ok(self.command("CREATE INDEX", 0, None, false)); }
+                    return Err(SqlError::new("42P07", format!("object {name} already exists")));
+                }
+                ensure_distinct_names(columns, "42701", "index column")?;
+                column_indices(self.table(table)?, columns)?;
+                if name_parts(name)?[0] != name_parts(table)?[0] {
+                    return Err(SqlError::new("42P15", "index and table require the same schema"));
+                }
+                self.catalog.indexes.insert(name.clone(), Index { table: table.clone(), columns: columns.clone(), unique: *unique, rows: Arc::new(Vec::new()) });
+                Ok(self.command("CREATE INDEX", 0, None, true))
+            }
+            Statement::DropIndex { names, if_exists } => {
+                let mut changed = false;
+                for name in names {
+                    if self.catalog.indexes.remove(name).is_some() { changed = true; }
+                    else if !if_exists { return Err(SqlError::new("42704", format!("index {name} requires a catalog entry"))); }
+                }
+                Ok(self.command("DROP INDEX", 0, None, changed))
+            }
+            Statement::Truncate { names, behavior } => self.truncate(names, *behavior),
+            Statement::CreateTableAs { name, if_not_exists, columns, query: definition, with_data } => {
+                if self.catalog.tables.contains_key(name) || self.catalog.views.contains_key(name) || self.catalog.indexes.contains_key(name) {
+                    if *if_not_exists { return Ok(self.command("CREATE TABLE AS", 0, None, false)); }
+                    return Err(SqlError::new("42P07", format!("object {name} already exists")));
+                }
+                let data = query::run(&self.catalog, definition, params)?;
+                let width = data.columns.len();
+                let names = if columns.is_empty() { data.columns } else { columns.clone() };
+                if names.len() != width { return Err(SqlError::new("42601", "table columns require the query width")); }
+                ensure_distinct_names(&names, "42701", "table column")?;
+                let columns = names.into_iter().enumerate().map(|(position, name)| Column {
+                    name, nullable: true, default: None,
+                    data_type: data.rows.iter().filter_map(|row| row.get(position)).find(|value| !value.is_null()).map(value_type).unwrap_or(syntax::DataType::Text),
+                }).collect();
+                let rows = if *with_data { data.rows } else { Vec::new() };
+                let count = rows.len();
+                self.catalog.tables.insert(name.clone(), Arc::new(Table { columns, rows, constraints: Vec::new() }));
+                Ok(self.command("CREATE TABLE AS", count, None, true))
+            }
+            Statement::Prepare { name, types, statement } => {
+                if self.prepared.contains_key(name) { return Err(SqlError::new("42P05", format!("prepared statement {name} already exists"))); }
+                if !matches!(statement.as_ref(), Statement::Query(_) | Statement::Insert { .. } | Statement::Update { .. } | Statement::Delete { .. } | Statement::Merge { .. }) {
+                    return Err(SqlError::new("0A000", "PREPARE supports query and row mutation statements"));
+                }
+                let parameters = parameter_count(statement);
+                if !types.is_empty() && types.len() < parameters { return Err(SqlError::new("42P02", "declared types require every parameter position")); }
+                self.prepared.insert(name.clone(), Prepared { types: types.clone(), statement: statement.as_ref().clone(), parameters });
+                self.session_revision = self.session_revision.wrapping_add(1);
+                Ok(self.command("PREPARE", 0, None, false))
+            }
+            Statement::Execute { name, arguments } => {
+                let prepared = self.prepared.get(name).cloned().ok_or_else(|| SqlError::new("26000", format!("prepared statement {name} requires PREPARE")))?;
+                let expected = prepared.parameters.max(prepared.types.len());
+                if arguments.len() != expected { return Err(SqlError::new("42601", format!("prepared statement requires {expected} arguments"))); }
+                let values = arguments.iter().enumerate().map(|(index, argument)| {
+                    let value = query::evaluate(&self.catalog, argument, &[], &[], params)?;
+                    match prepared.types.get(index) { Some(kind) => query::coerce(&value, kind), None => Ok(value) }
+                }).collect::<SqlResult<Vec<_>>>()?;
+                self.execute_statement(&prepared.statement, &values)
+            }
+            Statement::Deallocate(name) => {
+                if let Some(name) = name {
+                    if self.prepared.remove(name).is_none() { return Err(SqlError::new("26000", format!("prepared statement {name} requires PREPARE"))); }
+                } else { self.prepared.clear(); }
+                self.session_revision = self.session_revision.wrapping_add(1);
+                Ok(self.command("DEALLOCATE", 0, None, false))
+            }
+            Statement::Explain { query: definition, analyze } => {
+                let mut rows = query::explain(&self.catalog, definition)?;
+                if *analyze {
+                    let data = query::run(&self.catalog, definition, params)?;
+                    rows.push(vec![Value::Text(format!("Actual Rows: {}", data.rows.len()))]);
+                }
+                let data = ResultSet { columns: vec!["QUERY PLAN".into()], rows };
+                Ok(self.command("EXPLAIN", data.rows.len(), Some(data), false))
+            }
         }
     }
 
-    fn insert(&mut self, name: &str, columns: &[String], source: &InsertSource, returning: &[SelectItem], params: &[Value]) -> SqlResult<StatementResult> {
+    fn insert(&mut self, name: &str, columns: &[String], source: &InsertSource, conflict: Option<&syntax::Conflict>, returning: &[SelectItem], params: &[Value]) -> SqlResult<StatementResult> {
         let original = self.table(name)?.clone();
         let target_columns = if columns.is_empty() { (0..original.columns.len()).collect() } else {
             ensure_distinct_names(columns, "42701", "INSERT column")?;
@@ -249,40 +345,52 @@ impl Engine {
                 inserted.push(row);
             }
         }
+        if let Some(conflict) = conflict { inserted = self.upsert(name, &original, inserted, conflict, params)?; }
         let count = inserted.len();
         if count > 0 {
-            let table = Arc::make_mut(self.catalog.tables.get_mut(name).expect("table obtained above"));
-            table.rows.extend(inserted.iter().cloned());
+            if conflict.is_none() {
+                let table = Arc::make_mut(self.catalog.tables.get_mut(name).expect("table obtained above"));
+                table.rows.extend(inserted.iter().cloned());
+            }
             self.check_table(name, params)?;
         }
         let data = self.returning(name, &original, &inserted, returning, params)?;
         Ok(self.command("INSERT", count, data, count > 0))
     }
 
-    fn update(&mut self, name: &str, alias: Option<&str>, assignments: &[syntax::Assignment], selection: Option<&Expr>, returning: &[SelectItem], params: &[Value]) -> SqlResult<StatementResult> {
+    fn update(&mut self, name: &str, alias: Option<&str>, assignments: &[syntax::Assignment], from: &[syntax::TableWithJoins], selection: Option<&Expr>, returning: &[SelectItem], params: &[Value]) -> SqlResult<StatementResult> {
         let original = self.table(name)?.clone();
         ensure_distinct_names(&assignments.iter().map(|a| a.column.clone()).collect::<Vec<_>>(), "42701", "UPDATE column")?;
         let indices = assignments.iter().map(|a| column_index(&original, &a.column)).collect::<SqlResult<Vec<_>>>()?;
         let qualifier = alias.map(|alias| encode_name(&[alias.into()])).unwrap_or_else(|| name.into());
         let scope = row_columns(&qualifier, &original)?;
-        if let Some(expression) = selection { query::bind_expression(&self.catalog, expression, &scope, params)?; }
+        let input = query::mutation_input(&self.catalog, from, &scope, params)?;
+        if let Some(expression) = selection { input.bind(&self.catalog, expression, params)?; }
         for assignment in assignments {
-            if assignment.value != Expr::Default { query::bind_expression(&self.catalog, &assignment.value, &scope, params)?; }
+            if assignment.value != Expr::Default { input.bind(&self.catalog, &assignment.value, params)?; }
         }
         let mut updated = original.clone();
         let mut changed = Vec::new();
+        let mut returned = Vec::new();
         let mut events = VecDeque::new();
         for (index, row) in original.rows.iter().enumerate() {
-            if let Some(predicate) = selection {
-                if !query::predicate(&self.catalog, predicate, &scope, row, params)? { continue; }
+            let mut matched = None;
+            for source in &input.rows {
+                let values = row.iter().chain(source).cloned().collect::<Vec<_>>();
+                if selection.map(|expr| input.predicate(&self.catalog, expr, &values, params)).transpose()?.unwrap_or(true) {
+                    matched = Some(values);
+                    break;
+                }
             }
+            let Some(values) = matched else { continue; };
             let mut next = row.clone();
             for (assignment, &column) in assignments.iter().zip(&indices) {
                 next[column] = if assignment.value == Expr::Default { self.default_value(&original.columns[column], params)? } else {
-                    query::coerce(&query::evaluate(&self.catalog, &assignment.value, &scope, row, params)?, &original.columns[column].data_type)?
+                    query::coerce(&input.value(&self.catalog, &assignment.value, &values, params)?, &original.columns[column].data_type)?
                 };
             }
             updated.rows[index] = next.clone();
+            if !returning.is_empty() { returned.push(next.iter().chain(&values[original.columns.len()..]).cloned().collect()); }
             events.push_back(RowChange { table: name.into(), old: row.clone(), new: Some(next.clone()) });
             changed.push(next);
         }
@@ -292,26 +400,36 @@ impl Engine {
             let affected = self.cascade_changes(events, params)?;
             self.check_relations(core::iter::once(name).chain(affected.iter().map(String::as_str).filter(|table| *table != name)), params)?;
         }
-        let data = self.returning(&qualifier, &original, &changed, returning, params)?;
+        let data = input.returning(&self.catalog, returning, &returned, params)?;
         Ok(self.command("UPDATE", count, data, count > 0))
     }
 
-    fn delete(&mut self, name: &str, alias: Option<&str>, selection: Option<&Expr>, returning: &[SelectItem], params: &[Value]) -> SqlResult<StatementResult> {
+    fn delete(&mut self, name: &str, alias: Option<&str>, using: &[syntax::TableWithJoins], selection: Option<&Expr>, returning: &[SelectItem], params: &[Value]) -> SqlResult<StatementResult> {
         let original = self.table(name)?.clone();
         let qualifier = alias.map(|alias| encode_name(&[alias.into()])).unwrap_or_else(|| name.into());
         let scope = row_columns(&qualifier, &original)?;
-        if let Some(expression) = selection { query::bind_expression(&self.catalog, expression, &scope, params)?; }
+        let input = query::mutation_input(&self.catalog, using, &scope, params)?;
+        if let Some(expression) = selection { input.bind(&self.catalog, expression, params)?; }
         let mut remaining = Vec::new();
         let mut deleted = Vec::new();
+        let mut returned = Vec::new();
         let mut events = VecDeque::new();
         for row in &original.rows {
-            let selected = match selection { Some(expr) => query::predicate(&self.catalog, expr, &scope, row, params)?, None => true };
+            let mut selected = false;
+            for source in &input.rows {
+                let values = row.iter().chain(source).cloned().collect::<Vec<_>>();
+                if selection.map(|expr| input.predicate(&self.catalog, expr, &values, params)).transpose()?.unwrap_or(true) {
+                    if !returning.is_empty() { returned.push(values); }
+                    selected = true;
+                    break;
+                }
+            }
             if selected {
                 deleted.push(row.clone());
                 events.push_back(RowChange { table: name.into(), old: row.clone(), new: None });
             } else { remaining.push(row.clone()); }
         }
-        let data = self.returning(&qualifier, &original, &deleted, returning, params)?;
+        let data = input.returning(&self.catalog, returning, &returned, params)?;
         let count = deleted.len();
         if count > 0 {
             let table = Arc::make_mut(self.catalog.tables.get_mut(name).expect("table obtained above"));
@@ -320,6 +438,238 @@ impl Engine {
             self.check_relations(core::iter::once(name).chain(affected.iter().map(String::as_str).filter(|table| *table != name)), params)?;
         }
         Ok(self.command("DELETE", count, data, count > 0))
+    }
+
+    fn merge(&mut self, name: &str, alias: Option<&str>, source: &syntax::TableFactor, on: &Expr, clauses: &[syntax::MergeClause], params: &[Value]) -> SqlResult<StatementResult> {
+        use syntax::{MergeAction, MergeMatch, TableWithJoins};
+        let original = self.table(name)?.clone();
+        let qualifier = alias.map(|alias| encode_name(&[alias.into()])).unwrap_or_else(|| name.into());
+        let scope = row_columns(&qualifier, &original)?;
+        let input = query::mutation_input(&self.catalog, &[TableWithJoins { relation: source.clone(), joins: Vec::new() }], &scope, params)?;
+        input.bind(&self.catalog, on, params)?;
+        for clause in clauses {
+            if let Some(condition) = &clause.condition { input.bind(&self.catalog, condition, params)?; }
+            match &clause.action {
+                MergeAction::Update(assignments) => {
+                    ensure_distinct_names(&assignments.iter().map(|a| a.column.clone()).collect::<Vec<_>>(), "42701", "MERGE column")?;
+                    for assignment in assignments {
+                        column_index(&original, &assignment.column)?;
+                        if assignment.value != Expr::Default { input.bind(&self.catalog, &assignment.value, params)?; }
+                    }
+                }
+                MergeAction::Insert { columns, values } => {
+                    ensure_distinct_names(columns, "42701", "MERGE column")?;
+                    let width = if columns.is_empty() { original.columns.len() } else { column_indices(&original, columns)?.len() };
+                    if !values.is_empty() && values.len() != width { return Err(SqlError::new("42601", "MERGE INSERT width differs from target columns")); }
+                    for value in values { if *value != Expr::Default { input.bind(&self.catalog, value, params)?; } }
+                }
+                _ => {},
+            }
+        }
+        let mut candidates = Vec::new();
+        let mut matched = BTreeSet::new();
+        let null_target = vec![Value::Null; original.columns.len()];
+        for source in &input.rows {
+            let mut found = false;
+            for (position, target) in original.rows.iter().enumerate() {
+                let values = target.iter().chain(source).cloned().collect::<Vec<_>>();
+                if input.predicate(&self.catalog, on, &values, params)? {
+                    found = true;
+                    matched.insert(position);
+                    candidates.push((MergeMatch::Matched, Some(position), values));
+                }
+            }
+            if !found { candidates.push((MergeMatch::Target, None, null_target.iter().chain(source).cloned().collect())); }
+        }
+        if clauses.iter().any(|clause| clause.kind == MergeMatch::Source) {
+            let source_width = input.rows.first().map(Vec::len).unwrap_or_else(|| input.source_width(original.columns.len()));
+            for (position, target) in original.rows.iter().enumerate() {
+                if !matched.contains(&position) {
+                    let mut values = target.clone();
+                    values.extend(core::iter::repeat_n(Value::Null, source_width));
+                    candidates.push((MergeMatch::Source, Some(position), values));
+                }
+            }
+        }
+        let mut rows = original.rows.iter().cloned().map(Some).collect::<Vec<_>>();
+        let mut inserted = Vec::new();
+        let mut touched = BTreeSet::new();
+        let mut events = VecDeque::new();
+        let mut count = 0;
+        for (kind, position, values) in candidates {
+            for clause in clauses.iter().filter(|clause| clause.kind == kind) {
+                if let Some(condition) = &clause.condition { if !input.predicate(&self.catalog, condition, &values, params)? { continue; } }
+                if !matches!(clause.action, MergeAction::Nothing) {
+                    if let Some(position) = position { if !touched.insert(position) { return Err(SqlError::new("21000", "MERGE requires one mutation per target row")); } }
+                    count += 1;
+                }
+                match &clause.action {
+                    MergeAction::Nothing => {},
+                    MergeAction::Delete => {
+                        let position = position.ok_or_else(|| SqlError::new("42601", "MERGE DELETE requires a target row"))?;
+                        rows[position] = None;
+                        events.push_back(RowChange { table: name.into(), old: original.rows[position].clone(), new: None });
+                    }
+                    MergeAction::Update(assignments) => {
+                        let position = position.ok_or_else(|| SqlError::new("42601", "MERGE UPDATE requires a target row"))?;
+                        let mut next = original.rows[position].clone();
+                        for assignment in assignments {
+                            let column = column_index(&original, &assignment.column)?;
+                            next[column] = if assignment.value == Expr::Default { self.default_value(&original.columns[column], params)? }
+                                else { query::coerce(&input.value(&self.catalog, &assignment.value, &values, params)?, &original.columns[column].data_type)? };
+                        }
+                        events.push_back(RowChange { table: name.into(), old: original.rows[position].clone(), new: Some(next.clone()) });
+                        rows[position] = Some(next);
+                    }
+                    MergeAction::Insert { columns, values: expressions } => {
+                        let columns = if columns.is_empty() { (0..original.columns.len()).collect() } else { column_indices(&original, columns)? };
+                        let mut next = vec![Value::Null; original.columns.len()];
+                        let mut provided = vec![false; original.columns.len()];
+                        for (&column, expression) in columns.iter().zip(expressions) {
+                            if *expression != Expr::Default {
+                                next[column] = query::coerce(&input.value(&self.catalog, expression, &values, params)?, &original.columns[column].data_type)?;
+                                provided[column] = true;
+                            }
+                        }
+                        for (index, column) in original.columns.iter().enumerate() { if !provided[index] { next[index] = self.default_value(column, params)?; } }
+                        inserted.push(next);
+                    }
+                }
+                break;
+            }
+        }
+        if count > 0 {
+            let mut table = original;
+            table.rows = rows.into_iter().flatten().chain(inserted).collect();
+            self.catalog.tables.insert(name.into(), Arc::new(table));
+            let affected = self.cascade_changes(events, params)?;
+            self.check_relations(core::iter::once(name).chain(affected.iter().map(String::as_str).filter(|table| *table != name)), params)?;
+        }
+        Ok(self.command("MERGE", count, None, count > 0))
+    }
+
+    fn upsert(&mut self, name: &str, original: &Table, incoming: Vec<Vec<Value>>, conflict: &syntax::Conflict, params: &[Value]) -> SqlResult<Vec<Vec<Value>>> {
+        let mut keys = Vec::new();
+        for constraint in &original.constraints {
+            if let TableConstraint::PrimaryKey { columns, .. } | TableConstraint::Unique { columns, .. } = constraint {
+                if conflict.constraint.as_deref().is_none_or(|name| constraint_name(constraint) == Some(name))
+                    && (conflict.columns.is_empty() || same_columns(columns, &conflict.columns)) {
+                    keys.push(column_indices(original, columns)?);
+                }
+            }
+        }
+        if conflict.constraint.is_none() {
+            for index in self.catalog.indexes.values().filter(|index| index.unique && index.table == name) {
+                if conflict.columns.is_empty() || same_columns(&index.columns, &conflict.columns) {
+                    keys.push(column_indices(original, &index.columns)?);
+                }
+            }
+        }
+        let update = matches!(conflict.action, syntax::ConflictAction::Update { .. });
+        if (!conflict.columns.is_empty() || conflict.constraint.is_some() || update) && keys.is_empty() {
+            return Err(SqlError::new("42P10", "ON CONFLICT target requires a unique key"));
+        }
+        if update && conflict.columns.is_empty() && conflict.constraint.is_none() {
+            return Err(SqlError::new("42601", "DO UPDATE requires a conflict target"));
+        }
+        let mut target = original.clone();
+        let mut answer = Vec::new();
+        let mut touched = BTreeSet::new();
+        let mut events = VecDeque::new();
+        let mut scope = row_columns(name, original)?;
+        scope.extend(row_columns("excluded", original)?);
+        if let syntax::ConflictAction::Update { assignments, selection } = &conflict.action {
+            ensure_distinct_names(&assignments.iter().map(|a| a.column.clone()).collect::<Vec<_>>(), "42701", "UPDATE column")?;
+            for assignment in assignments {
+                column_index(original, &assignment.column)?;
+                if assignment.value != Expr::Default { query::conflict_expression(&self.catalog, &assignment.value, &scope, None, params)?; }
+            }
+            if let Some(selection) = selection { query::conflict_expression(&self.catalog, selection, &scope, None, params)?; }
+        }
+        for incoming in incoming {
+            let mut found = None;
+            for columns in &keys {
+                if columns.iter().any(|column| incoming[*column].is_null()) { continue; }
+                for (position, row) in target.rows.iter().enumerate() {
+                    if keys_equal(row, columns, &incoming, columns)? { found = Some(position); break; }
+                }
+                if found.is_some() { break; }
+            }
+            if let Some(position) = found {
+                let syntax::ConflictAction::Update { assignments, selection } = &conflict.action else { continue; };
+                let old = target.rows[position].clone();
+                let values = old.iter().chain(&incoming).cloned().collect::<Vec<_>>();
+                if let Some(selection) = selection {
+                    if query::conflict_expression(&self.catalog, selection, &scope, Some(&values), params)? != Value::Bool(true) { continue; }
+                }
+                if !touched.insert(position) { return Err(SqlError::new("21000", "DO UPDATE requires a single change per target row")); }
+                let mut row = old.clone();
+                for assignment in assignments {
+                    let column = column_index(original, &assignment.column)?;
+                    row[column] = if assignment.value == Expr::Default { self.default_value(&original.columns[column], params)? }
+                        else { query::coerce(&query::conflict_expression(&self.catalog, &assignment.value, &scope, Some(&values), params)?, &original.columns[column].data_type)? };
+                }
+                target.rows[position] = row.clone();
+                events.push_back(RowChange { table: name.into(), old, new: Some(row.clone()) });
+                answer.push(row);
+            } else {
+                touched.insert(target.rows.len());
+                target.rows.push(incoming.clone());
+                answer.push(incoming);
+            }
+        }
+        if !answer.is_empty() {
+            self.catalog.tables.insert(name.into(), Arc::new(target));
+            let affected = self.cascade_changes(events, params)?;
+            self.check_relations(core::iter::once(name).chain(affected.iter().map(String::as_str).filter(|table| *table != name)), params)?;
+        }
+        Ok(answer)
+    }
+
+    fn truncate(&mut self, names: &[String], behavior: DropBehavior) -> SqlResult<StatementResult> {
+        let mut targets = names.iter().cloned().collect::<BTreeSet<_>>();
+        for name in names { self.table(name)?; }
+        loop {
+            let mut additional = Vec::new();
+            for (name, table) in &self.catalog.tables {
+                if targets.contains(name) { continue; }
+                if table.constraints.iter().any(|key| matches!(key, TableConstraint::ForeignKey { foreign_table, .. } if targets.contains(foreign_table))) {
+                    if behavior == DropBehavior::Restrict { return Err(SqlError::new("2BP01", format!("TRUNCATE requires referencing table {name} or CASCADE"))); }
+                    additional.push(name.clone());
+                }
+            }
+            if additional.is_empty() { break; }
+            targets.extend(additional);
+        }
+        let mut count = 0;
+        for name in targets {
+            let table = Arc::make_mut(self.catalog.tables.get_mut(&name).expect("stored table"));
+            count += table.rows.len();
+            table.rows.clear();
+        }
+        Ok(self.command("TRUNCATE", count, None, count > 0))
+    }
+
+    fn refresh_indexes(&mut self, before: &Catalog) -> SqlResult<()> {
+        self.catalog.indexes.retain(|_, index| self.catalog.tables.contains_key(&index.table));
+        for (name, index) in &mut self.catalog.indexes {
+            let table = self.catalog.tables.get(&index.table).expect("stored index table");
+            if before.tables.get(&index.table).is_some_and(|old| Arc::ptr_eq(old, table))
+                && before.indexes.get(name).is_some_and(|old| old.columns == index.columns && old.unique == index.unique) { continue; }
+            let columns = column_indices(table, &index.columns)?;
+            let rows = index_rows(table, &columns)?;
+            if index.unique {
+                for pair in rows.windows(2) {
+                    let left = &table.rows[pair[0]];
+                    let right = &table.rows[pair[1]];
+                    if columns.iter().all(|column| !left[*column].is_null() && !right[*column].is_null()) && keys_equal(left, &columns, right, &columns)? {
+                        return Err(SqlError::new("23505", format!("unique index {name} requires distinct keys")));
+                    }
+                }
+            }
+            index.rows = Arc::new(rows);
+        }
+        Ok(())
     }
 
     fn default_value(&self, column: &Column, params: &[Value]) -> SqlResult<Value> {
@@ -632,6 +982,7 @@ impl Engine {
                     table.columns.remove(index);
                     for row in &mut table.rows { row.remove(index); }
                     table.constraints.retain(|constraint| !constraint_uses_column(constraint, name));
+                    self.catalog.indexes.retain(|_, index| index.table != relation || !index.columns.contains(name));
                     self.catalog.tables.insert(relation.clone(), Arc::new(table));
                     changed = true;
                 }
@@ -641,6 +992,9 @@ impl Engine {
                     let index = column_index(&table, old)?;
                     if table.columns.iter().any(|column| &column.name == new) { return Err(SqlError::new("42701", format!("column {new} already exists"))); }
                     table.columns[index].name = new.clone();
+                    for index in self.catalog.indexes.values_mut().filter(|index| index.table == relation) {
+                        for column in &mut index.columns { if column == old { *column = new.clone(); } }
+                    }
                     for constraint in &mut table.constraints {
                         match constraint {
                             TableConstraint::PrimaryKey { columns, .. } | TableConstraint::Unique { columns, .. } | TableConstraint::ForeignKey { columns, .. } => {
@@ -671,6 +1025,7 @@ impl Engine {
                     changed = true;
                 }
                 AlterTableAction::RenameTable { name } => {
+                    for index in self.catalog.indexes.values_mut().filter(|index| index.table == relation) { index.table = name.clone(); }
                     self.require_view_free_alter(&relation)?;
                     if name.starts_with("information_schema.") { return Err(SqlError::new("42501", "information_schema relations require read-only access")); }
                     if self.catalog.tables.contains_key(name) || self.catalog.views.contains_key(name) { return Err(SqlError::new("42P07", format!("relation {name} already exists"))); }
@@ -829,8 +1184,84 @@ fn keys_equal(left: &[Value], left_columns: &[usize], right: &[Value], right_col
 
 struct RowChange { table: String, old: Vec<Value>, new: Option<Vec<Value>> }
 
+fn value_type(value: &Value) -> syntax::DataType {
+    use syntax::DataType;
+    match value {
+        Value::Null | Value::Text(_) => DataType::Text,
+        Value::Bool(_) => DataType::Boolean,
+        Value::Int(_) => DataType::Integer,
+        Value::Real(_) => DataType::Real,
+        Value::Decimal { scale, .. } => DataType::Decimal { precision: None, scale: *scale },
+        Value::Bytes(_) => DataType::Blob,
+    }
+}
+
+fn parameter_count(statement: &Statement) -> usize {
+    let mut count = 0;
+    let mut visitor = |expr: &mut Expr| { if let Expr::Parameter(index) = expr { count = count.max(*index); } };
+    let mut statement = statement.clone();
+    match &mut statement {
+        Statement::Query(query) => visit_query(query, &mut visitor),
+        Statement::Insert { source, conflict, returning, .. } => {
+            if let InsertSource::Query(query) = source { visit_query(query, &mut visitor); }
+            if let Some(syntax::Conflict { action: syntax::ConflictAction::Update { assignments, selection }, .. }) = conflict {
+                for assignment in assignments { visit_expr(&mut assignment.value, &mut visitor); }
+                if let Some(selection) = selection { visit_expr(selection, &mut visitor); }
+            }
+            for item in returning { visit_expr(&mut item.expr, &mut visitor); }
+        }
+        Statement::Update { assignments, from, selection, returning, .. } => {
+            for assignment in assignments { visit_expr(&mut assignment.value, &mut visitor); }
+            for table in from { visit_table(table, &mut visitor); }
+            if let Some(selection) = selection { visit_expr(selection, &mut visitor); }
+            for item in returning { visit_expr(&mut item.expr, &mut visitor); }
+        }
+        Statement::Delete { using, selection, returning, .. } => {
+            for table in using { visit_table(table, &mut visitor); }
+            if let Some(selection) = selection { visit_expr(selection, &mut visitor); }
+            for item in returning { visit_expr(&mut item.expr, &mut visitor); }
+        }
+        Statement::Merge { source, on, clauses, .. } => {
+            visit_factor(source, &mut visitor);
+            visit_expr(on, &mut visitor);
+            for clause in clauses {
+                if let Some(condition) = &mut clause.condition { visit_expr(condition, &mut visitor); }
+                match &mut clause.action {
+                    syntax::MergeAction::Update(assignments) => for assignment in assignments { visit_expr(&mut assignment.value, &mut visitor); },
+                    syntax::MergeAction::Insert { values, .. } => for value in values { visit_expr(value, &mut visitor); },
+                    _ => {},
+                }
+            }
+        }
+        _ => {},
+    }
+    count
+}
+
+fn index_rows(table: &Table, columns: &[usize]) -> SqlResult<Vec<usize>> {
+    let mut rows = (0..table.rows.len()).collect::<Vec<_>>();
+    let mut failure = None;
+    rows.sort_unstable_by(|left, right| {
+        for column in columns {
+            let left = &table.rows[*left][*column];
+            let right = &table.rows[*right][*column];
+            let order = match (left.is_null(), right.is_null()) {
+                (true, true) => Ordering::Equal, (true, false) => Ordering::Greater,
+                (false, true) => Ordering::Less,
+                _ => match query::compare_values(left, right) {
+                    Ok(order) => order.unwrap_or(Ordering::Equal),
+                    Err(error) => { failure = Some(error); Ordering::Equal }
+                },
+            };
+            if order != Ordering::Equal { return order; }
+        }
+        Ordering::Equal
+    });
+    if let Some(error) = failure { Err(error) } else { Ok(rows) }
+}
+
 fn writes_catalog(statement: &Statement) -> bool {
-    matches!(statement, Statement::CreateTable { .. } | Statement::CreateView { .. } | Statement::Insert { .. } | Statement::Update { .. } | Statement::Delete { .. } | Statement::AlterTable { .. } | Statement::Drop { .. })
+    matches!(statement, Statement::CreateTable { .. } | Statement::CreateView { .. } | Statement::Insert { .. } | Statement::Update { .. } | Statement::Delete { .. } | Statement::Merge { .. } | Statement::AlterTable { .. } | Statement::Drop { .. } | Statement::CreateIndex { .. } | Statement::DropIndex { .. } | Statement::Truncate { .. } | Statement::CreateTableAs { .. })
 }
 
 fn canonical_statement(statement: &Statement) -> SqlResult<Statement> {
@@ -840,9 +1271,15 @@ fn canonical_statement(statement: &Statement) -> SqlResult<Statement> {
             *name = relation_key(name)?;
             for constraint in constraints { canonical_constraint(constraint)?; }
         }
-        Statement::CreateView { name, .. } => *name = relation_key(name)?,
-        Statement::Insert { table, .. } | Statement::Update { table, .. } | Statement::Delete { table, .. } => *table = relation_key(table)?,
-        Statement::Drop { names, .. } => {
+        Statement::CreateView { name, .. } | Statement::CreateTableAs { name, .. } => *name = relation_key(name)?,
+        Statement::CreateIndex { name, table, .. } => {
+            *table = relation_key(table)?;
+            let mut parts = name_parts(name)?;
+            if parts.len() == 1 { parts.insert(0, name_parts(table)?[0].clone()); }
+            *name = relation_key(&encode_name(&parts))?;
+        }
+        Statement::Insert { table, .. } | Statement::Update { table, .. } | Statement::Delete { table, .. } | Statement::Merge { table, .. } => *table = relation_key(table)?,
+        Statement::Drop { names, .. } | Statement::DropIndex { names, .. } | Statement::Truncate { names, .. } => {
             for name in names { *name = relation_key(name)?; }
         }
         Statement::AlterTable { name, actions } => {
@@ -876,9 +1313,10 @@ fn canonical_constraint(constraint: &mut TableConstraint) -> SqlResult<()> {
 
 fn written_relations(statement: &Statement) -> Vec<&str> {
     match statement {
-        Statement::CreateTable { name, .. } | Statement::CreateView { name, .. } | Statement::AlterTable { name, .. } => vec![name],
-        Statement::Insert { table, .. } | Statement::Update { table, .. } | Statement::Delete { table, .. } => vec![table],
-        Statement::Drop { names, .. } => names.iter().map(String::as_str).collect(),
+        Statement::CreateTable { name, .. } | Statement::CreateView { name, .. } | Statement::AlterTable { name, .. } | Statement::CreateTableAs { name, .. } => vec![name],
+        Statement::CreateIndex { name, table, .. } => vec![name, table],
+        Statement::Insert { table, .. } | Statement::Update { table, .. } | Statement::Delete { table, .. } | Statement::Merge { table, .. } => vec![table],
+        Statement::Drop { names, .. } | Statement::DropIndex { names, .. } | Statement::Truncate { names, .. } => names.iter().map(String::as_str).collect(),
         _ => Vec::new(),
     }
 }
@@ -1141,7 +1579,7 @@ fn ensure_view_acyclic(catalog: &Catalog, name: &str, active: &mut BTreeSet<Stri
     Ok(())
 }
 
-fn visit_expr(expression: &mut Expr, visitor: &mut impl FnMut(&mut Expr)) {
+pub(crate) fn visit_expr(expression: &mut Expr, visitor: &mut impl FnMut(&mut Expr)) {
     match expression {
         Expr::Unary { expr, .. } | Expr::IsNull { expr, .. } | Expr::IsTruth { expr, .. } | Expr::Cast { expr, .. } => visit_expr(expr, visitor),
         Expr::Binary { left, right, .. } | Expr::IsDistinct { left, right, .. } => { visit_expr(left, visitor); visit_expr(right, visitor); }
@@ -1156,6 +1594,11 @@ fn visit_expr(expression: &mut Expr, visitor: &mut impl FnMut(&mut Expr)) {
             if let Some(result) = else_result { visit_expr(result, visitor); }
         }
         Expr::Function { args, filter, .. } => { for argument in args { visit_expr(argument, visitor); } if let Some(filter) = filter { visit_expr(filter, visitor); } }
+        Expr::Window { function, specification } => {
+            visit_expr(function, visitor);
+            for expr in &mut specification.partition_by { visit_expr(expr, visitor); }
+            for order in &mut specification.order_by { visit_expr(&mut order.expr, visitor); }
+        }
         Expr::Exists { query, .. } | Expr::Subquery(query) => visit_query(query, visitor),
         Expr::Tuple(expressions) => { for expr in expressions { visit_expr(expr, visitor); } }
         _ => {},

@@ -55,6 +55,16 @@ pub struct Catalog {
     pub context: Context,
     pub tables: BTreeMap<String, Arc<Table>>,
     pub views: BTreeMap<String, Query>,
+    #[serde(default)]
+    pub indexes: BTreeMap<String, Index>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Index {
+    pub table: String,
+    pub columns: Vec<String>,
+    pub unique: bool,
+    pub rows: Arc<Vec<usize>>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

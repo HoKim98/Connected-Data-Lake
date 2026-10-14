@@ -368,7 +368,7 @@ The node daemon adds this part for a log level of information or a finer level.
 \end{spectable}
 
 The store answer of Section~\ref{sec:nao-report} gives the store sequence.
-That answer gives the write count as well.
+That answer also gives the write count.
 Figure~\ref{fig:nao-pass-status} defines the operation specific status values of the Pass operation.
 
 \begin{spectable}{Pass \textendash{} Operation Specific Status Values}{|L{110bp}|D{336.48bp}|}{\spechd{Status} & \spechd{Description}}\label{fig:nao-pass-status}
@@ -425,7 +425,7 @@ Figure~\ref{fig:nao-heartbeat-lease} defines the fields of the heartbeat lease.
 1 & \textbf{Name:} this field holds the cluster node name of the node.
 \tabularnewline\cline{1-2}
 
-2 & \textbf{Namespace:} this field holds the node lease namespace of the shim.
+2 & \textbf{Scope:} this field holds the node lease namespace of the shim.
 \tabularnewline\cline{1-2}
 
 3 & \textbf{Holder Identity:} this field holds the cluster node name of the node.
@@ -460,7 +460,7 @@ The node daemon sends a heartbeat on each Heartbeat Interval.
 That interval keeps the shim from a lost node mark.
 The default Heartbeat Interval of 10 seconds takes a quarter of the default Node Grace.
 The default Node Grace holds 40 seconds.
-That margin covers the delays of a pass, such as the round trip to the gateway of the control plane.
+That margin covers the delays of a pass, such as the trip to the gateway of the control plane and back.
 The availability reading of the node adds to those delays as well.
 The pod operations of the pass add to the same delays.
 
@@ -484,7 +484,7 @@ A heartbeat reaches the store within a Pod Poll interval and a pass span after t
 The Node Grace thus spans three heartbeats of the node daemon with the default settings.
 
 \subsubsection{Heartbeat Loss requirements}\label{sec:nao-heartbeat-loss}
-The shim reads the heartbeat age of each node against the Node Grace.
+The shim compares the heartbeat age of each node with the Node Grace.
 If that age exceeds the Node Grace, then the shim performs the following actions:
 
 \begin{naoitems}
@@ -710,7 +710,7 @@ All Others & Reserved
 \end{specvalues}
 
 A pod with the Succeeded value forms an ended pod.
-The Error value marks an ended pod in the same way.
+The Error value marks an ended pod as well.
 An ended pod holds zero running containers with zero leases.
 The garbage collection of the shim removes the device lease objects of each ended pod.
 An ending pod leaves the store through the Ended Pods parameter of the report.
@@ -792,7 +792,7 @@ The next pass runs the same steps for that pod, with the object view of that pas
 
 \subsubsection{Life Cycle requirements}\label{sec:nao-life}
 The node daemon reads the life cycle value of a pod from the container statuses.
-The node daemon takes the first rule of the following list that holds for the pod:
+The node daemon takes the first rule that holds for the pod:
 
 \begin{naoletters}
 \item An initialization container with an exit code that differs from zero gives the Error value.
@@ -825,10 +825,10 @@ Life Cycle & The life cycle value of Figure~\ref{fig:nao-pod-values}.
 Start Stamp & The clock reading of the first pass of the pod.
 \tabularnewline\cline{1-2}
 
-Machine Address & The node address, as a single address and as a list.
+Machine Address & The node address in two forms: a single address and a list.
 \tabularnewline\cline{1-2}
 
-Pod Address & The node address, as a single address and as a list.
+Pod Address & The node address in two forms: a single address and a list.
 \tabularnewline\cline{1-2}
 
 Conditions & The Initialized condition, the Containers Ready condition, and the Ready condition.
@@ -895,7 +895,7 @@ The node daemon creates the volume directory of the pod as the machine directory
 
 \subsubsection{Volume File requirements}\label{sec:nao-volume-files}
 A configuration map volume writes a file for each key of the data of that object.
-A secret volume writes the files of the secret in the same way.
+A secret volume writes the files of the secret as well.
 If the volume lists items, then the node daemon writes each listed key under the path of that item.
 For a volume with zero items, the key names the file.
 A listed key outside the data of the object writes zero files.
@@ -1021,10 +1021,10 @@ This section describes the procedure for binding the device lease objects of a p
 For each device lease object of the pod, the node daemon takes the following steps:
 
 \begin{naosteps}
-\item For a bound object, the node daemon reads the lease of that object from the ledger.
+\item The node daemon reads the lease of each bound object from the ledger.
 \begin{naosteps}
 \item A lease on file joins the leases of the pod, and the node daemon moves to the next object.
-\item For a lease outside the ledger, the node daemon takes the next step.
+\item For a lease outside the ledger, the node daemon proceeds to step 2 for that object.
 \item An error of another kind ends the operation with that error.
 \end{naosteps}
 \item The node daemon forms the lease request record of Figure~\ref{fig:nao-bind-request}.
@@ -1150,7 +1150,7 @@ Section~\ref{sec:cos-stop} defines the Stop operation of a control group.
 \item Last, the Ended Pods parameter of the report takes the namespace, the name, and the identifier of the pod.
 \end{naosteps}
 
-At the end of this procedure, the pod holds zero processes and zero leases on the node.
+At the end of this procedure, the node holds zero processes of the pod and zero leases of the pod.
 The store removes the pod once the report reaches the store.
 That removal applies to a stored pod with a deletion stamp.
 The stored pod also carries the same pod identifier.
@@ -1173,7 +1173,7 @@ The node daemon writes that launch name in the object name form of Section~\ref{
 Section~\ref{sec:cos-launch} defines the launch with the control group of a launch.
 
 A pod of the pass-through runtime class forms a pass-through pod.
-The runtime class of a pod picks the runtime of each container of that pod:
+The runtime class of a pod picks the runtime of each container:
 
 \begin{naoitems}
 \item A pod of the work runtime class runs each container as a guest work of a guest module.
@@ -1322,7 +1322,7 @@ An entry of the second group replaces an entry of the same name from the first g
 A Polylogy entry replaces an entry of the same name from both groups.
 The node daemon decodes each secret value from the base 64 encoding.
 A field reference names the name, the namespace, or the identifier of the pod.
-The node name serves as a field reference, with the service account name.
+The node name serves as a field reference, with the name of the service account.
 The machine address of the pod serves as a field reference, with the pod address.
 A label of the pod, by key, forms a field reference.
 An annotation of the pod, by key, gives another field reference.
@@ -1352,7 +1352,7 @@ The node daemon forms the launch of that container with the following launch fie
 \begin{naoitems}
 \item The image of the container names the guest module.
 That name takes an absolute path.
-A file name within the Module Directory setting serves as well.
+The name of a file within the Module Directory setting serves as well.
 The default Module Directory takes the module area of the runtime directory.
 \item The first entry of the command of the container names the work.
 That entry names the namespace of the work, a slash, and the name of the work.
@@ -1515,14 +1515,14 @@ The node daemon takes the following steps for the exit of a container:
 \item The node daemon reads the launch identifier from the container identifier.
 \item For a process handle of that launch identifier, the node daemon reads the process status.
 \begin{naosteps}
-\item A process status of -1 marks a running process, and the operation answers zero exits.
+\item A process status of minus 1 marks a running process, and the operation answers zero exits.
 \item For every other process status, the node daemon releases the handle.
 The operation then answers the exit reading, with the process status as the exit code.
 \end{naosteps}
 \item For a launch identifier with zero process handles, the node daemon reads the control group.
 That control group carries the launch name.
 \item A group with zero processes answers an exit reading with the Lost reason.
-That reading holds -1 as the exit code.
+That reading holds minus 1 as the exit code.
 \item Last, a group with processes answers zero exits.
 \end{naosteps}
 
@@ -1534,7 +1534,7 @@ Figure~\ref{fig:nao-exit-reading} defines the exit reading.
 \begin{spectable}{Container Exit \textendash{} Exit Reading}{|C{50bp}|D{396.48bp}|}{\spechd{Part} & \spechd{Description}}\label{fig:nao-exit-reading}
 
 1 & \textbf{Exit Code:} this part holds the exit code of the container.
-An exit outside the process handles holds -1 in this part.
+An exit outside the process handles holds minus 1 in this part.
 \tabularnewline\cline{1-2}
 
 2 & \textbf{Reason:} this part names the reason of the exit.
@@ -1670,7 +1670,7 @@ The Started field of each container status reads the running mark of the virtual
 The Ready field reads the same mark.
 The restart count of each container status holds zero.
 
-A lease with a virtual machine group label from a start ahead counts as a started lease.
+A lease with a virtual machine group label from a start ahead forms a started lease.
 The node daemon then starts zero virtual machines for that lease.
 The Pod Ending operation stops the virtual machine with the return of the lease.
 The Device Lease Return operation stops the virtual machine with the return of the lease as well.
@@ -1735,7 +1735,7 @@ At the end of this procedure, the view holds the objects of the named cluster no
 The view writes zero objects.
 A cluster node name outside the store answers a view with zero objects.
 The store sequence of the view names the store at the read.
-A report of the same pass applies the writes of the pass over the objects of this view.
+A report of the same pass applies the writes of that pass to the objects of this view.
 The writes of other clients after the view reach the next view of the node daemon.
 
 Upon completion of the View operation, the store posts the object view to the node daemon.
@@ -1765,7 +1765,7 @@ Section~\ref{sec:nao-heartbeat-lease} defines the heartbeat lease.
 \item Each device lease status replaces the status of the stored device lease object.
 \item The store removes each ended pod of the report that holds a deletion stamp in the store.
 \item The store runs a single reconcile pass of the controllers of the shim.
-\item Last, the store commits the writes and drops the exclusive lock.
+\item Last, the store commits the writes of the report and drops the exclusive lock.
 \end{naosteps}
 
 At the end of this procedure, the store holds every write of the report.
@@ -1839,7 +1839,7 @@ Common Fields & The configuration file with the class records of Figure~\ref{fig
 Node Name & The cluster node name of the node daemon.
 \tabularnewline\cline{1-2}
 
-Control Plane & The gateway of the control plane, by address and port.
+Control Plane & The gateway of the control plane, by an address with a port.
 \tabularnewline\cline{1-2}
 
 Heartbeat Interval & The interval from heartbeat to heartbeat, in seconds.

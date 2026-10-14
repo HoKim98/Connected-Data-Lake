@@ -41,7 +41,7 @@ Library and Work & 11b & 5 & Placement Report & Place: the placement of a single
 Library and Work & 11b & 5 & Group List & Plan: the groups of a step over each class with a runtime target. &\ref{sec:pos-plan}\tabularnewline\cline{1-6}
 \multicolumn{6}{|c|}{\textbf{Calibration Operations}}\tabularnewline\cline{1-6}
 
-Library and Work & 11b & 5 & Calibration Report & Calibrate: the samples of a node, folded into the calibration on file. &\ref{sec:pos-calibrate}\tabularnewline\cline{1-6}
+Library and Work & 11b & 5 & Calibration Report & Calibrate: the readings of a node, folded into the calibration on file. &\ref{sec:pos-calibrate}\tabularnewline\cline{1-6}
 
 Library & 10b & 0 & Calibration Record & Calibration: the calibration on file in the runtime directory. &\ref{sec:pos-calibration}\tabularnewline\cline{1-6}
 \multicolumn{6}{|c|}{\textbf{Operations of Other Operation Sets}}\tabularnewline\cline{1-6}
@@ -163,7 +163,7 @@ That route climbs to the first machine, crosses the network, and descends to the
 A redirect setting on the port of the first end moves the turn to the root complex.
 \item For a root port, a switch port toward the devices, or a function, the turn sits at the root complex.
 \item A bridge to a parallel bus holds the turn at that bridge.
-\item Every other enclosure holds the turn at that enclosure, as a memory domain or a machine does.
+\item Every other enclosure, such as a memory domain or a machine, holds the turn at that enclosure.
 \item Last, the placement lists each hop from the first end to the turn, then each hop to the last end.
 \end{possteps}
 
@@ -196,7 +196,7 @@ Figure~\ref{fig:pos-keys} defines each key of the calibration.
 \subsubsection{Link Rate requirements}\label{sec:pos-rate}
 This section describes the rate and the latency of each hop and of each route.
 The rate of a PCIe link in gigabytes per second starts from the transfer rate of the link.
-That rate takes the billions of transfers per second times the lanes, over the 8 bits of a byte.
+That rate takes the transfer rate in units of $10^{9}$ transfers per second, times the lanes, over the 8 bits of a byte.
 The encoding share of Figure~\ref{fig:pos-encoding} scales that product.
 The payload share scales the product as well: the payload bytes over the payload and framing bytes.
 
@@ -287,7 +287,7 @@ Route Outside the Graph & The two ends share zero enclosures of the domain tree.
 With either status value, the answer holds zero routes.
 
 \subsection{Count Range operation}\label{sec:pos-range}
-The Count Range operation answers the count range of a demand against the free devices of a class.
+The Count Range operation answers the count range of a demand over the free devices of a class.
 The count range names the fewest count, the largest count, and the granted count of the demand.
 Section~\ref{sec:pa-capacity-overview} describes the capacity model of a grant.
 
@@ -321,7 +321,7 @@ The ceiling of that quotient gives the footprint count.
 A class with zero device bytes takes 1 as well.
 \item The fewest count takes the largest of three values: 1, the Request value, and the footprint count.
 \item The limit takes the Limit value, raised to the Request value.
-A demand with zero text for the Limit field takes the fewest count as the limit.
+A demand with zero text for the Limit field takes a limit equal to the fewest count.
 \item Next, the largest count takes the limit, lowered to the count of free devices.
 \item Last, the granted count takes the highest count from the fewest count to the largest count.
 A demand with listed counts takes the highest listed count within that range.
@@ -913,8 +913,8 @@ A value of zero splits the constants of the task over the \textit{K} devices of 
 A device row that names the task comes ahead of a row for every task.
 For the processor lane, a row that names the task comes ahead of a row that names the machine.
 
-\subsubsection{Pool requirements}\label{sec:pos-pool}
-This section describes the procedure for building the pools of a plan.
+\subsubsection{Group Set requirements}\label{sec:pos-pool}
+This section describes the procedure for building the group sets of a plan.
 The plan takes the following steps:
 
 \begin{possteps}
@@ -922,23 +922,23 @@ The plan takes the following steps:
 \item For each class with a runtime target, the plan lists the free devices of the class.
 The selectors of the plan demand pick the listed devices, as Section~\ref{sec:pos-select} describes.
 \item The plan sorts the listed devices by machine.
-\item For each machine and each shape of the class in the cost table, the plan builds a pool.
+\item For each machine and each shape of the class in the cost table, the plan builds a group set.
 \item A shape of zero devices, of zero clusters, or over the Peer Group Limit field of the class leaves the plan.
-\item Each device with a free cluster count under the cluster count of the shape leaves the pool.
-\item Next, the plan ranks the rings of \textit{K} devices of the pool through the Rank operation.
-The first-ranked ring forms a group of the pool, and the list drops the devices of that ring.
+\item Each device with a free cluster count under the cluster count of the shape leaves the group set.
+\item Next, the plan ranks the rings of \textit{K} devices of the group set through the Rank operation.
+The first-ranked ring joins the group set as a group, and the list drops the devices of that ring.
 \item The plan takes step 7 up to a group for each task, and stops once the list holds under \textit{K} devices.
 \item Last, the plan picks the form of each group, as Section~\ref{sec:pos-form} describes.
 \end{possteps}
 
-At the end of this procedure, each pool holds disjoint groups in ring order, the first-ranked group first.
+At the end of this procedure, each group set holds disjoint groups in ring order, the first-ranked group first.
 The free clusters of a device take the free processing elements, divided by the Cluster Width field.
 The workload of each ranking adds the workload of each task of the shape, times the calls of that task.
-A pool with zero groups leaves the plan, and the answer names the reason of that pool.
+A group set with zero groups leaves the plan, and the answer names the reason of that group set.
 A shape with zero costs for every task leaves the plan as well.
 
 \subsubsection{Form requirements}\label{sec:pos-form}
-Each group of a pool runs in a single form.
+Each group of a group set runs in a single form.
 The plan admits each form that meets every condition of Figure~\ref{fig:pos-forms}.
 The class and the plan demand also bound the admitted forms through the Forms fields of both.
 
@@ -962,12 +962,12 @@ For each admitted form, the plan takes the setup seconds over the Served Steps v
 The plan adds the call seconds times the calls of a step to that quotient.
 The Launch key of the form gives the setup seconds, and the Call key gives the call seconds.
 The admitted form with the lowest sum gives the form of the group.
-A group with zero admitted forms leaves the pool.
+A group with zero admitted forms leaves the group set.
 
 \subsubsection{Segment requirements}\label{sec:pos-segment}
 This section describes the procedure for cutting a step into segments.
 Each segment holds a run of tasks in task order.
-The segments of a pool run on the groups of that pool in group order.
+The segments of a group set run on the groups of that set in group order.
 
 For each task of a segment, the plan takes the lower of two values.
 The device seconds give the first value, and the processor seconds give the second value.
@@ -1011,16 +1011,16 @@ That segment also adds the call seconds of the form times the calls of the segme
 The Cost Basis field of the plan demand sets the cost of a step from the segments.
 The Latency basis adds the seconds of every segment, and the Throughput basis takes the slowest segment.
 
-The plan cuts the tasks of each pool through a dynamic program over the task order.
+The plan cuts the tasks of each group set through a dynamic program over the task order.
 Of two cuts with equal cost, the cut with the smaller largest resident bytes comes first.
 For two cuts of equal cost and two segment counts, the cut of the smaller count comes first.
-Each pool then takes the cost of the lowest cut of that pool.
+Each group set then takes the cost of the lowest cut of that group set.
 
-The plan orders the pools by cost, lowest first, and the first pool gives the plan.
-For equal costs, the pool with the smaller count of segments comes first.
+The plan orders the group sets by cost, lowest first, and the first group set gives the plan.
+For equal costs, the group set with the smaller count of segments comes first.
 If the cost table names processor seconds for every task, then the processor lane alone forms a plan too.
-The processor lane takes the plan from every pool of a higher cost.
-Every other pool joins the Alternatives part of the plan, in cost order.
+The processor lane takes the plan from every group set of a higher cost.
+Every other group set joins the Alternatives part of the plan, in cost order.
 
 \subsubsection{Operation Completion}\label{sec:pos-plan-completion}
 Upon completion of the Plan operation, the node posts an answer to the holder.
@@ -1050,12 +1050,12 @@ The Latency basis adds the seconds of each group, and the Throughput basis takes
 6 & \textbf{Bottleneck:} this part names the slowest group, with the bottleneck of that group, if present.
 \tabularnewline\cline{1-2}
 
-7 & \textbf{Alternatives:} this part lists every other pool, with the lowest Seconds per Step value first.
+7 & \textbf{Alternatives:} this part lists every other group set, with the lowest Seconds per Step value first.
 Each entry names the class, the machine, the shape, the count of groups, and the seconds per step.
 The processor lane takes the class name Processor and a shape of zero devices.
 \tabularnewline\cline{1-2}
 
-8 & \textbf{Pool Reasons:} this part lists each pool that leaves the plan, with the reason of that pool.
+8 & \textbf{Group Set Reasons:} this part lists each group set that leaves the plan, with the reason of that group set.
 \tabularnewline\cline{1-2}
 
 \end{spectable}
@@ -1138,8 +1138,8 @@ A transfer with zero text in this field starts in processor memory.
 
 \end{spectable}
 
-A plan with zero pools places every task on the processor lane.
-The Pool Reasons part of that plan names the reason of each pool.
+A plan with zero group sets places every task on the processor lane.
+The Group Set Reasons part of that plan names the reason of each group set.
 The Plan operation completes with a successful status for each plan demand in the plan demand format.
 
 \section{Calibration Operations}\label{sec:pos-calib}
@@ -1152,32 +1152,32 @@ A Calibration operation reads the record with zero waits on the ledger lock.
 The link model of Section~\ref{sec:pos-rate} reads the rate of each link from the graph.
 That rate follows the transfer rate, the width, and the encoding of the link.
 The calibration caps each rate with the rate that the transfers of the node reach.
-A route class with samples on file takes the mean rate of those samples as the cap of that class.
+A route class with readings on file takes the mean rate of those readings as the cap of that class.
 The calibration also gives the latency of each route class, and of each tree hop.
 A node with zero calibration files places each demand by the link model alone.
 
 A tool of the device vendor times the transfers of each route class of the node.
-Each tool prints a sample for each timed transfer, a line of the tool output for each sample.
-The Calibrate operation runs such tools and folds every sample into the calibration on file.
+Each tool prints a reading for each timed transfer, a line of the tool output for each reading.
+The Calibrate operation runs such tools and folds every reading into the calibration on file.
 A runtime folds the uploads of each device call into the processor key of the route as well.
-Section~\ref{sec:pos-calibrate-reqs} describes the fold of a sample.
+Section~\ref{sec:pos-calibrate-reqs} describes the fold of a reading.
 
 \subsection{Calibrate operation}\label{sec:pos-calibrate}
-The Calibrate operation folds samples, edge rates, and global terms into the calibration on file.
-The operation also runs the tools of the request and reads a sample from each line of their output.
+The Calibrate operation folds readings, edge rates, and global terms into the calibration on file.
+The operation also runs the tools of the request and takes a reading from each line of their output.
 Each placement after the operation reads the calibration that this operation writes.
 
 The Calibrate operation uses five parameters.
 Every other parameter stays reserved.
-Figure~\ref{fig:pos-calibrate-par} defines the Reset, Samples, Edges, Global Terms, and Tools parameters.
+Figure~\ref{fig:pos-calibrate-par} defines the Reset, Readings, Edges, Global Terms, and Tools parameters.
 
 \begin{spectable}{Calibrate \textendash{} Parameters}{|C{50bp}|D{396.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:pos-calibrate-par}
 
 1 & \textbf{Reset:} if this parameter holds true, then the operation starts from a calibration of zero entries.
 \tabularnewline\cline{1-2}
 
-2 & \textbf{Samples:} the sample entries of the request.
-Figure~\ref{fig:pos-sample} defines the sample entry.
+2 & \textbf{Readings:} the reading entries of the request.
+Figure~\ref{fig:pos-sample} defines the reading entry.
 \tabularnewline\cline{1-2}
 
 3 & \textbf{Edges:} the rate of each directed edge in gigabytes per second.
@@ -1193,16 +1193,16 @@ Each tool names a program with the arguments of that program.
 
 \end{spectable}
 
-\begin{spectable}{Calibrate \textendash{} Sample Entry}{|C{35.4bp}|D{411.08bp}|}{\spechd{Fields} & \spechd{Description}}\label{fig:pos-sample}
+\begin{spectable}{Calibrate \textendash{} Reading Entry}{|C{35.4bp}|D{411.08bp}|}{\spechd{Fields} & \spechd{Description}}\label{fig:pos-sample}
 
-00 & \textbf{Class:} the key of the route class of the sample.
+00 & \textbf{Class:} the key of the route class of the reading.
 Figure~\ref{fig:pos-keys} defines each key.
 \tabularnewline\cline{1-2}
 
-01 & \textbf{Bytes:} this field specifies the bytes of the transfer of the sample.
+01 & \textbf{Bytes:} this field specifies the bytes of the transfer of the reading.
 \tabularnewline\cline{1-2}
 
-02 & \textbf{Seconds:} this field specifies the seconds of the transfer of the sample.
+02 & \textbf{Seconds:} this field specifies the seconds of the transfer of the reading.
 \tabularnewline\cline{1-2}
 
 03 & \textbf{Latency:} this field specifies the latency of the route class in microseconds, if present.
@@ -1211,7 +1211,7 @@ Figure~\ref{fig:pos-keys} defines each key.
 \end{spectable}
 
 \subsubsection{Calibrate requirements}\label{sec:pos-calibrate-reqs}
-This section describes the procedure for folding the samples of a request into the calibration on file.
+This section describes the procedure for folding the readings of a request into the calibration on file.
 The node takes the following steps:
 
 \begin{possteps}
@@ -1219,24 +1219,24 @@ The node takes the following steps:
 For a Reset parameter of false, the node reads the calibration on file.
 \item For each tool, the node runs the program of the tool with the arguments of the tool.
 The Run operation of the control operation set carries each tool run.
-\item Each line of the standard output that starts with an opening brace holds a sample entry.
-Each sample entry of the output joins the samples of the request.
-\item For each sample with seconds over zero, the node folds the rate of the sample into the class.
+\item Each line of the standard output that starts with an opening brace holds a reading entry.
+Each reading entry of the output joins the readings of the request.
+\item For each reading with seconds over zero, the node folds the rate of the reading into the class.
 \item Next, the node writes each edge rate of the request over the rate on file for that edge.
 \item Each global term of the request replaces the global term on file.
 \item Last, the node writes the calibration record whole: a staging file first, a rename second.
 \end{possteps}
 
-At the end of this procedure, the calibration on file holds every sample of the request.
+At the end of this procedure, the calibration on file holds every reading of the request.
 A node with zero calibration files starts from a calibration of zero entries.
 Section~\ref{ch:control-operation-set} defines the Run operation.
 
-The rate of a sample takes the bytes over the seconds, in gigabytes per second.
+The rate of a reading takes the bytes over the seconds, in gigabytes per second.
 The fold of a rate into a class keeps the mean rate of the class.
-The folded mean rate takes the mean rate times the samples on file, plus the rate of the sample.
-That sum, divided by the samples on file plus 1, gives the mean rate.
-A sample with a latency folds that latency into the mean latency of the class by the same rule.
-The class then counts the sample.
+The folded mean rate takes the mean rate times the readings on file, plus the rate of the reading.
+That sum, divided by the readings on file plus 1, gives the mean rate.
+A reading with a latency folds that latency into the mean latency of the class by the same rule.
+The class then counts the reading.
 
 \subsubsection{Calibration Record}\label{sec:pos-record}
 Figure~\ref{fig:pos-calibration} defines the calibration record.
@@ -1249,7 +1249,7 @@ A record with zero text for this field takes 26 framing bytes.
 \tabularnewline\cline{1-2}
 
 01 & \textbf{Classes:} this field holds the rate and the latency of each route class, by the key of the class.
-Each class entry holds the rate in gigabytes per second, the latency in microseconds, and the sample count.
+Each class entry holds the rate in gigabytes per second, the latency in microseconds, and the reading count.
 \tabularnewline\cline{1-2}
 
 02 & \textbf{Edges:} the rate of each directed edge in gigabytes per second.
@@ -1338,11 +1338,11 @@ Figure~\ref{fig:pos-calibrate-answer} defines the parts of the answer.
 1 & \textbf{Calibration:} this part holds the calibration record after the operation.
 \tabularnewline\cline{1-2}
 
-2 & \textbf{Sample Count:} this part holds the count of samples of the request and of the tools.
+2 & \textbf{Reading Count:} this part holds the count of readings of the request and of the tools.
 \tabularnewline\cline{1-2}
 
 3 & \textbf{Tool Runs:} this part lists each tool run with the program and the arguments.
-Each entry also holds the milliseconds of the run and the samples of the run.
+Each entry also holds the milliseconds of the run and the readings of the run.
 \tabularnewline\cline{1-2}
 
 \end{spectable}
@@ -1380,7 +1380,7 @@ Every placement of the namespace then reads that calibration.
 Section~\ref{ch:gateway-operation-set} defines the routes of the gateway.
 
 A holder reads the calibration ahead of a Calibrate operation.
-The Classes field names each route class with samples on file.
+The Classes field names each route class with readings on file.
 A route class outside the Classes field takes the link model of the graph alone.
 The holder runs the tools of each such route class through a Calibrate operation.
 The node daemon of each node hands the calibration of that node to the shim, with the topology of the node.
@@ -1458,15 +1458,15 @@ The dots of the figure stand for the lease of every other placed group.
 A placement of a single demand takes a single lease.
 A plan of three groups takes three leases, a lease on the machine of each group.
 
-\subsection{Placing a Grant (Informative)}\label{sec:pos-placing}
+\subsection{Informative Grant Placement}\label{sec:pos-placing}
 The holder prepares a grant on the devices of a class through the following process:
 
 \begin{possteps}
 \item Issue a Calibration operation, and read the route classes of the node.
-\item For a route class with zero samples on file, issue a Calibrate operation for that class.
+\item For a route class with zero readings on file, issue a Calibrate operation for that class.
 \item Issue a Place operation with the demand of the work.
 \begin{possteps}
-\item Set the Class field to the device class of the work.
+\item Name the device class of the work in the Class field.
 \item Fill the Request field with the fewest device count of the work.
 \item Fill the Limit field with the largest device count of the work.
 \item Describe the traffic of a single step with the computation in the Workload field.
@@ -1481,11 +1481,12 @@ At the end of this process, the lease holds the placed devices in ring order.
 The Grant operation of the namespace carries steps 3 to 5 in a single operation.
 Section~\ref{ch:namespace-operation-set} defines the Grant operation.
 
-\subsection{Planning a Step (Informative)}\label{sec:pos-planning}
-The holder places the tasks of a step on the devices of a namespace through the following process:
+\subsection{Informative Step Planning}\label{sec:pos-planning}
+The holder plans a step over a namespace through the following process:
 
 \begin{possteps}
-\item Write the plan demand: the tasks of the step in step order, with the constants, reads, writes, and scratch bytes.
+\item Write the plan demand with the tasks of the step in step order.
+Each task names the constants, reads, writes, and scratch bytes of that task.
 \item Write the cost table: a device row for each task on each shape, and a processor row for each task.
 \item Issue a Plan operation with the plan demand and the cost table.
 \item Read the groups, the assignments, and the transfers of the plan.
@@ -1496,7 +1497,7 @@ At the end of this process, each group of the plan holds a lease on the machine 
 Each lease takes the form of that group.
 Section~\ref{sec:nos-deploy} defines the Deployment operation.
 
-\subsection{Admitting an Offload (Informative)}\label{sec:pos-admitting}
+\subsection{Informative Offload Admission}\label{sec:pos-admitting}
 A runtime admits each call of a placed record to a device through the following process:
 
 \begin{possteps}
@@ -1531,8 +1532,8 @@ Figure~\ref{fig:pos-works} lists the works of this section.
 Place & The demand, the scope, and the calibration.
 The open group reading flag and the graph. & The count range, the free and held devices, the placement record, and the peer gateway. &\ref{sec:pos-place-work}\tabularnewline\cline{1-4}
 
-Calibrate & The reset flag, the samples, and the edges.
-The global terms and the tools. & The calibration on file, the sample count, and the tool runs. &\ref{sec:pos-calibrate-work}\tabularnewline\cline{1-4}
+Calibrate & The reset flag, the readings, and the edges.
+The global terms and the tools. & The calibration on file, the reading count, and the tool runs. &\ref{sec:pos-calibrate-work}\tabularnewline\cline{1-4}
 
 Graph Place & The graph, the class record, and the demand.
 The calibration, the counts to rank, and the offload call. & The devices of the class and the count range.
@@ -1584,7 +1585,7 @@ Figure~\ref{fig:pos-calibrate-work-request} defines the request fields of the Ca
 1 & \textbf{Reset:} the Reset parameter of Figure~\ref{fig:pos-calibrate-par}.
 \tabularnewline\cline{1-2}
 
-2 & \textbf{Samples:} the sample entries of Figure~\ref{fig:pos-sample}.
+2 & \textbf{Readings:} the reading entries of Figure~\ref{fig:pos-sample}.
 \tabularnewline\cline{1-2}
 
 3 & \textbf{Edges:} the edge rates of Figure~\ref{fig:pos-calibrate-par}.

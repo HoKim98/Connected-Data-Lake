@@ -123,7 +123,7 @@ A group of devices divides these seconds by the count of devices of the group.
 \tabularnewline\cline{1-2}
 12 & \textbf{Candidates:} this field specifies the count of ranked alternatives in the answer.
 \tabularnewline\cline{1-2}
-13 & \textbf{On:} this field specifies a selector of a vertex above the devices of the grant.
+13 & \textbf{On:} this field specifies a selector of a vertex that encloses the devices of the grant.
 The selector names a machine, a cluster, a switch, or a memory domain.
 \tabularnewline\cline{1-2}
 14 & \textbf{Labels:} this field specifies the labels every device of the grant carries.
@@ -147,9 +147,9 @@ Section~\ref{ch:placement-operation-set} defines the plan of a step.
 00 & \textbf{Tasks:} the tasks of a single step.
 The tasks follow step order, and Figure~\ref{fig:pds-task} defines each task.
 \tabularnewline\cline{1-2}
-01 & \textbf{On:} Figure~\ref{fig:pds-cdf} defines this field.
+01 & \textbf{On:} this field specifies a selector of a vertex that encloses the devices, as Figure~\ref{fig:pds-cdf} defines.
 \tabularnewline\cline{1-2}
-02 & \textbf{Forms:} Figure~\ref{fig:pds-cdf} defines this field.
+02 & \textbf{Forms:} this field lists the forms of the work, as Figure~\ref{fig:pds-cdf} defines.
 \tabularnewline\cline{1-2}
 03 & \textbf{Cost Basis:} this field specifies how the plan weighs a step.
 \begin{specsubvalues}[Definition][70bp]
@@ -162,23 +162,23 @@ Throughput & The slowest segment sets the cost of a step, and the steps overlap.
 04 & \textbf{Served Steps:} this field specifies the count of steps the deployment serves.
 The setup cost of a form spreads over these steps.
 \tabularnewline\cline{1-2}
-05 & \textbf{Processor Machine:} the machine of the processor lane, by vertex identifier or selector.
+05 & \textbf{Processor Machine:} the vertex identifier or the selector of the machine of the processor lane.
 A plan demand with zero text for this field takes the first gateway machine.
 \tabularnewline\cline{1-2}
 06 & \textbf{Gateways:} this field lists the machine vertex identifiers with a gateway.
 The physical form runs on these machines.
 A list with zero machines admits every machine.
 \tabularnewline\cline{1-2}
-07 & \textbf{Processor Memory Domain:} Figure~\ref{fig:pds-cdf} defines this field.
+07 & \textbf{Processor Memory Domain:} this field specifies the memory domain of the processor memory, as Figure~\ref{fig:pds-cdf} defines.
 \tabularnewline\cline{1-2}
-08 & \textbf{Translated:} Figure~\ref{fig:pds-cdf} defines this field.
+08 & \textbf{Translated:} this field specifies the addresses of the peer traffic, as Figure~\ref{fig:pds-cdf} defines.
 \tabularnewline\cline{1-2}
 09 & \textbf{Stream:} if this field holds true, then constants beyond device memory stream from processor memory.
 The nearest memory tier of the machine serves those constants.
 \tabularnewline\cline{1-2}
-10 & \textbf{Outside Vertices:} Figure~\ref{fig:pds-cdf} defines this field.
+10 & \textbf{Outside Vertices:} this field lists the vertex identifiers outside the grant, as Figure~\ref{fig:pds-cdf} defines.
 \tabularnewline\cline{1-2}
-11 & \textbf{Labels:} Figure~\ref{fig:pds-cdf} defines this field.
+11 & \textbf{Labels:} this field specifies the labels every device of the grant carries, as Figure~\ref{fig:pds-cdf} defines.
 \tabularnewline\cline{1-2}
 \end{spectable}
 
@@ -196,9 +196,11 @@ The tasks of a step run in this order.
 03 & \textbf{Constants:} this field lists the constants the task holds on the group of devices.
 Each entry pairs the identity of a constant with the size of that constant in bytes.
 \tabularnewline\cline{1-2}
-04 & \textbf{Reads:} this field lists the buffers each call reads, as pairs of identity and size.
+04 & \textbf{Reads:} this field lists the buffers each call reads.
+Each entry pairs the identity of the buffer with the size of that buffer in bytes.
 \tabularnewline\cline{1-2}
-05 & \textbf{Writes:} this field lists the buffers each call writes, as pairs of identity and size.
+05 & \textbf{Writes:} this field lists the buffers each call writes.
+Each entry pairs the identity of the buffer with the size of that buffer in bytes.
 \tabularnewline\cline{1-2}
 06 & \textbf{Scratch Bytes:} this field specifies the device bytes of each call beside the constants.
 \tabularnewline\cline{1-2}
@@ -494,7 +496,7 @@ An allocation names the devices the dynamic resource driver assigns to a resourc
 Figure~\ref{fig:pds-kh} defines the fields of these holder entries.
 
 \begin{spectable}{Cluster Holder Fields}{|C{35.4bp}|D{411.08bp}|}{\spechd{Fields} & \spechd{Description}}\label{fig:pds-kh}
-00 & \textbf{Namespace:} the cluster namespace of the object.
+00 & \textbf{Name Scope:} the cluster namespace of the object.
 \tabularnewline\cline{1-2}
 01 & \textbf{Name:} this field specifies the name of the pod or of the resource request.
 \tabularnewline\cline{1-2}
@@ -533,11 +535,11 @@ The ledger of the example holds four devices with the numbers from 0 to 3 in ord
 \tabularnewline\cline{1-4}
 1 & Devices 2 and 3 & Lease 1 on Devices 0 and 1 & Holder A takes a lease of two devices.
 \tabularnewline\cline{1-4}
-2 & Device 3 & Lease 1 on Devices 0 and 1; Lease 2 on Device 2 & Holder B takes a lease of a single device.
+2 & Device 3 & Lease 1 on Devices 0 and 1, Lease 2 on Device 2 & Holder B takes a lease of a single device.
 \tabularnewline\cline{1-4}
-3 & Device 3 & Lease 1 renewed; Lease 2 on Device 2 & Holder A sends a renewal.
+3 & Device 3 & Lease 1 renewed, Lease 2 on Device 2 & Holder A sends a renewal.
 \tabularnewline\cline{1-4}
-4 & Device 3 & Lease 1 on Devices 0 and 1; Lease 2 expired & Holder B ends, and Lease 2 expires.
+4 & Device 3 & Lease 1 on Devices 0 and 1, Lease 2 expired & Holder B ends, and Lease 2 expires.
 \tabularnewline\cline{1-4}
 5 & Devices 2 and 3 & Lease 1 on Devices 0 and 1 & The ledger reclaims the expired lease.
 \tabularnewline\cline{1-4}
@@ -574,7 +576,7 @@ The drop returns Lease 1 to the ledger.
 The ledger returns Device 0 and Device 1 to the bindings in the lease record.
 Every device of the ledger stands free.
 
-\section{Device Layouts (Windows and Leased Device Lists)}\label{sec:pds-layout}
+\section{Window and Leased Device List Layouts}\label{sec:pds-layout}
 
 This section describes the data structures for the devices of a grant.
 The memory windows of those devices follow in the same data structures.
@@ -765,7 +767,7 @@ For an extended resource, this field names the unit of that resource.
 \tabularnewline\cline{1-2}
 03 & \textbf{Driver:} this field specifies the dynamic resource driver of the device, if present.
 \tabularnewline\cline{1-2}
-04 & \textbf{Pool:} this field specifies the resource pool of the device, if present.
+04 & \textbf{Slice Group:} this field specifies the resource slice group of the device, if present.
 \tabularnewline\cline{1-2}
 05 & \textbf{Resource:} this field specifies the extended resource name of the device, if present.
 \tabularnewline\cline{1-2}
@@ -780,15 +782,15 @@ The Machine field stays with the placement record.
 \tabularnewline\cline{1-2}
 01 & \textbf{Machine:} this field specifies the vertex identifier of the machine of the device.
 \tabularnewline\cline{1-2}
-02 & \textbf{PCIe Address:} Figure~\ref{fig:pds-lde} defines this field.
+02 & \textbf{PCIe Address:} this field specifies the PCIe address of the function, as Figure~\ref{fig:pds-lde} defines.
 \tabularnewline\cline{1-2}
 03 & \textbf{Ordinal:} this field specifies the position of the device in the ring of the placement.
 \tabularnewline\cline{1-2}
-04 & \textbf{Memory Domain:} Figure~\ref{fig:pds-lde} defines this field.
+04 & \textbf{Memory Domain:} this field specifies the memory domain of the device, as Figure~\ref{fig:pds-lde} defines.
 \tabularnewline\cline{1-2}
-05 & \textbf{Translation Group:} Figure~\ref{fig:pds-lde} defines this field.
+05 & \textbf{Translation Group:} the address translation group of the function, as Figure~\ref{fig:pds-lde} defines.
 \tabularnewline\cline{1-2}
-06 & \textbf{Cluster Device:} Figure~\ref{fig:pds-lde} defines this field.
+06 & \textbf{Cluster Device:} this field holds the reference of a cluster device, as Figure~\ref{fig:pds-lde} defines.
 \tabularnewline\cline{1-2}
 \end{spectable}
 
@@ -874,7 +876,7 @@ Process Mount & Implementation Specific & The mount of the process information t
 \tabularnewline\cline{1-3}
 Control Group Mount & Implementation Specific & The mount of the unified control group tree.
 \tabularnewline\cline{1-3}
-Control Group Parent & Polylogy & The control group above every launch of Polylogy.
+Control Group Parent & Polylogy & The parent control group of every launch of Polylogy.
 \tabularnewline\cline{1-3}
 Tool Directories & Implementation Specific & The directories for the lookup of a tool name, first match first.
 \tabularnewline\cline{1-3}
@@ -893,7 +895,7 @@ Scope & Cluster & The reach of the namespace.
 The Cluster scope merges the graph of every peer gateway.
 For the Local scope, the namespace keeps this machine alone.
 \tabularnewline\cline{1-3}
-Peers & Zero peers & The gateways of the other Polylogy machines, by address and port.
+Peers & Zero peers & The gateways of the other Polylogy machines by address and port.
 \tabularnewline\cline{1-3}
 Network & False & If true, then the namespace adds the fragment of the network walk.
 \tabularnewline\cline{1-3}
@@ -901,7 +903,7 @@ Group Open Reading & True & If true, then the walk opens the devices of each add
 \tabularnewline\cline{1-3}
 Fragments & Zero files & The graph fragment files of the namespace, such as a saved cluster fragment.
 \tabularnewline\cline{1-3}
-Cluster Namespace & default & The cluster namespace of the holder pods on a writable context.
+Holder Name Scope & default & The cluster namespace of the holder pods on a writable context.
 \tabularnewline\cline{1-3}
 Holder Image & Implementation Specific & The container image of the holder pods.
 \tabularnewline\cline{1-3}
@@ -915,7 +917,7 @@ Holder & Polylogy and the process & The holder name in each grant of the namespa
 Node Name & Computer name & The node name.
 The shim lists the machine under this name.
 \tabularnewline\cline{1-3}
-Control Plane & Local store & The gateway of the control plane, by address and port.
+Control Plane & Local store & The gateway of the control plane by address and port.
 For the default value, the store sits under the runtime directory of this machine.
 \tabularnewline\cline{1-3}
 Heartbeat Interval & 10 seconds & The interval of the heartbeats of the node.
@@ -1019,7 +1021,7 @@ Targets & Zero targets & The extra target addresses or computer names of the tra
 \tabularnewline\cline{1-3}
 \end{spectable}
 
-\section{Identifier Format and Layout (Informative)}\label{sec:pds-id}
+\section{Identifier Format and Layout}\label{sec:pds-id}
 
 This section describes the layout of the identifiers of the graph and of the ledger.
 The identifiers of the device class records follow the same layout rules.
@@ -1209,13 +1211,13 @@ Internet Region & 8 & The name of the region.
 \tabularnewline\cline{1-3}
 \end{spectable}
 
-\subsection{Vertex Alias}\label{sec:pds-alias}
+\subsection{Vertex Aliases}\label{sec:pds-alias}
 
-A vertex alias names a vertex by a second identity of the vertex.
-The merge of two fragments joins two vertices of a single kind with a shared alias.
-Each alias holds an alias prefix, a colon, and a key, as a vertex identifier does.
-Each alias prefix holds three to seven lowercase letters.
-Figure~\ref{fig:pds-aliases} gives the length of the alias prefix with the key of each alias.
+The aliases of a vertex name the vertex by the second identities of the vertex.
+The merge of two fragments joins two vertices of a single kind with a shared entry in the Aliases field.
+Each entry of the Aliases field holds a prefix, a colon, and a key, as a vertex identifier does.
+The prefix of each entry holds three to seven lowercase letters.
+Figure~\ref{fig:pds-aliases} gives the length of the prefix with the key of each entry.
 
 \begin{spectable}{Vertex Alias Keys}{|L{110bp}|C{70bp}|D{245.68bp}|}{\spechd{Alias} & \spechd{Prefix Letters} & \spechd{Key}}\label{fig:pds-aliases}
 Chassis & 7 & The chassis identifier of a switch.
@@ -1230,7 +1232,7 @@ Cluster Node & 4 & The node name after the context name.
 \tabularnewline\cline{1-3}
 \end{spectable}
 
-The Hardware Address alias goes to the owner interface of the address.
+The Hardware Address entry goes to the owner interface of the address.
 For a bond, the permanent address of each bond member names that member.
 A cluster node with the machine identifier of a walked machine joins the vertex of that machine.
 
@@ -1308,7 +1310,7 @@ A cluster, a router, an internet region, and a cluster device stand in this real
 \end{specsubvalues}
 \tabularnewline\cline{1-2}
 02 & \textbf{Aliases:} this field lists the aliases of the vertex.
-Section~\ref{sec:pds-alias} defines the vertex alias.
+Section~\ref{sec:pds-alias} defines the vertex aliases.
 \tabularnewline\cline{1-2}
 03 & \textbf{Availability:} this field holds the availability of the vertex, if present.
 Figure~\ref{fig:pds-avail} defines the availability.
@@ -1468,7 +1470,7 @@ A link with a Speed value under the Top Speed value reads Reduced in the Availab
 
 An Edge List, defined in Figure~\ref{fig:pds-elf}, holds edge entries in ascending order.
 The list orders the entries by the source identifier first.
-Within a source, the destination identifier and the kind order the entries.
+The destination identifier and the kind order the entries within a source.
 Each triple of a source, a destination, and a kind occurs once in the list.
 
 \begin{spectable}{Edge List Format}{|C{35.4bp}|D{411.08bp}|}{\spechd{Entry} & \spechd{Description}}
@@ -1513,7 +1515,7 @@ Figure~\ref{fig:pds-ek} gives the edge kinds.
 Contains & Solid & The source encloses the destination.
 A machine encloses a memory domain, for example.
 \tabularnewline\cline{1-3}
-PCIe Link & Solid & The PCIe connection from the port above to the device below, with the link fields.
+PCIe Link & Solid & The PCIe connection from a port to the device under that port, with the link fields.
 \tabularnewline\cline{1-3}
 Access Control & Solid & Peer traffic of two sibling ports of a switch.
 The Direct flag marks a turn within the switch.
@@ -1663,7 +1665,7 @@ The extended resource name of the device class name matches a cluster device as 
 The Module field of a device class record holds a module record.
 Figure~\ref{fig:pds-mod} defines the module record format.
 The ledger loads the module of the module record for a grant in the physical form.
-The Own Parameter field tells the own build of the module from another build.
+The Own Parameter field separates the own build of the module from another build.
 
 \begin{spectable}{Module Record Format}{|C{35.4bp}|D{411.08bp}|}{\spechd{Fields} & \spechd{Description}}\label{fig:pds-mod}
 00 & \textbf{Name:} the name of the module.

@@ -34,7 +34,7 @@ Under the width-fixed target model, the width of a pointer holds fixed:
 \item Across every Machine loading the image.
 \end{arbullets}
 
-Under the width-unfixed target model, each Machine fixes the width of a pointer at load.
+Under the width-open target model, each Machine fixes the width of a pointer at load.
 The image carries a complete compilation of the guest for each width.
 
 \subsection{Width-Fixed Target Architecture}\label{sec:ar-fixed}
@@ -61,9 +61,9 @@ The port of a width-fixed image answers the image in full.
 The width of that image governs every stage after the port.
 Each such stage keeps the rules of that width.
 
-\subsection{Width-Unfixed Target Architecture}\label{sec:ar-unfixed}
+\subsection{Width-Open Target Architecture}\label{sec:ar-unfixed}
 
-The PolyASM target supports the width-unfixed target model alone.
+The PolyASM target supports the width-open target model alone.
 
 A Rust body fixes every layout at compile time.
 Thus, the compiler builds a guest of the PolyASM target once for each width.
@@ -79,8 +79,8 @@ The envelope declares the widest linear memory of the ports and leaves the entry
 The section table of the envelope holds port sections alone, ordered by width.
 
 The second compilation of a guest names the image of the first compilation as a companion.
-The compiler then bundles the two images into a single width-unfixed image.
-A width-unfixed image carries each width once.
+The compiler then bundles the two images into a single width-open image.
+A width-open image carries each width once.
 The bundle orders the ports by width.
 Thus, a set of compilations bundles to a single sequence of bytes in every order of arrival.
 
@@ -88,11 +88,11 @@ The compiler completes a bundle with an error upon any of these conditions:
 
 \begin{arbullets}
 \item Two ports carry the same width.
-\item A port holds a width-unfixed image.
+\item A port holds a width-open image.
 \item The bundle holds zero ports.
 \end{arbullets}
 
-A port of a width-unfixed image to a width answers the width-fixed image of that width.
+A port of a width-open image to a width answers the width-fixed image of that width.
 That image matches the image the width-fixed build of that width writes.
 Every stage after the port reads a width-fixed image and keeps the rules of that width.
 
@@ -100,11 +100,11 @@ A port of an image to a width answers these results:
 
 \begin{arletters}
 \item A width-fixed image ports to the image itself.
-\item A width-unfixed image with a port of that width ports to the image of that port.
-\item A width-unfixed image with zero ports of that width ports to an error.
+\item A width-open image with a port of that width ports to the image of that port.
+\item A width-open image with zero ports of that width ports to an error.
 \end{arletters}
 
-A width-unfixed image names zero function records in the header.
+A width-open image names zero function records in the header.
 The same header names zero source records.
 The payload of such an image holds a complete table of port sections.
 Each port section of that table carries a defined width.
@@ -171,7 +171,7 @@ The loader ports the image to the width of the Machine before every other stage.
 Every image of the PolyASM target ports to the 32-bit target and to the 64-bit target.
 Every guest of the PolyASM target instantiates on both width-fixed targets within the limits of memory.
 
-Figure~\ref{fig:ar-two-ports} shows a width-unfixed image with two ports.
+Figure~\ref{fig:ar-two-ports} shows a width-open image with two ports.
 The first port holds a 32-bit image with the domain of that image and the works of the guest.
 The second port holds a 64-bit image with the same parts.
 Each domain holds the records of a single width.
@@ -210,7 +210,7 @@ A loader reaches the image from the top of the drawing and takes the port of a s
   \end{scope}
 \end{tikzpicture}%
 }
-\begin{specdrawing}{Width-Unfixed Image with Two Ports\label{fig:ar-two-ports}}
+\begin{specdrawing}{Width-Open Image with Two Ports\label{fig:ar-two-ports}}
 \ardrawports%
 \end{specdrawing}
 
@@ -593,12 +593,12 @@ For a loader, an image takes the first or the second of these forms:
 
 \begin{arletters}
 \item A width-fixed image.
-\item A width-unfixed image.
+\item A width-open image.
 \end{arletters}
 
 A width-fixed image holds a domain plus a section table, both from a single compilation.
-A width-unfixed image holds a domain of zero records plus a section table of port sections alone.
-Every port section of a width-unfixed image holds a width-fixed image.
+A width-open image holds a domain of zero records plus a section table of port sections alone.
+Every port section of a width-open image holds a width-fixed image.
 
 Figure~\ref{fig:ar-image-forms} summarizes each image form with the bond of that form to the ports.
 
@@ -606,11 +606,11 @@ Figure~\ref{fig:ar-image-forms} summarizes each image form with the bond of that
 
 Width-Fixed & The image holds a single compilation. A port of the image answers the image itself. &\ref{sec:ar-fixed}\tabularnewline\cline{1-3}
 
-Width-Unfixed\arnoteone{} & The image holds a port section for each width. A port answers the image of a single width. &\ref{sec:ar-unfixed}\tabularnewline\cline{1-3}
+Width-Open\arnoteone{} & The image holds a port section for each width. A port answers the image of a single width. &\ref{sec:ar-unfixed}\tabularnewline\cline{1-3}
 
-Port & The port holds a width-fixed image of a single width within a width-unfixed image. &\ref{sec:ar-unfixed}\tabularnewline\cline{1-3}
+Port & The port holds a width-fixed image of a single width within a width-open image. &\ref{sec:ar-unfixed}\tabularnewline\cline{1-3}
 
-\specnotes{3}{\item The width-unfixed image holds zero function records and zero source records.}
+\specnotes{3}{\item The width-open image holds zero function records and zero source records.}
 \end{spectable}
 
 \subsection{Sections}\label{sec:ar-sections}
@@ -767,7 +767,7 @@ A domain holds:
 The header of a function record holds 36 bytes.
 The header of a source record holds 8 bytes: the length of the path and the length of the contents.
 The path and the contents of the source follow that header.
-The domain of a width-unfixed image holds zero function records and zero source records.
+The domain of a width-open image holds zero function records and zero source records.
 
 A field of fixed width holds a reserved value where the image names zero items for the field.
 The decoder turns each reserved value into an answer of zero items.
@@ -1209,7 +1209,7 @@ The work table keeps the identity of every work for the next start of the work.
 
 This section describes the procedure for loading an image.
 The loader brings each image to a Machine in the steps of Section~\ref{sec:ar-fixed-loading}.
-A width-unfixed image takes the steps of Section~\ref{sec:ar-unfixed-loading} first.
+A width-open image takes the steps of Section~\ref{sec:ar-unfixed-loading} first.
 
 \subsection{Width-Fixed Image Loading}\label{sec:ar-fixed-loading}
 
@@ -1249,13 +1249,13 @@ The loader takes these steps to bring a width-fixed image to a Machine:
 After these steps, the image stands ready to run every work the caller starts.
 The caller then polls each started work, as Section~\ref{sec:ar-arbitration} describes.
 
-\subsection{Width-Unfixed Image Loading}\label{sec:ar-unfixed-loading}
+\subsection{Width-Open Image Loading}\label{sec:ar-unfixed-loading}
 
 The loader selects the port of the width of the Machine before every other stage.
 First, the loader reads the width of the Machine instance.
 Next, the loader ports the image to that width.
 The loader then loads the port as a width-fixed image.
-Figure~\ref{fig:ar-loading-flow} shows the loading of a width-unfixed image as a ladder drawing.
+Figure~\ref{fig:ar-loading-flow} shows the loading of a width-open image as a ladder drawing.
 
 \def\ardrawflow{%
 \begin{tikzpicture}[spec]
@@ -1298,11 +1298,11 @@ Figure~\ref{fig:ar-loading-flow} shows the loading of a width-unfixed image as a
 \ardrawflow%
 \end{specdrawing}
 
-The loader takes these steps to bring a width-unfixed image to a Machine:
+The loader takes these steps to bring a width-open image to a Machine:
 
 \begin{steps}
 \item The loader reads the image header.
-\item A header naming zero records in the domain marks the image as width-unfixed.
+\item A header naming zero records in the domain marks the image as width-open.
 \item The loader reads the width of the Machine instance.
 \item The loader looks up the port section of that width:
 

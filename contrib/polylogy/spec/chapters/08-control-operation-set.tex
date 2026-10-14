@@ -133,7 +133,7 @@ That directory holds the ledger, the class records, the process output, and the 
 5 & \textbf{Control Group Mount:} this part names the mount of the control group tree.
 \tabularnewline\cline{1-2}
 
-6 & \textbf{Control Group Parent:} this part names the control group above every launch of Polylogy.
+6 & \textbf{Control Group Parent:} this part names the control group over every launch of Polylogy.
 \tabularnewline\cline{1-2}
 
 7 & \textbf{Tool Directories:} this part lists the directories for the lookup of a tool name.
@@ -383,7 +383,7 @@ A port with zero such capabilities ends the action with the Capability Outside t
 The node writes each register through the configuration space of the port.
 
 For a Containment Clear action, the node reads the containment status register of the port.
-That register sits at offset 8h of the capability.
+That register occupies bytes 09:08 of the capability.
 The trigger status bit 00 latches on each containment event, as does the interrupt status bit 03 of the register.
 Each of these bits clears where the node writes the value 1 to the bit.
 The node writes the value 1 to each latched bit and reads the register a second time.
@@ -391,8 +391,8 @@ If the second reading holds a latched bit, then the action ends with an error.
 The status of that error reads Reading Differs from Target.
 A port with zero latched bits reports the action with the Changed flag cleared.
 
-For an Access Control action, the node reads the capability register at offset 4h of the capability.
-The node also reads the control register at offset 6h of the capability.
+For an Access Control action, the node reads the capability register in bytes 05:04 of the capability.
+The node also reads the control register in bytes 07:06 of the capability.
 The capability register grants a subset of the control bits 06:00 of the port.
 For the target of the control register, the node sets the Set Bits in the reading.
 The node then clears the Clear Bits in that target.
@@ -418,8 +418,8 @@ The node then reads the setting back.
 \end{cossteps}
 
 The node writes back the automatic driver binding for a load with an error as well.
-The kernel names a module by the file name of the module.
-That name takes the part of the file name ahead of the module suffix.
+The kernel names a module by the file of the module.
+That name takes the last part of the path of that file, ahead of the module suffix.
 Each hyphen of that part becomes an underscore of the name.
 The Module Unload action on a module outside the kernel writes zero registers.
 For a resident module, the node runs the module unload tool and reads the module a second time.
@@ -555,11 +555,11 @@ The node reads both capability lists of each function from the configuration spa
 The node takes the following steps:
 
 \begin{cossteps}
-\item The node reads the status register at offset 06h of the configuration space.
-If that register sets bit 04, then the node reads the capability pointer at offset 34h of the space.
+\item The node reads the status register in bytes 07:06 of the configuration space.
+If that register sets bit 04, then the node reads the capability pointer in byte 52 of the space.
 \item The node follows each next pointer of the capability list, up to 64 entries.
-The list ends at an offset under 40h of the configuration space.
-\item Next, the node reads the extended capability list from offset 100h, up to 64 entries.
+The list ends at an offset under byte 64 of the configuration space.
+\item Next, the node reads the extended capability list from byte 256, up to 64 entries.
 The extended list ends at a header with every bit cleared or with every bit set.
 \end{cossteps}
 
@@ -597,7 +597,7 @@ Figure~\ref{fig:cos-identify-data} defines the function data structure.
 The function itself closes the list.
 \tabularnewline\cline{1-2}
 
-3 & \textbf{Switch:} this field names the switch port toward the root complex above the function.
+3 & \textbf{Switch:} this field names the switch port toward the root complex over the function.
 A function under a root port carries zero text for this field.
 \tabularnewline\cline{1-2}
 
@@ -633,7 +633,7 @@ The node reads this flag for a function under the pass-through driver alone.
 \end{spectable}
 
 The switch of a function follows the chain of that function.
-If a switch port toward the devices sits above the function, then the node reads the next port up.
+If a switch port toward the devices sits over the function, then the node reads the next port up.
 A switch port toward the root complex at that place names the switch of the function.
 
 The pass-through driver admits a single open of the device node of a translation group.
@@ -740,7 +740,7 @@ The answer holds the exit of the tool, as Figure~\ref{fig:cos-run-exit} defines.
 \tabularnewline\cline{1-2}
 
 3 & \textbf{Exit Code:} this field holds the exit code of the tool.
-The value -2 marks the end of the tool through a signal.
+The value minus 2 marks the end of the tool through a signal.
 \tabularnewline\cline{1-2}
 
 4 & \textbf{Standard Output:} this field holds the standard output of the tool, as text.
@@ -889,7 +889,7 @@ A plan for a lease names the lease identifier.
 For each function, the node reads the following:
 
 \begin{cositems}
-\item The switch above the function, as Figure~\ref{fig:cos-identify-data} defines.
+\item The switch over the function, as Figure~\ref{fig:cos-identify-data} defines.
 \item The memory domain of the function.
 \item The window bytes of the function.
 \end{cositems}
@@ -937,7 +937,7 @@ The control group of the virtual machine names those processors in the processor
 The virtual machine holds a PCIe tree of root ports over the leased functions.
 Each leased function takes a root port of the virtual machine.
 With the Mirror Switches flag set, the functions under a switch of the machine share a virtual switch.
-That virtual switch hangs under a single root port.
+That virtual switch sits under a single root port.
 The virtual switch holds a port toward the root complex, with a port toward the devices per function.
 
 Each root port reserves a 64-bit memory window with the read-ahead attribute.
@@ -949,7 +949,7 @@ The virtual switch form serves firmware that sizes each bridge window to the lar
 Figure~\ref{fig:cos-vm-tree} shows a virtual machine with two root ports.
 Root Port 0 holds a virtual switch over two ports toward the devices.
 Device 0 and Device 1 sit under those two ports, as under the switch of the machine.
-Root Port 1 holds Device 2 alone, as a function with zero switches above the function.
+Root Port 1 holds Device 2 alone, as a function with zero switches over the function.
 
 \def\cosdrawtree{%
 \begin{tikzpicture}[spec]
@@ -1272,7 +1272,7 @@ The control group of the launch carries this name, as does the container of the 
 Native Program & The Program field names the tool, and the Arguments field lists the arguments.
 \tabularnewline\cline{1-2}
 Guest Work & The Module field names the guest module of the work.
-The work takes the name of the Name field within the namespace of the Namespace field.
+The work takes the name of the Name field within the scope of the Scope field.
 The Arguments field lists the arguments of the work.
 \tabularnewline\cline{1-2}
 Container Image & The Image field names the image, and the Arguments field lists the arguments.

@@ -32,7 +32,7 @@
 //! | Row | Mains |
 //! |---|---|
 //! | `Softmax` | maximum (`Mul0` scale), exponential total (`FMA` x − max, `Exp`), probabilities (`FPU` ÷ total, BF16 cast); masks add by the alternating run (a Bool8 mask converts to FP32 `0`/`-3.4e38` by `Int8` fetch and `FXP` add and product); a sink adds `exp(sink − max)` to each total; the soft-cap runs `2cap·(σ(2x/cap) − ½)` first |
-//! | `Normalize` | RMS: square total ÷ width and `Clip` + ε/G on every slice ahead of the group sum; `FPU` √, `Div` 1/x into the register file; `Mul0` × gain, `Mul1` × inverse; a shift by `FMA`, gains past the register file by the alternating run. Layer and group: mean, centred run, square total ÷ width, inverse, products. A residual sum returns to HBM first |
+//! | `Normalize` | the widest group: RMS: square total ÷ width and `Clip` + ε/G on every slice ahead of the group sum; `FPU` √, `Div` 1/x into the register file; `Mul0` × gain, `Mul1` × inverse; a shift by `FMA`, gains past the register file by the alternating run. Layer and group: mean, centred run, square total ÷ width, inverse, products. A residual sum returns to HBM first |
 //! | `Reduce` | Sum, Mean, Max, Min, sum of squares; Any and All of Bool8 (`IntMax`, `IntMin`); ArgMax and ArgMin: the extreme, the Branch unit's sentinel where `d > 0`, column labels ORed in, `IntMin` |
 //! | `TopK` | k rounds of the maximum, its first column and that cell's removal |
 //! | `Scan` | log-step prefixes: rows in slots behind (ahead of) an identity span, each slot within one 2 KiB block; pass `s` copies every row from `s` elements back (ahead) by DMA and combines the two runs by the alternating run; longer rows move into lanes (column `j` flit `j`) by one-word fragments |
@@ -676,6 +676,8 @@ pub(crate) enum Command {
         value: u64,
     },
     Exec(u16),
+    /// EXEC of the Sub context on `mask`, and its WAIT.
+    Sub(u16),
     /// WAIT on selector 0 (EXEC ID) or 1 (DMA tag).
     Wait(u8, u16),
     /// DMA_W of up to four transfers, slot `p` read by fused PE `p`.
@@ -778,6 +780,60 @@ impl Plan {
         for main in mains {
             self.run_branch(main, BRANCH_COUNT16);
         }
+    }
+
+    /// Load the BF16 run at `source` into register-file rows `[row, row +
+    /// rows)`, eight FP32 a row, by the Sub image of the supplied RMS gain
+    /// load (EXEC `0x241`); the Sub pieces return to zero after it.
+    fn load_file(
+        &mut self,
+        source: u64,
+        row: u64,
+        rows: u64,
+    ) -> Result<(), String> {
+        if row + rows > FILE_ROWS {
+            return Err(format!("register-file rows {row}+{rows}"));
+        }
+        let small = |value: u64| {
+            u16::try_from(value).map_err(|_| "register-file load field")
+        };
+        let mut image = [0_u8; 256];
+        image[0x00..0x04].copy_from_slice(
+            &u32::try_from(source)
+                .map_err(|_| "register-file load base")?
+                .to_le_bytes(),
+        );
+        image[0x08] = 8;
+        image[0x10..0x12].copy_from_slice(&small(2 * rows)?.to_le_bytes());
+        for axis in 1..8 {
+            image[0x10 + 2 * axis] = 1;
+        }
+        image[0x20] = 8;
+        image[0x40..0x42].copy_from_slice(&small(rows)?.to_le_bytes());
+        image[0x44] = 4;
+        image[0x49] = 8;
+        image[0x4c] = 1;
+        image[0x70] = 32;
+        image[0x90..0x92].copy_from_slice(&small(row)?.to_le_bytes());
+        image[0x92..0x94].copy_from_slice(&small(rows)?.to_le_bytes());
+        let mut loads = Vec::new();
+        for piece in 0..4 {
+            let block = self.block(&image[64 * piece..64 * piece + 64]);
+            loads.push(Command::Load {
+                block,
+                target: SUB + 64 * piece as u64,
+            });
+        }
+        self.load(loads);
+        self.commands.push(Command::Sub(0x241));
+        let zero = self.block(&[0; 64]);
+        for piece in 0..4 {
+            self.commands.push(Command::Load {
+                block: zero,
+                target: SUB + 64 * piece,
+            });
+        }
+        Ok(())
     }
 
     /// Run the route-2 `main`, its flits into register-file rows `[row,
@@ -971,6 +1027,10 @@ impl Plan {
                 )?,
                 Command::Exec(mask) => {
                     unit.command(TucCommand::execute(false, 0, mask), &[])?
+                }
+                Command::Sub(mask) => {
+                    unit.command(TucCommand::execute(true, 0, mask), &[])?;
+                    unit.command(TucCommand::wait(true, 0, 0), &[])?;
                 }
                 Command::Wait(selector, id) => {
                     unit.command(TucCommand::wait(false, selector, id), &[])?
@@ -2775,7 +2835,10 @@ fn normalize(form: &Form, pes: u8) -> Result<Option<Plan>, String> {
             walks.push(walk);
         }
     }
-    for group in groups(width, pes) {
+    // The widest group first: the supplied RMS Main `0x8e40` spreads a row
+    // of 896 columns over a group of 16 slices.
+    let widths = groups(width, pes).collect::<Vec<_>>();
+    for group in widths.into_iter().rev() {
         let Some((rows, walks)) = Rows::of(x, &walks, pes, group) else {
             continue;
         };
@@ -2966,6 +3029,13 @@ fn normalize(form: &Form, pes: u8) -> Result<Option<Plan>, String> {
                 let mut row = file_base;
                 let mut readers = Vec::new();
                 for &(slot, raw, load) in &shared {
+                    // A BF16 gain or shift: the supplied RMS gain load.
+                    if load == Load::Bf16 && !(slot == 1 && offset) {
+                        plan.load_file(raw, row, segment_rows)?;
+                        readers.push((slot, row));
+                        row += segment_rows;
+                        continue;
+                    }
                     let mut fill = Main::new(2)?;
                     fill.fetch_run(raw, load, segment_rows)?;
                     if slot == 1 && offset {

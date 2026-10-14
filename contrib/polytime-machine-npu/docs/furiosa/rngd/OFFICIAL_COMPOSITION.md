@@ -49,3 +49,42 @@ Each row names the supplied Mains of one operation by their unit fields and the 
 | MXFP4 dequant     | Main1 exponent (EXEC `0x2001002b`, SETSFR `0x201`), Main0 shift, Main1 route-8 regrouping (EXEC `0x20010023`), VRF rows 160 and 64, Main1 dequantization (BF16 cast `0x26`, 32-byte Commit, SETSFR `0x2111`), opcode 12 TRF load, route-13 Main (EXEC `0x37`) | Main1 exponent, Main0 shift, VRF rows from 0, Main1 dequantization (BF16 cast `0x26`, 32-byte Commit), grouped GEMV                                                                |
 
 The supplied projections hold eight tokens a slice in the TRF (MAC rows 8, one RF row 32 bytes of each token's K) and stream the weights from slice SRAM, the K axis split over a group of G slices whose partial packets the VRU group accumulator adds; their weights sit in HBM pre-tiled, one contiguous run a slice (UP: 34048 bytes, 76 channels × K 224).
+
+## Compositions of any shape
+
+The SDK ships the TCL kernels of its artifacts (`furiosa/kernels` of `furiosa-llm` 2026.3.0: `einsum_dpe`, `rms_norm`, softmax, attention; the Llama, GPT-OSS and Qwen3 tokenwise kernels). `tcl.kernel(bindings=…, config=…)` binds a kernel's axes to sizes, `furiosa.tcl.Kernel.from_edsl` writes its TC text, and `furiosa-tcc --target-npu renegade-4pe` compiles the text into an EDF. Its last step hands the generated PE program (C holding the Main and Sub images, the DMA descriptors and the TUC command calls) to `aarch64-linux-gnu-gcc` on standard input; a stand-in compiler earlier on `PATH` keeps it. The commands of the source read in order: `register_op_N(word, operands…)` publishes one TUC command (opcode `word >> 25`: 1 IMM2SFR, 2 SETSFR, 4 LOADSFR, 12 TRF load, 16 EXEC, 17 WAIT, 26 the task's end), `copy_dma_descriptor` fills a descriptor from a 96-byte image that starts at its source limits, `run_dma_static` publishes DMA_W.
+
+BF16 `Y[T,F] = X[T,D]·W[F,D]ᵀ` through `einsum_dpe` on four PEs, with the Llama tokenwise compiler configuration (`llama.config.get_compiler_config`):
+
+| T, D, F        | EXEC words in order (Main context: word)                                                                     | TRF fill                     | DPE Main                                                                                                                                                                                             |
+| -------------- | ------------------------------------------------------------------------------------------------------------ | ---------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1, 896, 4864   | M0 `0x23`, M1 `0x23`, M0 `0x23`, M1 `0x2f`, M0 `0x2f`, M1 `0x2f`, M0 `0x2f`, M1 `0x2f`, M0 `0x23`, M1 `0x23` | opcode 12 ×5                 | route 11, VRU `0x0143` group 2 (`+0x165 = 1`), feed `[2,0,8,1,0,0,0,3]`, iteration `[14]`, acc `0x1001000e`, depth 5, read log 5                                                                     |
+| 1, 4864, 896   | M0 `0x23`, M1 `0x23`, M0 `0x23`, M1 `0x2f`, M0 `0x2f`, M1 `0x23`                                             | opcode 12 ×2                 | route 11, VRU `0x0143` group 4, feed `[2,0,8,1,0,0,0,3]`, iteration `[38]`, acc `0x10010026`, depth 5, read log 5                                                                                    |
+| 1, 896, 896    | M0 `0x33`, M1 `0x33`, Sub `0x141`, M0 `0x3f`, M1 `0x23`                                                      | Sub                          | route 15 (tensor `[8,4,1,2]`), VRU `0x0143` group 8, feed `[2,0,8,1,1,1,0,3]`, iteration `[4,4]`, acc `0x10004`, depth 5, read log 5                                                                 |
+| 1, 896, 128    | M0 `0x33`, M1 `0x23`, M0 `0x23`, M1 `0x33`, Sub `0x141`, M0 `0x2f`, M1 `0x23`                                | Sub                          | route 11, VRU `0x0143` group 2, feed `[2,0,8,1,1,1,0,3]`, iteration `[2,8,2]`, acc `0x10010010`, depth 5, read log 5                                                                                 |
+| 8, 896, 4864   | M0 `0x23`, M1 `0x23`, M0 `0x3f`, M1 `0x23`, M0 `0x23`                                                        | opcode 12                    | route 15 (tensor `[8,4,8,2]`), VRU `0x0001`, feed `[2,0,8,1,0,0,0,3]`, iteration `[7,8,10]`, acc `0x10020038`, depth 4, read log 4                                                                   |
+| 32, 896, 4864  | M0 `0x23`, Sub `0x141` ×2, M1 `0x27`, M0 `0x27`, M1 `0x23`, M0 `0x23`                                        | Sub                          | route 9                                                                                                                                                                                              |
+| 128, 896, 4864 | M0 `0x23`, Sub `0x141` ×2, M1 `0x23`, M0 `0x3f`, M1 `0x3f`, M0 `0x23`                                        | Sub (eight tokens a MAC row) | route 15 (tensor `[8,4,8,2]`), VRU `0x0143` group 4, feed `[2,0,8,1,2,2,0,3]`, iteration `[4,2,7,4,20]`, acc `0x1004001c`, depth 3, read log 3: the fields of the supplied Qwen MLP UP Main `0xef00` |
+| 128, 896, 128  | M0 `0x23`, Sub `0x141`, M1 `0x23`, M0 `0x23`, M1 `0x2f`, M0 `0x23`                                           | Sub                          | route 11, VRU `0x0143` group 16, feed `[2,0,8,1,1,1,0,3]`, iteration `[8,7,4]`, acc `0x10040007`, depth 3, read log 3                                                                                |
+| 128, 4864, 896 | M0 `0x23`, M1 `0x33`, M0 `0x33`, Sub `0x141`, M1 `0x23`, M0 `0x2f`, M1 `0x23`, M0 `0x23`, M1 `0x23`          | Sub                          | route 11, VRU `0x0143` group 64, feed `[2,0,8,1,1,1,0,3]`, iteration `[4,10,4,56]`, acc `0x4000a`, depth 3, read log 3                                                                               |
+
+Every program turns its Main contexts in strict alternation (Main0, Main1, Main0, …), each next image loading while the EXEC before it runs, the form `rows::alternate` gives the stage texts. The DPE pass splits K over a slice group whose partial packets the VRU group accumulator adds at every shape, the group size and the iteration following T, D and F. Route-8 (`0x23`) and tensor-unit (`0x33`) relayouts carry the operands in and the products out. One T=1 projection weight row of 896 BF16 takes its slice pair half a row each (read log 5, 32 products a root, 14 steps of 32 columns), and the TRF loads by opcode 12 operands (SRAM base and row count, network geometry, write geometry) in place of a Sub image and EXEC `0x141`. At T=128 a slice holds 20 rows of W (35 840 bytes), regrouped into four K quarters by route 8, and the TRF eight tokens a MAC row.
+
+```sh
+SDK=/mnt/build/venvs/furiosa-llm-2026.3.0
+"$SDK/bin/python3" - <<'PY' > k.tc
+from __future__ import annotations
+import furiosa.tcl as tcl
+from furiosa.tcl import Kernel
+from furiosa.kernels.llama.common.dense_mlp_w16a16 import einsum_dpe
+from furiosa.kernels.llama.config import get_compiler_config
+@tcl.kernel
+def proj(x: bf16[T, D], w: bf16[F, D]) -> bf16[T, F]:
+    out: bf16[T, F] = einsum_dpe(x, w, [T, F])
+    return out
+bindings = {'T': 1, 'D': 896, 'F': 4864}
+print(Kernel.from_edsl(tcl.kernel(bindings=bindings, config=get_compiler_config(bindings), strict=True)(proj._func)).dsl)
+PY
+mkdir -p bin && printf '#!/bin/sh\ncat > pe.c\nfor a; do case $a in -I*) cp -r "${a#-I}" include;; esac; done\nexit 1\n' > bin/aarch64-linux-gnu-gcc && chmod +x bin/aarch64-linux-gnu-gcc
+TMPDIR=$PWD PATH=$PWD/bin:$PATH "$SDK/bin/furiosa-tcc" --target-npu renegade-4pe --output "$PWD/k.edf" "$PWD/k.tc"
+```

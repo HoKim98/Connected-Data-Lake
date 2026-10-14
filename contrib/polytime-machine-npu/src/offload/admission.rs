@@ -19,7 +19,7 @@ use super::{
     Arrival, CallContext, Deployed, Execution, Outcome,
     classes::{self, Observation, Replica, Selected},
 };
-use crate::consts::offload::admission::STABLE_BYTES;
+use crate::consts::offload::admission::{STABLE_BYTES, STOPPED_QUEUE};
 
 /// The served stage of one call of variant `variant` with `words`.
 fn select_observed(
@@ -283,6 +283,38 @@ fn replay(
     .map(|(_, seconds)| seconds)
 }
 
+/// Open the deployment's cards again after a replay stopped their PE queue:
+/// the held sessions end first, so the claim of each card passes to the new
+/// opening, and the cards come back through the claim's reset with every
+/// device stage loaded. The replica's memory and its held outputs end with
+/// the stopped call.
+fn reopen(execution: &Execution, deployed: &Deployed) -> Result<(), String> {
+    let begun = Instant::now();
+    let constants = execution
+        .observed
+        .lock()
+        .map(|observed| observed.constants.clone())
+        .unwrap_or_default();
+    execution.leave_guest_memory();
+    execution
+        .dirty
+        .lock()
+        .map_err(|_| "resident output state lock")?
+        .clear();
+    let mut resident = deployed
+        .resident
+        .lock()
+        .map_err(|_| "resident executor lock")?;
+    *resident = Box::new(super::Withdrawn);
+    *resident = super::deploy::deploy(&deployed.prepared, &constants)?;
+    ::wasm_direct_core::tracing::warn!(
+        "Polytime admission: the cards open again after a stopped PE queue \
+         in {:.1} s",
+        begun.elapsed().as_secs_f64()
+    );
+    Ok(())
+}
+
 /// Verdicts of one served table entry.
 #[derive(Default)]
 struct Verdicts {
@@ -350,6 +382,16 @@ pub(super) fn admit(
                      the device: {reason}",
                     observation.key
                 );
+                // A stopped PE queue holds the card for every later replay:
+                // the cards open again, and the next captured call meets a
+                // running card.
+                if reason.contains(STOPPED_QUEUE)
+                    && let Err(error) = reopen(execution, deployed)
+                {
+                    ::wasm_direct_core::tracing::warn!(
+                        "Polytime admission: the cards stay stopped: {error}"
+                    );
+                }
                 record.failed.push(reason);
             }
         }

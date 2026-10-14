@@ -4,11 +4,8 @@
 
 extern crate alloc;
 
-#[path = "../../llama-3.1-8b-instruct/src/config.rs"]
 pub mod config;
-#[path = "../../llama-3.1-8b-instruct/src/consts.rs"]
 pub mod consts;
-#[path = "../../llama-3.1-8b-instruct/src/model.rs"]
 pub mod model;
 
 // serving_chat.py:303,320·serving_completions.py:114 engine.generate

@@ -27,6 +27,7 @@ linux = [
     "dep:polylogy",
     "dep:polylogy-control",
     "dep:polylogy-graph",
+    "dep:polytime-backend-interpret",
     "dep:rayon",
     "dep:ring",
     "polylogy/runtime",
@@ -42,7 +43,6 @@ linux = [
 std = [
     "dep:polyasm",
     "dep:polyasm-format",
-    "dep:polytime-backend-interpret",
     "dep:polytime-core",
     "dep:polytime-machine-host",
     "dep:serde-json",

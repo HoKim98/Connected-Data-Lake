@@ -1385,7 +1385,7 @@ The Machine holds zero spellings for the instruction at that place.
 \subsection{Integer Comparison instructions}\label{sec:bi-compare}
 
 The integer comparison instructions read two integer registers and write a condition.
-Each Set If row writes the value 1 where the relation of the row holds, and the value 0 elsewhere.
+Each Set If row writes the value 1 for a true relation and the value 0 for a false relation.
 The relations of the integer comparison instructions include the following:
 
 \begin{bibullets}
@@ -1439,7 +1439,7 @@ The answer names the outcome of the relation for the pair of operands.
 Every row writes zeros to these bits.
 \tabularnewline\cline{1-2}
 00 & \textbf{Condition:} if the relation of the row holds, then this bit holds `1'.
-Elsewhere, this bit holds `0'.
+For a false relation, this bit holds `0'.
 \tabularnewline\cline{1-2}
 \end{specbits}
 
@@ -1884,7 +1884,7 @@ The integer file holds the condition, and a branch or a selection reads it from 
 Every row writes zeros to these bits.
 \tabularnewline\cline{1-2}
 00 & \textbf{Condition:} if the relation of the row holds, then this bit holds `1'.
-Elsewhere, this bit holds `0'.
+For a false relation, this bit holds `0'.
 \tabularnewline\cline{1-2}
 \end{specbits}
 
@@ -1908,9 +1908,9 @@ The conversion instructions include the following:
 \begin{bibullets}
 \item Narrow to Single Precision and Widen to Double Precision: each row changes the precision.
 \item Single Precision or Double Precision from an integer: each row reads the integer file.
-\item Double Word from a float, with Stop: each row stops on a value out of range.
+\item Double Word from a float, with Stop: each row stops on a value outside the destination range.
 \item Quadruple Word from a float, with Stop: each row stops on such a value too.
-\item The eight rows with Clamp: each row clamps a value out of range to the nearest end.
+\item The eight rows with Clamp: each row clamps a value outside the destination range to the nearest end.
 \end{bibullets}
 
 Every conversion row uses the Two Registers schema of Figure~\ref{fig:bi-conversion-operands}.
@@ -1951,7 +1951,7 @@ Each such row keeps a value off the extended number line off that line.
 
 Upon completion of a conversion, the destination register holds the converted value.
 Figure~\ref{fig:bi-conversion-answer} shows the bits of the destination register.
-A conversion with Stop on a value out of range writes zero registers and ends the invocation.
+A conversion with Stop on a value outside the destination range writes zero registers and ends the invocation.
 
 \begin{specbits}{Conversion \textendash{} Answer}\label{fig:bi-conversion-answer}
 63:32 & \textbf{High Word:} the upper answer bits.
@@ -2385,7 +2385,7 @@ Copy 8 Bytes and Copy 64 Bytes copy a fixed count of bytes with zero count regis
 
 Upon completion of a bulk memory row, the destination run holds the copied or the filled bytes.
 Order of Byte Runs writes the Answer Register, as Figure~\ref{fig:bi-bulk-answer} shows.
-The answer holds the sign of the difference and leaves the size of the difference unstated.
+The answer holds the sign of the difference and leaves the size of the difference implicit.
 
 \begin{specvalues}{Bulk Memory \textendash{} Order Answer}[Description][100bp]\label{fig:bi-bulk-answer}
 All bits set & \textbf{First Run Lower:} the first run orders lower.
@@ -2884,7 +2884,7 @@ Both forms carry the base and the displacement for this family.
 
 If the base register holds zero, then the access stops the guest at the place of the instruction.
 Thus, the zero base family turns each access through a zero pointer into a stop of the guest.
-Elsewhere, the access follows the address rules of Section~\ref{sec:bi-o32-address}.
+For a positive base, the access follows the address rules of Section~\ref{sec:bi-o32-address}.
 
 The zero base guard reads the complete base register before the displacement joins the address.
 The Machine emits the guard on the base beside the access.
@@ -2986,7 +2986,7 @@ Section~\ref{sec:ar-address-family} describes that unpacking with Figure~\ref{fi
 The instruction reads the guest address from the low word of the Address Register.
 The access starts at the guest address plus the natural displacement.
 If the end of the access exceeds the limit in the Bound Register, then the access stops the guest.
-Elsewhere, the Machine reaches the access at the base of the linear memory plus the start.
+Within that limit, the Machine reaches the access at the base of the linear memory plus the start.
 
 The limit counts the bytes of the linear memory the access reaches.
 A Machine reads the limit at each access, and the limit follows a memory that changes size.
@@ -3076,7 +3076,7 @@ A reader that emits the guard reads the opcode to learn the meaning of the Bound
 The instruction loads the limit from the Bound Register plus the Limit Displacement.
 The access starts at the guest address plus the Access Displacement.
 If the end of the access exceeds the loaded limit, then the access stops the guest.
-Elsewhere, the Machine reaches the access at the base of the linear memory plus the start.
+Within that limit, the Machine reaches the access at the base of the linear memory plus the start.
 
 The load of the limit comes before the guard of each access.
 Thus, a memory that changes size reaches every access through the limit in memory.
@@ -3368,7 +3368,7 @@ Each store uses the Guarded Store Form schema: the guarded word, then a value re
 The instruction reads the guest address from the complete Address Register.
 The access starts at the guest address plus the natural displacement.
 If the end of the access exceeds the limit in the Bound Register, then the access stops the guest.
-Elsewhere, the Machine reaches the access at the base of the linear memory plus the start.
+Within that limit, the Machine reaches the access at the base of the linear memory plus the start.
 
 The guard reads the address, the displacement, and the limit as natural values of 64 bits.
 A Machine reads the limit at each access, and the limit follows a memory that changes size.

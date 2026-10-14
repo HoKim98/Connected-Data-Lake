@@ -32,6 +32,7 @@ pub enum Expr {
     Case { operand: Option<Box<Expr>>, conditions: Vec<Expr>, results: Vec<Expr>, else_result: Option<Box<Expr>> },
     Cast { expr: Box<Expr>, data_type: DataType },
     Function { name: String, args: Vec<Expr>, distinct: bool, filter: Option<Box<Expr>> },
+    Window { function: Box<Expr>, specification: WindowSpec },
     Exists { query: Box<Query>, negated: bool },
     Subquery(Box<Query>), Tuple(Vec<Expr>),
 }
@@ -84,6 +85,19 @@ pub struct SelectItem { pub expr: Expr, pub alias: Option<String> }
 pub struct OrderBy { pub expr: Expr, pub ascending: bool, pub nulls_first: Option<bool> }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct WindowSpec {
+    pub partition_by: Vec<Expr>,
+    pub order_by: Vec<OrderBy>,
+    pub frame: Option<WindowFrame>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct WindowFrame { pub rows: bool, pub start: FrameBound, pub end: FrameBound }
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum FrameBound { UnboundedPreceding, Preceding(u32), CurrentRow, Following(u32), UnboundedFollowing }
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TableAlias { pub name: String, pub columns: Vec<String> }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -122,6 +136,31 @@ pub struct Assignment { pub column: String, pub value: Expr }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum InsertSource { Query(Box<Query>), DefaultValues }
 
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum ConflictAction {
+    Nothing,
+    Update { assignments: Vec<Assignment>, selection: Option<Expr> },
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Conflict {
+    pub columns: Vec<String>,
+    pub constraint: Option<String>,
+    pub action: ConflictAction,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MergeMatch { Matched, Target, Source }
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum MergeAction {
+    Nothing, Update(Vec<Assignment>), Delete,
+    Insert { columns: Vec<String>, values: Vec<Expr> },
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MergeClause { pub kind: MergeMatch, pub condition: Option<Expr>, pub action: MergeAction }
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DropObject { Table, View }
 
@@ -147,13 +186,22 @@ pub enum Statement {
     Query(Query),
     CreateTable { name: String, if_not_exists: bool, columns: Vec<Column>, constraints: Vec<TableConstraint> },
     CreateView { name: String, or_replace: bool, columns: Vec<String>, query: Query },
-    Insert { table: String, columns: Vec<String>, source: InsertSource, returning: Vec<SelectItem> },
-    Update { table: String, alias: Option<String>, assignments: Vec<Assignment>, selection: Option<Expr>, returning: Vec<SelectItem> },
-    Delete { table: String, alias: Option<String>, selection: Option<Expr>, returning: Vec<SelectItem> },
+    Insert { table: String, columns: Vec<String>, source: InsertSource, #[serde(default)] conflict: Option<Conflict>, returning: Vec<SelectItem> },
+    Update { table: String, alias: Option<String>, assignments: Vec<Assignment>, #[serde(default)] from: Vec<TableWithJoins>, selection: Option<Expr>, returning: Vec<SelectItem> },
+    Delete { table: String, alias: Option<String>, #[serde(default)] using: Vec<TableWithJoins>, selection: Option<Expr>, returning: Vec<SelectItem> },
+    Merge { table: String, alias: Option<String>, source: TableFactor, on: Expr, clauses: Vec<MergeClause> },
     AlterTable { name: String, actions: Vec<AlterTableAction> },
     Drop { object: DropObject, names: Vec<String>, if_exists: bool, behavior: DropBehavior },
     Begin { read_only: Option<bool> }, Commit, Rollback,
     Savepoint(String), ReleaseSavepoint(String), RollbackTo(String),
+    CreateIndex { name: String, table: String, columns: Vec<String>, unique: bool, if_not_exists: bool },
+    DropIndex { names: Vec<String>, if_exists: bool },
+    Truncate { names: Vec<String>, behavior: DropBehavior },
+    CreateTableAs { name: String, if_not_exists: bool, columns: Vec<String>, query: Query, with_data: bool },
+    Prepare { name: String, types: Vec<DataType>, statement: Box<Statement> },
+    Execute { name: String, arguments: Vec<Expr> },
+    Deallocate(Option<String>),
+    Explain { query: Query, analyze: bool },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -640,8 +688,54 @@ impl Parser {
             self.expect_symbol(')')?;
             Some(Box::new(expr))
         } else { None };
-        if self.keyword("over") || self.keyword("within") { return Err(self.unsupported("Window and ordered-set function syntax")); }
-        Ok(Expr::Function { name, args, distinct, filter })
+        let function = Expr::Function { name, args, distinct, filter };
+        if self.eat_keyword("over") {
+            self.expect_symbol('(')?;
+            let mut partition_by = Vec::new();
+            if self.eat_keyword("partition") {
+                self.expect_keyword("by")?;
+                partition_by.push(self.expr()?);
+                while self.eat_symbol(',') { partition_by.push(self.expr()?); }
+            }
+            let mut order_by = Vec::new();
+            if self.eat_keyword("order") {
+                self.expect_keyword("by")?;
+                loop {
+                    let expr = self.expr()?;
+                    let ascending = if self.eat_keyword("desc") { false } else { self.eat_keyword("asc"); true };
+                    let nulls_first = if self.eat_keyword("nulls") {
+                        if self.eat_keyword("first") { Some(true) } else { self.expect_keyword("last")?; Some(false) }
+                    } else { None };
+                    order_by.push(OrderBy { expr, ascending, nulls_first });
+                    if !self.eat_symbol(',') { break; }
+                }
+            }
+            let frame = if self.keyword("rows") || self.keyword("range") {
+                let rows = self.eat_keyword("rows");
+                if !rows { self.expect_keyword("range")?; }
+                let (start, end) = if self.eat_keyword("between") {
+                    let start = self.frame_bound()?;
+                    self.expect_keyword("and")?;
+                    (start, self.frame_bound()?)
+                } else { (self.frame_bound()?, FrameBound::CurrentRow) };
+                Some(WindowFrame { rows, start, end })
+            } else { None };
+            self.expect_symbol(')')?;
+            return Ok(Expr::Window { function: Box::new(function), specification: WindowSpec { partition_by, order_by, frame } });
+        }
+        Ok(function)
+    }
+
+    fn frame_bound(&mut self) -> SqlResult<FrameBound> {
+        if self.eat_keyword("unbounded") {
+            if self.eat_keyword("preceding") { return Ok(FrameBound::UnboundedPreceding); }
+            self.expect_keyword("following")?;
+            return Ok(FrameBound::UnboundedFollowing);
+        }
+        if self.eat_keyword("current") { self.expect_keyword("row")?; return Ok(FrameBound::CurrentRow); }
+        let count = self.unsigned()?;
+        if self.eat_keyword("preceding") { Ok(FrameBound::Preceding(count)) }
+        else { self.expect_keyword("following")?; Ok(FrameBound::Following(count)) }
     }
 
     fn case_expr(&mut self) -> SqlResult<Expr> {
@@ -1027,6 +1121,45 @@ impl Parser {
         if self.eat_keyword("insert") { return self.insert(); }
         if self.eat_keyword("update") { return self.update(); }
         if self.eat_keyword("delete") { return self.delete(); }
+        if self.eat_keyword("merge") { return self.merge(); }
+        if self.eat_keyword("truncate") {
+            self.eat_keyword("table");
+            let mut names = vec![self.object_name()?];
+            while self.eat_symbol(',') { names.push(self.object_name()?); }
+            return Ok(Statement::Truncate { names, behavior: self.drop_behavior() });
+        }
+        if self.eat_keyword("prepare") {
+            let name = self.identifier()?;
+            let mut types = Vec::new();
+            if self.eat_symbol('(') {
+                types.push(self.data_type()?);
+                while self.eat_symbol(',') { types.push(self.data_type()?); }
+                self.expect_symbol(')')?;
+            }
+            self.expect_keyword("as")?;
+            self.enter()?;
+            let statement = self.statement();
+            self.depth -= 1;
+            return Ok(Statement::Prepare { name, types, statement: Box::new(statement?) });
+        }
+        if self.eat_keyword("execute") {
+            let name = self.identifier()?;
+            let mut arguments = Vec::new();
+            if self.eat_symbol('(') && !self.eat_symbol(')') {
+                arguments.push(self.expr()?);
+                while self.eat_symbol(',') { arguments.push(self.expr()?); }
+                self.expect_symbol(')')?;
+            }
+            return Ok(Statement::Execute { name, arguments });
+        }
+        if self.eat_keyword("deallocate") {
+            self.eat_keyword("prepare");
+            return Ok(Statement::Deallocate(if self.eat_keyword("all") { None } else { Some(self.identifier()?) }));
+        }
+        if self.eat_keyword("explain") {
+            let analyze = self.eat_keyword("analyze") || self.eat_keyword("analyse");
+            return Ok(Statement::Explain { query: self.query()?, analyze });
+        }
         if self.eat_keyword("alter") {
             self.expect_keyword("table")?;
             let name = self.object_name()?;
@@ -1035,6 +1168,12 @@ impl Parser {
             return Ok(Statement::AlterTable { name, actions });
         }
         if self.eat_keyword("drop") {
+            if self.eat_keyword("index") {
+                let if_exists = self.if_exists()?;
+                let mut names = vec![self.object_name()?];
+                while self.eat_symbol(',') { names.push(self.object_name()?); }
+                return Ok(Statement::DropIndex { names, if_exists });
+            }
             let object = if self.eat_keyword("table") { DropObject::Table }
                 else { self.expect_keyword("view")?; DropObject::View };
             let if_exists = self.if_exists()?;
@@ -1101,6 +1240,19 @@ impl Parser {
 
     fn create(&mut self) -> SqlResult<Statement> {
         let or_replace = if self.eat_keyword("or") { self.expect_keyword("replace")?; true } else { false };
+        let unique = self.eat_keyword("unique");
+        if self.eat_keyword("index") {
+            let if_not_exists = if self.eat_keyword("if") {
+                self.expect_keyword("not")?; self.expect_keyword("exists")?; true
+            } else { false };
+            let name = self.object_name()?;
+            self.expect_keyword("on")?;
+            let table = self.object_name()?;
+            if self.eat_keyword("using") { self.expect_keyword("btree")?; }
+            let columns = self.identifiers()?;
+            return Ok(Statement::CreateIndex { name, table, columns, unique, if_not_exists });
+        }
+        if unique { return Err(self.error("INDEX")); }
         if self.eat_keyword("table") {
             if or_replace { return Err(self.unsupported("CREATE OR REPLACE TABLE")); }
             let if_not_exists = if self.eat_keyword("if") {
@@ -1109,6 +1261,20 @@ impl Parser {
                 true
             } else { false };
             let name = self.object_name()?;
+            if self.eat_keyword("as") {
+                let query = self.query()?;
+                let with_data = self.with_data()?;
+                return Ok(Statement::CreateTableAs { name, if_not_exists, columns: Vec::new(), query, with_data });
+            }
+            let before_columns = self.at;
+            if let Ok(columns) = self.identifiers() {
+                if self.eat_keyword("as") {
+                    let query = self.query()?;
+                    let with_data = self.with_data()?;
+                    return Ok(Statement::CreateTableAs { name, if_not_exists, columns, query, with_data });
+                }
+            }
+            self.at = before_columns;
             self.expect_symbol('(')?;
             let mut columns = Vec::new();
             let mut constraints = Vec::new();
@@ -1135,6 +1301,14 @@ impl Parser {
         Err(self.error("TABLE or VIEW"))
     }
 
+    fn with_data(&mut self) -> SqlResult<bool> {
+        if self.eat_keyword("with") {
+            let with_data = !self.eat_keyword("no");
+            self.expect_keyword("data")?;
+            Ok(with_data)
+        } else { Ok(true) }
+    }
+
     fn returning(&mut self) -> SqlResult<Vec<SelectItem>> {
         if self.eat_keyword("returning") { self.select_items() } else { Ok(Vec::new()) }
     }
@@ -1147,8 +1321,31 @@ impl Parser {
             self.expect_keyword("values")?;
             InsertSource::DefaultValues
         } else { InsertSource::Query(Box::new(self.query()?)) };
+        let conflict = if self.eat_keyword("on") {
+            self.expect_keyword("conflict")?;
+            let columns = self.optional_identifiers()?;
+            let constraint = if self.eat_keyword("on") {
+                self.expect_keyword("constraint")?; Some(self.identifier()?)
+            } else { None };
+            self.expect_keyword("do")?;
+            let action = if self.eat_keyword("nothing") { ConflictAction::Nothing }
+            else {
+                self.expect_keyword("update")?;
+                self.expect_keyword("set")?;
+                let mut assignments = Vec::new();
+                loop {
+                    let column = self.identifier()?;
+                    self.expect_operator("=")?;
+                    assignments.push(Assignment { column, value: self.expr()? });
+                    if !self.eat_symbol(',') { break; }
+                }
+                let selection = if self.eat_keyword("where") { Some(self.expr()?) } else { None };
+                ConflictAction::Update { assignments, selection }
+            };
+            Some(Conflict { columns, constraint, action })
+        } else { None };
         let returning = self.returning()?;
-        Ok(Statement::Insert { table, columns, source, returning })
+        Ok(Statement::Insert { table, columns, source, conflict, returning })
     }
 
     fn update(&mut self) -> SqlResult<Statement> {
@@ -1163,18 +1360,86 @@ impl Parser {
             assignments.push(Assignment { column, value });
             if !self.eat_symbol(',') { break; }
         }
+        let mut from = Vec::new();
+        if self.eat_keyword("from") {
+            from.push(self.table_with_joins()?);
+            while self.eat_symbol(',') { from.push(self.table_with_joins()?); }
+        }
         let selection = if self.eat_keyword("where") { Some(self.expr()?) } else { None };
         let returning = self.returning()?;
-        Ok(Statement::Update { table, alias, assignments, selection, returning })
+        Ok(Statement::Update { table, alias, assignments, from, selection, returning })
     }
 
     fn delete(&mut self) -> SqlResult<Statement> {
         self.expect_keyword("from")?;
         let table = self.object_name()?;
         let alias = self.optional_alias()?;
+        let mut using = Vec::new();
+        if self.eat_keyword("using") {
+            using.push(self.table_with_joins()?);
+            while self.eat_symbol(',') { using.push(self.table_with_joins()?); }
+        }
         let selection = if self.eat_keyword("where") { Some(self.expr()?) } else { None };
         let returning = self.returning()?;
-        Ok(Statement::Delete { table, alias, selection, returning })
+        Ok(Statement::Delete { table, alias, using, selection, returning })
+    }
+
+    fn merge(&mut self) -> SqlResult<Statement> {
+        self.expect_keyword("into")?;
+        let table = self.object_name()?;
+        let alias = self.optional_alias()?;
+        self.expect_keyword("using")?;
+        let source = self.table_factor()?;
+        self.expect_keyword("on")?;
+        let on = self.expr()?;
+        let mut clauses = Vec::new();
+        while self.eat_keyword("when") {
+            let kind = if self.eat_keyword("not") {
+                self.expect_keyword("matched")?;
+                if self.eat_keyword("by") {
+                    if self.eat_keyword("source") { MergeMatch::Source }
+                    else { self.expect_keyword("target")?; MergeMatch::Target }
+                } else { MergeMatch::Target }
+            } else { self.expect_keyword("matched")?; MergeMatch::Matched };
+            let condition = if self.eat_keyword("and") { Some(self.expr()?) } else { None };
+            self.expect_keyword("then")?;
+            let action = if self.eat_keyword("do") { self.expect_keyword("nothing")?; MergeAction::Nothing }
+            else if self.eat_keyword("delete") { MergeAction::Delete }
+            else if self.eat_keyword("update") {
+                self.expect_keyword("set")?;
+                let mut assignments = Vec::new();
+                loop {
+                    let column = self.identifier()?;
+                    self.expect_operator("=")?;
+                    assignments.push(Assignment { column, value: self.expr()? });
+                    if !self.eat_symbol(',') { break; }
+                }
+                MergeAction::Update(assignments)
+            } else {
+                self.expect_keyword("insert")?;
+                let columns = self.optional_identifiers()?;
+                let values = if self.eat_keyword("default") { self.expect_keyword("values")?; Vec::new() }
+                else {
+                    self.expect_keyword("values")?;
+                    self.expect_symbol('(')?;
+                    let mut values = vec![self.expr()?];
+                    while self.eat_symbol(',') { values.push(self.expr()?); }
+                    self.expect_symbol(')')?;
+                    values
+                };
+                MergeAction::Insert { columns, values }
+            };
+            if matches!(action, MergeAction::Insert { .. }) && kind != MergeMatch::Target
+                || matches!(action, MergeAction::Update(_) | MergeAction::Delete) && kind == MergeMatch::Target {
+                return Err(self.error("action appropriate to the MERGE match kind"));
+            }
+            if clauses.iter().any(|clause: &MergeClause| clause.kind == kind && clause.condition.is_none()) {
+                return Err(self.error("reachable MERGE WHEN clause"));
+            }
+            clauses.push(MergeClause { kind, condition, action });
+        }
+        if clauses.is_empty() { return Err(self.error("MERGE WHEN clause")); }
+        Ok(Statement::Merge { table, alias, source, on, clauses })
     }
 
     fn alter_action(&mut self) -> SqlResult<AlterTableAction> {
@@ -1321,6 +1586,24 @@ pub fn render_expr(expr: &Expr) -> String {
             sql
         }
         Expr::Cast { expr, data_type } => format!("CAST({} AS {})", render_expr(expr), render_data_type(data_type)),
+        Expr::Window { function, specification } => {
+            let mut parts = Vec::new();
+            if !specification.partition_by.is_empty() { parts.push(format!("PARTITION BY {}", rendered_exprs(&specification.partition_by))); }
+            if !specification.order_by.is_empty() {
+                parts.push(format!("ORDER BY {}", specification.order_by.iter().map(|item| format!("{} {}{}", render_expr(&item.expr), if item.ascending { "ASC" } else { "DESC" }, match item.nulls_first { Some(true) => " NULLS FIRST", Some(false) => " NULLS LAST", None => "" })).collect::<Vec<_>>().join(", ")));
+            }
+            if let Some(frame) = &specification.frame {
+                let bound = |bound: &FrameBound| match bound {
+                    FrameBound::UnboundedPreceding => "UNBOUNDED PRECEDING".into(),
+                    FrameBound::UnboundedFollowing => "UNBOUNDED FOLLOWING".into(),
+                    FrameBound::CurrentRow => "CURRENT ROW".into(),
+                    FrameBound::Preceding(count) => format!("{count} PRECEDING"),
+                    FrameBound::Following(count) => format!("{count} FOLLOWING"),
+                };
+                parts.push(format!("{} BETWEEN {} AND {}", if frame.rows { "ROWS" } else { "RANGE" }, bound(&frame.start), bound(&frame.end)));
+            }
+            format!("{} OVER ({})", render_expr(function), parts.join(" "))
+        }
         Expr::Function { name, args, distinct, filter } => {
             let mut sql = if !*distinct && filter.is_none() && args.is_empty()
                 && ["current_date", "current_time", "current_timestamp", "current_user", "session_user", "user"].contains(&name.as_str()) {
@@ -1440,6 +1723,10 @@ fn reserved(word: &str) -> bool {
         "deferrable" | "initially" | "match" | "cascade" | "restrict" | "no" | "action" |
         "begin" | "start" | "transaction" | "commit" | "rollback" | "savepoint" | "release" |
         "to" | "rename" | "if" | "replace" | "temporary" | "temp" | "without" | "zone" |
-        "read" | "write" | "isolation" | "level" | "work" | "chain" | "authorization"
+        "read" | "write" | "isolation" | "level" | "work" | "chain" | "authorization" |
+        "conflict" | "do" | "nothing" | "index" | "truncate" | "prepare" | "execute" |
+        "deallocate" | "explain" | "analyze" | "analyse" | "data"
+        | "merge" | "matched"
+        | "partition" | "range" | "unbounded" | "preceding" | "following" | "current"
     )
 }

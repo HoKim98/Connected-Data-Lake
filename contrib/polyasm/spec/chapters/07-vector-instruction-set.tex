@@ -428,7 +428,7 @@ This register holds the base of the address.
 
 Every row of this group belongs to the zero family of Section~\ref{sec:bi-z}.
 If the base register holds zero, then the row stops the guest.
-Elsewhere, the address follows the rules of Section~\ref{sec:bi-o32-address}.
+If the base register holds a value of 1 or higher, then the address follows the rules of Section~\ref{sec:bi-o32-address}.
 Each access reads the 8 bytes with the least significant byte at the lowest address.
 
 Element N of the access lands in lane N of the Value Register.
@@ -769,7 +769,7 @@ A splat of 512 bits extends that pattern to the 4 adjacent registers.
 \section{Byte Comparison instructions}\label{sec:vi-compare}
 
 The byte comparison instructions mark each byte lane where a relation of 2 lanes holds.
-Each lane of the destination receives 255 where the relation holds and zero elsewhere.
+Each lane of the destination receives 255 where the relation holds, and every other lane receives zero.
 Figure~\ref{fig:vi-compare-rows} lists the byte comparison instructions.
 
 \begin{spectable}{Byte Comparison Instructions}{|C{50bp}|L{254.88bp}|C{40bp}|C{80bp}|}{\spechd{Combined Tag} & \spechd{Instruction} & \spechd{Bytes} & \spechd{Lane Reading}}\label{fig:vi-compare-rows}
@@ -852,7 +852,7 @@ The bit mask rows of Section~\ref{sec:vi-mask} gather the masks into an integer 
 
 \section{Vector Logic instructions}\label{sec:vi-logic}
 
-The vector logic instructions combine the bits of 2 vector registers bit by bit.
+The vector logic instructions combine the bits of the same position in 2 vector registers.
 Figure~\ref{fig:vi-logic-rows} lists the vector logic instructions.
 
 \begin{spectable}{Vector Logic Instructions}{|C{50bp}|L{254.88bp}|C{40bp}|C{80bp}|}{\spechd{Combined Tag} & \spechd{Instruction} & \spechd{Bytes} & \spechd{Combination}}\label{fig:vi-logic-rows}

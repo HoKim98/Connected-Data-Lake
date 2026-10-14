@@ -232,20 +232,20 @@ impl RmsNorm {
         // CPU: allocation; arena place inside a stage.
         let mut squared = Tensor::empty(code::F32, shape);
         // NORM:87 x_f32.pow(2)
-        // RNGD vector: the Normalize row's Mul0(x, x), EXEC 0x2b.
+        // RNGD vector: the Normalize statistic's square, EXEC 0x20b.
         op::pow_scalar(squared.out(), hidden.view(), 2.0).ok()?;
         // NORM:87 var = ... .mean(dim=-1, keepdim=True)
         // CPU: allocation; arena place inside a stage.
         let mut variance = Tensor::empty(code::F32, &kept);
         // NORM:87 var = x_f32.pow(2).mean(dim=-1, keepdim=True)
-        // RNGD vector: the Normalize row's VRU add and divide, EXEC 0x20b.
+        // RNGD vector: the statistic's VRU total and ÷ width, EXEC 0x20b.
         op::fold(variance.out(), squared.view(), &[last], true, fold::MEAN)
             .ok()?;
         // NORM:88 var + eps
         // CPU: allocation; arena place inside a stage.
         let mut shifted = Tensor::empty(code::F32, &kept);
         // NORM:88 var + eps
-        // RNGD vector: the Normalize row's FMA add of eps, EXEC 0x2b.
+        // RNGD vector: the statistic's Clip Add of ε/G (0xf0000103) a slice.
         op::add_scalar(
             // NORM:88 var + eps  (the output)
             // CPU: the output view.
@@ -263,13 +263,13 @@ impl RmsNorm {
         // CPU: allocation; arena place inside a stage.
         let mut inverse = Tensor::empty(code::F32, &kept);
         // NORM:88 torch.rsqrt(var + eps); FIRST Main 0x9468
-        // RNGD vector-normalize: FPU √ mode 2 and Div of FIRST's Main.
+        // RNGD vector-normalize: FPU √ mode 2, Div 1/x into the register file.
         op::rsqrt(inverse.out(), shifted.view()).ok()?;
         // NORM:88 y = x_f32 * torch.rsqrt(var + eps)
         // CPU: allocation; arena place inside a stage.
         let mut scaled = Tensor::empty(code::F32, shape);
         // NORM:88 y = x_f32 * torch.rsqrt(var + eps)
-        // RNGD vector: the Normalize row's Mul0 by the inverse, EXEC 0x2b.
+        // RNGD vector: the product Main's Mul1 by the inverse, EXEC 0x2b.
         op::mul(scaled.out(), hidden.view(), inverse.view()).ok()?;
         // NORM:88 y  (FP32)
         Some(scaled)
@@ -294,7 +294,7 @@ impl RmsNorm {
         // CPU: allocation; arena place inside a stage.
         let mut out = Tensor::empty(code::BF16, shape);
         // NORM:98 return y * weight
-        // RNGD vector: the Normalize row's Mul0 by the weight, EXEC 0x2b.
+        // RNGD vector: the product Main's Mul0 by the gain, EXEC 0x2b.
         op::mul(out.out(), self.weight, narrowed.view()).ok()?;
         // NORM:98 return y * weight
         Some(out)
@@ -314,7 +314,7 @@ impl RmsNorm {
         // CPU: allocation; arena place inside a stage.
         let mut weighted = Tensor::empty(code::F32, shape);
         // NORM:94 y = y * weight.to(torch.float32); FIRST Main 0x9990
-        // RNGD vector: the Normalize row's FP32 Mul0 by the weight, 0x2b.
+        // RNGD vector: the product Main's Mul0 by the gain = MID fields, 0x2b.
         op::mul(weighted.out(), self.weight, scaled.view()).ok()?;
         // NORM:95 return y.to(orig_dtype)
         // CPU: allocation; arena place inside a stage.

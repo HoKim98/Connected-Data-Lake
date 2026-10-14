@@ -544,7 +544,7 @@ The runtime environment hands over availability and settings alone.
 Polylogy reports the availability of each device from the topology graph.
 The graph gives the device counts, the positions, the processing elements, and the links.
 Placement serves any device count and any topology with zero changes.
-The availability holds zero fixed device addresses and zero fixed slot lists.
+The availability holds zero fixed device addresses and zero fixed device positions.
 Every device on a node serves the work.
 
 The method for a runtime environment to reach the topology graph stays implementation specific.
@@ -652,7 +652,7 @@ The entities hold the following relations:
 \end{itemize}
 
 Each record consists of instructions, and each instruction holds an opcode and operands.
-For clarity, the figures in this section show entities down to the record.
+The figures in this section show entities down to the record.
 Figure~\ref{fig:to-basic} shows the hierarchical relationships of these entities within a basic image.
 That image has the following parts:
 
@@ -769,7 +769,7 @@ Every other Machine runs the portable body of that instruction.
 For example, an instruction for matrix products runs on the matrix engines of a neural processor.
 The same instruction runs on a processor through a linear algebra body for that processor.
 
-Polytime registers a frequent operation with device acceleration as a PolyASM instruction.
+Polytime registers an operation with device acceleration as a PolyASM instruction.
 A registered operation names itself, and Polytime reaches that operation with zero pattern search.
 Guests reach specialized instructions through the math interface of the core library.
 Converted model code calls that math interface, and the interface lowers to PolyASM instructions.
@@ -883,7 +883,7 @@ Section~\ref{sec:to-multi} describes guests with two Machines or more.
 This section describes the capabilities of a guest with records on two Machines or more.
 
 \subsection{Multi-Machine Offload}\label{sec:to-multi}
-This section provides an overview of multi-Machine offload and record sharing.
+This section describes multi-Machine offload and record sharing.
 Multi-Machine offload places the records of a single program on two or more Machines.
 Record sharing names two or more Machines that enter a common shared record.
 Both require a runtime environment with two or more Machines.

@@ -35,10 +35,12 @@
 //! dpe attend = DPE Q·Kᵀ → vector mask·softmax Main(EXEC 0x2000020b 행
 //! max·합, 0x2000002b exp·÷) → DPE 항등곱 Vᵀ → DPE P·V. vector-maps·vector
 //! chain = 행마다 Main0 image 하나와 EXEC 0x2000002b. vector-normalize =
-//! EXEC 0x2000020b 제곱합 → FPU √ mode 2 → Mul0. vector-softmax·reduce·
-//! topk = VRU 행 축약 EXEC 0x2000020b와 EXEC 0x2000002b. dma = 256 B tensor
-//! DMA_W descriptor(Gather·Scatter·Convert·Fill)와 WAIT이고, 간접 선택은
-//! index를 staging하고 shift·scale한 delta로 행을 옮긴다.
+//! EXEC 0x2000020b 제곱합과 ε/G Clip Add → FPU √ mode 2·Div 1/x(register
+//! file) → 곱 Main(EXEC 0x2000002b, Mul0 gain, Mul1 역수).
+//! vector-softmax·reduce·topk = VRU 행 축약 EXEC 0x2000020b와 EXEC
+//! 0x2000002b. dma = 256 B tensor DMA_W descriptor(Gather·Scatter·Convert·
+//! Fill)와 WAIT이고, 간접 선택은 index를 staging하고 shift·scale한 delta로
+//! 행을 옮긴다.
 
 //! 공식 명령: furiosa-ai/gpt-oss-120b RC5 FXB(compiler 2026.3.0,
 //! gpt-oss-120b-6317c7f93b-6f1dded303-2606290751.fxb)의 EDF PE 기계어다.
@@ -49,15 +51,22 @@
 //! last_tokenwise_moe_with_lm_head(마지막 MoE, final norm, lm_head)로 흐른다.
 //! 공식 task는 4칩 tensor parallel(tw4, chip0..3 × cluster0..1)이고 Main0·
 //! Main1 image와 EXEC mask 0x23(fetch·commit)·0x33(tensor unit)·0x37·0x3b·
-//! 0x3f·0x241을 0x27·0x2b·0x2f·0x20b·0x141 곁에 쓴다. 우리 stage step은
-//! Main0 image와 mask 0x141·0x27·0x2f·0x2b·0x20b를 요청 형상 그대로 쓰고,
-//! fused MXFP4 GEMV의 DPE pair만 Main0·Main1(0x20000027·0x20010027)을 쓴다.
+//! 0x3f·0x241을 0x27·0x2b·0x2f·0x20b·0x141 곁에 쓴다(mid_tokenwise_moe_tw4:
+//! EXEC 0x23×226·0x10023×195, 0x27×32·0x10027×33, 0x2b×153·0x1002b×222,
+//! 0x2f×56·0x1002f×16, 0x33×178·0x10033×145, 0x37×32·0x10037×8, 0x3b×8,
+//! 0x20b×23·0x1020b×8, 0x1000b×8, TRF 0x141×100·0x241×116). 우리 stage
+//! step은 Main0 image와 mask 0x141·0x27·0x2f·0x2b·0x20b를 요청 형상 그대로
+//! 쓰고, fused MXFP4 GEMV의 DPE pair만 Main0·Main1(0x20000027·0x20010027)을
+//! 쓴다.
 //! stage 구성: gpt-oss-20b-v2026.3 crate(같은 model.rs, 같은 형상, expert
-//! 32개)의 runner plan(prompt 1, token 4)에서 RNGD stage는 Linear::forward
-//! (q·k·v·o·router·lm_head)와 Packed::project이고, 각 stage는 cluster 2개에
-//! N을 나눈다. Model::forward는 호스트 byte 읽기로, DecoderLayer::forward는
-//! I64 MapBinary(token * k)와 8x64x1 DPE walk(key 1개의 P·V)로 CPU 본체를
-//! 지키므로 그 안의 나머지 호출은 호스트 CPU에서 돈다.
+//! 32개)의 runner plan(prompt 1, token 4, benchmarks/serving-notes-plans-*)
+//! 에서 RNGD stage는 DecoderLayer::forward(decode bucket마다 214-219 step·
+//! 4791-4989 명령: norm, QKV, rope, KV 기록, attention, o_proj, 잔차, norm,
+//! router, top-k, expert routing, trace한 expert마다 fused MXFP4 gate_up·
+//! apply_gate·down과 slot 기록, expert 합산과 잔차), 그 밖의 bucket을 맡는
+//! Linear::forward(k/v, o, q, router, lm_head)와 Packed::project이고 cluster
+//! 1개를 쓴다. Model::forward는 호스트 byte 읽기(record 1554)로 CPU 본체를
+//! 지키므로 embedding, rotary cos·sin, final norm은 호스트 CPU에서 돈다.
 //! 줄의 공식 이름은 EDF backtrace op_name의 끝 부분 또는 placeholder 이름이다.
 //! "기능 동일"은 그 줄 연산의 공식 명령 구성(unit, TUC opcode, EXEC 단어,
 //! SFR 필드 값과 route, tensor 프로그램(tile·누산), DMA_W descriptor 구조,
@@ -167,13 +176,13 @@ impl Attention {
         // CPU: 모델 설정에서 형상 필드 읽기.
         let (heads, width) = (self.heads, self.head_dim);
         // GPT:256 q = self.q_proj(hidden_states) · HF:298
-        // RNGD dpe gemm 2880→4096 bias, 2 cluster. 공식 qkv_projection_rope
+        // RNGD DecoderLayer dpe gemm 2880→4096 bias. 공식 qkv_projection_rope
         let query = self.q_proj.forward(hidden_states)?;
         // GPT:257 k = self.k_proj(hidden_states) · HF:299
-        // RNGD dpe gemm 2880→512 bias, 2 cluster. 공식 qkv_projection_rope
+        // RNGD DecoderLayer dpe gemm 2880→512 bias. 공식 qkv_projection_rope
         let key = self.k_proj.forward(hidden_states)?;
         // GPT:258 v = self.v_proj(hidden_states) · HF:300
-        // RNGD dpe gemm 2880→512 bias, 2 cluster. 공식 qkv_projection_rope
+        // RNGD DecoderLayer dpe gemm 2880→512 bias. 공식 qkv_projection_rope
         let value = self.v_proj.forward(hidden_states)?;
         let query_states = query
             // BACKEND:308 · HF:298 self.q_proj(hidden_states) 출력
@@ -209,13 +218,13 @@ impl Attention {
         // CPU: cos·sin View 분해.
         let (cos, sin) = position_embeddings;
         // GPT:260 q, k = self.rotary_emb(position_ids, q, k) · HF:303
-        // 호스트 CPU(DecoderLayer 본체). 공식 qkv_projection_rope의 rope
+        // RNGD dpe transpose, chain mul·add 0x2b. 공식 qkv_projection_rope rope
         let query_embedded = apply_rotary_emb(query_states, cos, sin)?;
         // GPT:260 q, k = self.rotary_emb(position_ids, q, k) · HF:303
-        // 호스트 CPU(DecoderLayer 본체). 공식 qkv_projection_rope의 rope
+        // RNGD dpe transpose, chain mul·add 0x2b. 공식 qkv_projection_rope rope
         let key_embedded = apply_rotary_emb(key_states, cos, sin)?;
         // BACKEND:209-218,335-354 · HF:307 past_key_value.update(…)
-        // 호스트 CPU index_copy 2회. 공식 kv_scatter_index 장치 기록
+        // RNGD dma Convert 2회(+index DMA_W). 공식 kv_scatter_index 장치 기록
         let (keys, values) = cache.update(
             // BACKEND:209-213 write_to_paged_cache(key…) · HF:307 key_states
             // CPU: 주소·shape/stride. NPU 명령은 이 View를 받는 op가 결정.
@@ -225,16 +234,16 @@ impl Attention {
             end,
         )?;
         // UTILS:47 key.repeat_interleave(…, -3) · HF:237 repeat_kv(key, …)
-        // 호스트 CPU broadcast 복사. 공식 attention task 안의 GQA 읽기
+        // RNGD dma Fill·Convert로 8 head × 8 group 배치. 공식 GQA 읽기
         let key_states = repeat_kv(keys, self.num_key_value_groups)?;
         // UTILS:48 value.repeat_interleave(…, -3) · HF:238 repeat_kv(value, …)
-        // 호스트 CPU broadcast 복사. 공식 attention task 안의 GQA 읽기
+        // RNGD dma Fill·Convert로 8 head × 8 group 배치. 공식 GQA 읽기
         let value_states = repeat_kv(values, self.num_key_value_groups)?;
         // ATT:93 attn_score = query @ key.transpose(-2, -1) * scale · HF:239
-        // CPU: 호스트 텐서 메모리·수명.
+        // CPU 할당; stage 안에서는 장치 linear memory arena 자리.
         let mut scores = Tensor::empty(code::BF16, &[1, heads, positions, end]);
         // ATT:93 query @ key.transpose(-2, -1) · HF:239 torch.matmul(…)
-        // 호스트 CPU Gemm(QKᵀ). 공식 sliding/full_attention task의 QK
+        // RNGD dpe gemm Q·Kᵀ, dma Convert. 공식 sliding/full_attention의 QK
         op::matmul(
             // ATT:93 attn_score · HF:239 attn_weights
             // CPU: 주소·shape/stride. NPU 명령은 이 View를 받는 op가 결정.
@@ -250,16 +259,16 @@ impl Attention {
         // CPU: Answer를 Option으로 전달.
         .ok()?;
         // ATT:93 … * scale · HF:239 … * scaling
-        // CPU: 호스트 텐서 메모리·수명.
+        // CPU 할당; stage 안에서는 장치 linear memory arena 자리.
         let mut scaled = Tensor::empty(code::BF16, &[1, heads, positions, end]);
         // ATT:93 (query @ key.transpose(-2, -1)) * scale · HF:239 * scaling
-        // 호스트 CPU. 공식 attention task의 scale
+        // RNGD vector chain MapBinary mul 0.125(0x2b). 공식 attention scale
         op::mul_scalar(scaled.out(), scores.view(), self.scaling).ok()?;
         // ATT:95-101 _apply_attention_mask(…) · HF:242 … + causal_mask
-        // CPU: 호스트 텐서 메모리·수명.
+        // CPU 할당; stage 안에서는 장치 linear memory arena 자리.
         let mut masked = Tensor::empty(code::BF16, &[1, heads, positions, end]);
         // ATT:95-101 · HF:242 attn_weights = attn_weights + causal_mask
-        // 호스트 CPU. 공식 attention task의 attention_mask 입력
+        // RNGD vector chain MapBinary add(0x2b). 공식 attention_mask select
         op::add(masked.out(), scaled.view(), attention_mask, 1.0).ok()?;
         let sinks = self
             .sinks
@@ -271,37 +280,37 @@ impl Attention {
             .expand(&[1, heads, positions, 1]);
         let mut combined =
             // ATT:112 torch.cat([masked_attn_score, sinks], dim=-1) · HF:245
-            // CPU: 호스트 텐서 메모리·수명.
+            // CPU 할당; stage 안에서는 장치 linear memory arena 자리.
             Tensor::empty(code::BF16, &[1, heads, positions, end + 1]);
         // ATT:112 torch.cat([masked_attn_score, sinks], dim=-1) · HF:245
-        // 호스트 CPU. 공식 attention task의 sinks 입력 열
+        // RNGD vector chain Convert(sinks 열), dma Fill·Convert. 공식 sinks 열
         op::cat(combined.out(), &[masked.view(), sinks], 3).ok()?;
         let mut probs =
             // ATT:113 torch.softmax(combined_attn_weight, dim=-1) · HF:251
-            // CPU: 호스트 텐서 메모리·수명.
+            // CPU 할당; stage 안에서는 장치 linear memory arena 자리.
             Tensor::empty(code::BF16, &[1, heads, positions, end + 1]);
         // ATT:113 probs_full = torch.softmax(…) · HF:250-251 max 뺄셈 포함
-        // 호스트 CPU. 공식 attention task의 softmax Main
+        // RNGD vector-softmax(0x20b·0x2b), dma Convert. 공식 softmax Main
         op::softmax(probs.out(), combined.view(), 3, false).ok()?;
         // ATT:114 attn_weight = probs_full[..., :-1] · HF:252
         // CPU: 주소·shape/stride. NPU 명령은 이 View를 받는 op가 결정.
         let weights = probs.view().slice(3, 0, end, 1);
         let mut attended =
             // ATT:118 return attn_weight @ value · HF:254 torch.matmul(…)
-            // CPU: 호스트 텐서 메모리·수명.
+            // CPU 할당; stage 안에서는 장치 linear memory arena 자리.
             Tensor::empty(code::BF16, &[1, heads, positions, width]);
         // ATT:118 return attn_weight @ value · HF:254 torch.matmul(…)
-        // 호스트 CPU Gemm(PV). 공식 attention task의 PV
+        // RNGD dpe gemm P·V. 공식 attention task의 PV
         op::matmul(attended.out(), weights, value_states.view()).ok()?;
         let mut transposed =
             // BACKEND:393 · HF:255 attn_output.transpose(1, 2).contiguous()
-            // CPU: 호스트 텐서 메모리·수명.
+            // CPU 할당; stage 안에서는 장치 linear memory arena 자리.
             Tensor::empty(code::BF16, &[1, positions, heads, width]);
         // BACKEND:393 · HF:255 attn_output.transpose(1, 2).contiguous()
-        // 호스트 CPU 축 순열. 공식 attention task의 결과 배치
+        // RNGD dma Convert strided copy. 공식 attention task의 결과 배치
         op::copy(transposed.out(), attended.view().transpose(1, 2)).ok()?;
         // GPT:262 output = self.o_proj(attn_output) · HF:326-327
-        // RNGD dpe gemm 4096→2880 bias, 2 cluster. 공식 o_proj_scattered
+        // RNGD DecoderLayer dpe gemm 4096→2880 bias. 공식 o_proj_scattered
         self.o_proj.forward(transposed.view().view(&[
             1,
             positions,
@@ -370,7 +379,7 @@ impl Packed {
         bias: View,
     ) -> Option<Tensor> {
         // MXFP4:399-402 y3d (Tk, D, 1) 형상 · HF:105,111 [T, out]
-        // CPU: 주소·extent. Packed::project record가 RNGD stage의 경계다.
+        // CPU: 주소·extent. DecoderLayer stage의 행; 단독 호출은 Packed stage.
         let shape = [input.extents[0], weight.extents[1]];
         // MOE:242 gate_proj = torch.bmm(w1, x3d) · HF:105 current_state @ …
         // CPU 할당; 채택 stage의 RNGD scratch·출력 배치.
@@ -459,14 +468,14 @@ impl Mlp {
         // RNGD dma Fill·Convert, dpe gemm 2880→E bias. 공식 router_logits
         let router_logits = self.router.forward(hidden_states)?;
         // ROUTER:143 topk_logits, topk_ids = torch.topk(…) · HF:143
-        // CPU: 호스트 텐서 메모리·수명.
+        // CPU 할당; stage 안에서는 장치 linear memory arena 자리.
         let mut top_value = Tensor::empty(code::BF16, &[tokens, self.top_k]);
         let mut router_indices =
             // ROUTER:143 topk_ids · HF:143 router_indices
-            // CPU: 호스트 텐서 메모리·수명.
+            // CPU 할당; stage 안에서는 장치 linear memory arena 자리.
             Tensor::empty(code::I64, &[tokens, self.top_k]);
         // ROUTER:143 sorted=False · HF:143 내림차순·동률 낮은 index
-        // 호스트 CPU TopK. 공식 topk_by_score_naive_filtered_by_rank
+        // RNGD vector-topk TopK k. 공식 topk_by_score_naive_filtered_by_rank
         op::topk(
             // ROUTER:143 topk_logits · HF:143 router_top_value
             // CPU: 주소·shape/stride. NPU 명령은 이 View를 받는 op가 결정.
@@ -485,96 +494,96 @@ impl Mlp {
         // CPU: Answer를 Option으로 전달.
         .ok()?;
         // ROUTER:144 topk_logits.float() · HF:144 softmax(…, dtype=…)
-        // CPU: 호스트 텐서 메모리·수명.
+        // CPU 할당; stage 안에서는 장치 linear memory arena 자리.
         let mut logits_float = Tensor::empty(code::F32, &[tokens, self.top_k]);
         // ROUTER:144 topk_logits.float() · HF:144
-        // 호스트 CPU BF16→F32. 공식 mid Typecast
+        // RNGD vector-maps Convert BF16→F32(0x2b). 공식 mid Typecast
         op::copy(logits_float.out(), top_value.view()).ok()?;
         // ROUTER:144 topk_scores = score_fn.compute(…) · HF:144
-        // CPU: 호스트 텐서 메모리·수명.
+        // CPU 할당; stage 안에서는 장치 linear memory arena 자리.
         let mut scores_float = Tensor::empty(code::F32, &[tokens, self.top_k]);
         // ROUTER:144 score_fn.compute(topk_logits.float()) · HF:144 softmax
-        // 호스트 CPU Softmax. 공식 mid vector Main
+        // RNGD dma Fill·Convert, vector-softmax 0x20b·0x2b. 공식 mid vector
         op::softmax(scores_float.out(), logits_float.view(), 1, false).ok()?;
         // ROUTER:160,25 scores.sum(dim=dim, keepdim=True) · HF:144
-        // CPU: 호스트 텐서 메모리·수명.
+        // CPU 할당; stage 안에서는 장치 linear memory arena 자리.
         let mut totals = Tensor::empty(code::F32, &[tokens, 1]);
         // ROUTER:25 scores.sum(dim=dim, keepdim=True) · GPT:333 · HF:144
-        // 호스트 CPU 행 합. 공식 mid vector 행 축약
+        // RNGD dma Fill·Convert, vector-reduce 합(0x20b). 공식 mid 행 축약
         op::fold(totals.out(), scores_float.view(), &[1], true, fold::SUM)
             // ROUTER:25 · HF:144 합 결과 전달
             .ok()?;
         // ROUTER:25 scores / scores.sum(…) · HF:144
-        // CPU: 호스트 텐서 메모리·수명.
+        // CPU 할당; stage 안에서는 장치 linear memory arena 자리.
         let mut normalized = Tensor::empty(code::F32, &[tokens, self.top_k]);
         // ROUTER:25 return scores / scores.sum(…) · HF:144
-        // 호스트 CPU ÷. 공식 mid vector FPU ÷
+        // RNGD vector chain MapBinary ÷(0x2b). 공식 mid vector FPU ÷
         op::div(normalized.out(), scores_float.view(), totals.view()).ok()?;
         let mut routing_weights =
             // ROUTER:162 topk_scores.to(router_logits.dtype) · HF:144
-            // CPU: 호스트 텐서 메모리·수명.
+            // CPU 할당; stage 안에서는 장치 linear memory arena 자리.
             Tensor::empty(code::BF16, &[tokens, self.top_k]);
         // ROUTER:162 topk_scores.to(router_logits.dtype) · HF:144
-        // 호스트 CPU F32→BF16. 공식 mid Typecast
+        // RNGD vector chain Convert F32→BF16(0x2b). 공식 mid Typecast
         op::copy(routing_weights.out(), normalized.view()).ok()?;
         // MOELAYER:345-351 _op.compute(…) (T, k, D) · HF:94 next_states
         // CPU 할당: 호스트 텐서. 합산은 모든 expert 계산 뒤 수행.
         let mut expert_states =
             Tensor::empty(code::BF16, &[tokens, self.top_k, hidden]);
         // MOELAYER:346 · HF:94 torch.zeros_like(hidden_states)
-        // 호스트 CPU Fill. 공식 activation_padded ParallelMemSet
+        // RNGD dma Fill. 공식 activation_padded ParallelMemSet
         op::full(expert_states.out(), 0.0).ok()?;
         let mut one_hot =
             // MOE:646-647 (ids[..., None] == classes) · HF:96 one_hot(…)
-            // CPU: 호스트 텐서 메모리·수명.
+            // CPU 할당; stage 안에서는 장치 linear memory arena 자리.
             Tensor::empty(code::I64, &[tokens, self.top_k, self.experts]);
         // MOE:600-602 _one_hot(expert_ids, E) · HF:96 one_hot(router_indices)
-        // 호스트 CPU I64 Scatter. 공식 top-k id의 장치 expert gather
+        // RNGD dma Fill·Convert, vector-maps eq·Select. 공식 expert gather
         op::one_hot(one_hot.out(), router_indices.view()).ok()?;
         // MOE:603 · HF:97 expert_mask = expert_mask.permute(2, 1, 0)
         // CPU: 주소·shape/stride. NPU 명령은 이 View를 받는 op가 결정.
         let expert_mask = one_hot.view().permute(&[2, 1, 0]);
         // MOE:591-629 · HF:100 expert_mask.sum(dim=(-1, -2))
-        // CPU: 호스트 텐서 메모리·수명.
+        // CPU 할당; stage 안에서는 장치 linear memory arena 자리.
         let mut hits = Tensor::empty(code::I64, &[self.experts]);
         // MOE:591-629 · HF:100 expert_mask.sum(dim=(-1, -2))
-        // 호스트 CPU I64 합. 공식 top-k id의 장치 expert gather
+        // RNGD dma Fill·Convert, vector-reduce 합. 공식 expert gather
         op::sum(hits.out(), expert_mask, &[1, 2], false).ok()?;
         // MOE:591-629 · HF:100 torch.greater(…, 0)
-        // CPU: 호스트 텐서 메모리·수명.
+        // CPU 할당; stage 안에서는 장치 linear memory arena 자리.
         let mut greater = Tensor::empty(code::BOOL8, &[self.experts]);
         // MOE:591-629 · HF:100 torch.greater(expert_mask.sum(…), 0)
-        // 호스트 CPU I64 비교. 공식 top-k id의 장치 expert gather
+        // RNGD vector-maps Convert·비교(0x2b), dma Fill. 공식 expert gather
         op::gt_scalar(greater.out(), hits.view(), 0.0).ok()?;
         // MOE:591-629 · HF:100 expert_hitted = ….nonzero()
-        // CPU: 호스트 텐서 메모리·수명.
+        // CPU 할당; stage 안에서는 장치 linear memory arena 자리.
         let mut expert_hit = Tensor::empty(code::I64, &[self.experts, 1]);
         // MOE:591-629 · HF:100 .nonzero() 행 수
-        // CPU: 호스트 텐서 메모리·수명.
+        // CPU 할당; stage 안에서는 장치 linear memory arena 자리.
         let mut hit_count = Tensor::empty(code::I64, &[]);
         // MOE:591-629 · HF:100 torch.greater(…, 0).nonzero()
-        // 호스트 CPU Compact. 공식 top-k id의 장치 expert gather
+        // RNGD vector-scan Scan, chain Select, dma Scatter. 공식 expert gather
         op::nonzero(expert_hit.out(), hit_count.out(), greater.view()).ok()?;
         // MOE:591-629 · HF:101 expert_hitted 행 수
-        // CPU: hit 수 읽기.
+        // RNGD guard: stage가 trace한 hit 수를 확인한다.
         let hit = usize::try_from(*hit_count.integers().first()?).ok()?;
         // MOE:591-629 · HF:101 for expert_idx in expert_hitted[:]
-        // CPU: hit expert 순회 분기.
+        // RNGD: trace한 expert마다 펼친 step 묶음.
         for &expert_idx in expert_hit.integers().get(..hit)? {
             // MOE:591-629 · HF:103 expert_mask[expert_idx[0]]
-            // CPU: expert 번호 변환.
+            // RNGD guard: trace한 expert 번호를 확인한다.
             let expert = usize::try_from(expert_idx).ok()?;
             if expert == self.experts {
                 continue;
             }
             // MOE:620-622 flat_index · HF:103 torch.where(expert_mask[…])
-            // CPU: 호스트 텐서 메모리·수명.
+            // CPU 할당; stage 안에서는 장치 linear memory arena 자리.
             let mut found = Tensor::empty(code::I64, &[self.top_k * tokens, 2]);
             // MOE:620-622 · HF:103 torch.where 결과 수
-            // CPU: 호스트 텐서 메모리·수명.
+            // CPU 할당; stage 안에서는 장치 linear memory arena 자리.
             let mut found_count = Tensor::empty(code::I64, &[]);
             // MOE:620-622 · HF:103 _, token_idx = torch.where(…)
-            // 호스트 CPU Compact. 공식 moe task 안의 token 배치
+            // RNGD vector-scan Scan, chain Select, dma Scatter. 공식 token 배치
             op::nonzero(
                 // MOE:620-622 · HF:103 torch.where 좌표
                 // CPU: 주소·shape/stride. NPU 명령은 이 View를 받는 op가 결정.
@@ -591,7 +600,7 @@ impl Mlp {
             .ok()?;
             let count =
                 // MOE:620-622 · HF:103 token_idx 원소 수
-                // CPU: 결과 수 읽기.
+                // RNGD guard: trace한 token 수를 확인한다.
                 usize::try_from(*found_count.integers().first()?).ok()?;
             // MOE:620-622 · HF:103 torch.where 결과 행
             // CPU: 주소·shape/stride. NPU 명령은 이 View를 받는 op가 결정.
@@ -603,10 +612,10 @@ impl Mlp {
             // CPU: stride 2 View(주소·stride).
             let token_idx = pairs.select(1, 1);
             // MOE:626 index_put_(…) · HF:104 hidden_states[token_idx]
-            // CPU: 호스트 텐서 메모리·수명.
+            // CPU 할당; stage 안에서는 장치 linear memory arena 자리.
             let mut current_state = Tensor::empty(code::BF16, &[count, hidden]);
             // MOE:626 index_put_(…) · HF:104 hidden_states[token_idx]
-            // 호스트 CPU Gather. 공식 activation_stationary_moe의 입력 gather
+            // RNGD dma Convert +index. 공식 activation_stationary_moe gather
             op::index_select(current_state.out(), hidden_states, 0, token_idx)
                 // MOE:626 · HF:104 gather 결과 전달
                 // CPU: Answer를 Option으로 전달.
@@ -615,7 +624,7 @@ impl Mlp {
             // CPU: expert View 선택.
             let (weight, scale) = self.gate_up_proj.expert(expert);
             // MOE:242-247 · HF:105 gate_up = current_state @ gate_up_proj[…]
-            // RNGD stage Packed::project 2880→5760. 공식 mlp_gate·up_output
+            // RNGD fused MXFP4 dpe gemm 2880→5760. 공식 mlp_gate·up_output
             let gate_up = Packed::project(
                 // MOE:242 x3d · HF:105 current_state
                 // CPU View 전달. project에서 RNGD 입력으로 배치.
@@ -627,13 +636,13 @@ impl Mlp {
                 self.gate_up_proj_bias.select(0, expert),
             )?;
             // MOE:248 apply_gated_activation(…) · HF:106-110
-            // 호스트 CPU(apply_gate의 vector op). 공식 mid vector Main 연쇄
+            // RNGD vector chain Clip·Mul·sigmoid·Mul·Add·Mul. 공식 mid vector
             let gated_output = self.apply_gate(gate_up.view())?;
             // MXFP4:318,326 w3[expert_ids] · HF:111 down_proj[expert_idx]
             // CPU: expert View 선택.
             let (weight, scale) = self.down_proj.expert(expert);
             // MOE:250-252 · HF:111 out = gated_output @ down_proj[…] + …
-            // RNGD stage Packed::project 2880→2880. 공식 mlp_down_output
+            // RNGD fused MXFP4 dpe gemm 2880→2880. 공식 mlp_down_output
             let out = Packed::project(
                 // MOE:250 gated · HF:111 gated_output
                 // CPU 활성화 View 전달. project에서 RNGD 입력으로 배치.
@@ -645,25 +654,27 @@ impl Mlp {
                 self.down_proj_bias.select(0, expert),
             )?;
             // MXFP4:402 y3d.view(T, k, D) · HF:113 index_add_ 위치
-            // CPU 할당·View; 두 정수 연산은 token*k+slot 주소 인덱스 계산.
+            // CPU 할당; stage 안에서는 장치 linear memory arena 자리.
             let mut token_offsets = Tensor::empty(code::I64, &[count]);
             // MXFP4:402 (T, k) 선형 행 token * k · HF:113 token_idx
-            // 호스트 CPU I64 MapBinary Mul: DecoderLayer stage를 막는 step
+            // RNGD vector-maps I64 ×k(wide shift, 0x2b). 공식 slot 주소
             op::mul_scalar(
                 token_offsets.out(),
                 token_idx,
+                // MXFP4:402 k (self.top_k) · HF:113 top_k
+                // CPU: 설정 정수 하나의 f64 변환.
                 f64::from(u32::try_from(self.top_k).ok()?),
             )
             // MXFP4:402 · HF:113 곱 결과 전달
             .ok()?;
             // MXFP4:402 token * k + slot · HF:113 index 위치
-            // CPU 할당; Tensor/View 호출은 CPU 메타데이터 연산이다.
+            // CPU 할당; stage 안에서는 장치 linear memory arena 자리.
             let mut slots = Tensor::empty(code::I64, &[count]);
             // MXFP4:402 token * k + top_k_pos · HF:113 index 위치
-            // 호스트 CPU I64 덧셈. 공식 moe task 안의 slot 주소
+            // RNGD vector-maps I64 add(0x2b). 공식 moe task 안의 slot 주소
             op::add(slots.out(), token_offsets.view(), top_k_pos, 1.0).ok()?;
             // MXFP4:402 y3d.view(T, k, D) · HF:112-113 index_add_ 앞 배치
-            // 호스트 CPU Scatter. 공식 moe 출력 commit
+            // RNGD dma Convert(+index). 공식 moe 출력 commit
             op::index_copy(
                 // MXFP4:402 (T * k, D) 행 · HF:113 next_states
                 expert_states.out().view(&[tokens * self.top_k, hidden]),
@@ -680,7 +691,7 @@ impl Mlp {
         // CPU 할당; BF16 인자 곱은 FP32 누산 후 BF16로 한 번 저장.
         let mut next_states = Tensor::empty(code::BF16, &[tokens, 1, hidden]);
         // MOELAYER:355-356 torch.einsum("TkD, TkD -> TD", …) · HF:112-113
-        // 호스트 CPU Gemm(K=top_k). 공식 mid output_reduced
+        // RNGD dma Fill·Convert, dpe gemm K=16 + 잔차. 공식 output_reduced
         op::matmul(
             // MOELAYER:355 TD 출력 · HF:113 next_states
             next_states.out(),
@@ -707,52 +718,52 @@ impl Mlp {
         // CPU: 주소·shape/stride. NPU 명령은 이 View를 받는 op가 결정.
         let up = gate_up.slice(1, 1, width, 2);
         // ACT:248-251 · HF:106-110 활성화 중간 텐서
-        // CPU: 호스트 텐서 메모리·수명.
+        // CPU 할당; stage 안에서는 장치 linear memory arena 자리.
         let tensor = || Tensor::empty(code::BF16, &half);
         // ACT:248 gate = gate.clamp(max=limit) · HF:107
-        // CPU: 호스트 텐서 메모리·수명.
+        // CPU 할당; stage 안에서는 장치 linear memory arena 자리.
         let mut clamped_gate = tensor();
         // ACT:248 gate = gate.clamp(max=limit) · HF:107
-        // 호스트 CPU Clip. 공식 mid vector Clip
+        // RNGD vector chain MapUnary Clip(0x2b). 공식 mid vector Clip
         op::clamp(clamped_gate.out(), gate, None, Some(self.limit)).ok()?;
         // ACT:249 up = up.clamp(min=-limit, max=limit) · HF:108
-        // CPU: 호스트 텐서 메모리·수명.
+        // CPU 할당; stage 안에서는 장치 linear memory arena 자리.
         let mut clamped_up = tensor();
         // ACT:249 up = up.clamp(min=-limit, max=limit) · HF:108
-        // 호스트 CPU Clip. 공식 mid vector Clip
+        // RNGD vector chain MapUnary Clip(0x2b). 공식 mid vector Clip
         op::clamp(clamped_up.out(), up, Some(-self.limit), Some(self.limit))
             // ACT:249 · HF:108 clamp 결과 전달
             // CPU: Answer를 Option으로 전달.
             .ok()?;
         // ACT:250 gate * alpha · HF:109 gate * self.alpha
-        // CPU: 호스트 텐서 메모리·수명.
+        // CPU 할당; stage 안에서는 장치 linear memory arena 자리.
         let mut scaled = tensor();
         // ACT:250 gate * alpha · HF:109 gate * self.alpha
-        // 호스트 CPU Mul α. 공식 mid vector FMA
+        // RNGD vector chain MapBinary mul α(0x2b). 공식 mid vector FMA
         op::mul_scalar(scaled.out(), clamped_gate.view(), ALPHA).ok()?;
         // ACT:250 F.sigmoid(gate * alpha) · HF:109
-        // CPU: 호스트 텐서 메모리·수명.
+        // CPU 할당; stage 안에서는 장치 linear memory arena 자리.
         let mut sigmoid = tensor();
         // ACT:250 F.sigmoid(gate * alpha) · HF:109 torch.sigmoid(…)
-        // 호스트 CPU sigmoid. 공식 FPU sigmoid mode 6 0xf0000106
+        // RNGD vector chain sigmoid(0x2b). 공식 FPU sigmoid mode 6 0xf0000106
         op::sigmoid(sigmoid.out(), scaled.view()).ok()?;
         // ACT:250 glu = gate * F.sigmoid(gate * alpha) · HF:109
-        // CPU: 호스트 텐서 메모리·수명.
+        // CPU 할당; stage 안에서는 장치 linear memory arena 자리.
         let mut glu = tensor();
         // ACT:250 glu = gate * F.sigmoid(gate * alpha) · HF:109
-        // 호스트 CPU Mul. 공식 mid Mul0 0xf0000000010021
+        // RNGD vector chain MapBinary mul(0x2b). 공식 mid Mul0 0xf0000000010021
         op::mul(glu.out(), clamped_gate.view(), sigmoid.view()).ok()?;
         // ACT:251 up + 1.0 · HF:110 (up + 1)
-        // CPU: 호스트 텐서 메모리·수명.
+        // CPU 할당; stage 안에서는 장치 linear memory arena 자리.
         let mut shifted = tensor();
         // ACT:251 up + 1.0 · HF:110 (up + 1)
-        // 호스트 CPU Add 1. 공식 mid vector FMA
+        // RNGD vector chain MapBinary add 1(0x2b). 공식 mid vector FMA
         op::add_scalar(shifted.out(), clamped_up.view(), 1.0, 1.0).ok()?;
         // ACT:251 return (up + 1.0) * glu · HF:110 gated_output
-        // CPU: 호스트 텐서 메모리·수명.
+        // CPU 할당; stage 안에서는 장치 linear memory arena 자리.
         let mut gated = tensor();
         // ACT:251 return (up + 1.0) * glu · HF:110
-        // 호스트 CPU Mul. 공식 mid Mul0
+        // RNGD vector chain MapBinary mul(0x2b). 공식 mid Mul0
         op::mul(gated.out(), shifted.view(), glu.view()).ok()?;
         // ACT:251 return (up + 1.0) * glu · HF:110 gated_output
         // CPU: 결과 소유권 반환.
@@ -826,10 +837,10 @@ impl DecoderLayer {
     ) -> Option<Tensor> {
         let residual = hidden_states;
         // GPT:371 hidden_states = self.input_layernorm(hidden_states) · HF:353
-        // 호스트 CPU RMSNorm. 공식 FPU √ mode 2 0xf0000102, route 0x200060
+        // RNGD vector-normalize. 공식 FPU √ mode 2 0xf0000102, 0x200060
         let normalized = self.input_layernorm.forward_wide(residual.view())?;
         // GPT:373 hidden_states = self.self_attn(…) · HF:355
-        // CPU 본체, q·k·v·o 투영은 RNGD stage. 공식 sliding/full_attention
+        // RNGD: attention 행(Attention::forward). 공식 sliding/full_attention
         let attended = self.self_attn.forward(
             // GPT:375 hidden_states=hidden_states · HF:356
             // CPU: 주소·shape/stride. NPU 명령은 이 View를 받는 op가 결정.
@@ -841,25 +852,25 @@ impl DecoderLayer {
             end,
         )?;
         // GPT:380 hidden_states = residual + hidden_states · HF:365
-        // CPU: 호스트 텐서 메모리·수명.
+        // CPU 할당; stage 안에서는 장치 linear memory arena 자리.
         let mut hidden = Tensor::empty(code::BF16, residual.sizes());
         // GPT:380 hidden_states = residual + hidden_states · HF:365
-        // 호스트 CPU 잔차 합. 공식 mid vector Main
+        // RNGD vector-maps MapBinary add(0x2b). 공식 mid vector Main
         op::add(hidden.out(), residual.view(), attended.view(), 1.0).ok()?;
         let residual = hidden;
         let normalized = self
             .post_attention_layernorm
             // GPT:383 self.post_attention_layernorm(hidden_states) · HF:369
-            // 호스트 CPU RMSNorm. 공식 FPU √ mode 2 0xf0000102, route 0x200060
+            // RNGD vector-normalize. 공식 FPU √ mode 2 0xf0000102, 0x200060
             .forward_wide(residual.view())?;
         // GPT:384 hidden_states = self.mlp(hidden_states) · HF:370
-        // CPU 본체, router·expert 투영은 RNGD stage. 공식 mid_tokenwise_moe
+        // RNGD: MoE 행, 주석은 Mlp::forward. 공식 mid_tokenwise_moe
         let mixed = self.mlp.forward(normalized.view())?;
         // GPT:385 hidden_states = hidden_states + residual · HF:371
-        // CPU: 호스트 텐서 메모리·수명.
+        // CPU 할당; stage 안에서는 장치 linear memory arena 자리.
         let mut hidden = Tensor::empty(code::BF16, residual.sizes());
         // GPT:385 hidden_states = hidden_states + residual · HF:371
-        // 호스트 CPU 잔차 합. 공식 mid vector Main
+        // RNGD vector-maps MapBinary add(0x2b). 공식 mid vector Main
         op::add(hidden.out(), residual.view(), mixed.view(), 1.0).ok()?;
         // GPT:387 return hidden_states · HF:372
         // CPU: 결과 소유권 반환.
@@ -1003,7 +1014,7 @@ impl Model for GptOssForCausalLM {
                 full_attention.view()
             };
             // GPT:539 hidden_states = layer(…) · HF:491 decoder_layer(…)
-            // CPU 본체(Model::forward), 투영만 RNGD stage. 공식 층별 task
+            // RNGD DecoderLayer::forward stage(층마다). 공식 층별 task
             hidden_states = decoder_layer.forward(
                 hidden_states,
                 // GPT:540 position_ids · HF:498 position_embeddings
@@ -1021,7 +1032,7 @@ impl Model for GptOssForCausalLM {
         // 호스트 CPU RMSNorm. 공식 last final norm FPU √ mode 2
         let hidden_states = self.norm.forward_wide(hidden_states.view())?;
         // LOGITS:105 logits = self.lm_head(hidden_states) · HF:672-673
-        // RNGD dpe gemm 2880→V, 2 cluster. 공식 lm_head_logits
+        // RNGD Linear::forward stage dpe gemm 2880→V. 공식 lm_head_logits
         self.lm_head.forward(hidden_states.view().slice(
             1,
             positions - 1,

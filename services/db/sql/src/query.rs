@@ -1,4 +1,5 @@
 use alloc::{
+    boxed::Box,
     collections::{BTreeMap, BTreeSet},
     format,
     string::{String, ToString},
@@ -9,6 +10,8 @@ use core::cmp::Ordering;
 
 use crate::model::{encode_name, name_parts, relation_key, Catalog, ResultSet, SqlError, SqlResult, Value};
 use crate::syntax::*;
+
+mod window;
 
 fn err(code: &str, message: impl Into<String>) -> SqlError {
     SqlError::new(code, message)
@@ -617,9 +620,73 @@ pub fn predicate(catalog: &Catalog, expr: &Expr, columns: &[String], row: &[Valu
     Ok(truth(&evaluate(catalog, expr, columns, row, params)?)? == Some(true))
 }
 
+pub fn conflict_expression(catalog: &Catalog, expr: &Expr, columns: &[String], row: Option<&[Value]>, params: &[Value]) -> SqlResult<Value> {
+    let executor = Executor { catalog, params, ctes: BTreeMap::new(), outer: Vec::new(), depth: 0 };
+    let mut fields = input_fields(columns)?;
+    for field in &mut fields { if field.qualifier.as_deref() == Some("excluded") { field.hidden = true; } }
+    bind(expr, &executor, &fields, false, false)?;
+    match row {
+        Some(row) => eval(expr, &executor, &RowScope { fields: &fields, row, group: None, grouped_by: &[] }),
+        None => Ok(Value::Null),
+    }
+}
+
 pub fn bind_expression(catalog: &Catalog, expr: &Expr, columns: &[String], params: &[Value]) -> SqlResult<()> {
     let executor = Executor { catalog, params, ctes: BTreeMap::new(), outer: Vec::new(), depth: 0 };
     bind(expr, &executor, &input_fields(columns)?, false, false)
+}
+
+pub(crate) struct MutationInput { fields: Vec<Field>, pub rows: Vec<Vec<Value>> }
+
+impl MutationInput {
+    pub fn source_width(&self, target_width: usize) -> usize { self.fields.len() - target_width }
+
+    pub fn bind(&self, catalog: &Catalog, expr: &Expr, params: &[Value]) -> SqlResult<()> {
+        let executor = Executor { catalog, params, ctes: BTreeMap::new(), outer: Vec::new(), depth: 0 };
+        bind(expr, &executor, &self.fields, false, false)
+    }
+
+    pub fn value(&self, catalog: &Catalog, expr: &Expr, row: &[Value], params: &[Value]) -> SqlResult<Value> {
+        let executor = Executor { catalog, params, ctes: BTreeMap::new(), outer: Vec::new(), depth: 0 };
+        eval(expr, &executor, &RowScope { fields: &self.fields, row, group: None, grouped_by: &[] })
+    }
+
+    pub fn predicate(&self, catalog: &Catalog, expr: &Expr, row: &[Value], params: &[Value]) -> SqlResult<bool> {
+        Ok(truth(&self.value(catalog, expr, row, params)?)? == Some(true))
+    }
+
+    pub fn returning(&self, catalog: &Catalog, items: &[SelectItem], rows: &[Vec<Value>], params: &[Value]) -> SqlResult<Option<ResultSet>> {
+        if items.is_empty() { return Ok(None); }
+        let target = self.fields.first().and_then(|field| field.qualifier.as_ref());
+        let mut items = items.to_vec();
+        for item in &mut items {
+            if item.expr == Expr::Wildcard {
+                if let Some(target) = target { item.expr = Expr::QualifiedWildcard(name_parts(target)?); }
+            }
+        }
+        let select = Select { distinct: false, projection: items, from: Vec::new(), selection: None, group_by: Vec::new(), having: None };
+        let (fields, expressions) = projection(&select, &self.fields)?;
+        for expression in &expressions { if let Projection::Expression(expr) = expression { self.bind(catalog, expr, params)?; } }
+        let mut output = Vec::with_capacity(rows.len());
+        for row in rows {
+            output.push(expressions.iter().map(|item| match item {
+                Projection::Column(column) => Ok(row[*column].clone()),
+                Projection::Expression(expr) => self.value(catalog, expr, row, params),
+            }).collect::<SqlResult<Vec<_>>>()?);
+        }
+        Ok(Some(ResultSet { columns: fields.into_iter().map(|field| field.name).collect(), rows: output }))
+    }
+}
+
+pub(crate) fn mutation_input(catalog: &Catalog, sources: &[TableWithJoins], columns: &[String], params: &[Value]) -> SqlResult<MutationInput> {
+    let executor = Executor { catalog, params, ctes: BTreeMap::new(), outer: Vec::new(), depth: 0 };
+    let mut relation = Relation::singleton();
+    for table in sources {
+        relation = join_rows(relation, joined_source(table, &executor)?, JoinKind::Cross, &JoinConstraint::None, &executor)?;
+    }
+    let mut fields = input_fields(columns)?;
+    fields.extend(relation.fields);
+    Ok(MutationInput { fields, rows: relation.rows })
 }
 
 fn nested_query(query: &Query, executor: &Executor<'_>, scope: &RowScope<'_>) -> SqlResult<Relation> {
@@ -700,6 +767,10 @@ fn bind(expr: &Expr, executor: &Executor<'_>, fields: &[Field], aggregates: bool
             }
             Ok(())
         }
+        Expr::Window { function, specification } => {
+            if !aggregates || within_aggregate { return Err(err("42P20", "Window function requires a SELECT or ORDER BY scope")); }
+            window::bind(function, specification, executor, fields)
+        }
         Expr::Unary { expr, .. } | Expr::IsNull { expr, .. } | Expr::IsTruth { expr, .. } | Expr::Cast { expr, .. } => bind(expr, executor, fields, aggregates, within_aggregate),
         Expr::Binary { left, right, .. } | Expr::IsDistinct { left, right, .. } => {
             bind(left, executor, fields, aggregates, within_aggregate)?;
@@ -740,6 +811,10 @@ fn bind(expr: &Expr, executor: &Executor<'_>, fields: &[Field], aggregates: bool
 
 fn contains_aggregate(expr: &Expr) -> bool {
     match expr {
+        Expr::Window { function, specification } => {
+            let nested = match function.as_ref() { Expr::Function { args, .. } => args.iter().any(contains_aggregate), _ => false };
+            nested || specification.partition_by.iter().any(contains_aggregate) || specification.order_by.iter().any(|item| contains_aggregate(&item.expr))
+        }
         Expr::Function { name, args, .. } => aggregate_name(name) || args.iter().any(contains_aggregate),
         Expr::Unary { expr, .. } | Expr::IsNull { expr, .. } | Expr::IsTruth { expr, .. } | Expr::Cast { expr, .. } => contains_aggregate(expr),
         Expr::Binary { left, right, .. } | Expr::IsDistinct { left, right, .. } => contains_aggregate(left) || contains_aggregate(right),
@@ -776,7 +851,11 @@ fn execute(query: &Query, executor: &Executor<'_>) -> SqlResult<Relation> {
         local.ctes.insert(cte.name.clone(), relation);
     }
     let mut result = match &query.body {
-        SetExpr::Select(select) => select_rows(select, &query.order_by, &local)?,
+        SetExpr::Select(select) => {
+            if let Some(relation) = aggregate_select(select, &query.order_by, &local)? { relation }
+            else if let Some(relation) = scan_select(select, &query.order_by, query.limit.as_ref(), query.offset.as_ref(), &local)? { relation }
+            else { select_rows(select, &query.order_by, &local)? }
+        }
         body => {
             let mut relation = execute_set(body, &local)?;
             sort_relation(&mut relation, &query.order_by, &local)?;
@@ -1217,6 +1296,15 @@ fn grouping(expr: &Expr, grouped: &[Expr], fields: &[Field]) -> SqlResult<()> {
             if resolve(fields, names)?.is_some() { Err(err("42803", format!("Column {} requires GROUP BY or an aggregate", names.join(".")))) } else { Ok(()) }
         }
         Expr::Function { name, args, .. } if !aggregate_name(name) => { for expr in args { grouping(expr, grouped, fields)?; } Ok(()) }
+        Expr::Window { function, specification } => {
+            if let Expr::Function { args, filter, .. } = function.as_ref() {
+                for expr in args { if !matches!(expr, Expr::Wildcard) { grouping(expr, grouped, fields)?; } }
+                if let Some(filter) = filter { grouping(filter, grouped, fields)?; }
+            }
+            for expr in &specification.partition_by { grouping(expr, grouped, fields)?; }
+            for item in &specification.order_by { grouping(&item.expr, grouped, fields)?; }
+            Ok(())
+        }
         Expr::Unary { expr, .. } | Expr::IsNull { expr, .. } | Expr::IsTruth { expr, .. } | Expr::Cast { expr, .. } => grouping(expr, grouped, fields),
         Expr::Binary { left, right, .. } | Expr::IsDistinct { left, right, .. } => { grouping(left, grouped, fields)?; grouping(right, grouped, fields) }
         Expr::Between { expr, low, high, .. } => { grouping(expr, grouped, fields)?; grouping(low, grouped, fields)?; grouping(high, grouped, fields) }
@@ -1287,14 +1375,14 @@ fn select_rows(select: &Select, order: &[OrderBy], executor: &Executor<'_>) -> S
         }
         input.rows = rows;
     }
-    let (fields, projection) = projection(select, &input.fields)?;
+    let (fields, mut projection) = projection(select, &input.fields)?;
     for expr in &projection {
         if let Projection::Expression(expr) = expr { bind(expr, executor, &input.fields, true, false)?; }
     }
     let grouped_by: Vec<Expr> = select.group_by.iter().map(|expr| group_expression(expr, select, &input.fields)).collect::<SqlResult<_>>()?;
     for expr in &grouped_by { bind(expr, executor, &input.fields, false, false)?; }
     if let Some(having) = &select.having { bind(having, executor, &input.fields, true, false)?; }
-    let sorted_by = sort_expressions(order, &fields, &projection, &input.fields, select.distinct, executor)?;
+    let mut sorted_by = sort_expressions(order, &fields, &projection, &input.fields, select.distinct, executor)?;
     let aggregate = !grouped_by.is_empty() || select.having.is_some() || select.projection.iter().any(|item| contains_aggregate(&item.expr)) || order.iter().any(|item| contains_aggregate(&item.expr));
     if aggregate {
         for expr in &projection {
@@ -1309,7 +1397,7 @@ fn select_rows(select: &Select, order: &[OrderBy], executor: &Executor<'_>) -> S
         if let Some(having) = &select.having { grouping(having, &grouped_by, &input.fields)?; }
         for expr in &sorted_by { if let SortExpression::Input(expr) = expr { grouping(expr, &grouped_by, &input.fields)?; } }
     }
-    let groups: Vec<Vec<Vec<Value>>> = if aggregate {
+    let mut groups: Vec<Vec<Vec<Value>>> = if aggregate {
         if grouped_by.is_empty() { vec![input.rows] }
         else {
             let mut groups: Vec<Vec<Vec<Value>>> = Vec::new();
@@ -1328,11 +1416,20 @@ fn select_rows(select: &Select, order: &[OrderBy], executor: &Executor<'_>) -> S
         }
     } else { input.rows.into_iter().map(|row| vec![row]).collect() };
     let empty_row = vec![Value::Null; input.fields.len()];
+    if let Some(having) = &select.having {
+        let mut retained = Vec::new();
+        for group in groups {
+            let row = group.first().unwrap_or(&empty_row);
+            let scope = RowScope { fields: &input.fields, row, group: if aggregate { Some(&group) } else { None }, grouped_by: &grouped_by };
+            if truth(&eval(having, executor, &scope)?)? == Some(true) { retained.push(group); }
+        }
+        groups = retained;
+    }
+    let window_rows = window::expand(&mut projection, &mut sorted_by, &mut input.fields, &groups, aggregate, &grouped_by, executor)?;
     let mut records = Vec::new();
-    for group in &groups {
-        let row = group.first().unwrap_or(&empty_row);
+    for (position, group) in groups.iter().enumerate() {
+        let row = window_rows.as_ref().map(|rows| rows[position].as_slice()).unwrap_or_else(|| group.first().map(Vec::as_slice).unwrap_or(&empty_row));
         let scope = RowScope { fields: &input.fields, row, group: if aggregate { Some(group) } else { None }, grouped_by: &grouped_by };
-        if let Some(having) = &select.having { if truth(&eval(having, executor, &scope)?)? != Some(true) { continue; } }
         let output = projection.iter().map(|expr| match expr {
             Projection::Column(index) => Ok(row[*index].clone()),
             Projection::Expression(expr) => eval(expr, executor, &scope),
@@ -1348,6 +1445,264 @@ fn select_rows(select: &Select, order: &[OrderBy], executor: &Executor<'_>) -> S
     unify_rows(&mut rows)?;
     if select.distinct { rows = unique_rows(rows)?; }
     Ok(Relation { fields, rows })
+}
+
+fn scan_select(select: &Select, order: &[OrderBy], limit: Option<&Expr>, offset: Option<&Expr>, executor: &Executor<'_>) -> SqlResult<Option<Relation>> {
+    if select.from.len() != 1 || !select.from[0].joins.is_empty() || !select.group_by.is_empty() || select.having.is_some() || select.distinct { return Ok(None); }
+    if select.projection.iter().any(|item| window::contains(&item.expr)) || order.iter().any(|item| window::contains(&item.expr)) { return Ok(None); }
+    let TableFactor::Table { name, alias } = &select.from[0].relation else { return Ok(None); };
+    let parts = name_parts(name)?;
+    if parts.len() == 1 && executor.ctes.contains_key(&parts[0]) { return Ok(None); }
+    let key = relation_key(name)?;
+    let Some(table) = executor.catalog.tables.get(&key) else { return Ok(None); };
+    let qualifier = alias.as_ref().map(|alias| encode_name(&[alias.name.clone()])).unwrap_or_else(|| key.clone());
+    let mut input = Relation {
+        fields: table.columns.iter().map(|column| Field { qualifier: Some(qualifier.clone()), name: column.name.clone(), hidden: false }).collect(),
+        rows: Vec::new(),
+    };
+    if let Some(alias) = alias { rename_columns(&mut input, &alias.columns)?; }
+    if let Some(selection) = &select.selection { bind(selection, executor, &input.fields, false, false)?; }
+    let (fields, projection) = projection(select, &input.fields)?;
+    for item in &projection { if let Projection::Expression(expr) = item { bind(expr, executor, &input.fields, true, false)?; } }
+    let sorted_by = sort_expressions(order, &fields, &projection, &input.fields, false, executor)?;
+    let grouped = select.projection.iter().any(|item| contains_aggregate(&item.expr)) || order.iter().any(|item| contains_aggregate(&item.expr));
+    if grouped {
+        for item in &sorted_by { if let SortExpression::Input(expr) = item { grouping(expr, &[], &input.fields)?; } }
+        if select.selection.is_none() && projection.iter().all(|item| matches!(item, Projection::Expression(Expr::Function { name, args, distinct: false, filter: None }) if name.eq_ignore_ascii_case("count") && args.as_slice() == [Expr::Wildcard])) {
+            let count = i64::try_from(table.rows.len()).map_err(|_| overflow())?;
+            return Ok(Some(Relation { fields, rows: vec![vec![Value::Int(count); projection.len()]] }));
+        }
+        return Ok(None);
+    }
+    let selected = select.selection.as_ref().map(|expr| index_candidates(expr, &key, &input.fields, executor)).transpose()?.flatten();
+    let candidates: Box<dyn Iterator<Item = usize> + '_> = match &selected {
+        Some(selected) => Box::new(selected.rows[selected.start..selected.end].iter().copied()),
+        None => Box::new(0..table.rows.len()),
+    };
+    let empty = RowScope { fields: &[], row: &[], group: None, grouped_by: &[] };
+    let take = if order.is_empty() {
+        match limit {
+            Some(limit) => {
+                let value = eval(limit, executor, &empty)?;
+                if value.is_null() { usize::MAX }
+                else {
+                    let offset = offset.map(|expr| eval(expr, executor, &empty).and_then(|value| if value.is_null() { Ok(0) } else { nonnegative_integer(&value) })).transpose()?.unwrap_or(0);
+                    nonnegative_integer(&value)?.saturating_add(offset)
+                }
+            }
+            None => usize::MAX,
+        }
+    } else { usize::MAX };
+    let mut records = Vec::new();
+    for position in candidates {
+        if records.len() >= take { break; }
+        let row = &table.rows[position];
+        let scope = RowScope { fields: &input.fields, row, group: None, grouped_by: &[] };
+        if let Some(selection) = &select.selection { if truth(&eval(selection, executor, &scope)?)? != Some(true) { continue; } }
+        let output = projection.iter().map(|expr| match expr {
+            Projection::Column(column) => Ok(row[*column].clone()),
+            Projection::Expression(expr) => eval(expr, executor, &scope),
+        }).collect::<SqlResult<Vec<_>>>()?;
+        let keys = sorted_by.iter().map(|expr| match expr {
+            SortExpression::Output(column) => Ok(output[*column].clone()),
+            SortExpression::Input(expr) => eval(expr, executor, &scope),
+        }).collect::<SqlResult<Vec<_>>>()?;
+        records.push((output, keys));
+    }
+    sort_records(&mut records, order)?;
+    let mut rows = records.into_iter().map(|(row, _)| row).collect::<Vec<_>>();
+    unify_rows(&mut rows)?;
+    Ok(Some(Relation { fields, rows }))
+}
+
+enum AggregateProjection { Key(usize), Aggregate { name: String, column: Option<usize> } }
+
+struct AggregateGroup { values: Vec<Value>, states: Vec<window::Running> }
+
+fn aggregate_select(select: &Select, order: &[OrderBy], executor: &Executor<'_>) -> SqlResult<Option<Relation>> {
+    if select.from.len() != 1 || !select.from[0].joins.is_empty() || select.having.is_some() || select.distinct { return Ok(None); }
+    if select.projection.iter().any(|item| window::contains(&item.expr)) || order.iter().any(|item| window::contains(&item.expr)) { return Ok(None); }
+    let TableFactor::Table { name, alias } = &select.from[0].relation else { return Ok(None); };
+    let parts = name_parts(name)?;
+    if parts.len() == 1 && executor.ctes.contains_key(&parts[0]) { return Ok(None); }
+    let key = relation_key(name)?;
+    let Some(table) = executor.catalog.tables.get(&key) else { return Ok(None); };
+    let qualifier = alias.as_ref().map(|alias| encode_name(&[alias.name.clone()])).unwrap_or_else(|| key.clone());
+    let mut input = Relation {
+        fields: table.columns.iter().map(|column| Field { qualifier: Some(qualifier.clone()), name: column.name.clone(), hidden: false }).collect(), rows: Vec::new(),
+    };
+    if let Some(alias) = alias { rename_columns(&mut input, &alias.columns)?; }
+    let mut grouped_columns = Vec::new();
+    for expression in &select.group_by {
+        let expression = group_expression(expression, select, &input.fields)?;
+        let Expr::Identifier(names) = expression else { return Ok(None); };
+        let Some(column) = resolve(&input.fields, &names)? else { return Ok(None); };
+        grouped_columns.push(column);
+    }
+    let (fields, expressions) = projection(select, &input.fields)?;
+    let mut projection = Vec::new();
+    let mut aggregates = 0;
+    for expression in &expressions {
+        match expression {
+            Projection::Expression(Expr::Identifier(names)) => {
+                let Some(column) = resolve(&input.fields, names)? else { return Ok(None); };
+                let Some(position) = grouped_columns.iter().position(|grouped| *grouped == column) else { return Ok(None); };
+                projection.push(AggregateProjection::Key(position));
+            }
+            Projection::Column(column) => {
+                let Some(position) = grouped_columns.iter().position(|grouped| grouped == column) else { return Ok(None); };
+                projection.push(AggregateProjection::Key(position));
+            }
+            Projection::Expression(Expr::Function { name, args, distinct: false, filter: None }) => {
+                let name = name.to_ascii_uppercase();
+                if !matches!(name.as_str(), "COUNT" | "SUM" | "AVG" | "MIN" | "MAX") || args.len() != 1 { return Ok(None); }
+                let column = match &args[0] {
+                    Expr::Wildcard if name == "COUNT" => None,
+                    Expr::Identifier(names) => match resolve(&input.fields, names)? { Some(column) => Some(column), None => return Ok(None) },
+                    _ => return Ok(None),
+                };
+                projection.push(AggregateProjection::Aggregate { name, column });
+                aggregates += 1;
+            }
+            _ => return Ok(None),
+        }
+    }
+    if aggregates == 0 && grouped_columns.is_empty() { return Ok(None); }
+    if grouped_columns.is_empty() && select.selection.is_none() && projection.iter().all(|item| matches!(item, AggregateProjection::Aggregate { name, column: None } if name == "COUNT")) { return Ok(None); }
+    if let Some(selection) = &select.selection { bind(selection, executor, &input.fields, false, false)?; }
+    for expression in &expressions { if let Projection::Expression(expr) = expression { bind(expr, executor, &input.fields, true, false)?; } }
+    let sorted_by = sort_expressions(order, &fields, &expressions, &input.fields, false, executor)?;
+    if sorted_by.iter().any(|item| matches!(item, SortExpression::Input(_))) { return Ok(None); }
+    let selected = select.selection.as_ref().map(|expr| index_candidates(expr, &key, &input.fields, executor)).transpose()?.flatten();
+    let candidates: Box<dyn Iterator<Item = usize> + '_> = match &selected {
+        Some(selected) => Box::new(selected.rows[selected.start..selected.end].iter().copied()),
+        None => Box::new(0..table.rows.len()),
+    };
+    let states = || (0..aggregates).map(|_| window::Running::default()).collect::<Vec<_>>();
+    let mut groups = if grouped_columns.is_empty() { vec![AggregateGroup { values: Vec::new(), states: states() }] } else { Vec::new() };
+    let mut buckets: BTreeMap<Vec<CellKey>, Vec<usize>> = BTreeMap::new();
+    let unit = Value::Int(1);
+    for position in candidates {
+        let row = &table.rows[position];
+        if let Some(selection) = &select.selection {
+            let scope = RowScope { fields: &input.fields, row, group: None, grouped_by: &[] };
+            if truth(&eval(selection, executor, &scope)?)? != Some(true) { continue; }
+        }
+        let index = if grouped_columns.is_empty() { 0 } else {
+            let values = grouped_columns.iter().map(|column| row[*column].clone()).collect::<Vec<_>>();
+            let candidates = buckets.entry(row_key(&values)?).or_default();
+            let mut found = None;
+            for index in candidates.iter() { if same_row(&groups[*index].values, &values)? { found = Some(*index); break; } }
+            if let Some(index) = found { index }
+            else { let index = groups.len(); candidates.push(index); groups.push(AggregateGroup { values, states: states() }); index }
+        };
+        let mut state = 0;
+        for item in &projection {
+            if let AggregateProjection::Aggregate { name, column } = item {
+                let value = column.map(|column| &row[column]).unwrap_or(&unit);
+                groups[index].states[state].push(value, name)?;
+                state += 1;
+            }
+        }
+    }
+    let mut records = Vec::new();
+    for group in groups {
+        let mut state = 0;
+        let mut row = Vec::with_capacity(projection.len());
+        for item in &projection {
+            row.push(match item {
+                AggregateProjection::Key(position) => group.values[*position].clone(),
+                AggregateProjection::Aggregate { name, .. } => { let value = group.states[state].answer(name)?; state += 1; value },
+            });
+        }
+        let keys = sorted_by.iter().map(|item| match item { SortExpression::Output(column) => row[*column].clone(), SortExpression::Input(_) => Value::Null }).collect();
+        records.push((row, keys));
+    }
+    sort_records(&mut records, order)?;
+    let mut rows = records.into_iter().map(|(row, _)| row).collect::<Vec<_>>();
+    unify_rows(&mut rows)?;
+    Ok(Some(Relation { fields, rows }))
+}
+
+struct CandidateRows { rows: alloc::sync::Arc<Vec<usize>>, start: usize, end: usize }
+
+fn index_candidates(expr: &Expr, table_name: &str, fields: &[Field], executor: &Executor<'_>) -> SqlResult<Option<CandidateRows>> {
+    if let Expr::Between { expr, low, high, negated: false } = expr {
+        let bounds = Expr::Binary {
+            left: Box::new(Expr::Binary { left: expr.clone(), op: BinaryOp::GtEq, right: low.clone() }),
+            op: BinaryOp::And,
+            right: Box::new(Expr::Binary { left: expr.clone(), op: BinaryOp::LtEq, right: high.clone() }),
+        };
+        return index_candidates(&bounds, table_name, fields, executor);
+    }
+    if let Expr::Binary { left, op: BinaryOp::And, right } = expr {
+        let left = index_candidates(left, table_name, fields, executor)?;
+        let right = index_candidates(right, table_name, fields, executor)?;
+        return Ok(match (left, right) {
+            (Some(left), Some(right)) if alloc::sync::Arc::ptr_eq(&left.rows, &right.rows) => {
+                let start = left.start.max(right.start);
+                Some(CandidateRows { rows: left.rows, start, end: left.end.min(right.end).max(start) })
+            }
+            (Some(left), Some(right)) => Some(if left.end - left.start <= right.end - right.start { left } else { right }),
+            (left, right) => left.or(right),
+        });
+    }
+    let Expr::Binary { left, op, right } = expr else { return Ok(None); };
+    if !matches!(op, BinaryOp::Eq | BinaryOp::Lt | BinaryOp::LtEq | BinaryOp::Gt | BinaryOp::GtEq) { return Ok(None); }
+    let (names, value, op) = match (left.as_ref(), right.as_ref()) {
+        (Expr::Identifier(names), value) => (names, value, *op),
+        (value, Expr::Identifier(names)) => (names, value, match op { BinaryOp::Lt => BinaryOp::Gt, BinaryOp::LtEq => BinaryOp::GtEq, BinaryOp::Gt => BinaryOp::Lt, BinaryOp::GtEq => BinaryOp::LtEq, _ => *op }),
+        _ => return Ok(None),
+    };
+    if !constant_expression(value) { return Ok(None); }
+    let Some(column) = resolve(fields, names)? else { return Ok(None); };
+    let Some(index) = executor.catalog.indexes.values().find(|index| index.table == table_name && index.columns.first() == Some(&fields[column].name)) else { return Ok(None); };
+    let value = eval(value, executor, &RowScope { fields: &[], row: &[], group: None, grouped_by: &[] })?;
+    if value.is_null() { return Ok(Some(CandidateRows { rows: index.rows.clone(), start: 0, end: 0 })); }
+    let table = &executor.catalog.tables[table_name];
+    let bound = |upper: bool| -> SqlResult<usize> {
+        let mut low = 0;
+        let mut high = index.rows.len();
+        while low < high {
+            let middle = low + (high - low) / 2;
+            let stored = &table.rows[index.rows[middle]][column];
+            let compared = if stored.is_null() { Ordering::Greater } else { compare_values(stored, &value)?.unwrap_or(Ordering::Equal) };
+            if compared.is_lt() || (upper && compared.is_eq()) { low = middle + 1; } else { high = middle; }
+        }
+        Ok(low)
+    };
+    let (start, end) = match op {
+        BinaryOp::Eq => (bound(false)?, bound(true)?),
+        BinaryOp::Lt => (0, bound(false)?), BinaryOp::LtEq => (0, bound(true)?),
+        BinaryOp::Gt => (bound(true)?, index.rows.len()), BinaryOp::GtEq => (bound(false)?, index.rows.len()),
+        _ => return Ok(None),
+    };
+    Ok(Some(CandidateRows { rows: index.rows.clone(), start, end }))
+}
+
+fn constant_expression(expr: &Expr) -> bool {
+    match expr {
+        Expr::Number(_) | Expr::String(_) | Expr::Bytes(_) | Expr::Bool(_) | Expr::Null | Expr::Parameter(_) => true,
+        Expr::Unary { expr, .. } | Expr::Cast { expr, .. } => constant_expression(expr),
+        Expr::Binary { left, right, .. } => constant_expression(left) && constant_expression(right),
+        _ => false,
+    }
+}
+
+pub fn explain(catalog: &Catalog, query: &Query) -> SqlResult<Vec<Vec<Value>>> {
+    let mut rows = Vec::new();
+    for name in referenced_relations(query) {
+        if let Some(table) = catalog.tables.get(&name) {
+            let indexes = catalog.indexes.iter().filter(|(_, index)| index.table == name).map(|(name, _)| name.as_str()).collect::<Vec<_>>();
+            rows.push(vec![Value::Text(format!("Relation {name} (rows={}; indexes={})", table.rows.len(), indexes.join(", ")))]);
+        } else if catalog.views.contains_key(&name) {
+            rows.push(vec![Value::Text(format!("View {name}"))]);
+        } else if crate::catalog::relation(catalog, &name).is_none() {
+            return Err(err("42P01", format!("Relation {name} requires a catalog entry")));
+        }
+    }
+    rows.push(vec![Value::Text(format!("Query: {}", crate::syntax::render_query(query)))]);
+    Ok(rows)
 }
 
 fn sort_records(records: &mut [(Vec<Value>, Vec<Value>)], order: &[OrderBy]) -> SqlResult<()> {
@@ -1614,6 +1969,7 @@ fn eval(expr: &Expr, executor: &Executor<'_>, scope: &RowScope<'_>) -> SqlResult
         Expr::Tuple(_) => Err(err("42804", "Row expression requires a row comparison context")),
         Expr::Wildcard | Expr::QualifiedWildcard(_) => Err(err("42601", "Wildcard requires a projection or COUNT context")),
         Expr::Default => Err(err("42601", "DEFAULT requires a mutation value context")),
+        Expr::Window { .. } => Err(err("42P20", "Window function requires its query row scope")),
     }
 }
 
@@ -2051,6 +2407,11 @@ fn collect_factor(table: &TableFactor, local: &BTreeSet<String>, names: &mut BTr
 
 fn collect_expr(expr: &Expr, local: &BTreeSet<String>, names: &mut BTreeSet<String>) {
     match expr {
+        Expr::Window { function, specification } => {
+            collect_expr(function, local, names);
+            for expr in &specification.partition_by { collect_expr(expr, local, names); }
+            for item in &specification.order_by { collect_expr(&item.expr, local, names); }
+        }
         Expr::Unary { expr, .. } | Expr::IsNull { expr, .. } | Expr::IsTruth { expr, .. } | Expr::Cast { expr, .. } => collect_expr(expr, local, names),
         Expr::Binary { left, right, .. } | Expr::IsDistinct { left, right, .. } => { collect_expr(left, local, names); collect_expr(right, local, names); }
         Expr::Between { expr, low, high, .. } => { collect_expr(expr, local, names); collect_expr(low, local, names); collect_expr(high, local, names); }

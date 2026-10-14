@@ -929,11 +929,14 @@ impl DeviceLowering for DescriptorLowering {
                     .map(integer)
                     .transpose()?
                     .unwrap_or(0);
+                // A word past the port's observed bytes names no read-only
+                // span: the port holds the bytes the bucket's calls moved.
+                let Some(bytes) = (elements * 2).checked_sub(offset) else {
+                    continue;
+                };
                 read_only.push(native_matrix::ReadOnlyInput {
                     invocation_word: invocation_offset + word as u64 * 8,
-                    bytes: (elements * 2).checked_sub(offset).ok_or(
-                        "argument offset exceeds its input allocation",
-                    )?,
+                    bytes,
                 });
             }
             // Role `port_widths: false` keeps the listed inner widths

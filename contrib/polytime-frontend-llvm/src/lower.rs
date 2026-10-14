@@ -20461,8 +20461,12 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// Both sides are pairs, so the conversion changes what the bits are
     /// called while they stay the same bits; a quadruple float read as a wide
     /// integer is the one case that reaches here. Each half moves to the
-    /// answer's matching half and every half keeps its width. A value of four
-    /// halves goes to [`Lowering::broad`] before this is asked.
+    /// answer's matching half and every half keeps its width. A truncation
+    /// from one pair into a narrower pair (`i128` into `i96`) moves both
+    /// halves and closes the high half at the stated width with the pair of
+    /// shifts [`Lowering::convert`] writes for a scalar truncation, so zero
+    /// bits stand above the answer. A value of four halves goes to
+    /// [`Lowering::broad`] before this is asked.
     ///
     /// # What the guard over the pair-to-pair arm holds
     ///
@@ -20516,6 +20520,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             opcode,
             InstructionOpcode::ZExt
                 | InstructionOpcode::SExt
+                | InstructionOpcode::Trunc
                 | InstructionOpcode::BitCast
                 | InstructionOpcode::IntToPtr
                 | InstructionOpcode::PtrToInt
@@ -20577,6 +20582,51 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     },
                 }),
             )?;
+            if opcode == InstructionOpcode::Trunc
+                && let Some(stated) = declared_bits(
+                    BasicTypeEnum::try_from(instruction.get_type()).ok(),
+                )
+            {
+                let Some(amount) = (crate::consts::WIDE_HALF_BITS
+                    * crate::consts::WIDE_HALVES)
+                    .checked_sub(stated)
+                    .and_then(|amount| u8::try_from(amount).ok())
+                else {
+                    bail!(
+                        Unsupported,
+                        "a width change at {stated} bits names a shift zero \
+                         register answers"
+                    );
+                };
+                Emitter::emit(
+                    &mut self.body,
+                    &OpCode::Xshl64U6(operands::Xshl64U6 {
+                        into: Banked {
+                            register: into_high,
+                            file: IntegerFile,
+                        },
+                        from: Banked {
+                            register: into_high,
+                            file: IntegerFile,
+                        },
+                        by: amount,
+                    }),
+                )?;
+                Emitter::emit(
+                    &mut self.body,
+                    &OpCode::Xshr64UU6(operands::Xshr64UU6 {
+                        into: Banked {
+                            register: into_high,
+                            file: IntegerFile,
+                        },
+                        from: Banked {
+                            register: into_high,
+                            file: IntegerFile,
+                        },
+                        by: amount,
+                    }),
+                )?;
+            }
             self.unspoil(moves)?;
             self.unhold(guarded);
             self.discard(temporary);

@@ -133,7 +133,7 @@ This document uses the generic term target where the context determines the spec
 PolyASM defines the interface to a Machine for every usage model of a guest.
 Thus, each guest chooses the usage model of that guest.
 A guest serves as a model server, a packet filter, a game, or a Python interpreter.
-The AI Inference Serving Specification and the PolyASM Python Specification define such usage models.
+The specifications of AI Inference Serving and of PolyASM Python define such usage models.
 
 This specification defines requirements and behaviors that hold for every implementation.
 The Polytime Base Specification defines the implementation of these requirements and behaviors.
@@ -163,7 +163,7 @@ A figure prints the name of a field in bold with a colon after the name.
 The description of the field follows the colon.
 Each bit range runs from the high bit to the low bit, as in 31:16.
 
-Every statement of this specification in the present tense binds each implementation.
+Every statement of this specification binds each implementation.
 The keywords of Section~\ref{sec:keywords} mark the level of each statement.
 Section~\ref{sec:numeric} defines the numeric descriptions of this specification.
 The units of data, from the byte to the double word, follow in Section~\ref{sec:byte-word}.
@@ -171,7 +171,7 @@ The units of data, from the byte to the double word, follow in Section~\ref{sec:
 \subsection{Keywords}\label{sec:keywords}
 This specification uses four keywords to differentiate the levels of requirements.
 Each keyword applies to the statement that carries the keyword or to the figure that names it.
-A statement in the present tense with zero keywords carries the level of the required keyword.
+A statement with zero keywords carries the level of the required keyword.
 A field of a figure carries the level of the keyword that the figure names for that field.
 A reserved field carries the level of the reserved keyword.
 A figure with too little space for a keyword writes the abbreviation of that keyword.
@@ -186,7 +186,7 @@ A figure uses that abbreviation where the full word exceeds the space of a cell.
 
 \subsubsection{Required}
 A keyword that marks items that every implementation provides as this specification defines them.
-Every statement of this specification in the present tense carries the level of this keyword.
+Every statement of this specification with zero keywords carries the level of this keyword.
 Designers provide every required item, so that every implementation works with every other.
 
 \subsubsection{Reserved}
@@ -344,7 +344,7 @@ The Polytime Base Specification defines the Frontend, the Backend, the Plugin, a
 The same specification defines the Runtime.
 
 \subsection{Address Family}
-The way in which a memory instruction forms the address of the access.
+How a memory instruction forms the address of the access.
 PolyASM defines four address families:
 \begin{enumerate}
 \item Offset.

@@ -27,18 +27,20 @@
 //! vector mask·softmax Main(EXEC 0x2000020b 행 max·합, 0x2000002b exp·÷) →
 //! DPE 항등곱 Vᵀ → DPE P·V. vector-maps·vector chain = 행마다 Main0 image
 //! 하나와 EXEC 0x2000002b. vector-softmax = EXEC 0x2000020b 행 max·합과
-//! 0x2000002b exp·÷. vector-normalize = EXEC 0x2000020b 제곱합 → FPU √
-//! mode 2 → Mul0. dma = 256 B tensor DMA_W descriptor(Gather·Scatter·
-//! Convert·Fill)와 WAIT다.
+//! 0x2000002b exp·÷. vector-normalize = EXEC 0x2000020b 제곱합과 ε/G Clip
+//! Add → FPU √ mode 2·Div 1/x(register file) → 곱 Main(EXEC 0x2000002b,
+//! Mul0 gain, Mul1 역수). dma = 256 B tensor DMA_W descriptor(Gather·
+//! Scatter·Convert·Fill)와 WAIT다.
 
 //! 공식 명령: furiosa-ai/Llama-3.1-8B-Instruct binary_bundle.zip(artifact
 //! 3.0, compiler b4e5762f15, PAGED_ATTENTION, npu:0:0-7)의 EDF PE 기계어다.
 //! runner inspect가 EDF를 읽는다. stage는 tokenwise(T = 1·2·4·…·1024
 //! bucket: embedding·norm·QKV·rope 또는 o_proj·잔차·norm·MLP·다음 층 QKV)와
 //! attention(batch·q_len·kv_len bucket)이 층마다 교대한다. decode MID =
-//! 8cd6f75314feee424de74296b2d5682b.edf(T = 1, Main 기본 0xeca0, v2026.3
-//! 0xe5a8; BF16 fetch 0x80080, FPU_SIGMOID 6, Mul0, VRU cast 0x16, Commit
-//! cast 0).
+//! 8cd6f75314feee424de74296b2d5682b.edf(T = 1, 333467 B, Main 0xeca0; BF16
+//! fetch 0x80080, FPU_SIGMOID 6, Mul0, VRU cast 0x16, Commit cast 0; EXEC
+//! 0x23×18·0x10023×16, 0x27×2·0x10027×2, 0x2b×24·0x1002b×14, 0x33×6·
+//! 0x10033×8, 0x3f×10·0x1003f×16, 0x20b×2·0x1020b×2, TRF 0x141×4).
 //! 공식 task는 Main0·Main1 image와 EXEC mask 0x23(fetch·commit)·0x33(tensor
 //! unit)·0x3f를 0x27·0x2b·0x20b·0x141 곁에 쓴다. 우리 stage step은 Main0
 //! image와 mask 0x141·0x27·0x2f·0x2b·0x20b를 요청 형상 그대로 쓴다.
@@ -46,9 +48,11 @@
 //! SFR 필드 값과 route, tensor 프로그램(tile·누산), DMA_W descriptor 구조,
 //! 순서)이 stage의 구성과 같고 노드 실행 token이 공식과 같다는 표기다. 둘째
 //! 주석 줄은 stage 구성 뒤에 공식 대응 연산을 적는다. stage 구성은
-//! runner plan(prompt 8, token 4)의 LlamaModel::forward 전체 stage(prefill
-//! 8행 1223 step·72021 명령, decode 775 step·68462 명령)와 compute_logits
-//! stage(1907 명령)다. K 4096·14336의 dpe gemm은 K group walk(DPE
+//! runner plan(prompt 8, token 4, benchmarks/serving-notes-plans-*)의
+//! LlamaModel::forward 전체 stage(prefill stage-00018 8행 1223 step·71763
+//! 명령, decode stage-00019..21 775 step·68202 명령), compute_logits
+//! stage-00022(1907 명령)와 Linear::forward 호출 bucket의 stage(stage-00000
+//! ..17)다. K 4096·14336의 dpe gemm은 K group walk(DPE
 //! 0x2000002f)이고 decode 잔차는 그 pair Main(0x2000002b)이다. prefill
 //! attention은 dpe gemm Q·Kᵀ → vector chain scale·mask → vector-softmax →
 //! dpe gemm P·V 행 사슬이고 K·V·P 배치는 dma Fill·Convert다.
@@ -105,7 +109,6 @@ impl LlamaMlp {
         })
     }
 
-    #[inline(never)]
     fn forward(&self, x: View) -> Option<Tensor> {
         // LLAMA:103 self.gate_proj(x) · HF:182
         // RNGD dpe gemm 4096→14336(EXEC 0x141·0x2f). 공식 MID gate dot
@@ -159,7 +162,14 @@ impl LlamaAttention {
         // CPU: 설정 정수.
         let num_kv_heads = config.num_key_value_heads.max(1);
         // LLAMA:149 self.head_dim = head_dim or … · HF:232
+        // CPU: 설정 정수.
         let head_dim = config.head_dim;
+        // LLAMA:153 self.rotary_dim = int(partial_rotary_factor * …)
+        // CPU: f64 곱 하나와 int()의 절삭.
+        #[expect(
+            clippy::as_conversions,
+            reason = "int() truncates the product to the rotary width"
+        )]
         let rotary_dim =
             (head_dim as f64 * config.partial_rotary_factor) as usize;
         // LLAMA:129 def __init__(self, hidden_size, num_heads, …) · HF:228
@@ -286,7 +296,6 @@ impl LlamaAttention {
         reason = "the reference signature with the static cache's position \
                   and extent"
     )]
-    #[inline(never)]
     fn attn(
         &self,
         query: View,
@@ -519,6 +528,12 @@ impl LlamaModel {
         let rotary_cache = if published {
             None
         } else {
+            // LROPE:73 rotary_dim = int(rotary_dim * partial_rotary_factor)
+            // CPU 적재: f64 곱 하나와 int()의 절삭.
+            #[expect(
+                clippy::as_conversions,
+                reason = "int() truncates the product to the rotary width"
+            )]
             let dim = (config.head_dim as f64 * config.partial_rotary_factor)
                 as usize;
             // ROPE:664-687 Llama3RotaryEmbeddingOp._compute_inv_freq

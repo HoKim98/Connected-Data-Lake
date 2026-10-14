@@ -10,10 +10,10 @@
 //! every value the product computes comes from the units:
 //!
 //! - weights and input rows reach slice SRAM by DMA_W tensor descriptors;
-//! - the TRF load (EXEC mask `0x141`, context 1) and the DPE pass (EXEC mask
-//!   `0x2f`: route 11 through the vector route's group accumulator and VRD, as
-//!   the supplied projection Mains) run on the Main and Sub images LOADSFR
-//!   places;
+//! - the TRF load (EXEC mask `0x141`, context 1), a BF16 bias's register-file
+//!   load (EXEC mask `0x241`, context 1) and the DPE pass (EXEC mask `0x27`, or
+//!   `0x2f` with the vector route's group accumulator) run on the Main and Sub
+//!   images LOADSFR places;
 //! - the committed packets reach Y through a gather DMA and a row DMA;
 //! - conversions of factors, the alpha product and the bias sum, MXFP4
 //!   dequantization and row softmax run on the vector units (EXEC mask `0x2b`,
@@ -1455,12 +1455,23 @@ pub(crate) fn stationary(
         Some(Post::Add(_)) => {
             (stationary::biased_template(shape, commit, 0)?, 0x2f)
         }
-        _ => (stationary::summed_template(shape, commit)?, 0x2f),
+        _ => (stationary::main_template(shape, commit)?, 0x27),
     };
-    // The bias fill: the Sub piece naming register-file rows 0.. of the
-    // entries, and the route-2 Main that widens the slice's bias run into
-    // them.
+    // The bias fill: a BF16 run by the Sub image that loads it into
+    // register-file rows 0.. of the entries (EXEC `0x241`), as the
+    // supplied projections load their bias; an FP32 run by the Sub piece
+    // naming those rows and the route-2 Main that writes the run into them.
     let bias_fill = match fused {
+        Some(Post::Add(Run::Channels { wide: false, .. })) => Some((
+            schedule.place(
+                &stationary::vrf_image_at(
+                    u32::try_from(EPILOGUE_RUN).map_err(|_| "bias run")?,
+                    shape.entries,
+                )?,
+                256,
+            ),
+            None,
+        )),
         Some(Post::Add(Run::Channels { wide, .. })) => {
             let mut piece = [0_u8; 64];
             piece[0x12..0x14].copy_from_slice(
@@ -1470,10 +1481,10 @@ pub(crate) fn stationary(
             );
             Some((
                 schedule.place(&piece, 64),
-                schedule.place(
+                Some(schedule.place(
                     bias_main(EPILOGUE_RUN, shape.entries, wide)?.bytes(),
                     256,
-                ),
+                )),
             ))
         }
         _ => None,
@@ -1757,9 +1768,17 @@ pub(crate) fn stationary(
                 }
                 schedule.dma(slots, 7)?;
                 schedule.wait_dma(7);
-                schedule.load_sfr(0xff_0180, piece, 0, 64)?;
-                schedule.load_main_into(1, fill)?;
-                schedule.exec_main(1, 0x20b);
+                match fill {
+                    Some(fill) => {
+                        schedule.load_sfr(0xff_0180, piece, 0, 64)?;
+                        schedule.load_main_into(1, fill)?;
+                        schedule.exec_main(1, 0x20b);
+                    }
+                    None => {
+                        schedule.load_trf(piece)?;
+                        schedule.exec(true, 0x241);
+                    }
+                }
             }
             schedule.wait_dma(0);
             schedule.exec(false, dpe);

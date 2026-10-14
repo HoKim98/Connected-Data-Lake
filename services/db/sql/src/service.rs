@@ -7,9 +7,11 @@ use wasm_direct_core::{builtins, error::{ErrorKind, bail}, export, result::Resul
 use wasm_direct_fs::{Filesystem, missing};
 use wasm_direct_http::{HttpHandle, HttpResponse, LazyHttpHandle, offload};
 
-use crate::{Catalog, Engine, SqlError, SqlResult, StatementResult, Value, execution::{self, Settings, WorkerResponse}, model::Context, syntax};
+use crate::{Catalog, Engine, SqlError, SqlResult, StatementResult, Value, model::Context, syntax};
+#[cfg(feature = "distributed")]
+use crate::execution::{self, Settings, WorkerResponse};
 
-const ROOT: &str = "/var/lib/connected-data-lake/db";
+const ROOT: &str = "./data/db";
 const CHUNK: u64 = 65536;
 const REQUEST_BYTES: usize = 16 * 1024 * 1024;
 const SESSIONS: usize = 256;
@@ -43,17 +45,25 @@ impl Response {
     }
 }
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 struct Database {
     generation: u64,
     catalog: Catalog,
     sessions: BTreeMap<String, Session>,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 struct Session {
     base_generation: u64,
     engine: Engine,
+}
+
+static DATABASES: spin::Mutex<BTreeMap<String, (String, Database)>> = spin::Mutex::new(BTreeMap::new());
+
+fn cache(fs: Filesystem, name: &str, object: &str, database: &Database) {
+    let mut databases = DATABASES.lock();
+    if databases.len() >= 16 { databases.pop_first(); }
+    databases.insert(format!("{}:{name}", fs.root()), (object.into(), database.clone()));
 }
 
 fn segment(input: &str) -> String {
@@ -97,10 +107,21 @@ async fn context(owner: &str) -> SqlResult<Context> {
 }
 
 async fn read(fs: Filesystem, name: &str) -> SqlResult<(Database, Option<String>)> {
+    match fs.stat(name).await {
+        Ok(stat) => {
+            let databases = DATABASES.lock();
+            if let Some((object, database)) = databases.get(&format!("{}:{name}", fs.root())) {
+                if object == &stat.object { return Ok((database.clone(), Some(object.clone()))); }
+            }
+        }
+        Err(error) if missing(&error) => return Ok((Database::default(), None)),
+        Err(error) => return Err(storage_error(error)),
+    }
     match fs.read_keyed(name).await {
         Ok((bytes, object)) => {
             let database = serde_json::from_slice(&bytes)
                 .map_err(|error| SqlError::new("XX001", format!("Database contents: {error}")))?;
+            cache(fs, name, &object, &database);
             Ok((database, Some(object)))
         }
         Err(error) if missing(&error) => Ok((Database::default(), None)),
@@ -111,7 +132,8 @@ async fn read(fs: Filesystem, name: &str) -> SqlResult<(Database, Option<String>
 async fn publish(fs: Filesystem, name: &str, database: &Database, expected: Option<&str>) -> SqlResult<()> {
     let bytes = serde_json::to_vec(database)
         .map_err(|error| SqlError::new("58030", format!("Database encoding: {error}")))?;
-    fs.write_if(name, &bytes, expected).await.map_err(storage_error)?;
+    let metadata = fs.write_if(name, &bytes, expected).await.map_err(storage_error)?;
+    if let Some(object) = metadata.get("object").and_then(serde_json::Value::as_str) { cache(fs, name, object, database); }
     Ok(())
 }
 
@@ -123,7 +145,7 @@ async fn statement(
     session_name: &str,
     sql: &syntax::Statement,
     parameters: &[Value],
-    settings: Option<&Settings>,
+    #[cfg(feature = "distributed")] settings: Option<&Settings>,
 ) -> SqlResult<(StatementResult, u64, bool)> {
     let (mut database, expected) = read(fs, name).await?;
     database.catalog.name = database_name.into();
@@ -134,10 +156,13 @@ async fn statement(
         base_generation: database.generation,
         engine: Engine::new(database.catalog.clone()),
     });
+    let session_revision = session.engine.session_revision();
+    let was_transaction = session.engine.in_transaction();
     if !session.engine.in_transaction() {
         session.engine.synchronize(database.catalog.clone())?;
         session.base_generation = database.generation;
     }
+    #[cfg(feature = "distributed")]
     let mut answer = match (sql, settings) {
         (syntax::Statement::Query(query), Some(settings)) if !session.engine.transaction_failed() => {
             let selected = crate::catalog::query_catalog(session.engine.catalog(), query);
@@ -150,6 +175,8 @@ async fn statement(
         }
         _ => session.engine.execute_statement(sql, parameters),
     };
+    #[cfg(not(feature = "distributed"))]
+    let mut answer = session.engine.execute_statement(sql, parameters);
     let changed = session.engine.has_changes();
     if changed {
         if session.base_generation == database.generation {
@@ -164,13 +191,15 @@ async fn statement(
         }
     }
     let transaction = session.engine.in_transaction();
-    if transaction {
+    let session_state = session.engine.has_session_state();
+    let session_changed = session.engine.session_revision() != session_revision || was_transaction != transaction;
+    if session_state {
         if database.sessions.len() >= SESSIONS {
             return Err(SqlError::new("53300", "Open transaction capacity reached"));
         }
         database.sessions.insert(session_name.into(), session);
     }
-    if had_session || transaction || changed {
+    if transaction || changed || session_changed || (had_session && !session_state) {
         publish(fs, name, &database, expected.as_deref()).await?;
     }
     answer.map(|result| (result, database.generation, transaction))
@@ -199,13 +228,16 @@ async fn execute(fs: Filesystem, owner: &str, request: Request) -> Response {
             };
         }
     };
+    #[cfg(feature = "distributed")]
     let settings = match Settings::load().await {
         Ok(settings) => settings,
         Err(error) => return Response::failed(error),
     };
     let mut response = Response { results: Vec::new(), error: None, generation: 0, transaction: false };
     for sql in &statements {
-        match statement(fs, &name, &request.database, owner, &request.session, sql, &request.parameters, settings.as_ref()).await {
+        match statement(fs, &name, &request.database, owner, &request.session, sql, &request.parameters,
+            #[cfg(feature = "distributed")] settings.as_ref(),
+        ).await {
             Ok((result, generation, transaction)) => {
                 response.results.push(result);
                 response.generation = generation;
@@ -215,7 +247,7 @@ async fn execute(fs: Filesystem, owner: &str, request: Request) -> Response {
                 response.error = Some(error);
                 if let Ok((database, _)) = read(fs, &name).await {
                     response.generation = database.generation;
-                    response.transaction = database.sessions.contains_key(&request.session);
+                    response.transaction = database.sessions.get(&request.session).is_some_and(|session| session.engine.in_transaction());
                 }
                 break;
             }
@@ -229,7 +261,7 @@ async fn execute(fs: Filesystem, owner: &str, request: Request) -> Response {
 
 async fn abort_statement(fs: Filesystem, name: &str, session_name: &str) -> SqlResult<(u64, bool)> {
     let (mut database, expected) = read(fs, name).await?;
-    let transaction = if let Some(session) = database.sessions.get_mut(session_name) {
+    let transaction = if let Some(session) = database.sessions.get_mut(session_name).filter(|session| session.engine.in_transaction()) {
         session.engine.abort_statement();
         true
     } else { false };
@@ -283,6 +315,7 @@ pub async fn sql() -> Result<()> {
     Ok(())
 }
 
+#[cfg(feature = "distributed")]
 #[export(namespace = "db", name = "query-worker")]
 pub async fn query_worker() -> Result<()> {
     let request = match execution::read_worker_request().await {
@@ -298,6 +331,7 @@ pub async fn query_worker() -> Result<()> {
     }
 }
 
+#[cfg(feature = "distributed")]
 async fn worker_handle(mut handle: HttpHandle) -> Result<HttpResponse> {
     let settings = match Settings::load().await {
         Ok(Some(settings)) => settings,
@@ -335,8 +369,13 @@ async fn worker_handle(mut handle: HttpHandle) -> Result<HttpResponse> {
 /// Serves SQL inside the namespace of the authenticated Connected Data Lake key.
 #[offload(route = r"^/db/(sql|query-worker)/?$", method = "POST", arch = "CPU", protocol = "L7/http")]
 pub async fn handle(mut handle: HttpHandle) -> Result<HttpResponse> {
+    #[cfg(feature = "distributed")]
     if handle.path().trim_end_matches('/') == execution::WORKER_PATH {
         return worker_handle(handle).await;
+    }
+    #[cfg(not(feature = "distributed"))]
+    if handle.path().trim_end_matches('/') == "/db/query-worker" {
+        return handle.response(503).await?.body(b"Query workers use the distributed feature").await;
     }
     let owner = {
         let lake = cdl::ConnectedDataLake::login(&handle).await?;

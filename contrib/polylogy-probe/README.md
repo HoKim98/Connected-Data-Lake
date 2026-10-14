@@ -42,7 +42,9 @@ works run under `sudo` for the full capability walk.
   other than the class's module or `vfio-pci` serves it; its VFIO group opens
   with `EBUSY` (holders from the command lines naming the address); a per-card
   external lock of the class is taken (`mkdir` directory present, or a `flock`
-  holder in `/proc/locks` matched by device and inode); or processing elements
+  holder in `/proc/locks` matched by device and inode); the kernel holds a
+  block device of the function (a mount in `/proc/self/mountinfo`, a swap area
+  in `/proc/swaps`, or a device under its `holders`); or processing elements
   read busy in the class's occupancy attribute. A function outside every class
   is held by any bound driver.
 - `Degraded`: the link trains below its maximum or below the class's

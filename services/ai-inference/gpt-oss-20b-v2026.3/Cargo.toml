@@ -1,7 +1,9 @@
 [package]
 name = "wasm-direct-service-ai-inference-gpt-oss-20b-v2026-3"
+
 authors = { workspace = true }
-description = "GPT-OSS-20B over the Furiosa 2026.3 NPU checkpoint"
+description = "GPT-OSS-20B-v2026.3 HTTP inference service in the structure of its reference model"
+documentation = { workspace = true }
 edition = { workspace = true }
 license = { workspace = true }
 rust-version = { workspace = true }
@@ -15,10 +17,12 @@ crate-type = ["cdylib", "rlib"]
 
 [features]
 default = ["export", "unwind"]
+# Publishes the HTTP record `serve!` registers and its route manifest.
 export = []
 std = ["wasm-direct-core/std"]
 unwind = ["wasm-direct-core/unwind"]
 
 [dependencies]
 cdl-model-ai-inference = { workspace = true }
+# `alloc` holds every operator's output.
 wasm-direct-core = { workspace = true, features = ["alloc"] }

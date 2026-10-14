@@ -62,13 +62,13 @@ impl Config for LlamaConfig {
             for group in quantization["config_groups"].as_object()?.values() {
                 let activation = &group["input_activations"];
                 let weight = &group["weights"];
-                if activation["dynamic"].as_bool()? != true
+                if !activation["dynamic"].as_bool()?
                     || activation["num_bits"].as_u64()? != 8
                     || activation["type"].as_str()? != "float"
-                    || activation["symmetric"].as_bool()? != true
+                    || !activation["symmetric"].as_bool()?
                     || weight["num_bits"].as_u64()? != 8
                     || weight["type"].as_str()? != "float"
-                    || weight["symmetric"].as_bool()? != true
+                    || !weight["symmetric"].as_bool()?
                 {
                     return None;
                 }

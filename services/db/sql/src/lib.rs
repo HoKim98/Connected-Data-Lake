@@ -11,7 +11,7 @@ pub mod catalog;
 pub mod model;
 pub mod query;
 pub mod syntax;
-#[cfg(feature = "guest")]
+#[cfg(all(feature = "guest", feature = "distributed"))]
 pub mod execution;
 #[cfg(feature = "guest")]
 mod service;

@@ -246,39 +246,6 @@ pub(super) fn main_template(
     Ok(sfr)
 }
 
-/// Route-11 Main of the stationary walk whose sums pass the group
-/// accumulator and VRD Add on their way to Commit: the vector route of the
-/// supplied MLP UP Mains `0xef00`/`0xf4e8`
-/// (`b0377e65585f5c0f9658b0978b5ddf50.edf`) and attention P·V Main over
-/// groups of one slice.
-pub(super) fn summed_template(
-    shape: Shape,
-    output: MatrixOutput,
-) -> Result<MainSfrImage, String> {
-    let mut sfr = main_template(shape, output)?;
-    sfr.set_u8(0x80, 11)?;
-    // VRU: IO ← DistributeChannel, GACC ← VRU, Reduce ← DataPath, over
-    // groups of one slice.
-    sfr.set_u16(0x160, 0x0143)?;
-    sfr.set_u8(0x164, 0)?;
-    sfr.set_u8(0x165, 0)?;
-    for axis in 0..8 {
-        let bound = if axis == 0 { shape.entries as u16 } else { 1 };
-        sfr.set_u16(0x168 + 2 * axis, bound)?;
-        sfr.set_u16(0x178 + 2 * axis, 0)?;
-    }
-    // VRD Add ← cluster IO, cluster IO ← Add.
-    sfr.set_u32(0x1c8, 0x0001_0005)?;
-    sfr.set_u32(0x1e8, 0x0001_0002)?;
-    sfr.set_u32(0x1ec, 0x00f0_0000)?;
-    // Logic, fixed-point, FP and clip stages pass the packet through.
-    sfr.set_u32(0x250, 0x0060_0000)?;
-    sfr.set_u32(0x2d0, 0x0005_0000)?;
-    sfr.set_u32(0x338, 0x0060_0000)?;
-    sfr.set_u32(0x3f8, 0x4000)?;
-    Ok(sfr)
-}
-
 /// Route-11 Main of the stationary walk whose sums pass the reduce unit's
 /// multiplier by `scale` on their way to Commit: the vector route of the
 /// supplied attention Main `0x9f00` (`d881ed2c7a76f4ec72ec0074ddfc2c9c.edf`).
@@ -490,6 +457,38 @@ pub(super) fn trf_image_at(
         | u64::from(rows) << 28;
     trf[0x80..0x88].copy_from_slice(&geometry.to_le_bytes());
     Ok(trf)
+}
+
+/// The Sub image that loads a slice's BF16 run at `base` into
+/// register-file rows `0..rows`, eight FP32 a row (EXEC `0x241`): the
+/// register-file load of the supplied projection bias.
+pub(super) fn vrf_image_at(base: u32, rows: u64) -> Result<[u8; 256], String> {
+    let small = |value: u64| {
+        u16::try_from(value).map_err(|_| "stationary VRF field exceeds u16")
+    };
+    let mut vrf = [0_u8; 256];
+    let put16 = |bytes: &mut [u8; 256], at: usize, value: u16| {
+        bytes[at..at + 2].copy_from_slice(&value.to_le_bytes());
+    };
+    let put32 = |bytes: &mut [u8; 256], at: usize, value: u32| {
+        bytes[at..at + 4].copy_from_slice(&value.to_le_bytes());
+    };
+    put32(&mut vrf, 0x00, base);
+    put32(&mut vrf, 0x08, 8);
+    for (i, limit) in [small(2 * rows)?, 1, 1, 1, 1, 1, 1, 1]
+        .into_iter()
+        .enumerate()
+    {
+        put16(&mut vrf, 0x10 + 2 * i, limit);
+    }
+    put32(&mut vrf, 0x20, 8);
+    put16(&mut vrf, 0x40, small(rows)?);
+    put16(&mut vrf, 0x44, 4);
+    vrf[0x49] = 8;
+    vrf[0x4c] = 1;
+    vrf[0x70] = 32;
+    put16(&mut vrf, 0x92, small(rows)?);
+    Ok(vrf)
 }
 
 /// The Main template, TRF image and scalars of one K width, or `None` when

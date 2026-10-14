@@ -70,7 +70,7 @@ Post & 11b & 6 & Launch Answer & Launch: a program in a control group of this ma
 
 Post and Delete & 10b & 1 & Stop Record & Stop: the stop of every process of a launch. &\ref{sec:gws-stop}\tabularnewline\cline{1-6}
 
-Post & 11b & 8 & Calibration Report & Calibrate: samples and edge rates folded into the calibration. &\ref{sec:gws-calibrate}\tabularnewline\cline{1-6}
+Post & 11b & 8 & Calibration Report & Calibrate: readings and edge rates folded into the calibration. &\ref{sec:gws-calibrate}\tabularnewline\cline{1-6}
 
 Post & 11b & 9 & Store Answer & Node Daemon Report: the report of a node daemon to the store of the shim. &\ref{sec:gws-sync}\tabularnewline\cline{1-6}
 \multicolumn{6}{|c|}{\textbf{Routes of Other Operation Sets}}\tabularnewline\cline{1-6}
@@ -256,24 +256,24 @@ Each reuse of the answer takes another request to the gateway.
 Figure~\ref{fig:gws-status} maps each error kind to the status code of the answer.
 
 \begin{specvalues}{Route Answer \textendash{} Status Codes}[Description][52bp]\label{fig:gws-status}
-200 & \textbf{Successful Completion:} The answer holds the answer value.
+200 & \textbf{Successful Completion:} the answer holds the answer value.
 \tabularnewline\cline{1-2}
-400 & \textbf{Request Format Error:} A field of the request stands outside the route format.
+400 & \textbf{Request Format Error:} a field of the request stands outside the route format.
 A value outside the encoding of a field takes this code as well.
 \tabularnewline\cline{1-2}
-403 & \textbf{Permission Error:} The machine grants the action to other parties alone.
+403 & \textbf{Permission Error:} the machine grants the action to other parties alone.
 \tabularnewline\cline{1-2}
-404 & \textbf{Object Outside the Node:} The request names a record outside the node.
+404 & \textbf{Object Outside the Node:} the request names a record outside the node.
 A lease, a launch, a class, a machine, and a file each form such a record.
 A path outside both route trees takes this code as well.
 \tabularnewline\cline{1-2}
-405 & \textbf{Route Outside the Tree:} The request pairs a method with a path outside the tree.
+405 & \textbf{Route Outside the Tree:} the request pairs a method with a path outside the tree.
 An action outside the support of the node takes this code as well.
 \tabularnewline\cline{1-2}
-409 & \textbf{Resource Held:} Another holder holds a device, a lock, or a record of the request.
+409 & \textbf{Resource Held:} another holder holds a device, a lock, or a record of the request.
 A record of the same name on file takes this code as well.
 \tabularnewline\cline{1-2}
-500 & \textbf{Node Error:} The route ends with an error of any other kind.
+500 & \textbf{Node Error:} the route ends with an error of any other kind.
 \tabularnewline\cline{1-2}
 \end{specvalues}
 
@@ -339,7 +339,7 @@ Launch List Work & Launch List route & Lists every launch on file. &\ref{sec:cos
 
 Stop Work & Stop route & Stops the control group of a launch. &\ref{sec:cos-stop}\tabularnewline\cline{1-4}
 
-Calibrate Work & Calibrate route & Folds samples into the calibration. &\ref{ch:placement-operation-set}\tabularnewline\cline{1-4}
+Calibrate Work & Calibrate route & Folds readings into the calibration. &\ref{ch:placement-operation-set}\tabularnewline\cline{1-4}
 
 Render Work & Render route & Draws the namespace in a single format. &\ref{sec:nos-render-work}\tabularnewline\cline{1-4}
 
@@ -378,7 +378,7 @@ Lease Record & Get & Leases, \textit{Lease Identifier}. & Zero fields.\tabularne
 
 Launch List & Get & Works. & Zero fields.\tabularnewline\cline{1-4}
 
-Render & Get & Namespace. & Format.\tabularnewline\cline{1-4}
+Render & Get & namespace. & Format.\tabularnewline\cline{1-4}
 
 Path & Get & Path. & The two selectors of the path.\tabularnewline\cline{1-4}
 
@@ -644,7 +644,7 @@ Section~\ref{ch:placement-operation-set} defines the calibration.
 
 Upon completion of the Calibration route, the gateway posts an answer to the holder.
 The answer holds the calibration of the node.
-A ledger directory with zero calibration files answers a calibration with zero samples.
+A ledger directory with zero calibration files answers a calibration with zero readings.
 A calibration file outside the calibration format ends the route with the Request Format Error status.
 
 \subsection{Lease List route}\label{sec:gws-lease-list}
@@ -1064,8 +1064,8 @@ The launch record of that name then leaves the launch directory.
 Figure~\ref{fig:cos-launch-status} defines the operation specific status values of the Stop route.
 
 \subsection{Calibrate route}\label{sec:gws-calibrate}
-The Calibrate route folds samples and edge rates into the calibration on file.
-The output of each sampling tool of the request joins the samples as well.
+The Calibrate route folds readings and edge rates into the calibration on file.
+The output of each sampling tool of the request joins the readings as well.
 Section~\ref{ch:placement-operation-set} defines the calibration.
 
 The Calibrate route uses eight parameters, each as a body field of the request.
@@ -1074,12 +1074,12 @@ Figure~\ref{fig:gws-calibrate-par} defines the parameters.
 
 \begin{spectable}{Calibrate \textendash{} Parameters}{|C{50bp}|D{396.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:gws-calibrate-par}
 
-1 & \textbf{Reset:} if this flag holds true, then the route starts from a calibration with zero samples.
+1 & \textbf{Reset:} if this flag holds true, then the route starts from a calibration with zero readings.
 If this flag holds false, then the route starts from the calibration on file.
 \tabularnewline\cline{1-2}
 
-2 & \textbf{Samples:} this parameter lists the samples of the request.
-Each sample names a route class, a count of bytes, a count of seconds, and the latency in microseconds.
+2 & \textbf{Readings:} this parameter lists the readings of the request.
+Each reading names a route class, a count of bytes, a count of seconds, and the latency in microseconds.
 The latency stays optional.
 \tabularnewline\cline{1-2}
 
@@ -1114,16 +1114,16 @@ The gateway takes the following steps:
 \item For each sampling tool, the gateway runs the tool through the Run operation of Section~\ref{sec:cos-run}.
 \begin{gwssteps}
 \item A tool run with an error ends the route with the status of that error.
-\item Each line of the standard output that opens with a brace and holds a sample joins the samples.
+\item Each line of the standard output that opens with a brace and holds a reading joins the readings.
 \end{gwssteps}
-\item The gateway folds each sample into the calibration of the route class of that sample.
+\item The gateway folds each reading into the calibration of the route class of that reading.
 \item Next, the gateway writes each edge rate into the calibration, over the value on file.
 \item The gateway writes each global term of the request into the calibration.
 A global term with zero text keeps the value on file.
 \item Last, the gateway writes a staging file and renames that file over the calibration file.
 \end{gwssteps}
 
-At the end of this procedure, the calibration file holds every sample of the request.
+At the end of this procedure, the calibration file holds every reading of the request.
 The next placement of the node reads that calibration.
 
 \subsubsection{Route Completion}\label{sec:gws-calibrate-completion}
@@ -1135,20 +1135,20 @@ The answer holds the calibration report of Figure~\ref{fig:gws-calibrate}.
 1 & \textbf{Calibration:} this part holds the calibration after the request.
 \tabularnewline\cline{1-2}
 
-2 & \textbf{Sample Count:} this part holds the count of samples that the route folds into the calibration.
+2 & \textbf{Reading Count:} this part holds the count of readings that the route folds into the calibration.
 \tabularnewline\cline{1-2}
 
 3 & \textbf{Runs:} this part lists an entry for each sampling tool.
 Each entry names the tool and the arguments of the run.
-The entry also holds the count of samples of the run, with the run time in milliseconds.
+The entry also holds the count of readings of the run, with the run time in milliseconds.
 \tabularnewline\cline{1-2}
 
 \end{spectable}
 
 The Calibration part holds the rate of each route class, with the latency of that class.
 That part also holds each edge rate and each global term.
-The Sample Count part adds the samples of the request to the samples of every tool run.
-Each line outside the sample format stays outside the calibration.
+The Reading Count part adds the readings of the request to the readings of every tool run.
+Each line outside the reading format stays outside the calibration.
 The next Place route of the node reads the calibration of this answer.
 The Calibration route answers that calibration up to the next Calibrate route.
 
@@ -1255,17 +1255,17 @@ The message of an error names the peer gateway, the path, the status code, and t
 The peer message comes from the error object of the answer, or from the body text of the answer.
 
 \begin{specvalues}{Peer Gateway \textendash{} Error Kinds}[Description][52bp]\label{fig:gws-peer-kinds}
-400 & \textbf{Request Format Error:} The request stands outside the format.
+400 & \textbf{Request Format Error:} the request stands outside the format.
 \tabularnewline\cline{1-2}
-403 & \textbf{Permission Error:} The error names a permission rule of the peer machine.
+403 & \textbf{Permission Error:} the error names a permission rule of the peer machine.
 \tabularnewline\cline{1-2}
-404 & \textbf{Object Outside the Node:} The error names a record outside the peer node.
+404 & \textbf{Object Outside the Node:} the error names a record outside the peer node.
 \tabularnewline\cline{1-2}
-409 & \textbf{Resource Held:} The error names a held resource of the peer machine.
+409 & \textbf{Resource Held:} the error names a held resource of the peer machine.
 \tabularnewline\cline{1-2}
-422 & \textbf{Request Format Error:} The request stands outside the format.
+422 & \textbf{Request Format Error:} the request stands outside the format.
 \tabularnewline\cline{1-2}
-All Others & \textbf{Node Error:} The error names an error of any other class.
+All Others & \textbf{Node Error:} the error names an error of any other class.
 \tabularnewline\cline{1-2}
 \end{specvalues}
 

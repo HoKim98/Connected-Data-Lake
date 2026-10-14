@@ -30,6 +30,9 @@ pub fn query_catalog(catalog: &Catalog, query: &crate::syntax::Query) -> Catalog
     for (name, view) in &catalog.views {
         if needed.contains(name) || metadata { selected.views.insert(name.clone(), view.clone()); }
     }
+    for (name, index) in &catalog.indexes {
+        if needed.contains(&index.table) { selected.indexes.insert(name.clone(), index.clone()); }
+    }
     selected
 }
 

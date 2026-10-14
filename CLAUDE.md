@@ -36,4 +36,6 @@ NPU 실험용 serving guest 코드(`services/ai-inference/*`, `models/ai-inferen
 
 사용자는 어느 순간에든 규격서를 읽는다. 저장소의 규격서 파일은 모든 순간에 완성 상태를 유지한다. 각 장은 `/mnt/build/spec-draft/` 에서 쓰고, `/mnt/build/spec-tools/run.sh` 의 모든 도구 지적이 0건이 된 뒤에 저장소의 장 파일로 옮긴다.
 
+책은 작성을 교정보다 앞에 둔다(사용자: "책은 작성을 교정보다 우선시하라."). 저장소에 2줄 틀로 남은 장이 하나라도 있는 동안, 이미 반영된 장의 도구 지적을 고치는 교정 전용 에이전트는 그 장 파일을 그대로 두고 "작성 우선으로 교정을 뒤로 미룸"을 builds 에 적어 곧바로 보고를 마친다. 교정은 모든 장이 쓰인 뒤에 한다.
+
 규격서의 형식은 NVM Express Base Specification 이다. 코드가 wasm-direct-core 의 체계를 따르듯, 규격서의 모든 단어, 표현, 서술, 그림, 구조, 절은 NVM Express Base Specification 의 체계를 따른다.

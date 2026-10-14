@@ -797,7 +797,7 @@ Figure~\ref{fig:ei-half} defines the half precision format of the standard for f
 This bit holds `1' for a value below zero and for minus zero.
 \tabularnewline\cline{1-2}
 14:10 & \textbf{Exponent:} the biased exponent of the value, with 15 as the bias.
-A field of 11111b with a fraction of zero holds an infinity.
+A field of 11111b with a fraction field of zero holds an infinity.
 With every other fraction, that field holds a value off the extended number line.
 A field of 00000b holds plus zero, minus zero, or a value of reduced precision.
 \tabularnewline\cline{1-2}
@@ -832,7 +832,7 @@ This bit holds `1' for a value below zero and for minus zero.
 A field of 0000b holds plus zero, minus zero, or a value of reduced precision.
 \tabularnewline\cline{1-2}
 02:00 & \textbf{Fraction:} the 3 fraction bits of the value.
-An exponent of 1111b with a fraction of 111b holds a value off the extended number line.
+An exponent of 1111b with a fraction field of 111b holds a value off the extended number line.
 Every other pattern holds a finite value.
 The format reaches 448 as the largest finite value.
 \tabularnewline\cline{1-2}
@@ -846,7 +846,7 @@ Figure~\ref{fig:ei-e5} defines the 8-bit float of 5 exponent bits.
 This bit holds `1' for a value below zero and for minus zero.
 \tabularnewline\cline{1-2}
 06:02 & \textbf{Exponent:} the biased exponent of the value, with 15 as the bias.
-A field of 11111b with a fraction of zero holds an infinity.
+A field of 11111b with a fraction field of zero holds an infinity.
 With every other fraction, that field holds a value off the extended number line.
 A field of 00000b holds plus zero, minus zero, or a value of reduced precision.
 \tabularnewline\cline{1-2}
